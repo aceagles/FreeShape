@@ -534,6 +534,7 @@ import signal
 import socket
 import sys
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -647,6 +648,26 @@ def _log(line):
         sys.stderr.flush()
     except Exception:                                    # noqa: BLE001
         pass
+
+
+def _ms(seconds):
+    return f"{(seconds or 0.0) * 1000.0:.1f}"
+
+
+def _server_timing(stages):
+    """A Server-Timing header value for [(name, seconds)]: `name;dur=<ms>`, comma separated (F42)."""
+    return ", ".join(f"{name};dur={_ms(s)}" for name, s in stages)
+
+
+def open_stages(lock_s, timing):
+    """[(stage, seconds)] of one Document open, from the lock wait and a session's `open_timing`: `lock`, `read`
+    (manifest and tab files), `worker` (waiting for warm workers), `load` (the tabs built in their workers) and
+    `outputs` (their first outputs, meshes included)."""
+    tabs = timing.get("tabs", [])
+    wait = sum(t.get("worker_wait") or 0.0 for t in tabs)
+    return [("lock", lock_s), ("read", timing.get("manifest", 0.0) + timing.get("read", 0.0)), ("worker", wait),
+            ("load", max(0.0, sum(t.get("open") or 0.0 for t in tabs) - wait)),
+            ("outputs", sum(t.get("outputs") or 0.0 for t in tabs))]
 
 
 def _vec(a):
@@ -886,6 +907,7 @@ class _Open:
         self.autosaver = None                # the asyncio task that autosaves every interval
         self.burst = None                    # the timer handle that autosaves after a burst of edits
         self.idle = None                     # the timer handle that closes the Document when nobody is connected
+        self.opened = []                     # [(stage, seconds)] of the open, for its log line (`open_stages`)
         self.seq = 0                         # counts changes made through the server (under `lock`)
         self.written = 0                     # `seq` as of the last autosave written or removed
 
@@ -1407,6 +1429,15 @@ class _Server:
 
     # ------------------------------------------------------------------ one request
     async def _handle(self, request):
+        t0 = time.perf_counter()
+        resp = await self._handle_timed(request)
+        if not getattr(resp, "prepared", False):                 # a WebSocket's headers have gone already
+            total = f"total;dur={_ms(time.perf_counter() - t0)}"
+            stages = resp.headers.get("Server-Timing")
+            resp.headers["Server-Timing"] = f"{stages}, {total}" if stages else total
+        return resp
+
+    async def _handle_timed(self, request):
         try:
             resp = await self._respond(request)
         except DocumentLocked as e:
@@ -1636,8 +1667,9 @@ class _Server:
         if route == "tab":
             return await self._delete_tab(d, tab)
         if route == "outputs":
-            data = await self._in_session(d, lambda: d.session.outputs_wire(tab))
-            return self._send(200, bytes(data), "application/octet-stream")
+            data, took = await self._in_session(d, lambda: d.session.outputs_wire_timed(tab))
+            return self._send(200, bytes(data), "application/octet-stream",
+                              [("Server-Timing", _server_timing(took.items()))])
         if route == "mesh.json":
             out = await self._in_session(d, lambda: d.session.outputs(tab))
             doc = await asyncio.get_running_loop().run_in_executor(self.pool, mesh_document, out)
@@ -1723,6 +1755,7 @@ class _Server:
     async def _open_document(self, doc_id):
         """POST /documents/<id>/open. Opens the Document's session and takes the lock as `browser`; when the lock
         is held elsewhere the Document opens read-only. Opening an open Document answers 200 again."""
+        t0, stages = time.perf_counter(), []
         async with self._open_lock:
             d = self.docs.get(doc_id)
             if d is None:
@@ -1736,28 +1769,39 @@ class _Server:
                 if folder is None:
                     return self._fail(404, "not found")
                 d = await self._off_loop(self._start_document, doc_id, folder)
+                stages = d.opened
                 self.docs[doc_id] = d
                 self.closed_reasons.pop(doc_id, None)
                 self._start_refresh(d)
             self._arm_idle(d)                                    # nobody is connected to it yet
+        t1 = time.perf_counter()
         tabs, offer = await self._in_session(d, lambda: (self._tab_view(d), self._offer(d)))
-        return self._json(200, {"document": {"id": d.id, "name": d.name}, "tabs": tabs, "autosave": offer,
-                                **await self._off_loop(d.lock_state)})
+        state = await self._off_loop(d.lock_state)
+        if stages:                                               # this call opened it: one timing line (F42)
+            stages = stages + [("tabs", time.perf_counter() - t1)]
+            _log(f"open {_clean(doc_id)} {_ms(time.perf_counter() - t0)} ms: "
+                 + " ".join(f"{name}={_ms(s)}" for name, s in stages) + f" (ms; {len(tabs)} tabs)")
+        return self._json(200, {"document": {"id": d.id, "name": d.name}, "tabs": tabs, "autosave": offer, **state},
+                          [("Server-Timing", _server_timing(stages))] if stages else ())
 
     def _start_document(self, doc_id, folder):
         """Pool thread. Take the lock, then start the session (so it reads what the last holder saved)."""
         file_lock, holder = None, None
+        t0 = time.perf_counter()
         try:
             file_lock = doc_lock.acquire(folder, LOCK_PROGRAM, self.lock_timeout)
         except doc_lock.LockHeld as e:
             holder = e.holder
+        lock_s = time.perf_counter() - t0
         try:
             session = self._new_session(folder)
         except BaseException:
             if file_lock is not None:
                 file_lock.release()
             raise
-        return _Open(doc_id, folder, session, file_lock, holder)
+        d = _Open(doc_id, folder, session, file_lock, holder)
+        d.opened = open_stages(lock_s, getattr(session, "open_timing", None) or {})
+        return d
 
     @staticmethod
     def _new_session(folder):

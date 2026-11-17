@@ -38,6 +38,7 @@ import multiprocessing
 import multiprocessing.connection
 import os
 import threading
+import time
 from concurrent.futures import CancelledError, Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 
@@ -82,6 +83,7 @@ class Spares:
                     pool = cand
         if pool is None:
             pool = _new_pool(ctx)
+        _time_warm(pool)
         self.fill(ctx, keep)
         return pool
 
@@ -99,6 +101,19 @@ class Spares:
 
 
 SPARES = Spares()
+
+
+def _time_warm(pool):
+    """Record on `pool` how long, from now, its worker takes to answer: about 0 for a warm spare, the process
+    start plus `import OCP` for a cold one. Read by `ProcessEngine.worker_wait` (the open timing, F42)."""
+    t0 = time.perf_counter()
+
+    def done(_f):
+        pool.warm_wait_s = time.perf_counter() - t0
+    try:
+        pool.submit(W.probe).add_done_callback(done)
+    except Exception:                    # noqa: BLE001 -- a broken pool: the load that follows reports it
+        pass
 
 
 class _Tab:
@@ -726,6 +741,10 @@ class ProcessEngine(Engine):
             self._died(t, e)
             raise TabErrored(t.tab, t.error) from e
         return self.outputs(tab)
+
+    def worker_wait(self, tab):
+        """Seconds the tab's last (re)start waited for its worker to be warm (None when not known)."""
+        return getattr(self._get(tab).pool, "warm_wait_s", None)
 
     def pid(self, tab):
         """The tab's worker process id."""

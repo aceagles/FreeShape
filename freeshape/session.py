@@ -58,6 +58,7 @@ import hashlib
 import json
 import os
 import re
+import time
 from concurrent.futures import TimeoutError as FutureTimeout
 
 from . import doc_folder as DF
@@ -512,7 +513,13 @@ class DocumentSession:
         self._manifest_base = None              # sha256 of document.json as loaded or last saved
         self._closed = False
         self._eng = None
+        # F42: where the open went, in seconds: {"manifest", "read", "total", "tabs": [{"tab", "kind", "open",
+        # "worker_wait", "outputs"}]}. `open` is the tab's load in its worker including `worker_wait`, the wait
+        # for that worker to be warm; `outputs` the first read of its outputs (meshes included).
+        self.open_timing = {"tabs": []}
+        t0 = time.perf_counter()
         manifest = self._read_manifest()
+        self.open_timing["manifest"] = time.perf_counter() - t0
         self.id = manifest.get("id")
         self.name = manifest.get("name", "")
         self._entries = [{"id": e["id"], "kind": e.get("kind"), "file": e.get("file"),
@@ -526,6 +533,7 @@ class DocumentSession:
         except BaseException:
             self.close()
             raise
+        self.open_timing["total"] = time.perf_counter() - t0
 
     # ------------------------------------------------------------------ open
     def _read_manifest(self):
@@ -558,6 +566,7 @@ class DocumentSession:
 
     def _open_all(self):
         raw = {}
+        timing, t0 = {}, time.perf_counter()
         for e in self._entries:
             tid = e["id"]
             try:
@@ -568,18 +577,26 @@ class DocumentSession:
                 self._base[tid] = hashlib.sha256(raw[tid]).hexdigest()
             except Exception as ex:              # noqa: BLE001 -- a tab that cannot be read is that tab's failure
                 self._failed[tid] = f"{type(ex).__name__}: {ex}"
+        self.open_timing["read"] = time.perf_counter() - t0
         for e in self._order(raw):
             tid = e["id"]
             if tid in self._failed:
                 continue
+            t0 = time.perf_counter()
             try:
                 self._eng.open_tab_data(e["kind"], raw[tid], tid, e["name"], blobs=self.store.blobs(tid))
             except Exception as ex:              # noqa: BLE001
                 self._failed[tid] = f"{type(ex).__name__}: {ex}"
                 continue
+            timing[tid] = {"tab": tid, "kind": e["kind"], "open": time.perf_counter() - t0,
+                           "worker_wait": self._eng.worker_wait(tid)}
             self._edited[tid] = 0
         for e in self._entries:
+            t0 = time.perf_counter()
             self._refresh_state(e["id"])
+            if e["id"] in timing:
+                timing[e["id"]]["outputs"] = time.perf_counter() - t0
+        self.open_timing["tabs"] = [timing[e["id"]] for e in self._entries if e["id"] in timing]
 
     def _order(self, raw):
         """The manifest entries, each after the tabs it consumes (by tab id, then uid)."""
@@ -832,7 +849,15 @@ class DocumentSession:
 
     def outputs_wire(self, tab):
         """`outputs(tab)` as engine wire bytes (freeshape.engine.wire), what a browser client decodes."""
-        return wire.to_wire(self.outputs(tab))
+        return self.outputs_wire_timed(tab)[0]
+
+    def outputs_wire_timed(self, tab):
+        """(`outputs_wire(tab)`, {"engine": seconds in the worker call, "encode": seconds writing the wire bytes})."""
+        t0 = time.perf_counter()
+        out = self.outputs(tab)
+        t1 = time.perf_counter()
+        data = wire.to_wire(out)
+        return data, {"engine": t1 - t0, "encode": time.perf_counter() - t1}
 
     def errors(self):
         """{tab id: message} for every tab that is not "ok": a tab that failed to open or crashed, and the first

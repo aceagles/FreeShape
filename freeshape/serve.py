@@ -1,6 +1,6 @@
 """Headless serve (I5.4, ADR 0010; aiohttp since ADR 0014): Document sessions over loopback HTTP. No Qt.
 
-    python -m freeshape serve <Document folder | Documents root> [--port N] [--data-dir DIR]
+    python -m freeshape serve <Document folder | Documents root> [--port N] [--data-dir DIR] [--no-warm-worker]
 
 A Document folder (it holds document.json) is served as the one Document. Any other folder is a Documents root:
 the Documents come from the registry in the data directory (`documents.json`, the desktop's own), new ones are
@@ -982,9 +982,12 @@ class _Server:
     def __init__(self, session=None, port=0, allow_origins=(), client_ttl=CLIENT_TTL, client_expired=None,
                  registry=None, root=None, folder=None, lock_program=None, data_dir=None,
                  autosave_interval=AUTOSAVE_INTERVAL, autosave_burst=AUTOSAVE_BURST,
-                 lock_timeout=doc_lock.DEFAULT_TIMEOUT, file_roots=(), export_roots=()):
+                 lock_timeout=doc_lock.DEFAULT_TIMEOUT, file_roots=(), export_roots=(), warm_worker=False):
         from .session import SessionError
         self.session_error = SessionError
+        # F42: on a Documents root, keep one engine worker started (OCP imported) while no Document is open, so
+        # an open does not wait for one: started with the server, kept when a Document closes, ended at shutdown
+        self.warm_worker = bool(warm_worker) and registry is not None
         self.file_roots = {}                                     # I11.2: name -> FileRoot, read-only, named at start
         for name, path in file_roots:
             if name in self.file_roots:
@@ -1101,6 +1104,8 @@ class _Server:
             await web.SockSite(runner, self.socket).start()
             for d in list(self.docs.values()):
                 self._start_refresh(d)
+            if self.warm_worker:
+                self._loop.run_in_executor(self.pool, self._warm)
             self._started.set()
             if not self._stop_asked:
                 await self._stop.wait()
@@ -1153,6 +1158,25 @@ class _Server:
             finally:
                 if got:
                     d.lock.release()
+        if self.warm_worker:                                     # the spare kept between Documents ends here
+            from .engine import process
+            process.SPARES.clear()
+
+    def _warm(self):
+        """Pool thread. Make sure a warm spare worker is there (`warm_worker`); never fails its caller."""
+        try:
+            from .engine import process
+            process.warm_spare()
+        except Exception as e:                                   # noqa: BLE001 -- the next open starts one itself
+            _log(f"could not start a warm worker: {type(e).__name__}: {_clean(str(e), 300)}")
+
+    def _close_session(self, session):
+        """Pool thread. Close a Document's session; with `warm_worker` the spare worker stays for the next open."""
+        try:
+            session.close(keep_spares=True) if self.warm_worker else session.close()
+        finally:
+            if self.warm_worker:
+                self._warm()
 
     # ------------------------------------------------------------------ the lock refresh
     def _start_refresh(self, d):
@@ -1850,7 +1874,7 @@ class _Server:
                     if d.file_lock is not None:
                         d.file_lock.release()
                 finally:
-                    d.session.close()
+                    self._close_session(d.session)
         try:
             await self._off_loop(shut)
         finally:
@@ -1871,7 +1895,7 @@ class _Server:
                 d.file_lock = doc_lock.take_over(d.folder, LOCK_PROGRAM, self.lock_timeout)
                 old = d.session
                 d.session = self._new_session(d.folder)
-                old.close()
+                self._close_session(old)
                 d.tab_ids = frozenset(t["id"] for t in d.session.tabs())
                 d.revisions = {}
                 d.tabs_sig = None
@@ -3356,7 +3380,7 @@ class _Server:
 def make_server(session=None, port=0, allow_origins=(), client_ttl=CLIENT_TTL, client_expired=None, *,
                 registry=None, root=None, folder=None, lock_program=None, data_dir=None,
                 autosave_interval=AUTOSAVE_INTERVAL, autosave_burst=AUTOSAVE_BURST, lock_timeout=doc_lock.DEFAULT_TIMEOUT, file_roots=(),
-                export_roots=()):
+                export_roots=(), warm_worker=False):
     """A server on 127.0.0.1:`port` (bound, not yet serving). `file_roots` is a list of (name, folder) pairs, the
     read-only roots of GET /files (I11.2); `export_roots` the writable ones an export is saved into (I11.13;
     `export_roots.OverlapError` for one that overlaps a Document, the data folder or a file root). Over `session`: a single Document (the old routes
@@ -3366,9 +3390,11 @@ def make_server(session=None, port=0, allow_origins=(), client_ttl=CLIENT_TTL, c
     `shutdown`, `server_close` and close the session; `close_all` does the last three. `data_dir` is where the autosave
     lives (`<data_dir>/autosave-server`); without it there is none. `autosave_interval` and `autosave_burst` are the
     autosave timers in seconds, `lock_timeout` the age at which a heartbeat is stale; tests drive `autosave_now()`,
-    `expire_idle_now()` and `refresh_locks_now()` instead of waiting for them."""
+    `expire_idle_now()` and `refresh_locks_now()` instead of waiting for them. `warm_worker` (a Documents root
+    only; the command turns it on) keeps one engine worker started while no Document is open, so an open does not
+    wait for a process to start and import OCP: it costs that worker's memory while the server idles (F42)."""
     return _Server(session, port, allow_origins, client_ttl, client_expired, registry, root, folder, lock_program,
-                   data_dir, autosave_interval, autosave_burst, lock_timeout, file_roots, export_roots)
+                   data_dir, autosave_interval, autosave_burst, lock_timeout, file_roots, export_roots, warm_worker)
 
 
 def close_all(server, session=None, wait=10.0):
@@ -3421,6 +3447,9 @@ def main(argv=None):
                     help="a writable folder an export can be saved into from the client (repeatable; NAME as for "
                          "--file-root and different from every file root's; PATH an existing folder this user can "
                          "write, apart from the Documents, the data folder and the file roots)")
+    ap.add_argument("--no-warm-worker", action="store_true",
+                    help="on a Documents root, do not keep an engine worker started while no Document is open: "
+                         "saves its memory (about 120 MB), and every open then waits about 1.5 s longer")
     args = ap.parse_args(argv)
     export_roots = []
     for value in args.export_root:
@@ -3479,7 +3508,7 @@ def main(argv=None):
             return 1
         extra = {"registry": registry, "root": args.document}
     extra.update(data_dir=data, autosave_interval=args.autosave_interval, lock_timeout=args.lock_timeout,
-                 file_roots=file_roots, export_roots=export_roots)
+                 file_roots=file_roots, export_roots=export_roots, warm_worker=not args.no_warm_worker)
     try:
         server = make_server(session, args.port, args.allow_origin, args.client_expiry, **extra)
     except ER.OverlapError as e:

@@ -1184,8 +1184,10 @@ class DocumentSession:
                 pass
         return out
 
-    def close(self):
-        """End every worker, the warm spare included; returns when they are gone. Safe to call again."""
+    def close(self, keep_spares=False):
+        """End every worker, the warm spare included; returns when they are gone. Safe to call again.
+        `keep_spares=True` ends this Document's workers only and leaves the spare for the next Document: for a
+        server that opens one Document after another (F42), which then ends the spare itself."""
         if self._closed:
             return
         self._closed = True
@@ -1194,8 +1196,9 @@ class DocumentSession:
             try:
                 eng.close()
             finally:
-                from .engine import process
-                process.SPARES.clear()
+                if not keep_spares:
+                    from .engine import process
+                    process.SPARES.clear()
 
     def __enter__(self):
         return self

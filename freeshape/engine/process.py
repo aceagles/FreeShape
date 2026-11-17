@@ -103,6 +103,12 @@ class Spares:
 SPARES = Spares()
 
 
+def warm_spare(keep=1):
+    """Start warm workers until `keep` are ready to take a tab. Returns at once: each one starts and imports
+    OCP in the background. For a caller that wants the first tab it opens to find one (`freeshape serve`, F42)."""
+    SPARES.fill(multiprocessing.get_context("spawn"), keep)
+
+
 def _time_warm(pool):
     """Record on `pool` how long, from now, its worker takes to answer: about 0 for a warm spare, the process
     start plus `import OCP` for a cold one. Read by `ProcessEngine.worker_wait` (the open timing, F42)."""

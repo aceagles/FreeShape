@@ -187,6 +187,9 @@ class _Tab:
     def refs(self, picks, base=None):
         raise EngineError(f"only a Part Studio has elements to pick (this tab is a {self.kind})")
 
+    def measure(self, picks):
+        raise EngineError(f"only a Part Studio or an Assembly has elements to measure (this tab is a {self.kind})")
+
     def base_outputs(self, fid):
         raise EngineError(f"only a Part Studio has a feature dialog (this tab is a {self.kind})")
 
@@ -551,6 +554,20 @@ class StudioTab(_Tab):
         reader = _StudioRefs(self.doc, st)
         return [reader.one(i, p) for i, p in enumerate(picks)]
 
+    def measure(self, picks):
+        """`Engine.measure` on the model as last built (the state `refs` reads): the desktop's `_measure_text`."""
+        st, keys = _StudioStart(self.doc).state(_measure_picks(picks))
+        shapes = _SubShapes(st.part_shapes)
+        items, names = [], []
+        for kind, key in keys:
+            if kind == "region":
+                items.append((kind, st.sketches[key[0]].regions[key[1]]))
+                names.append(None)
+            elif kind in MEASURED:
+                items.append((kind, shapes.of(kind, key)))
+                names.append(st.parts[key[0]].name if kind == "part" else None)
+        return _measured(items, names)
+
     def _base_state(self, fid):
         """The model a dialog on feature `fid` picks against (F3): the state before it, or for None (a new feature)
         the state at the rollback bar, where a new feature goes. Reads only (compute adds to the rebuild cache)."""
@@ -719,6 +736,59 @@ class StudioTab(_Tab):
 def _need_index(at, what, n, index):
     if index > n:
         raise BadPick(f"{at}.index: {what} has {n} (got {index}, the first is 1)")
+
+
+MEASURED = ("face", "edge", "part", "region")      # the kinds freeshape.measure reads; the desktop skips the rest
+
+
+def _measure_picks(raw):
+    """The picks of a measure request as `parse_picks` takes them: `want` is not part of one (BadPick if sent)."""
+    if not isinstance(raw, list):
+        return raw
+    out = []
+    for i, p in enumerate(raw):
+        if isinstance(p, dict):
+            if "want" in p:
+                raise BadPick(f"picks[{i}].want: not used by measure")
+            p = dict(p, want=["element"])
+        out.append(p)
+    return out
+
+
+class _SubShapes:
+    """The face, the edge or the whole of a part's shape for a 0-based key, the element lists read once per part."""
+
+    def __init__(self, shapes):
+        self.shapes, self.lists = shapes, {}
+
+    def _list(self, kind, pid):
+        at = (pid, kind)
+        if at not in self.lists:
+            self.lists[at] = (K.faces if kind == "face" else K.edges)(self.shapes[pid])
+        return self.lists[at]
+
+    def count(self, kind, pid):
+        return len(self._list(kind, pid))
+
+    def of(self, kind, key):
+        return self.shapes[key[0]] if kind == "part" else self._list(kind, key[0])[key[1]]
+
+
+def _measured(items, names):
+    """`measure.measure(items, names)` as plain JSON values (`Engine.measure`), or None when there is nothing to
+    measure or the measuring fails: the desktop shows nothing then."""
+    from .. import measure as M
+    if not items:
+        return None
+    try:
+        m = M.measure(items, names)
+    except Exception:                                         # noqa: BLE001  (the desktop's _measure_text does the same)
+        return None
+    if not m:
+        return None
+    line = m.get("line")
+    return {"title": str(m["title"]), "rows": [[str(a), str(b)] for a, b in m["rows"]],
+            "line": None if line is None else [[float(c) for c in p] for p in line]}
 
 
 class _StudioRefs:
@@ -908,6 +978,36 @@ class AssemblyTab(_ConsumerTab):
 
     def _refresh(self):
         self.doc.refresh(solve=True, notify=False)
+
+    def measure(self, picks):
+        """`Engine.measure` in an Assembly: `part` is an instance id and its shape is read where the instance is
+        placed (`AssemblyDoc.world_shape`, what the desktop's Assembly view measures); a part is named by its
+        instance. An Assembly draws no sketch regions, so only faces, edges and parts are measured."""
+        try:
+            picks = PK.parse_picks(_measure_picks(picks))
+        except ValueError as e:
+            raise BadPick(str(e)) from None
+        self.sync()
+        doc, world = self.doc, {}
+        for i, pick in enumerate(picks):
+            iid = pick["part"]
+            if pick["kind"] not in ("face", "edge", "part"):
+                continue
+            if iid not in world:
+                world[iid] = doc.world_shape(iid) if doc.instance(iid) is not None else None
+            if world[iid] is None:
+                raise BadPick(f"picks[{i}].part: no instance {iid!r} with a part in this tab")
+        shapes = _SubShapes(world)
+        items, names = [], []
+        for i, pick in enumerate(picks):
+            kind, iid = pick["kind"], pick["part"]
+            if kind not in ("face", "edge", "part"):
+                continue
+            if kind != "part":
+                _need_index(f"picks[{i}]", f"instance {iid!r} has {kind}s: it", shapes.count(kind, iid), pick["index"])
+            items.append((kind, shapes.of(kind, (iid, pick.get("index", 1) - 1))))
+            names.append(doc.instance(iid).get("name") if kind == "part" else None)
+        return _measured(items, names)
 
     def _instance(self, iid):
         if self.doc.instance(iid) is None:
@@ -1411,6 +1511,9 @@ class InProcessEngine(Engine):
 
     def refs(self, tab, picks, base=None):
         return self._get(tab).refs(picks, base)
+
+    def measure(self, tab, picks):
+        return self._get(tab).measure(picks)
 
     def base_outputs(self, tab, feature):
         return self._get(tab).base_outputs(feature)

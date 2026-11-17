@@ -24,6 +24,8 @@ import type { BoxDrag } from '../input/pointer'
 import type { SelectionItem } from '../selection/store'
 import { GizmoController, livePose } from './gizmo'
 import type { DragSender, GizmoShape, LiveDrag } from './gizmo'
+import { MeasureLine } from '../viewport/measureLine'
+import type { MeasureEnds } from '../viewport/measureLine'
 
 /** What `window.__freeshapeAssembly` reports, for tests that look at the page from outside. */
 export interface AssemblyReport extends AssemblyStats {
@@ -42,6 +44,8 @@ export interface AssemblyReport extends AssemblyStats {
   gizmo: GizmoShape | null
   /** Each instance's placement (4 x 4, row-major) as drawn: the outputs on screen, or where a drag has put it (F17). */
   placements: Record<string, number[][]>
+  /** The two ends of the measured distance's line as drawn (card F38), or null. */
+  measureLine: MeasureEnds | null
 }
 
 declare global {
@@ -94,6 +98,8 @@ export class AssemblyController implements NavHost {
   private readonly overlay: MouseOverlay
   /** Desktop mode's right click (card I9.10): the shell opens a menu for what is under the pointer; coordinates are the window's. */
   private contextHandler: ((e: ViewContextEvent) => void) | null = null
+  /** The line of the measured distance (card F38), drawn over the model while the readout shows it. */
+  private readonly measure = new MeasureLine()
 
   constructor(
     readonly canvas: HTMLCanvasElement,
@@ -102,6 +108,7 @@ export class AssemblyController implements NavHost {
   ) {
     this.renderer = new WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' })
     this.renderer.setClearColor(viewportBackground(), 1)
+    this.scene.add(this.measure.group)
     this.pointer = new PointerModule(canvas, this)
     // the DOM overlay and the test hook change together: report as soon as the shape does, not on the next frame
     const live: LiveDrag = {
@@ -238,6 +245,14 @@ export class AssemblyController implements NavHost {
       if (P) this.built.place(this.live.instance, P)
     }
     this.gizmo.refresh()
+    this.report()
+    this.requestRender()
+  }
+
+  /** Draw the line between the two measured points (card F38), or none for null. */
+  setMeasureLine(ends: MeasureEnds | null): void {
+    if (this.disposed) return
+    this.measure.set(ends)
     this.report()
     this.requestRender()
   }
@@ -384,6 +399,7 @@ export class AssemblyController implements NavHost {
     this.view.apply()
     this.gizmo.refresh()
     this.built?.update(this.view.width, this.view.height, this.view.scale)
+    this.measure.update(this.view.width, this.view.height, this.view.scale)
     this.renderer.render(this.scene, this.view.camera)
     this.frames++
     this.report()
@@ -399,6 +415,7 @@ export class AssemblyController implements NavHost {
       screenOf: (id) => this.screenOf(id),
       connectorScreens: () => (this.built?.triads ?? []).filter((t) => t.kind === 'connector').map((t) => ({ id: t.id, instance: t.instance, ...this.view.project(t.o) })),
       gizmo: this.gizmo.current(),
+      measureLine: this.measure.ends,
       placements: Object.fromEntries((this.latest?.instances ?? []).map((i) => [i.id, (this.pose(i.id) ?? i.T).map((r) => [...r])])),
     }
   }
@@ -412,6 +429,7 @@ export class AssemblyController implements NavHost {
     this.overlay.dispose()
     if (this.pending) cancelAnimationFrame(this.pending)
     this.drop()
+    this.measure.dispose()
     this.renderer.dispose()
     delete window.__freeshapeAssembly
   }

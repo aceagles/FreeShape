@@ -672,6 +672,24 @@ class DocumentSession:
         except EngineError as e:
             raise SessionError(f"tab {tab!r}: {e}") from e
 
+    def measure(self, tab, picks):
+        """The measurement of the picked elements of a Part Studio or Assembly tab (`engine.Engine.measure`, the
+        desktop's measure readout): None (also for no picks), or {"title", "rows": [[label, value]], "line"}. A
+        query: it changes nothing. Raises SessionError for an unknown tab, a tab of another kind, or a pick that is malformed or
+        names a part, instance, sketch or element the tab does not have ("picks[2].index: ...")."""
+        self._need_open(tab)
+        if not picks:                                            # nothing selected: no worker call
+            kind = next(e["kind"] for e in self._entries if e["id"] == tab)
+            if kind not in ("studio", "assembly"):
+                raise SessionError(f"tab {tab!r}: only a Part Studio or an Assembly has elements to measure")
+            return None
+        try:
+            return self._retry(tab, lambda: self._eng.measure(tab, picks))
+        except BadPick as e:
+            raise SessionError(str(e)) from e
+        except EngineError as e:
+            raise SessionError(f"tab {tab!r}: {e}") from e
+
     def export(self, tab, fmt, parts=None, options=None):
         """The tab as it is now (unsaved edits included) as STEP or STL: {"data": bytes, "skipped": [part names left
         out]} (`engine.Engine.export`). A query: nothing changes. Raises SessionError for an unknown tab, an unknown part

@@ -7,6 +7,7 @@ import type { StudioOutputs } from '../wire'
 import { ViewportController } from './controller'
 import type { PreviewLook } from './controller'
 import type { ImageFetcher } from './canvases'
+import type { MeasureEnds } from './measureLine'
 import { ViewCube } from './ViewCube'
 import { registerView } from './viewCommands'
 import { notDrawnText } from './notDrawn'
@@ -25,6 +26,7 @@ export function Viewport({
   sketch = null,
   visibility,
   images = null,
+  measureLine = null,
   onContext,
 }: {
   outputs: StudioOutputs | null
@@ -37,6 +39,8 @@ export function Viewport({
   visibility?: ViewState
   /** Where the canvases' pictures come from (card I12.5): this tab's `GET .../images/<blob>`; null draws none. Keep it the same function while the tab is. */
   images?: ImageFetcher | null
+  /** The two measured points of the selection's distance (card F38): a line is drawn between them. null draws none. */
+  measureLine?: MeasureEnds | null
   /** Desktop mode: a right click on the view, or in the open sketch (card I9.10). */
   onContext?: (e: ViewContextEvent) => void
 }) {
@@ -93,6 +97,10 @@ export function Viewport({
     if (outputs) controller.current?.setOutputs(outputs, previewNumber === null ? null : { number: previewNumber, feature: previewFeature!, ghost: previewGhost })
     else controller.current?.clear(message === null ? null : tabKind)
   }, [outputs, previewNumber, previewFeature, previewGhost, message, tabKind, failed])
+
+  useEffect(() => {
+    controller.current?.setMeasureLine(measureLine)
+  }, [measureLine, store, failed])
 
   // Desktop mode (I9.9): the mouse selects as on the desktop (click toggles, box select, count badge)
   const desktop = useMode() === 'desktop'

@@ -451,6 +451,22 @@ class Engine(abc.ABC):
         feature's params store it, "name": its Element name or None} or {"ok": False, "code", "reason"}."""
 
     @abc.abstractmethod
+    def measure(self, tab, picks):
+        """The measurement of a selection (F38), by `freeshape.measure.measure`, the code behind the desktop's
+        measure readout. A QUERY like `refs`: it reads the tab as last built and changes nothing. A Part Studio or an
+        Assembly (EngineError for another kind).
+
+        `picks` is a list of 1 to picking.MAX_PICKS picks in the `refs` shape without `want`. In an Assembly `part`
+        is the instance's id and the element is read on the instance where it is placed. Faces, edges, parts and
+        sketch regions are measured; a pick of another kind (a vertex, a sketch line) is checked and left out, as
+        the desktop leaves it out. Raises BadPick for a malformed pick or one the tab has no element for.
+
+        Returns None when nothing is left to measure or the measuring fails (the desktop shows nothing then), else
+        {"title": text, "rows": [[label, value text], ...], "line": [[x, y, z], [x, y, z]] or None}: `line` joins
+        the two measured points of a distance. One item gives its own facts, two the distances and angle between
+        them, more the totals. A part's title is its name (in an Assembly the instance's name)."""
+
+    @abc.abstractmethod
     def feature(self, tab, feature) -> dict:
         """One feature of a Part Studio as stored (I5.3), for a dialog that edits it. A QUERY, like `refs`: nothing
         changes. Returns {"feature": a deep copy of the feature dict ("id", "type", "name", "params", ...),

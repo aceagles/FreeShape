@@ -34,6 +34,8 @@ import { assemblyCommands, assemblyStrip, assemblyToolState, instancesOf, useAss
 import { FeaturePanel } from '../features/FeaturePanel'
 import { useFeatureEdits } from '../features/useFeatureEdits'
 import { useStudioOutputs } from '../features/studioOutputs'
+import { MeasureReadout } from '../measure/MeasureReadout'
+import { useMeasure } from '../measure/useMeasure'
 import { SelectionChip } from '../selection/SelectionChip'
 import { filterKinds, FILTER_KEYS } from '../selection/filter'
 import { itemOf, partItem, SelectionStore } from '../selection/store'
@@ -520,6 +522,12 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     if (done.accepted && done.view !== null && done.revision !== null) setMateHold({ view: done.view, until: done.revision })
   }
   const held = mateHold !== null && (assembly.outputs?.revision ?? 0) < mateHold.until ? mateHold.view : null
+  // the measurement of the selection (card F38), as the desktop shows it while nothing else owns picking: no feature, mate or
+  // other dialog, no sketch open or opening. Asked of the tab on screen at the revision it draws.
+  const measureTab = tabKind === 'studio' || tabKind === 'assembly' ? currentTab : null
+  const measureRevision = tabKind === 'assembly' ? (assembly.outputs?.revision ?? null) : (studio?.revision ?? null)
+  const measured = useMeasure(doc?.id ?? null, measureTab, measureRevision, picked.items, editing !== null || dialog !== null || mating || sketchHere || sketch.opening || picked.field)
+  const measureLine = measured.pending ? null : (measured.measure?.line ?? null)
   const drawnAssembly = useMemo(() => {
     const view = mateView ?? held
     return assembly.outputs !== null && view !== null && tabKind === 'assembly' ? previewOutputs(assembly.outputs, view) : assembly.outputs
@@ -1191,7 +1199,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
           {/* data-dialog-base: the view draws an open dialog's base model, the one its picks resolve against (a test hook) */}
           <div className="shell-viewport" ref={setViewportEl} data-region="viewport" data-testid="shell-viewport" data-dialog-base={base !== null ? '' : undefined}>
             {tabKind === 'assembly' ? (
-              <AssemblyViewport outputs={drawnAssembly} selection={selection} drag={mating ? undefined : assembly.edits.drag} visibility={viewState} onContext={onAssemblyContext} />
+              <AssemblyViewport outputs={drawnAssembly} selection={selection} drag={mating ? undefined : assembly.edits.drag} visibility={viewState} measureLine={measureLine} onContext={onAssemblyContext} />
             ) : (
               <StudioViewport
                 outputs={drawn}
@@ -1201,6 +1209,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
                 sketch={sketchHere ? sketchStore : null}
                 visibility={viewState}
                 images={canvasImages}
+                measureLine={measureLine}
                 onContext={onStudioContext}
               />
             )}
@@ -1212,6 +1221,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
               {sketchHere && <EditHint tool={edit} />}
               {sketchHere && <CopyHint tool={copy} />}
             </div>
+            {measured.measure !== null && <MeasureReadout measure={measured.measure} pending={measured.pending} />}
           </div>
         </div>
         {desktop && (

@@ -119,6 +119,8 @@ export const sceneColor = {
   originDot: [0.25, 0.27, 0.3],
   /** Part colour when the engine sends none. */
   part: [0.7, 0.7, 0.7],
+  /** The line of a measured distance (viewport.py, "measured distance"). */
+  measure: [0.93, 0.45, 0.1],
 } as const
 
 /** Drawing constants of _draw_scene. */
@@ -134,6 +136,10 @@ export const sceneDraw = {
   contextAlpha: 0.3,
   /** Origin triad length in CSS pixels. */
   triad: 28,
+  /** The measured distance's line in CSS pixels: its width (the desktop's 2.2 GL pixels, scaled as the edge width is), the length of a dash and of a gap (stipple factor 2, pattern 0x00FF), and its end dots. */
+  measureWidth: 2.5,
+  measureDash: 16,
+  measureDot: 8,
 } as const
 
 export const tokens = { screens, size, space, radius, fontSize, maxPinned, fontFamily, color, sceneColor, sceneDraw } as const

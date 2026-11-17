@@ -343,6 +343,8 @@ class _Worker:
             if isinstance(arg, dict):             # F3: {"picks", "base"}, picks against a dialog's base model
                 return self.engine.refs(self.tab, arg["picks"], arg["base"])
             return self.engine.refs(self.tab, arg)
+        if op == "measure":                       # a query: the measurement of a selection (F38), changes nothing
+            return self.engine.measure(self.tab, arg)
         if op == "base":                          # a query: the model a feature dialog picks against (F3)
             return self.engine.base_outputs(self.tab, arg)
         if op == "hold_blob":                     # keeps bytes in this tab's blobs, changes no edit or revision (I12.2)

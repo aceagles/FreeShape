@@ -1,0 +1,51 @@
+/* The measure readout (card F38): bottom right of the view, inset as the selection chip and the view cube are. The
+   desktop's is a white box with a line border in the same corner (mainwindow.py `self.measure`). */
+.measure-readout {
+  position: absolute;
+  right: var(--inset);
+  bottom: var(--inset);
+  z-index: 2;
+  box-sizing: border-box;
+  max-width: min(420px, calc(100% - 2 * var(--inset)));
+  max-height: calc(100% - 2 * var(--inset));
+  overflow: auto;
+  padding: var(--sp-8) var(--sp-12);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: var(--c-white);
+  color: var(--c-ink);
+  font-size: var(--fs-tab);
+  line-height: 1.35;
+  /* the one place in the view whose text the browser may select (F19 turns it off everywhere else) */
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+}
+.measure-title {
+  font-weight: 600;
+}
+.measure-rows {
+  display: table;
+  margin: var(--sp-2) 0 0;
+  border-spacing: 0;
+}
+.measure-row {
+  display: table-row;
+}
+.measure-row > dt,
+.measure-row > dd {
+  display: table-cell;
+  margin: 0;
+  padding: 1px 0;
+  vertical-align: top;
+}
+.measure-row > dt {
+  padding-right: var(--sp-10);
+  color: var(--c-muted);
+  white-space: nowrap;
+}
+.measure-row > dd {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+/* a floating dialog owns the view's top left only, so the readout keeps its corner; while a dialog picks there is none */

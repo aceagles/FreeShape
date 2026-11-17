@@ -14,6 +14,8 @@ import type { SketchReport } from '../sketch/mode'
 import type { SketchStore } from '../sketch/store'
 import { viewportBackground } from './colors'
 import { ViewCamera } from './camera'
+import { MeasureLine } from './measureLine'
+import type { MeasureEnds } from './measureLine'
 import type { CameraState, StandardView } from './camera'
 import { STANDARD_VIEWS } from './camera'
 import { PickIndex, rayPoint, viewRay } from './pick'
@@ -49,6 +51,8 @@ export interface ViewportReport extends SceneStats {
   selection: SelectionReport
   /** Test hook: the open sketch (I7.7) as a reader sees it, or null when no sketch is open in this view. */
   sketch: SketchReport | null
+  /** The two ends of the measured distance's line as drawn (card F38), or null. */
+  measureLine: MeasureEnds | null
   /** Test hook: what a pointer of this kind would pick at a view position (CSS pixels from the top left), null for nothing. */
   pickAt(x: number, y: number, pointer: PickPointer, filter?: readonly PickKind[]): PickHit | null
   /** Test hook (I10.3): where each drawn mate connector's triad is on screen (CSS pixels from the top left), by its id. */
@@ -236,6 +240,8 @@ export class ViewportController implements NavHost {
   private readonly frameListeners = new Set<() => void>()
   /** What setOutputs was last given, so a change of `vis` draws it again. */
   private lastShown: { shown: StudioOutputs; preview: PreviewLook | null } | null = null
+  /** The line of the measured distance (card F38), drawn over the model while the readout shows it. */
+  private readonly measure = new MeasureLine()
 
   /** Throws when the browser cannot create a WebGL context. The viewport draws and picks for `selection`. */
   constructor(
@@ -244,6 +250,7 @@ export class ViewportController implements NavHost {
   ) {
     this.renderer = new WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' })
     this.renderer.setClearColor(viewportBackground(), 1)
+    this.scene.add(this.measure.group)
     this.pointer = new PointerModule(canvas, this)
     this.manipulators = new ManipulatorLayer(canvas.parentElement ?? document.body, this.view, () => this.requestRender())
     this.overlay = new MouseOverlay(canvas.parentElement ?? document.body)
@@ -257,6 +264,14 @@ export class ViewportController implements NavHost {
       this.drawLook()
     })
     this.report()
+  }
+
+  /** Draw the line between the two measured points (card F38), or none for null. */
+  setMeasureLine(ends: MeasureEnds | null): void {
+    if (this.disposed) return
+    this.measure.set(ends)
+    this.report()
+    this.requestRender()
   }
 
   /** Where the view's own position (x, y) is in the window. */
@@ -620,6 +635,7 @@ export class ViewportController implements NavHost {
     this.view.apply()
     this.sketchMode?.update()
     this.built?.update(this.view.width, this.view.height, this.view.scale)
+    this.measure.update(this.view.width, this.view.height, this.view.scale)
     this.manipulators.update()
     this.renderer.render(this.scene, this.view.camera)
     this.frames++
@@ -646,6 +662,7 @@ export class ViewportController implements NavHost {
         looks: this.looks,
       },
       sketch: this.sketchMode?.report() ?? null,
+      measureLine: this.measure.ends,
       pickAt: (x, y, pointer, filter) => this.pickAt(x, y, pointer, filter),
       connectorScreens: () => this.connectorScreens(),
       canvasScreens: () => this.canvasScreens(),
@@ -669,6 +686,7 @@ export class ViewportController implements NavHost {
       this.built = null
     }
     this.images?.dispose()
+    this.measure.dispose()
     this.renderer.dispose()
     delete window.__freeshapeViewport
   }

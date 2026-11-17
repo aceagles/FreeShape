@@ -5,6 +5,7 @@ import type { ViewContextEvent } from '../selection/aimCommit'
 import type { SelectionStore } from '../selection/store'
 import type { AssemblyOutputs } from '../wire'
 import type { ViewState } from '../viewport/visibility'
+import type { MeasureEnds } from '../viewport/measureLine'
 import { ViewCube } from '../viewport/ViewCube'
 import { registerView } from '../viewport/viewCommands'
 import '../viewport/viewport.css'
@@ -18,7 +19,22 @@ import type { DragSender } from './gizmo'
  * they change; `selection` is the store the view picks for and draws. The pointer module navigates and the view cube sets
  * the standard views, as in a Part Studio.
  */
-export function AssemblyViewport({ outputs, selection, drag, visibility, onContext }: { outputs: AssemblyOutputs | null; selection: SelectionStore; drag?: DragSender; visibility?: ViewState; onContext?: (e: ViewContextEvent) => void }) {
+export function AssemblyViewport({
+  outputs,
+  selection,
+  drag,
+  visibility,
+  measureLine = null,
+  onContext,
+}: {
+  outputs: AssemblyOutputs | null
+  selection: SelectionStore
+  drag?: DragSender
+  visibility?: ViewState
+  /** The two measured points of the selection's distance (card F38): a line is drawn between them. null draws none. */
+  measureLine?: MeasureEnds | null
+  onContext?: (e: ViewContextEvent) => void
+}) {
   const shell = useShell()
   const [gizmo, setGizmo] = useState<GizmoShape | null>(null)
   const host = useRef<HTMLDivElement>(null)
@@ -55,6 +71,10 @@ export function AssemblyViewport({ outputs, selection, drag, visibility, onConte
   useEffect(() => {
     controller.current?.setDragSender(drag ?? null)
   }, [drag, failed])
+
+  useEffect(() => {
+    controller.current?.setMeasureLine(measureLine)
+  }, [measureLine, selection, failed])
 
   // Desktop mode (I9.9): the mouse selects as on the desktop (click toggles, box select, count badge)
   const desktop = useMode() === 'desktop'

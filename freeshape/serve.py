@@ -35,6 +35,8 @@ Routes (an exact table; no part of a request is ever joined to a file path):
                                 move_to also replies "placements": {instance id: 4x4} of the instances it changed
     POST /documents/<id>/tabs/<tab>/refs       body: {"picks": [pick, ...]}; reply {"document", "tab", "revision",
                                 "items": [item, ...]}, one item per pick, in order (I4.3; see "Refs" below)
+    POST /documents/<id>/tabs/<tab>/measure    body: {"picks": [pick, ...]}; reply {"document", "tab", "revision",
+                                "measure": null or {"title", "rows", "line"}} (F38; see "Measure" below)
     POST /documents/<id>/tabs/<tab>/import[?name=<file>&new_tab=1]  body: the STEP or BREP bytes (application/octet-stream,
                                 up to MAX_UPLOAD, this route only); one add_feature of an import feature (I11.1); reply
                                 {"document", "tab", "feature", "parts", "rebuilt", "tabs"}; 415 not STEP/BREP, 413, 423;
@@ -178,6 +180,28 @@ Each item is either
          used here; an edge is needed"; a face is not one, it gives its edges),
          "not_flat" (a plane is wanted, the face is curved), "no_axis" (an axis is wanted, the face is not round),
          "no_region" (a sketch line that bounds no closed area), "nothing_here" (the right kind, but no item).
+
+Measure (F38, freeshape/measure.py). The measurement of the current selection, as the desktop shows it beside the
+view whenever the selection changes outside a dialog (mainwindow.py `_measure_text`), made by the same code. A query
+like refs: it changes nothing, and a read-only Document answers it. Part Studio and Assembly tabs; another kind of
+tab is a 400. The body is {"picks": [pick, ...]}: a pick is the refs route's without `want` (a `want` is a 400),
+    {"part": id, "kind": kind, "index": n | "entity": id, "point": [x, y, z]}
+  with the same 1-based index. In an Assembly `part` is the INSTANCE's id and the element is read on the instance
+  where it is placed, so a distance between two instances is the one on screen. Faces, edges, parts and sketch regions
+  are measured; a pick of another kind (a vertex, a sketch line or point, a connector) is checked and left out, as
+  the desktop leaves it out. 0 to 200 picks (freeshape.picking.MAX_PICKS); unknown fields are refused. A malformed
+  body, an unknown part, instance or sketch, or an index out of range is a 400 {"error": "picks[2].index: ..."}
+  naming the field.
+The reply is {"document", "tab", "revision", "measure": m}. `m` is null when there is nothing to measure (no picks,
+none of a measured kind) or the measuring failed (the desktop shows nothing then); otherwise
+    {"title": text, "rows": [[label, value], ...], "line": [[x, y, z], [x, y, z]] | null}
+  title  "Face", "Edge", "Sketch region" or the part's name (in an Assembly the instance's name) for one item,
+         "Measurement" for two, "3 faces" / "4 edges" / "2 parts" / "5 items selected" for more.
+  rows   label and value as text, ready to show (units included): one item gives its own facts (Area, Length,
+         Radius, Volume, Mass ...), two give Minimum distance, the deltas, Centre to centre, Axis to axis, Angle and
+         Plane to plane as they apply, more give the totals. It may be empty.
+  line   the two measured points of a distance, in model mm, which the view joins with a line; null when there is
+         none (one item, more than two, or two that touch).
 
 Dialogs (I5.3, freeshape/session.py FeatureDialog, freeshape/dialog_schema.py). A feature dialog edits an existing
 feature of a Part Studio tab. Every dialog route needs X-Client-Id (a 400 without): the dialog belongs to that client
@@ -534,7 +558,7 @@ _DOC_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _TAB_PATH = re.compile(r"^/tabs/([A-Za-z0-9_-]{1,64})/(outputs|mesh\.json|edit)$")
 _DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})"
                        r"(?:/(open|close|take-over|save|tabs|recover|discard-autosave|archive)"
-                       r"|/tabs/([A-Za-z0-9_-]{1,64})(?:/(outputs|mesh\.json|edit|rename|refs|assembly/types))?)$")
+                       r"|/tabs/([A-Za-z0-9_-]{1,64})(?:/(outputs|mesh\.json|edit|rename|refs|measure|assembly/types))?)$")
 _DOC_VERBS = {"open": "POST", "close": "POST", "take-over": "POST", "save": "POST", "tabs": "GET", "recover": "POST",
               "discard-autosave": "POST", "archive": "GET"}
 _DIALOG_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/tabs/([A-Za-z0-9_-]{1,64})"
@@ -548,6 +572,7 @@ MATE_UPDATE_KEYS = ("type", "name", "a", "b", "flip", "offset", "angle", "turn90
 MAX_DIALOGS_TOTAL = 256         # and all clients together
 _FIXED = {"/health": ("GET",), "/tabs": ("GET",), "/save": ("POST",)}
 _EDGE_METHODS = {"outputs": "GET", "mesh.json": "GET", "edit": "POST", "rename": "POST", "refs": "POST",
+                 "measure": "POST",
                  "assembly/types": "GET"}
 MAX_TABS = 200                  # tabs one Document may hold through POST /documents/<id>/tabs
 _CLIENT_CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; "
@@ -1586,6 +1611,8 @@ class _Server:
             return await self._rename_tab(d, tab, body)
         if route == "refs":
             return await self._refs(d, tab, body, request)
+        if route == "measure":
+            return await self._measure(d, tab, body)
         if route == "import":
             return await self._import(d, tab, request)
         if route == "images.upload":
@@ -1934,6 +1961,30 @@ class _Server:
         items, revision = await self._in_session(d, lambda: (d.session.refs(tab, picks, dialog),
                                                             d.revisions.get(tab)))
         return self._json(200, {"document": d.id, "tab": tab, "revision": revision, "items": items})
+
+    async def _measure(self, d, tab, body):
+        """POST /documents/<id>/tabs/<tab>/measure {"picks": [...]}: 200 {"document", "tab", "revision", "measure":
+        null or {"title", "rows", "line"}}. See "Measure" in the module docstring. A query, so it is allowed on a
+        read-only Document and never touches the lock, the revision or the dirty flag."""
+        from . import picking
+        extra = sorted(str(k) for k in body if k != "picks")
+        if extra:
+            return self._fail(400, f"{extra[0][:40]}: unknown field")
+        picks = body.get("picks")
+        if not isinstance(picks, list):
+            return self._fail(400, "picks: must be a list")
+        if len(picks) > picking.MAX_PICKS:
+            return self._fail(400, f"picks: must hold 0 to {picking.MAX_PICKS} picks (got {len(picks)})")
+        for i, p in enumerate(picks):
+            if isinstance(p, dict) and "want" in p:
+                return self._fail(400, f"picks[{i}].want: not used by measure")
+        try:                                                     # checked here, so a bad body costs no worker call
+            if picks:
+                picking.parse_picks([dict(p, want=["element"]) if isinstance(p, dict) else p for p in picks])
+        except ValueError as e:
+            return self._fail(400, str(e))
+        measured, revision = await self._in_session(d, lambda: (d.session.measure(tab, picks), d.revisions.get(tab)))
+        return self._json(200, {"document": d.id, "tab": tab, "revision": revision, "measure": measured})
 
     async def _import(self, d, tab, request):
         """POST /documents/<id>/tabs/<tab>/import?name=<file name>[&new_tab=1], the body the file's bytes

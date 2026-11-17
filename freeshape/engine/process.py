@@ -613,6 +613,11 @@ class ProcessEngine(Engine):
             return self._call(self._get(tab), "refs", picks)
         return self._call(self._get(tab), "refs", {"picks": picks, "base": base})
 
+    def measure(self, tab, picks):
+        """The measurement of a selection, made by the tab's worker (contract.Engine.measure). A query: no edit is
+        logged, no revision moves and nothing is rebuilt."""
+        return self._call(self._get(tab), "measure", picks)
+
     def published(self, tab):
         """What the Part Studio tab `tab` publishes to the tabs that link it, as the worker's `upstream` call gives it
         (the package a Derived of it is built from): {"parts": [lean parts, Context bodies and surfaces left out],

@@ -105,10 +105,10 @@ const commit = (s: () => SelectionStore, item: SelectionItem | null) =>
 const lab = (i: number) => `Edge ${edgeNames[i]![0] + 1} of ${part.name}`
 const ok = (i: number) => ({ ok: true, kind: 'edge', ref: refOf(i), name: edgeNames[i]![1] })
 
-it('with the edge field active the pick filter handed to the viewport is edges only', async () => {
+it('with the edge field active the pick filter handed to the viewport is edges and faces (a face gives its edges)', async () => {
   const { selection } = await setup({ open: open([sel('edges', 'Edges to fillet')], {}, null) })
   // an empty field is the active one when the dialog opens
-  expect(selection().pickFilter).toEqual(['edge'])
+  expect(selection().pickFilter).toEqual(['edge', 'face'])
   expect(group('Edges to fillet').getAttribute('data-active')).toBe('')
   // a Multi field turns Multi on, and the chip hides Clear
   expect(selection().multi).toBe(true)
@@ -118,7 +118,7 @@ it('with the edge field active the pick filter handed to the viewport is edges o
 it('a Commit on an edge goes to the refs route, adds a chip with the returned name, and the dialog update carries the list', async () => {
   const { calling, selection } = await setup({ open: open([sel('edges', 'Edges to fillet')], { edges: [stored(0)] }, null), refs: () => ok(1) })
   fireEvent.click(within(group('Edges to fillet')).getByRole('button', { name: /Tap, then pick/ }))
-  expect(selection().pickFilter).toEqual(['edge'])
+  expect(selection().pickFilter).toEqual(['edge', 'face'])
   commit(selection, itemAt(1))
   await waitFor(() => expect(calling('/update').length).toBe(1))
   const picked = itemAt(1)
@@ -187,7 +187,8 @@ it('a face picked for an edge field comes back as a list of edges: each becomes 
 })
 
 it('maps a field want to view kinds, names a region from its sketch, and highlights items by Element name', () => {
-  expect(pickKinds(['edge'])).toEqual(['edge'])
+  expect(pickKinds(['edge'])).toEqual(['edge', 'face']) // a face gives its edges (fillet, chamfer)
+  expect(pickKinds(['path'])).toEqual(['edge'])
   // a sketch's region can be picked in the view (card I7.13)
   expect(pickKinds(['region', 'face'])).toEqual(['region', 'face'])
   expect(pickKinds(['region'])).toEqual(['region'])

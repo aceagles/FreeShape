@@ -13,14 +13,15 @@ import type { SelItem } from './dialogApi'
 
 /**
  * The kinds the view may pick for a field that wants `want` (the route's own strings). A face also fills a plane or an
- * axis field (the route turns it into one). A region field takes a sketch's region (card I7.13). A mate connector (card I10.3) fills
+ * axis field (the route turns it into one), and an edge field: the route answers with the face's edges, as the desktop's
+ * fillet and chamfer take a face. A region field takes a sketch's region (card I7.13). A mate connector (card I10.3) fills
  * a field that wants `connector` (the Axis tool) or `axis_connector` (the Plane tool): the route turns it into the connector itself or
  * its Z axis. What the refs route has no pick for (a datum plane or axis) is left out: a field that wants only those cannot be
  * filled from the view, and nothing is pickable.
  */
 const KINDS_OF_WANT: Record<string, readonly PickKind[]> = {
   face: ['face'],
-  edge: ['edge'],
+  edge: ['edge', 'face'],
   vertex: ['vertex'],
   plane: ['face'],
   axis: ['face'],

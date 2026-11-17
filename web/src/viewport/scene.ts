@@ -26,6 +26,8 @@ import type { Bounds, Triple } from './camera'
 import { MIN_HALF } from './camera'
 import { LookOverlay } from './looks'
 import type { LookItem, LookSources } from './looks'
+import { buildSketchCurves } from './sketchCurves'
+import type { Eye, SketchCurves } from './sketchCurves'
 import { buildSketchRegions } from './sketchRegions'
 import type { DrawnRegion } from './sketchRegions'
 import { setLook, shadedMaterial } from './shading'
@@ -59,6 +61,9 @@ export interface SceneStats {
   axes: number
   /** Sketch regions drawn (those of sketches the eye shows). */
   sketchRegions: number
+  /** Curves and point entities drawn of the sketches the eye shows (card F40), and how many of them are construction (drawn dashed). */
+  sketchCurves: number
+  sketchConstruction: number
   /** Parts of a dialog's preview drawn as the translucent ghost over the model (see SceneOptions.ghost). */
   ghostParts: number
   /** The default planes the tab's view state hides (not drawn, not picked); a plane a person made follows its eye. */
@@ -86,6 +91,8 @@ export const EMPTY_STATS: SceneStats = {
   planes: 0,
   axes: 0,
   sketchRegions: 0,
+  sketchCurves: 0,
+  sketchConstruction: 0,
   ghostParts: 0,
   hiddenDefaultPlanes: [],
   transparentParts: 0,
@@ -174,8 +181,13 @@ export interface BuiltScene {
   refreshCanvases(): void
   /** Ids of the canvases drawn with their picture (test hook). */
   canvasPictures(): string[]
-  /** Keep line widths and the origin triad right for the viewport size and zoom (mm per pixel). */
-  update(width: number, height: number, scale: number): void
+  /** The curves drawn of the sketches the eye shows (card F40), per sketch. */
+  sketchCurves: readonly SketchCurves[]
+  /**
+   * Keep line widths and the origin triad right for the viewport size and zoom (mm per pixel). `eye` says where the
+   * viewer is, so the shown sketches' curves stay on top of a face in their plane (see sketchCurves.ts curveLift).
+   */
+  update(width: number, height: number, scale: number, eye?: Eye): void
   dispose(): void
 }
 
@@ -519,6 +531,12 @@ export function buildScene(outputs: StudioOutputs, opts: SceneOptions = {}): Bui
   sources.regions = sketchRegions.regions
   stats.sketchRegions = sketchRegions.regions.size
   root.add(sketchRegions.group)
+  const sketchCurves = buildSketchCurves(outputs, materials, geometries, lineMats)
+  for (const c of sketchCurves.curves) {
+    stats.sketchCurves += c.marks.length
+    stats.sketchConstruction += c.marks.filter((m) => m.construction).length
+  }
+  root.add(sketchCurves.group)
   // canvases (I12.5): the studio's own, and what a dialog's preview changes (drawn over the model, never picked)
   const previewCanvases = opts.ghost ? opts.ghost.canvases.filter((c) => JSON.stringify(c) !== JSON.stringify(outputs.canvases.find((o) => o.id === c.id))) : []
   const canvasList = canvasesToDraw(outputs.canvases, previewCanvases)
@@ -580,8 +598,10 @@ export function buildScene(outputs: StudioOutputs, opts: SceneOptions = {}): Bui
     canvasesPreviewed: canvasLayer.previewed,
     refreshCanvases: () => canvasLayer.refresh(),
     canvasPictures: () => canvasLayer.pictured(),
-    update(width, height, scale) {
+    sketchCurves: sketchCurves.curves,
+    update(width, height, scale, eye) {
       layer.update(width, height, scale)
+      sketchCurves.update(scale, eye)
       for (const m of lineMats) m.resolution.set(width, height)
       if (width !== size[0] || height !== size[1]) {
         size = [width, height]

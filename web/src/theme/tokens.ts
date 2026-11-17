@@ -121,6 +121,9 @@ export const sceneColor = {
   part: [0.7, 0.7, 0.7],
   /** The line of a measured distance (viewport.py, "measured distance"). */
   measure: [0.93, 0.45, 0.1],
+  /** The curves of a shown sketch that is not being edited (theme.py SKETCH_REMOTE), and its construction curves (SKETCH_CONSTRUCTION). */
+  sketchCurve: [0.15, 0.35, 0.75],
+  sketchConstruction: [0.45, 0.5, 0.58],
 } as const
 
 /** Drawing constants of _draw_scene. */
@@ -140,6 +143,17 @@ export const sceneDraw = {
   measureWidth: 2.5,
   measureDash: 16,
   measureDot: 8,
+  /**
+   * A shown sketch in the 3D view (viewport.py, "sketches (not being edited)"), in CSS pixels: the width of its curves
+   * (the desktop's 1.6 GL pixels, wider here so they read on a tablet at arm's length) and of its construction curves,
+   * the length of a construction dash and of its gap (stipple factor 2, pattern 0x0F0F), and the dot of a point entity.
+   */
+  sketchWidth: 2.5,
+  sketchConstructionWidth: 2,
+  sketchDash: 8,
+  sketchDot: 7,
+  /** Opacity of a shown sketch's region fill in the 3D view (the desktop's 0.32; the open sketch keeps `sketchColor.regionAlpha`). */
+  sketchRegionAlpha: 0.32,
 } as const
 
 export const tokens = { screens, size, space, radius, fontSize, maxPinned, fontFamily, color, sceneColor, sceneDraw } as const

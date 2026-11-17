@@ -120,6 +120,12 @@ export function regionsOfSketch(sk: Sketch): SketchRegions | null {
   return { sketch: sk.id, origin: o, x, y, normal: n, shapes }
 }
 
+/** The committed sketches the eye shows: every sketch of the outputs but the hidden and the suppressed ones. Regions and curves are drawn for these only. */
+export function shownSketches(outputs: StudioOutputs): Sketch[] {
+  const hidden = new Set(outputs.features.filter((f) => f.hidden || f.suppressed).map((f) => f.id))
+  return outputs.sketches.filter((s) => !hidden.has(s.id))
+}
+
 const cache = new WeakMap<StudioOutputs, SketchRegions[]>()
 
 /**
@@ -129,8 +135,7 @@ const cache = new WeakMap<StudioOutputs, SketchRegions[]>()
 export function visibleRegions(outputs: StudioOutputs): SketchRegions[] {
   let r = cache.get(outputs)
   if (r === undefined) {
-    const hidden = new Set(outputs.features.filter((f) => f.hidden || f.suppressed).map((f) => f.id))
-    r = outputs.sketches.filter((s) => !hidden.has(s.id)).flatMap((s) => regionsOfSketch(s) ?? [])
+    r = shownSketches(outputs).flatMap((s) => regionsOfSketch(s) ?? [])
     cache.set(outputs, r)
   }
   return r

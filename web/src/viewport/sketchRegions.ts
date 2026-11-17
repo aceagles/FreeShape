@@ -1,7 +1,8 @@
-import { BufferAttribute, BufferGeometry, DoubleSide, Group, LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, ShapeUtils, Vector2 } from 'three'
+import { BufferAttribute, BufferGeometry, DoubleSide, Group, Mesh, MeshBasicMaterial, ShapeUtils, Vector2 } from 'three'
 import type { Material } from 'three'
 import { sketchColor } from '../sketch/svg'
 import { visibleRegions } from '../sketch/regions'
+import { sceneDraw } from '../theme/tokens'
 import type { RegionShape, SketchRegions } from '../sketch/regions'
 import type { StudioOutputs } from '../wire'
 import { rgb } from './colors'
@@ -38,16 +39,17 @@ function drawn(r: SketchRegions, shape: RegionShape): DrawnRegion {
 }
 
 /**
- * Every region of the sketches the eye shows (card I7.13): a faint fill and a thin outline drawn on the sketch's plane, so
- * a region is seen before the pen is put on it. Returns what the look overlay draws a selected or Aimed region from.
+ * Every region of the sketches the eye shows (card I7.13): a fill drawn on the sketch's plane, so a region is seen before
+ * the pen is put on it. Its opacity is the desktop's (card F40: at half that, it did not read on a face of the default
+ * part colour). The outline is not drawn here: the sketch's own curves are (sketchCurves.ts). Returns what the look
+ * overlay draws a selected or Aimed region from.
  */
 export function buildSketchRegions(outputs: StudioOutputs, materials: Material[], geometries: BufferGeometry[]): { group: Group; regions: Map<string, DrawnRegion> } {
   const group = new Group()
   group.name = 'sketch-regions'
   const regions = new Map<string, DrawnRegion>()
-  const fill = new MeshBasicMaterial({ color: rgb(sketchColor.region).clone().convertSRGBToLinear(), transparent: true, opacity: sketchColor.regionAlpha, depthWrite: false, side: DoubleSide })
-  const ink = new LineBasicMaterial({ color: rgb(sketchColor.region).clone().convertSRGBToLinear() })
-  materials.push(fill, ink)
+  const fill = new MeshBasicMaterial({ color: rgb(sketchColor.region).clone().convertSRGBToLinear(), transparent: true, opacity: sceneDraw.sketchRegionAlpha, depthWrite: false, side: DoubleSide })
+  materials.push(fill)
   for (const r of visibleRegions(outputs)) {
     for (const shape of r.shapes) {
       const d = drawn(r, shape)
@@ -57,12 +59,8 @@ export function buildSketchRegions(outputs: StudioOutputs, materials: Material[]
       g.setIndex(new BufferAttribute(d.indices, 1))
       const m = new Mesh(g, fill)
       m.renderOrder = 3
-      const lg = new BufferGeometry()
-      lg.setAttribute('position', new BufferAttribute(d.outline, 3))
-      const l = new LineSegments(lg, ink)
-      l.renderOrder = 3
-      geometries.push(g, lg)
-      group.add(m, l)
+      geometries.push(g)
+      group.add(m)
     }
   }
   return { group, regions }

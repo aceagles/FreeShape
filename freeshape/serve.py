@@ -437,7 +437,11 @@ dimension as its "expr", as the desktop does.
                 lines the angle (degrees) or, when parallel, their distance; a point or a circle or arc centre with a
                 line, or two points or centres, a distance. Two points far apart in both directions give an hdistance
                 or vdistance when `pos` (where the number sits, kept at that offset as the geometry moves) lies beside
-                their box; "kind" (distance, hdistance or vdistance; the field is not "type") picks one for two points.
+                their box. "kind" (the field is not "type") names the dimension instead, as a client's chooser does:
+                distance, hdistance or vdistance for two points or centres; distance for two lines that are not
+                parallel (the perpendicular distance of one end of the second line from the first line: the end
+                farther from it, stored as a distance of [point, line]; no parallel constraint is added); any other
+                kind must be the one the picks give, else an error naming "kind".
                 "value" defaults to the current measure; given, the geometry follows. A dimension the others already
                 fix, or that cannot be met with them, is an error naming "picks" or "value". made {"constraint": id,
                 "type": distance | hdistance | vdistance | radius | diameter | angle, "value", "expr"?}.

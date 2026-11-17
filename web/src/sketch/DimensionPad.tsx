@@ -5,6 +5,7 @@ import { NumberPad, PadField } from '../pad/NumberPad'
 import { usePadEditor } from '../pad/usePadEditor'
 import { useMode } from '../shell/mode'
 import type { ShellApi } from '../shell/ShellContext'
+import { KIND_NAMES } from './dimension'
 import type { DimensionPadState, DimensionTool } from './dimension'
 import type { Uv } from './wire'
 import '../dialog/dialog.css'
@@ -16,7 +17,7 @@ let boundVariables: readonly string[] = []
 /**
  * The content of the dialog area while the Dimension tool has a number to take (I7.11): the dimension's value on the pad,
  * docked at the foot of the column as for a feature's number. Enter sends it; a refusal shows the server's words above the
- * pad and keeps what was typed.
+ * pad and keeps what was typed. A new dimension whose picks can take more than one kind has a chooser above the value (F39).
  */
 export function DimensionPad({ tool, variables }: { tool: DimensionTool; variables: readonly string[] }) {
   const { pad } = useSyncExternalStore(tool.subscribe, tool.getState)
@@ -28,6 +29,17 @@ function PadSession({ pad, tool, variables }: { pad: DimensionPadState; tool: Di
   const editor = usePadEditor({ value: pad.value, variables, onCommit: tool.padCommit, onCancel: tool.padCancel, active: !pad.pending, onUntouchedKey: tool.toolKey })
   return (
     <>
+      {pad.mode === 'new' && pad.kinds !== undefined && pad.kinds.length > 1 && (
+        // what the new dimension measures (F39): only when the picks can take more than one kind
+        <div className="dlg-segments dimension-kinds" role="radiogroup" aria-label="Measure" data-testid="dimension-kinds">
+          {pad.kinds.map((k) => (
+            // keep focus where it is, as the pad's keys do: Enter stays the pad's
+            <button key={k} type="button" role="radio" aria-checked={pad.kind === k} className="dlg-segment" data-kind={k} disabled={pad.pending} onPointerDown={(e) => e.preventDefault()} onClick={() => tool.setKind(k)}>
+              {KIND_NAMES[k]}
+            </button>
+          ))}
+        </div>
+      )}
       <PadField editor={editor} label={pad.label} />
       {pad.error !== null && (
         <div className="dimension-refusal" role="alert" data-testid="dimension-refusal">

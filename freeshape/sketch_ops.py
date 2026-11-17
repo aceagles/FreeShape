@@ -1194,10 +1194,9 @@ def _intersections_with_line(sk, oid, a, b):
     return out
 
 
-def dim_spec(sk: Sketch, a, b, pos):
-    """(type, refs, current value) of the dimension between picks `a` and `b` (ids of points or entities; `b` None
-    for a dimension of one item) with its label at `pos` (u, v) or None, or None when the picks take no dimension.
-    Two points far apart in both directions take a horizontal or vertical distance when `pos` lies beside their box."""
+def _dim_options(sk: Sketch, a, b, pos):
+    """(the kind the picks take by themselves, {kind: (refs, current value)} of every kind they can take, in the order
+    a chooser lists them), or None when the picks take no dimension. See dim_spec."""
     def etype(i):
         if i in sk.points:
             return "point"
@@ -1213,66 +1212,87 @@ def dim_spec(sk: Sketch, a, b, pos):
 
     ta = etype(a)
     tb = etype(b) if b else None
-    ctype, refs, val = None, None, None
     if b is None:
         if ta == "line":
-            ctype, refs = "distance", [a]
             e = sk.entities[a]
-            val = float(np.linalg.norm(sk.P(e["p2"]) - sk.P(e["p1"])))
-        elif ta == "circle":
-            ctype, refs, val = "diameter", [a], 2 * sk.radius(a)
-        elif ta == "arc":
-            ctype, refs, val = "radius", [a], sk.radius(a)
-        elif ta == "ellipse":           # half its width; the length is set with its dashed axis line
-            ctype, refs, val = "radius", [a], sk.radius(a)
-        else:
-            return None
-    else:
-        def ptof(i, t):
-            if t == "point":
-                return as_point(i)
-            if t in ("circle", "arc", "ellipse"):
-                return sk.entities[i]["c"]
-            if t == "text":
-                return sk.entities[i]["p"]          # where the text starts
-            return None
-        if ta == "line" and tb == "line":
-            e1, e2 = sk.entities[a], sk.entities[b]
-            d1 = sk.P(e1["p2"]) - sk.P(e1["p1"])
-            d2 = sk.P(e2["p2"]) - sk.P(e2["p1"])
-            cr = abs(_cross2(d1 / np.linalg.norm(d1), d2 / np.linalg.norm(d2)))
-            if cr < 1e-3:
-                ctype, refs = "distance", [e2["p1"], a]
-                val = _pt_line_dist(sk.P(e2["p1"]), sk.P(e1["p1"]), sk.P(e1["p2"]))
-            else:
-                ctype, refs = "angle", [a, b]
-                dt = (d1 @ d2) / (np.linalg.norm(d1) * np.linalg.norm(d2))
-                val = math.degrees(math.atan2(cr, dt))
-        elif "line" in (ta, tb):
-            line, other, to = (a, b, tb) if ta == "line" else (b, a, ta)
-            p = ptof(other, to)
-            if p is None:
-                return None
-            e = sk.entities[line]
-            ctype, refs = "distance", [p, line]
-            val = _pt_line_dist(sk.P(p), sk.P(e["p1"]), sk.P(e["p2"]))
-        else:
-            pa, pb = ptof(a, ta), ptof(b, tb)
-            if pa is None or pb is None:
-                return None
-            A, B = sk.P(pa), sk.P(pb)
-            lo, hi = np.minimum(A, B), np.maximum(A, B)
-            ctype = "distance"
-            if pos is not None and abs(A[0] - B[0]) > 1e-6 and abs(A[1] - B[1]) > 1e-6:
-                if lo[0] <= pos[0] <= hi[0] and not (lo[1] <= pos[1] <= hi[1]):
-                    ctype = "hdistance"
-                elif lo[1] <= pos[1] <= hi[1] and not (lo[0] <= pos[0] <= hi[0]):
-                    ctype = "vdistance"
-            refs = [pa, pb]
-            val = {"distance": np.linalg.norm(A - B), "hdistance": abs(A[0] - B[0]),
-                   "vdistance": abs(A[1] - B[1])}[ctype]
-    if ctype is None:
+            return "distance", {"distance": ([a], float(np.linalg.norm(sk.P(e["p2"]) - sk.P(e["p1"]))))}
+        if ta == "circle":
+            return "diameter", {"diameter": ([a], 2 * sk.radius(a))}
+        if ta in ("arc", "ellipse"):    # an ellipse: half its width; the length is set with its dashed axis line
+            return "radius", {"radius": ([a], sk.radius(a))}
         return None
+
+    def ptof(i, t):
+        if t == "point":
+            return as_point(i)
+        if t in ("circle", "arc", "ellipse"):
+            return sk.entities[i]["c"]
+        if t == "text":
+            return sk.entities[i]["p"]          # where the text starts
+        return None
+    if ta == "line" and tb == "line":
+        e1, e2 = sk.entities[a], sk.entities[b]
+        d1 = sk.P(e1["p2"]) - sk.P(e1["p1"])
+        d2 = sk.P(e2["p2"]) - sk.P(e2["p1"])
+        cr = abs(_cross2(d1 / np.linalg.norm(d1), d2 / np.linalg.norm(d2)))
+        la, lb = sk.P(e1["p1"]), sk.P(e1["p2"])
+        if cr < 1e-3:
+            return "distance", {"distance": ([e2["p1"], a], _pt_line_dist(sk.P(e2["p1"]), la, lb))}
+        dt = (d1 @ d2) / (np.linalg.norm(d1) * np.linalg.norm(d2))
+        # not parallel, a distance is still that of one end of the second line from the first line: the end that is
+        # farther from it (its first end when they are equally far), so two lines that share a corner measure the
+        # free end, never 0. No parallel constraint is added: the other end stays free.
+        q1, q2 = _pt_line_dist(sk.P(e2["p1"]), la, lb), _pt_line_dist(sk.P(e2["p2"]), la, lb)
+        far, val = (e2["p2"], q2) if q2 > q1 + 1e-9 else (e2["p1"], q1)
+        return "angle", {"angle": ([a, b], math.degrees(math.atan2(cr, dt))), "distance": ([far, a], val)}
+    if "line" in (ta, tb):
+        line, other, to = (a, b, tb) if ta == "line" else (b, a, ta)
+        p = ptof(other, to)
+        if p is None:
+            return None
+        e = sk.entities[line]
+        return "distance", {"distance": ([p, line], _pt_line_dist(sk.P(p), sk.P(e["p1"]), sk.P(e["p2"])))}
+    pa, pb = ptof(a, ta), ptof(b, tb)
+    if pa is None or pb is None:
+        return None
+    A, B = sk.P(pa), sk.P(pb)
+    lo, hi = np.minimum(A, B), np.maximum(A, B)
+    ctype = "distance"
+    if pos is not None and abs(A[0] - B[0]) > 1e-6 and abs(A[1] - B[1]) > 1e-6:
+        if lo[0] <= pos[0] <= hi[0] and not (lo[1] <= pos[1] <= hi[1]):
+            ctype = "hdistance"
+        elif lo[1] <= pos[1] <= hi[1] and not (lo[0] <= pos[0] <= hi[0]):
+            ctype = "vdistance"
+    refs = [pa, pb]
+    return ctype, {"distance": (refs, np.linalg.norm(A - B)), "hdistance": (refs, abs(A[0] - B[0])),
+                   "vdistance": (refs, abs(A[1] - B[1]))}
+
+
+def dim_kinds(sk: Sketch, a, b):
+    """The kinds of dimension the picks `a` and `b` (as dim_spec's) can take, in the order a chooser lists them; []
+    when they take none. Two points (or centres): distance, hdistance, vdistance. Two lines: angle, distance; parallel,
+    only distance. Anything else: the one kind dim_spec gives."""
+    got = _dim_options(sk, a, b, None)
+    return list(got[1]) if got else []
+
+
+def dim_spec(sk: Sketch, a, b, pos, kind=None):
+    """(type, refs, current value) of the dimension between picks `a` and `b` (ids of points or entities; `b` None
+    for a dimension of one item) with its label at `pos` (u, v) or None, or None when the picks take no dimension.
+    Two points far apart in both directions take a horizontal or vertical distance when `pos` lies beside their box.
+    `kind` asks for one of dim_kinds(sk, a, b) instead of the kind the picks and `pos` give (None when the picks
+    cannot take it): distance, hdistance or vdistance for two points; for two lines that are not parallel, distance
+    (refs [point, line]: the end of `b` farther from the line `a`, its first end when equally far, from `a`) instead
+    of the angle."""
+    got = _dim_options(sk, a, b, pos)
+    if got is None:
+        return None
+    ctype, options = got
+    if kind is not None:
+        if kind not in options:
+            return None
+        ctype = kind
+    refs, val = options[ctype]
     return ctype, refs, val
 
 

@@ -94,11 +94,11 @@ it('two points with the label to the side send a vertical distance, above a hori
 
 it('a circle gives a diameter, an arc a radius, two lines an angle in degrees', () => {
   const sk = rectAndCircle()
-  expect(dimensionSpec(sk, 'e5', null, null)).toEqual({ type: 'diameter', value: 20 })
-  expect(dimensionSpec(sk, 'e1', 'e2', null)).toEqual({ type: 'angle', value: 90 })
+  expect(dimensionSpec(sk, 'e5', null, null)).toEqual({ type: 'diameter', value: 20, refs: ['e5'] })
+  expect(dimensionSpec(sk, 'e1', 'e2', null)).toEqual({ type: 'angle', value: 90, refs: ['e1', 'e2'] })
   expect(dimensionSpec(sk, 'e1', 'e3', null)?.type).toBe('distance')
-  expect(dimensionSpec(sk, 'e1', null, null)).toEqual({ type: 'distance', value: 60 })
-  expect(dimensionSpec(sk, 'p3', 'e1', null)).toEqual({ type: 'distance', value: 48 })
+  expect(dimensionSpec(sk, 'e1', null, null)).toEqual({ type: 'distance', value: 60, refs: ['e1'] })
+  expect(dimensionSpec(sk, 'p3', 'e1', null)).toEqual({ type: 'distance', value: 48, refs: ['p3', 'e1'] })
   expect(dimensionSpec(sk, 'c1', 'p1', null)?.type).toBe('distance')
   expect(dimensionSpec(sk, 'p1', null, null)).toBeNull()
   sk.entities['a1'] = { type: 'arc', c: 'c1', p1: 'p2', p2: 'p3' }

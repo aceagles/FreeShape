@@ -496,11 +496,12 @@ class SketchSession:
         between the picked points / entities as the desktop's Dimension tool does (sketch_ops.dim_spec), as one step.
         One line: its length; one circle: diameter; one arc: radius; two lines: the angle, or, parallel, their distance;
         a point and a line or two points: a distance; two points far apart in both directions take a horizontal or
-        vertical distance when `pos` (where the number sits) lies beside their box. `kind` may name distance,
-        hdistance or vdistance for two points (a touch client chooses); for anything else it must be what the picks
-        give. (Not "type": that is the message's own field.) `value` (angle in degrees) defaults to the current
-        measure; given, the geometry follows. A dimension that
-        the other dimensions and constraints already fix, or that cannot be met, is a SketchError and nothing changes.
+        vertical distance when `pos` (where the number sits) lies beside their box. `kind` names the dimension instead
+        (a client's chooser): distance, hdistance or vdistance for two points; distance for two lines that are not
+        parallel (one end of the second from the first, sketch_ops.dim_spec); otherwise it must be what the picks give
+        (sketch_ops.dim_kinds). (Not "type": that is the message's own field.) `value` (angle in degrees) defaults to
+        the current measure; given, the geometry follows. A dimension that the other dimensions and constraints
+        already fix, or that cannot be met, is a SketchError and nothing changes.
         Returns {"constraint": id, "type", "value", "expr": the text when it names a #variable}."""
         _only(body, {"picks", "pos", "kind", "value"}, "dimension")
         picks = body.get("picks")
@@ -518,18 +519,13 @@ class SketchSession:
         if want == "offset":
             raise SketchError("dimension.kind: an offset dimension is made by the offset, and set with dimension.set")
         value = body.get("value")
-        spec = OPS.dim_spec(self.sk, picks[0], picks[1] if len(picks) == 2 else None, pos)
-        if spec is None:
+        first, second = picks[0], picks[1] if len(picks) == 2 else None
+        kinds = OPS.dim_kinds(self.sk, first, second)
+        if not kinds:
             raise SketchError("dimension.picks: these items take no dimension")
-        ctype, refs, measured = spec
-        if want is not None and want != ctype:
-            if not (ctype in ("distance", "hdistance", "vdistance") and want in ("distance", "hdistance", "vdistance")
-                    and len(refs) == 2 and all(r in self.sk.points for r in refs)):
-                raise SketchError(f"dimension.kind: these items take a {ctype} dimension")
-            a, b = self.sk.P(refs[0]), self.sk.P(refs[1])
-            ctype = want
-            measured = {"distance": float(math.dist(a, b)), "hdistance": abs(float(a[0] - b[0])),
-                        "vdistance": abs(float(a[1] - b[1]))}[want]
+        if want is not None and want not in kinds:
+            raise SketchError(f"dimension.kind: these items take {' or '.join(kinds)}, not {want}")
+        ctype, refs, measured = OPS.dim_spec(self.sk, first, second, pos, kind=want)
         text = value if isinstance(value, str) and has_vars(value) else None
         target = self._number(value, "dimension.value", angle=(ctype == "angle"), positive=(ctype != "angle")) \
             if value is not None else None

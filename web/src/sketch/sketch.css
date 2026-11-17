@@ -150,6 +150,10 @@
 .constraint-note ~ .sketch-hint {
   top: calc(100% + var(--sp-8) + 60px);
 }
+/* What a new dimension measures (F39): the dialog's segments, above the value on the pad. */
+.dimension-kinds {
+  margin-bottom: var(--sp-8);
+}
 /* The server's refusal of a dimension's value, in the dialog area above the pad. */
 .dimension-refusal {
   margin-top: var(--sp-8);

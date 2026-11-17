@@ -75,6 +75,11 @@ export interface SketchState {
   construction: boolean
   /** A short note about a key that did nothing ("Desktop only for now"), shown over the view until the tool or the selection changes (I9.7). */
   notice: string | null
+  /**
+   * Show constraints (F41, the desktop sketch dialog's checkbox): off, the view draws no constraint glyphs and picks none;
+   * dimensions stay. A view option of this client, never part of the Document: it outlives the sketch and is stored on the device.
+   */
+  showConstraints: boolean
 }
 
 /** What a `sketch.add` made: the ids of the point of each pick and of the entities. */
@@ -83,7 +88,19 @@ export interface Made {
   entities: string[]
 }
 
-const CLOSED: SketchState = { open: false, opening: false, view: null, nav: '2d', selected: [], aimed: null, multi: false, error: null, faceSeq: 0, openSeq: 0, committed: null, tool: 'select', toolSeq: 0, picking: false, drawing: 0, live: null, preview: null, construction: false, notice: null }
+const CLOSED: SketchState = { open: false, opening: false, view: null, nav: '2d', selected: [], aimed: null, multi: false, error: null, faceSeq: 0, openSeq: 0, committed: null, tool: 'select', toolSeq: 0, picking: false, drawing: 0, live: null, preview: null, construction: false, notice: null, showConstraints: true }
+
+/** localStorage key holding Show constraints on this device ('0' is off; anything else, or nothing, is on). */
+export const SHOW_CONSTRAINTS_KEY = 'freeshape.sketch.constraints'
+
+function storedShowConstraints(): boolean {
+  try {
+    return window.localStorage.getItem(SHOW_CONSTRAINTS_KEY) !== '0'
+  } catch {
+    // storage blocked: constraints show, as they always did
+    return true
+  }
+}
 
 const same = (a: SketchHit | null, b: SketchHit | null): boolean => a === b || (a !== null && b !== null && a.kind === b.kind && a.id === b.id)
 
@@ -125,7 +142,7 @@ export function statusText(view: SketchView): { text: string; tone: 'free' | 'de
  * solve status. One per page, for the sketch this client has open.
  */
 export class SketchStore {
-  private state: SketchState = CLOSED
+  private state: SketchState = { ...CLOSED, showConstraints: storedShowConstraints() }
   private readonly listeners = new Set<() => void>()
   private off: (() => void)[] = []
   private frame: { frame: Frame; edges: FrameEdge[] } | null = null
@@ -229,6 +246,22 @@ export class SketchStore {
     if (!this.state.open || nav === this.state.nav) return
     // back to 2D turns the view square to the plane again
     this.set(nav === '2d' ? { nav, faceSeq: this.state.faceSeq + 1 } : { nav })
+  }
+  /**
+   * Show or hide the constraint glyphs (F41). Hiding them drops any constraint from the selection and the Aim, since nothing
+   * on screen stands for it any more. The choice is stored for this device; a storage that throws is ignored (it then lasts
+   * for the session). Works with no sketch open too.
+   */
+  setShowConstraints(on: boolean): void {
+    if (on === this.state.showConstraints) return
+    try {
+      window.localStorage.setItem(SHOW_CONSTRAINTS_KEY, on ? '1' : '0')
+    } catch {
+      // keep the choice in memory only
+    }
+    const s = this.state
+    const drop = !on && s.selected.some((h) => h.kind === 'constraint')
+    this.set({ showConstraints: on, ...(drop ? { selected: s.selected.filter((h) => h.kind !== 'constraint') } : {}), ...(!on && s.aimed?.kind === 'constraint' ? { aimed: null } : {}) })
   }
   /** Turn the view square to the plane; the mode stays. */
   normalTo(): void {
@@ -424,12 +457,12 @@ export class SketchStore {
       case 'sketch.committed':
         this.frame = null
         this.settleAdds(null, true)
-        this.set({ ...CLOSED, openSeq: this.state.openSeq, faceSeq: this.state.faceSeq, committed: typeof m['revision'] === 'number' ? m['revision'] : null })
+        this.set({ ...CLOSED, showConstraints: this.state.showConstraints, openSeq: this.state.openSeq, faceSeq: this.state.faceSeq, committed: typeof m['revision'] === 'number' ? m['revision'] : null })
         return
       case 'sketch.cancelled':
         this.frame = null
         this.settleAdds(null, true)
-        this.set({ ...CLOSED, openSeq: this.state.openSeq, faceSeq: this.state.faceSeq })
+        this.set({ ...CLOSED, showConstraints: this.state.showConstraints, openSeq: this.state.openSeq, faceSeq: this.state.faceSeq })
         return
       case 'error':
         if (m['for'] === 'sketch.add') this.settleAdds(null)

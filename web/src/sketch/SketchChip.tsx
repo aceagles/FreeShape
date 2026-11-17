@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from 'react'
+import { Icon, paths } from '../shell/icons'
 import { useMode } from '../shell/mode'
+import { StripButton } from '../shell/StripButton'
 import { selectionText, statusText } from './store'
 import type { SketchStore } from './store'
 import '../selection/selection.css'
@@ -47,5 +49,30 @@ export function SketchChip({ store }: { store: SketchStore }) {
         </div>
       )}
     </>
+  )
+}
+
+/**
+ * Show constraints (F41, the desktop sketch dialog's checkbox): a strip-sized button under the view cube, lit and pressed while
+ * the constraint glyphs show. It is over the view and not in the strip's right end or the chip row because neither has the
+ * room at 1024: the strip has 26 px to spare with its two pins, and the chips reach the view cube.
+ */
+export function SketchViewOptions({ store }: { store: SketchStore }) {
+  const s = useSyncExternalStore(store.subscribe, store.getState)
+  if (!s.open || !s.view) return null
+  const on = s.showConstraints
+  return (
+    <div className="sketch-view-options" data-testid="sketch-view-options">
+      <StripButton
+        label="Constraints"
+        icon={<Icon d={on ? paths.eye : paths.eyeOff} px={24} />}
+        active={on}
+        aria-pressed={on}
+        aria-label="Show constraints"
+        title={on ? 'Hide the constraints' : 'Show the constraints'}
+        data-testid="show-constraints"
+        onClick={() => store.setShowConstraints(!on)}
+      />
+    </div>
   )
 }

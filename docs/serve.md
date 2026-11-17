@@ -1,6 +1,6 @@
 # freeshape serve
 
-`python -m freeshape serve <folder> [--port N] [--data-dir DIR] [--allow-origin ORIGIN]...` serves Documents over HTTP
+`python -m freeshape serve <folder> [--port N] [--data-dir DIR] [--allow-origin ORIGIN]... [--no-warm-worker]` serves Documents over HTTP
 (ADR 0010, ADR 0014). It binds 127.0.0.1 only and has no authentication. `--host` exists only to refuse any other
 address.
 
@@ -111,6 +111,30 @@ an export root is separate. NAME is 1 to 32 of a-z, 0-9 and `-`, and differs fro
   are never touched.
 
 In the preview: `--export-root shared=/config/Shared`, a folder that is mounted read-write there.
+
+## Opening speed
+
+On a Documents root serve keeps one engine worker started while no Document is open: a Python process with the CAD
+kernel imported and no tab loaded. It is started with the server, taken by the next Document opened, replaced in the
+background, and kept when a Document closes. Without it every open waits about 1.5 s for a process to start and
+import the kernel. It costs that one process's memory while the server idles: about 120 MB (about 300 MB of resident size, most of it
+kernel library pages shared with the server process); `--no-warm-worker`
+turns it off. There is never more than one spare. A server over one Document has no use for it and starts none.
+
+Each open writes one line to the log with where the time went, in milliseconds:
+
+    [serve] open <id> 612.4 ms: lock=0.4 read=0.5 worker=0.9 load=571.2 outputs=31.0 tabs=6.1 (ms; 1 tabs)
+
+`lock` is taking the Document lock, `read` the manifest and tab files, `worker` the wait for a started worker (about
+0 when the spare was ready), `load` building the tabs in their workers, `outputs` the first read of their outputs
+(meshes included) and `tabs` the reply's tab list. The same stages are in the reply's `Server-Timing` header, which
+every response carries with at least `total`; `GET .../outputs` adds `engine` and `encode`. A browser shows them in
+its network panel.
+
+The client's files under `assets/` are named by their content (`index-Cf_qTITb.js`), so they are sent with
+`Cache-Control: private, max-age=31536000, immutable` and a browser fetches them once per build. `index.html`, which
+names them, and every API route stay `no-store`. Text files of the client and `GET .../outputs` are sent gzipped to
+a request whose `Accept-Encoding` names gzip.
 
 ## Running in a container
 

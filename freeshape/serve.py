@@ -9,6 +9,12 @@ made inside the root, and at most MAX_OPEN_DOCUMENTS are open at once (opened by
 Prints one line on stdout when it is listening:  `FREESHAPE_SERVE_READY port=<N> url=http://127.0.0.1:<N>/`
 (`--port 0` picks a free port). SIGINT and SIGTERM stop the server, then close the session, so no worker is left.
 
+Opening speed (F42, docs/serve.md "Opening speed"): on a Documents root one engine worker is kept started while no
+Document is open (`--no-warm-worker` turns that off); each open logs one `[serve] open <id> ...` line with its
+stages, and every response carries them, or at least `total`, in a Server-Timing header. Hashed files of the client
+(`assets/<name>-<hash>.<ext>`) may be cached by the browser; everything else is `no-store`. Text files of the client
+and a tab's outputs are sent gzipped to a request that accepts gzip.
+
 The server binds 127.0.0.1 and nothing else; there is no option for another address and no authentication
 (ADR 0010). `--host` exists only to refuse: `127.0.0.1` and `localhost` are accepted (both bind 127.0.0.1).
 
@@ -527,6 +533,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import errno
+import gzip
 import json
 import os
 import re
@@ -536,6 +543,7 @@ import sys
 import threading
 import time
 import uuid
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -595,6 +603,13 @@ _CLIENT_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 _NOT_BUILT = (b"The FreeShape client is not built.\n\nBuild it with:\n\n    npm --prefix web run build\n\n"
               b"then reload this page.\n")
 _CLIENT_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+# F42. A file the client build names by its content (assets/index-Cf_qTITb.js): its bytes never change under that
+# name, so a browser may keep it. Everything else of the client (index.html, which names them) is fetched each time.
+_HASHED_ASSET = re.compile(r"^[A-Za-z0-9_.]+-[A-Za-z0-9_-]{8}\.[A-Za-z0-9]+$")
+_ASSET_CACHE = "private, max-age=31536000, immutable"
+_GZIP_TYPES = ("text/", "application/json", "application/manifest+json", "image/svg+xml", "application/wasm")
+GZIP_MIN = 1024                 # bytes: a smaller body is sent as it is
+_GZIP_KEY = "freeshape.gzip"    # a response that may be sent gzipped carries this: a cache key, or None for no cache
 CLIENT_TTL = 600.0              # seconds a client's registry entry outlives its last socket
 WS_HEARTBEAT = 25.0             # seconds between protocol pings that keep a tunnel open and find dead sockets
 WS_SEND_TIMEOUT = 5.0           # seconds a slow socket gets for one pushed message before it is dropped
@@ -668,6 +683,21 @@ def open_stages(lock_s, timing):
     return [("lock", lock_s), ("read", timing.get("manifest", 0.0) + timing.get("read", 0.0)), ("worker", wait),
             ("load", max(0.0, sum(t.get("open") or 0.0 for t in tabs) - wait)),
             ("outputs", sum(t.get("outputs") or 0.0 for t in tabs))]
+
+
+def accepts_gzip(value):
+    """Whether an Accept-Encoding header value names gzip (with a q above 0). `*` alone does not count."""
+    for part in (value or "").split(","):
+        name, _, params = part.strip().partition(";")
+        if name.strip().lower() == "gzip":
+            q = params.replace(" ", "").lower()
+            if not q.startswith("q="):
+                return True
+            try:
+                return float(q[2:]) > 0
+            except ValueError:
+                return False
+    return False
 
 
 def _vec(a):
@@ -988,6 +1018,7 @@ class _Server:
         # F42: on a Documents root, keep one engine worker started (OCP imported) while no Document is open, so
         # an open does not wait for one: started with the server, kept when a Document closes, ended at shutdown
         self.warm_worker = bool(warm_worker) and registry is not None
+        self._gzip_cache = {}                                    # client file -> ((size, crc32), its gzipped bytes)
         self.file_roots = {}                                     # I11.2: name -> FileRoot, read-only, named at start
         for name, path in file_roots:
             if name in self.file_roots:
@@ -1455,11 +1486,37 @@ class _Server:
     async def _handle(self, request):
         t0 = time.perf_counter()
         resp = await self._handle_timed(request)
+        if _GZIP_KEY in resp:
+            await self._gzip(request, resp)
         if not getattr(resp, "prepared", False):                 # a WebSocket's headers have gone already
             total = f"total;dur={_ms(time.perf_counter() - t0)}"
             stages = resp.headers.get("Server-Timing")
             resp.headers["Server-Timing"] = f"{stages}, {total}" if stages else total
         return resp
+
+    async def _gzip(self, request, resp):
+        """Send `resp` gzipped when the request accepts it and that makes it smaller (F42). The compressed bytes of
+        a client file are kept (`resp[_GZIP_KEY]` names it) until the file's bytes change."""
+        resp.headers["Vary"] = "Accept-Encoding"
+        body = resp.body
+        if not accepts_gzip(request.headers.get("Accept-Encoding")) or not isinstance(body, (bytes, bytearray)) \
+                or len(body) < GZIP_MIN:
+            return
+        data = await self._off_loop(self._gzipped, resp[_GZIP_KEY], bytes(body))
+        if len(data) < len(body):
+            resp.body = data
+            resp.headers["Content-Encoding"] = "gzip"
+
+    def _gzipped(self, key, body):
+        """Pool thread. `body` gzipped; for a `key` (a client file), from the cache while its bytes are the same."""
+        if key is None:
+            return gzip.compress(body, 6, mtime=0)
+        mark = (len(body), zlib.crc32(body))
+        hit = self._gzip_cache.get(key)
+        if hit is None or hit[0] != mark:
+            hit = (mark, gzip.compress(body, 6, mtime=0))
+            self._gzip_cache[key] = hit
+        return hit[1]
 
     async def _handle_timed(self, request):
         try:
@@ -1626,7 +1683,13 @@ class _Server:
             if tab is None:                                      # `tab` carries (file, content type) for this route
                 return self._send(200, _NOT_BUILT, "text/plain; charset=utf-8")
             data = await asyncio.get_running_loop().run_in_executor(None, tab[0].read_bytes)
-            return self._send(200, data, tab[1], [("Content-Security-Policy", _CLIENT_CSP)])
+            headers = [("Content-Security-Policy", _CLIENT_CSP)]
+            if tab[0].parent.name == "assets" and _HASHED_ASSET.match(tab[0].name):
+                headers.append(("Cache-Control", _ASSET_CACHE))
+            resp = self._send(200, data, tab[1], headers)
+            if tab[1].startswith(_GZIP_TYPES):
+                resp[_GZIP_KEY] = str(tab[0])
+            return resp
         if route == "/health":                                   # needs no session, so never waits for the lock
             from . import __version__
             qt = _qt_modules()
@@ -1692,8 +1755,10 @@ class _Server:
             return await self._delete_tab(d, tab)
         if route == "outputs":
             data, took = await self._in_session(d, lambda: d.session.outputs_wire_timed(tab))
-            return self._send(200, bytes(data), "application/octet-stream",
+            resp = self._send(200, bytes(data), "application/octet-stream",
                               [("Server-Timing", _server_timing(took.items()))])
+            resp[_GZIP_KEY] = None                               # meshes are raw floats: about a quarter the size gzipped
+            return resp
         if route == "mesh.json":
             out = await self._in_session(d, lambda: d.session.outputs(tab))
             doc = await asyncio.get_running_loop().run_in_executor(self.pool, mesh_document, out)

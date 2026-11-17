@@ -14,6 +14,7 @@ from conftest import TOP, add, rect_lines, region_refs, sketch_feature
 
 from freeshape import blobstore as B
 from freeshape import doc_folder as DF
+from freeshape import doc_lock
 from freeshape import doc_registry as R
 from freeshape import features as F
 from freeshape import kernel as K
@@ -21,6 +22,16 @@ from freeshape import naming as N
 from freeshape import pyfeature
 from freeshape.document import Document
 from freeshape.pyfeature import host
+
+
+def is_doc_lock_file(path):
+    """Whether `path` is the Document lock or one of its temp files: the heartbeat thread of a window left
+    alive by another test opens these at any moment, so a spy on opens must not see them."""
+    if not isinstance(path, (str, bytes, os.PathLike)):
+        return False
+    name = os.path.basename(os.fsdecode(os.fspath(path)))
+    return name == doc_lock.LOCK_NAME or (name.startswith(doc_lock.LOCK_NAME + ".") and name.endswith(".tmp"))
+
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "pyplugins")
 LABELLED = os.path.join(DATA, "labelled")
@@ -330,11 +341,13 @@ def test_malformed_entry_is_damaged_and_opens_nothing_outside_blobs(labelled, tm
     real_open, real_os_open = builtins.open, os.open
 
     def spy_open(file, *a, **k):
-        opened.append(os.fspath(file) if isinstance(file, (str, bytes, os.PathLike)) else file)
+        if not is_doc_lock_file(file):
+            opened.append(os.fspath(file) if isinstance(file, (str, bytes, os.PathLike)) else file)
         return real_open(file, *a, **k)
 
     def spy_os_open(file, *a, **k):
-        opened.append(os.fspath(file))
+        if not is_doc_lock_file(file):
+            opened.append(os.fspath(file))
         return real_os_open(file, *a, **k)
 
     monkeypatch.setattr(builtins, "open", spy_open)

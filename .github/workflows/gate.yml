@@ -10,7 +10,8 @@
 #            the whole suite and runs every SHARDS-th test id (round robin), exactly as fs-gate does.
 #   web      the Browser client in web/: npm ci, check, build, e2e:static (WebKit), on Node 22 on the runner.
 #   web-e2e  the Browser client's smoke (scripts/web/e2e.sh): npm ci and build on the runner, then the WebKit specs
-#            against a served copy of the example Documents, inside the harness image with no network.
+#            against a served copy of the example Documents, inside the harness image with no network. Split
+#            into shards, one runner each; the script deals whole slices to shards (see its header).
 #   gate     green only if every job above is green. Wait on this one.
 #
 # Containers run with no network, as a non-root user, with .git mounted read-only, as in fs-gate.
@@ -263,10 +264,15 @@ jobs:
     # WebKit are baked into it by Dockerfile.harness). npm ci runs here because the container has no network;
     # the script builds the client again from the installed modules.
     needs: prepare
+    name: web-e2e ${{ matrix.shard }}
     runs-on: ubuntu-latest
-    # Every slice runs in turn in this one job. With slices S1 to S14 it takes about 23 minutes (17 Nov); at the old
-    # limit of 20 the job was cancelled in slice S11 with every slice before it green.
-    timeout-minutes: 40
+    # In one job the slices S1 to S14 took 21 to 23 minutes (17 Nov), the slowest job of the gate. In three shards
+    # the same timings come to 7 to 8 minutes of specs each plus 1.5 of setup. The limit leaves room to double that.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]          # 1 .. number of shards; the script is told the count from the length of this list
     steps:
       - uses: actions/checkout@v4
         with:
@@ -290,10 +296,19 @@ jobs:
       - name: scripts/web/e2e.sh
         env:
           IMAGE: ${{ needs.prepare.outputs.image }}
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: |
           docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp \
             -v "$PWD:$PWD" -w "$PWD" \
-            --entrypoint sh "$IMAGE" -c "sh scripts/web/e2e.sh"
+            --entrypoint sh "$IMAGE" -c "sh scripts/web/e2e.sh --shard=$SHARD"
+      - name: Keep the traces of failed specs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-e2e-traces-shard-${{ matrix.shard }}
+          path: web/test-results/serve
+          if-no-files-found: ignore
+          retention-days: 7
 
   gate:
     if: always()
@@ -302,6 +317,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: All gate jobs green
+        # check, test and web-e2e are matrix jobs: their result is success only if every leg succeeded, and
+        # failure or cancelled if any leg failed or was cancelled.
         env:
           PREPARE: ${{ needs.prepare.result }}
           CHECK: ${{ needs.check.result }}

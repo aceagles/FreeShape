@@ -114,7 +114,7 @@ describe('Tablet mode', () => {
     expect(x.headers['Content-Type']).toBe('application/octet-stream')
     expect(x.headers['X-Client-Id']).toBe('abcdefgh')
     x.progress(150, 300)
-    expect((await screen.findByRole('progressbar')).getAttribute('aria-valuenow')).toBe('50')
+    await waitFor(() => expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50'))
     expect(dialogPosts(calls)).toHaveLength(0)
     x.reply(200, UPLOADED)
     await screen.findByRole('dialog', { name: 'Canvas 2' })

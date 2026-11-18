@@ -232,6 +232,30 @@ it('sel: compact chips, one per item; the cross clears one', async () => {
   await waitFor(() => expect(within(group).getAllByTestId('sel-chip').map((c) => c.textContent)).toEqual([lab(1)]))
 })
 
+// Card F46. The open reply arrives outside any event, so React puts the form in the page first and runs the passive effects
+// of that render in a later task. A click in between must not be lost: here it comes in the microtask after the commit
+// that drew the chip, which is the earliest a click can find it.
+it('sel: a cross clicked the moment its chip is drawn still clears it', async () => {
+  let clicked = false
+  const watcher = new MutationObserver(() => {
+    if (clicked) return
+    const cross = document.querySelector<HTMLButtonElement>(`button[aria-label="Remove ${lab(0)}"]`)
+    if (cross === null) return
+    clicked = true
+    cross.click()
+  })
+  watcher.observe(document.body, { childList: true, subtree: true })
+  try {
+    const { calling } = await setup()
+    expect(clicked).toBe(true)
+    await waitFor(() => expect(calling('/update').length).toBe(1))
+    expect(calling('/update')[0]!.body).toEqual({ values: { edges: [stored(1)] } })
+    await waitFor(() => expect(within(screen.getByRole('group', { name: 'Edges' })).getAllByTestId('sel-chip').map((c) => c.textContent)).toEqual([lab(1)]))
+  } finally {
+    watcher.disconnect()
+  }
+})
+
 it('a mouse click focuses the typed field and no pad opens; a pen tap opens the pad on it', async () => {
   await setup()
   typeInto(depth(), '41')
@@ -323,4 +347,22 @@ it('Tab and Shift+Tab move between the fields, round the ends', async () => {
   expect(document.activeElement).toBe(depth())
   fireEvent.keyDown(depth(), { key: 'Tab', shiftKey: true })
   expect(document.activeElement).toBe(within(form()).getByRole('textbox', { name: 'Name' }))
+})
+
+// Card F46, as the cross above: the page's Enter reaches the dialog through keys the dialog publishes for each render.
+it('Enter pressed the moment the form is drawn accepts', async () => {
+  let pressed = false
+  const watcher = new MutationObserver(() => {
+    if (pressed || document.querySelector('[data-testid="dialog-form"]') === null) return
+    pressed = true
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  watcher.observe(document.body, { childList: true, subtree: true })
+  try {
+    const { calling } = await setup()
+    expect(pressed).toBe(true)
+    await waitFor(() => expect(calling('/accept').length).toBe(1))
+  } finally {
+    watcher.disconnect()
+  }
 })

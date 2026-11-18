@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { CalibrateControls, endRuler, rulerRunning } from '../canvas/Ruler'
 import type { ConnectionStore } from '../net/connection'
 import type { SelectionStore } from '../selection/store'
@@ -113,7 +113,9 @@ export function FeatureDialog({ store, documentId, documentName, tab, feature, c
   const title = dlg.opened?.name ?? feature.name
   // Enter and Esc of Desktop mode reach this dialog through `featureDialogKeys` (the shell's one key listener)
   const canAccept = !desktopOnly && dlg.phase === 'open' && !dlg.accepting
-  useEffect(() => {
+  // a layout effect (card F46): a passive one runs a task after the form is drawn, and an Enter in between reached the keys
+  // of the render before, which still said the dialog was opening and did nothing
+  useLayoutEffect(() => {
     // a running ruler (Canvas, card I12.6) has Enter and Esc first: Enter is for its distance box, Esc ends it and not the dialog
     const keys: DialogKeys = { accept: () => !rulerRunning() && canAccept && (void dlg.accept(), true), cancel: () => (endRuler() ? undefined : dlg.cancel()) }
     openKeys = keys

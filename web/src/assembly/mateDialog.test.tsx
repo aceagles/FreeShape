@@ -361,3 +361,26 @@ it('the preview draws each instance where the session put it, with the two ends 
   expect(drawn.mates.at(-1)!.ends[1]).toBeNull()
   expect(drawn.dof).toBe(3)
 })
+
+// Card F46. The open reply is drawn outside any event, so React runs that render's passive effects a task later. The dialog
+// must have the view's picks by the time its form is in the page: here the pick comes in the microtask after that commit.
+it('a pick made the moment the mate form is drawn goes to the First field', async () => {
+  const { post, selection } = await open('desktop')
+  let picked = false
+  const watcher = new MutationObserver(() => {
+    if (picked || document.querySelector('[data-testid="mate-form"]') === null) return
+    picked = true
+    selection().aim(pickItem('I1', 'edge'))
+    selection().commit(selection().getAimed())
+  })
+  watcher.observe(document.body, { childList: true, subtree: true })
+  try {
+    fireEvent.click(desk('m_fastened'))
+    await screen.findByTestId('mate-form')
+    expect(picked).toBe(true)
+    await waitFor(() => expect(post('/update').length).toBe(1))
+    expect((post('/update')[0]!.body as { a?: { instance: string } }).a?.instance).toBe('I1')
+  } finally {
+    watcher.disconnect()
+  }
+})

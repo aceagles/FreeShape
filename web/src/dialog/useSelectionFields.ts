@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { SelectionItem, SelectionStore } from '../selection/store'
 import { explainError } from '../shell/errors'
 import type { StudioOutputs } from '../wire'
@@ -51,8 +51,12 @@ export const isReadOnlyField = (spec: FieldSpec): boolean => spec.number === tru
  */
 export function useSelectionFields({ selection, outputs, base, dialog, documentId, documentName, tab, specs, fields, sent, serverActive, set }: Options): SelectionFields {
   const [activeKey, setActive] = useState<string | null>(null)
+  // What the handlers below read is kept in refs, and the refs are set in layout effects, not passive ones (card F46).
+  // The open reply and each update reply are drawn outside any event, so React runs the passive effects of that render
+  // in a later task: a tap between the two found the refs one render behind, and on the first render with the rows
+  // `specs` was still null, so the cross of a chip did nothing at all. A layout effect runs inside the commit.
   const activeKeyRef = useRef<string | null>(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     activeKeyRef.current = activeKey
   }, [activeKey])
   const [refusal, setRefusal] = useState<SelectionFields['refusal']>(null)
@@ -60,7 +64,7 @@ export function useSelectionFields({ selection, outputs, base, dialog, documentI
   const mine = useRef<Record<string, SelItem[]>>({})
   const queue = useRef<Promise<void>>(Promise.resolve())
   const latest = useRef({ fields, sent, specs, set, outputs, base, dialog, documentName })
-  useEffect(() => {
+  useLayoutEffect(() => {
     latest.current = { fields, sent, specs, set, outputs, base, dialog, documentName }
   })
 
@@ -79,7 +83,7 @@ export function useSelectionFields({ selection, outputs, base, dialog, documentI
   const rows = useMemo(() => specs?.filter((s) => s.kind === 'sel' && s.visible && s.key !== null) ?? [], [specs])
 
   // the dialog has the view while it is open
-  useEffect(() => {
+  useLayoutEffect(() => {
     selection.enterDialog()
     return () => selection.leaveDialog()
   }, [selection])
@@ -144,14 +148,14 @@ export function useSelectionFields({ selection, outputs, base, dialog, documentI
   )
   // one stable function for the store, so the view does not see a new picker on every render
   const picker = useRef((item: SelectionItem | null) => pick(item))
-  useEffect(() => {
+  useLayoutEffect(() => {
     picker.current = (item) => pick(item)
   }, [pick])
   const [stable] = useState(() => (item: SelectionItem | null) => picker.current(item))
 
   const spec = activeKey === null ? null : (rows.find((s) => s.key === activeKey) ?? null)
   const active = spec !== null && !isReadOnlyField(spec) ? spec : null
-  useEffect(() => {
+  useLayoutEffect(() => {
     // no active field: nothing in the view is pickable, and a pick would have nowhere to go
     selection.setPickFilter(active === null ? [] : pickKinds(active.want))
     selection.setDialogMulti(active?.multi === true)

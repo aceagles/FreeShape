@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ApiError } from '../net/api'
 import type { ConnectionStore } from '../net/connection'
 import { evaluateNumber, formatNumber } from '../pad/editor'
@@ -103,7 +103,10 @@ export function useMateDialog({ store, documentId, documentName, tab, start, out
   const queue = useRef<Promise<void>>(Promise.resolve())
   const client = store.getState().client
   const latest = useRef({ outputs, view, onView, onDone, documentName })
-  useEffect(() => {
+  // What a handler reads or needs in place is set in layout effects here and below, not passive ones (card F46): the open
+  // reply is drawn outside any event, so React runs that render's passive effects a task after the form is in the page,
+  // and a pick or an Enter in between was dropped.
+  useLayoutEffect(() => {
     latest.current = { outputs, view, onView, onDone, documentName }
   })
   const setActive = useCallback((side: Side | null) => {
@@ -197,15 +200,15 @@ export function useMateDialog({ store, documentId, documentName, tab, start, out
     [send, setActive],
   )
   const picker = useRef(pick)
-  useEffect(() => {
+  useLayoutEffect(() => {
     picker.current = pick
   }, [pick])
   const [stable] = useState(() => (item: SelectionItem | null) => picker.current(item))
-  useEffect(() => {
+  useLayoutEffect(() => {
     selection.enterDialog()
     return () => selection.leaveDialog()
   }, [selection])
-  useEffect(() => {
+  useLayoutEffect(() => {
     selection.setPickFilter(active === null ? [] : [...MATE_PICK_KINDS])
     selection.setDialogMulti(false)
     selection.setFieldPicker(active === null ? null : stable)
@@ -296,11 +299,11 @@ export function MateDialog({ store, documentId, documentName, tab, start, types,
   const { set, accept, cancel } = dlg
   const type = (dlg.sent['type'] as string | undefined) ?? view?.type ?? null
   const latestType = useRef(type)
-  useEffect(() => {
+  useLayoutEffect(() => {
     latestType.current = view?.type ?? null
   })
   const canAccept = dlg.phase === 'open' && !dlg.accepting
-  useEffect(() => {
+  useLayoutEffect(() => {
     const keys: MateKeys = {
       accept: () => canAccept && (void accept(), true),
       cancel,

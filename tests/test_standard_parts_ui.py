@@ -101,8 +101,11 @@ def test_plan_only_on_changes(monkeypatch):
     pane.set_picks([{"inst": iid, "kind": "face", "index": 0}])
     assert len(n) == 1
     pane.show()
-    pane.repaint()
-    assert len(n) == 1
+    try:
+        pane.repaint()
+        assert len(n) == 1
+    finally:
+        pane.close()            # never leave a window shown: freed while shown off the GUI thread, it hangs (F45)
 
 
 # ------------------------------------------------------------------ through the main window

@@ -47,6 +47,7 @@ def rig(tmp_path, monkeypatch):
         QApplication.processEvents()
         yield r
     finally:
+        w.hide()                # never leave a window shown: freed while shown off the GUI thread, it hangs (F45)
         w.folder = None
         w.studio_engine.shutdown()
         P.SPARES.clear()

@@ -1,6 +1,6 @@
 """Headless serve (I5.4, ADR 0010; aiohttp since ADR 0014): Document sessions over loopback HTTP. No Qt.
 
-    python -m freeshape serve <Document folder | Documents root> [--port N] [--data-dir DIR]
+    python -m freeshape serve <Document folder | Documents root> [--port N] [--data-dir DIR] [--no-warm-worker]
 
 A Document folder (it holds document.json) is served as the one Document. Any other folder is a Documents root:
 the Documents come from the registry in the data directory (`documents.json`, the desktop's own), new ones are
@@ -8,6 +8,12 @@ made inside the root, and at most MAX_OPEN_DOCUMENTS are open at once (opened by
 
 Prints one line on stdout when it is listening:  `FREESHAPE_SERVE_READY port=<N> url=http://127.0.0.1:<N>/`
 (`--port 0` picks a free port). SIGINT and SIGTERM stop the server, then close the session, so no worker is left.
+
+Opening speed (F42, docs/serve.md "Opening speed"): on a Documents root one engine worker is kept started while no
+Document is open (`--no-warm-worker` turns that off); each open logs one `[serve] open <id> ...` line with its
+stages, and every response carries them, or at least `total`, in a Server-Timing header. Hashed files of the client
+(`assets/<name>-<hash>.<ext>`) may be cached by the browser; everything else is `no-store`. Text files of the client
+and a tab's outputs are sent gzipped to a request that accepts gzip.
 
 The server binds 127.0.0.1 and nothing else; there is no option for another address and no authentication
 (ADR 0010). `--host` exists only to refuse: `127.0.0.1` and `localhost` are accepted (both bind 127.0.0.1).
@@ -437,7 +443,11 @@ dimension as its "expr", as the desktop does.
                 lines the angle (degrees) or, when parallel, their distance; a point or a circle or arc centre with a
                 line, or two points or centres, a distance. Two points far apart in both directions give an hdistance
                 or vdistance when `pos` (where the number sits, kept at that offset as the geometry moves) lies beside
-                their box; "kind" (distance, hdistance or vdistance; the field is not "type") picks one for two points.
+                their box. "kind" (the field is not "type") names the dimension instead, as a client's chooser does:
+                distance, hdistance or vdistance for two points or centres; distance for two lines that are not
+                parallel (the perpendicular distance of one end of the second line from the first line: the end
+                farther from it, stored as a distance of [point, line]; no parallel constraint is added); any other
+                kind must be the one the picks give, else an error naming "kind".
                 "value" defaults to the current measure; given, the geometry follows. A dimension the others already
                 fix, or that cannot be met with them, is an error naming "picks" or "value". made {"constraint": id,
                 "type": distance | hdistance | vdistance | radius | diameter | angle, "value", "expr"?}.
@@ -523,6 +533,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import errno
+import gzip
 import json
 import os
 import re
@@ -530,7 +541,9 @@ import signal
 import socket
 import sys
 import threading
+import time
 import uuid
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -590,6 +603,13 @@ _CLIENT_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 _NOT_BUILT = (b"The FreeShape client is not built.\n\nBuild it with:\n\n    npm --prefix web run build\n\n"
               b"then reload this page.\n")
 _CLIENT_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+# F42. A file the client build names by its content (assets/index-Cf_qTITb.js): its bytes never change under that
+# name, so a browser may keep it. Everything else of the client (index.html, which names them) is fetched each time.
+_HASHED_ASSET = re.compile(r"^[A-Za-z0-9_.]+-[A-Za-z0-9_-]{8}\.[A-Za-z0-9]+$")
+_ASSET_CACHE = "private, max-age=31536000, immutable"
+_GZIP_TYPES = ("text/", "application/json", "application/manifest+json", "image/svg+xml", "application/wasm")
+GZIP_MIN = 1024                 # bytes: a smaller body is sent as it is
+_GZIP_KEY = "freeshape.gzip"    # a response that may be sent gzipped carries this: a cache key, or None for no cache
 CLIENT_TTL = 600.0              # seconds a client's registry entry outlives its last socket
 WS_HEARTBEAT = 25.0             # seconds between protocol pings that keep a tunnel open and find dead sockets
 WS_SEND_TIMEOUT = 5.0           # seconds a slow socket gets for one pushed message before it is dropped
@@ -643,6 +663,41 @@ def _log(line):
         sys.stderr.flush()
     except Exception:                                    # noqa: BLE001
         pass
+
+
+def _ms(seconds):
+    return f"{(seconds or 0.0) * 1000.0:.1f}"
+
+
+def _server_timing(stages):
+    """A Server-Timing header value for [(name, seconds)]: `name;dur=<ms>`, comma separated (F42)."""
+    return ", ".join(f"{name};dur={_ms(s)}" for name, s in stages)
+
+
+def open_stages(lock_s, timing):
+    """[(stage, seconds)] of one Document open, from the lock wait and a session's `open_timing`: `lock`, `read`
+    (manifest and tab files), `worker` (waiting for warm workers), `load` (the tabs built in their workers) and
+    `outputs` (their first outputs, meshes included)."""
+    tabs = timing.get("tabs", [])
+    wait = sum(t.get("worker_wait") or 0.0 for t in tabs)
+    return [("lock", lock_s), ("read", timing.get("manifest", 0.0) + timing.get("read", 0.0)), ("worker", wait),
+            ("load", max(0.0, sum(t.get("open") or 0.0 for t in tabs) - wait)),
+            ("outputs", sum(t.get("outputs") or 0.0 for t in tabs))]
+
+
+def accepts_gzip(value):
+    """Whether an Accept-Encoding header value names gzip (with a q above 0). `*` alone does not count."""
+    for part in (value or "").split(","):
+        name, _, params = part.strip().partition(";")
+        if name.strip().lower() == "gzip":
+            q = params.replace(" ", "").lower()
+            if not q.startswith("q="):
+                return True
+            try:
+                return float(q[2:]) > 0
+            except ValueError:
+                return False
+    return False
 
 
 def _vec(a):
@@ -882,6 +937,7 @@ class _Open:
         self.autosaver = None                # the asyncio task that autosaves every interval
         self.burst = None                    # the timer handle that autosaves after a burst of edits
         self.idle = None                     # the timer handle that closes the Document when nobody is connected
+        self.opened = []                     # [(stage, seconds)] of the open, for its log line (`open_stages`)
         self.seq = 0                         # counts changes made through the server (under `lock`)
         self.written = 0                     # `seq` as of the last autosave written or removed
 
@@ -956,9 +1012,13 @@ class _Server:
     def __init__(self, session=None, port=0, allow_origins=(), client_ttl=CLIENT_TTL, client_expired=None,
                  registry=None, root=None, folder=None, lock_program=None, data_dir=None,
                  autosave_interval=AUTOSAVE_INTERVAL, autosave_burst=AUTOSAVE_BURST,
-                 lock_timeout=doc_lock.DEFAULT_TIMEOUT, file_roots=(), export_roots=()):
+                 lock_timeout=doc_lock.DEFAULT_TIMEOUT, file_roots=(), export_roots=(), warm_worker=False):
         from .session import SessionError
         self.session_error = SessionError
+        # F42: on a Documents root, keep one engine worker started (OCP imported) while no Document is open, so
+        # an open does not wait for one: started with the server, kept when a Document closes, ended at shutdown
+        self.warm_worker = bool(warm_worker) and registry is not None
+        self._gzip_cache = {}                                    # client file -> ((size, crc32), its gzipped bytes)
         self.file_roots = {}                                     # I11.2: name -> FileRoot, read-only, named at start
         for name, path in file_roots:
             if name in self.file_roots:
@@ -1075,6 +1135,8 @@ class _Server:
             await web.SockSite(runner, self.socket).start()
             for d in list(self.docs.values()):
                 self._start_refresh(d)
+            if self.warm_worker:
+                self._loop.run_in_executor(self.pool, self._warm)
             self._started.set()
             if not self._stop_asked:
                 await self._stop.wait()
@@ -1127,6 +1189,25 @@ class _Server:
             finally:
                 if got:
                     d.lock.release()
+        if self.warm_worker:                                     # the spare kept between Documents ends here
+            from .engine import process
+            process.SPARES.clear()
+
+    def _warm(self):
+        """Pool thread. Make sure a warm spare worker is there (`warm_worker`); never fails its caller."""
+        try:
+            from .engine import process
+            process.warm_spare()
+        except Exception as e:                                   # noqa: BLE001 -- the next open starts one itself
+            _log(f"could not start a warm worker: {type(e).__name__}: {_clean(str(e), 300)}")
+
+    def _close_session(self, session):
+        """Pool thread. Close a Document's session; with `warm_worker` the spare worker stays for the next open."""
+        try:
+            session.close(keep_spares=True) if self.warm_worker else session.close()
+        finally:
+            if self.warm_worker:
+                self._warm()
 
     # ------------------------------------------------------------------ the lock refresh
     def _start_refresh(self, d):
@@ -1403,6 +1484,41 @@ class _Server:
 
     # ------------------------------------------------------------------ one request
     async def _handle(self, request):
+        t0 = time.perf_counter()
+        resp = await self._handle_timed(request)
+        if _GZIP_KEY in resp:
+            await self._gzip(request, resp)
+        if not getattr(resp, "prepared", False):                 # a WebSocket's headers have gone already
+            total = f"total;dur={_ms(time.perf_counter() - t0)}"
+            stages = resp.headers.get("Server-Timing")
+            resp.headers["Server-Timing"] = f"{stages}, {total}" if stages else total
+        return resp
+
+    async def _gzip(self, request, resp):
+        """Send `resp` gzipped when the request accepts it and that makes it smaller (F42). The compressed bytes of
+        a client file are kept (`resp[_GZIP_KEY]` names it) until the file's bytes change."""
+        resp.headers["Vary"] = "Accept-Encoding"
+        body = resp.body
+        if not accepts_gzip(request.headers.get("Accept-Encoding")) or not isinstance(body, (bytes, bytearray)) \
+                or len(body) < GZIP_MIN:
+            return
+        data = await self._off_loop(self._gzipped, resp[_GZIP_KEY], bytes(body))
+        if len(data) < len(body):
+            resp.body = data
+            resp.headers["Content-Encoding"] = "gzip"
+
+    def _gzipped(self, key, body):
+        """Pool thread. `body` gzipped; for a `key` (a client file), from the cache while its bytes are the same."""
+        if key is None:
+            return gzip.compress(body, 6, mtime=0)
+        mark = (len(body), zlib.crc32(body))
+        hit = self._gzip_cache.get(key)
+        if hit is None or hit[0] != mark:
+            hit = (mark, gzip.compress(body, 6, mtime=0))
+            self._gzip_cache[key] = hit
+        return hit[1]
+
+    async def _handle_timed(self, request):
         try:
             resp = await self._respond(request)
         except DocumentLocked as e:
@@ -1567,7 +1683,13 @@ class _Server:
             if tab is None:                                      # `tab` carries (file, content type) for this route
                 return self._send(200, _NOT_BUILT, "text/plain; charset=utf-8")
             data = await asyncio.get_running_loop().run_in_executor(None, tab[0].read_bytes)
-            return self._send(200, data, tab[1], [("Content-Security-Policy", _CLIENT_CSP)])
+            headers = [("Content-Security-Policy", _CLIENT_CSP)]
+            if tab[0].parent.name == "assets" and _HASHED_ASSET.match(tab[0].name):
+                headers.append(("Cache-Control", _ASSET_CACHE))
+            resp = self._send(200, data, tab[1], headers)
+            if tab[1].startswith(_GZIP_TYPES):
+                resp[_GZIP_KEY] = str(tab[0])
+            return resp
         if route == "/health":                                   # needs no session, so never waits for the lock
             from . import __version__
             qt = _qt_modules()
@@ -1632,8 +1754,11 @@ class _Server:
         if route == "tab":
             return await self._delete_tab(d, tab)
         if route == "outputs":
-            data = await self._in_session(d, lambda: d.session.outputs_wire(tab))
-            return self._send(200, bytes(data), "application/octet-stream")
+            data, took = await self._in_session(d, lambda: d.session.outputs_wire_timed(tab))
+            resp = self._send(200, bytes(data), "application/octet-stream",
+                              [("Server-Timing", _server_timing(took.items()))])
+            resp[_GZIP_KEY] = None                               # meshes are raw floats: about a quarter the size gzipped
+            return resp
         if route == "mesh.json":
             out = await self._in_session(d, lambda: d.session.outputs(tab))
             doc = await asyncio.get_running_loop().run_in_executor(self.pool, mesh_document, out)
@@ -1719,6 +1844,7 @@ class _Server:
     async def _open_document(self, doc_id):
         """POST /documents/<id>/open. Opens the Document's session and takes the lock as `browser`; when the lock
         is held elsewhere the Document opens read-only. Opening an open Document answers 200 again."""
+        t0, stages = time.perf_counter(), []
         async with self._open_lock:
             d = self.docs.get(doc_id)
             if d is None:
@@ -1732,28 +1858,39 @@ class _Server:
                 if folder is None:
                     return self._fail(404, "not found")
                 d = await self._off_loop(self._start_document, doc_id, folder)
+                stages = d.opened
                 self.docs[doc_id] = d
                 self.closed_reasons.pop(doc_id, None)
                 self._start_refresh(d)
             self._arm_idle(d)                                    # nobody is connected to it yet
+        t1 = time.perf_counter()
         tabs, offer = await self._in_session(d, lambda: (self._tab_view(d), self._offer(d)))
-        return self._json(200, {"document": {"id": d.id, "name": d.name}, "tabs": tabs, "autosave": offer,
-                                **await self._off_loop(d.lock_state)})
+        state = await self._off_loop(d.lock_state)
+        if stages:                                               # this call opened it: one timing line (F42)
+            stages = stages + [("tabs", time.perf_counter() - t1)]
+            _log(f"open {_clean(doc_id)} {_ms(time.perf_counter() - t0)} ms: "
+                 + " ".join(f"{name}={_ms(s)}" for name, s in stages) + f" (ms; {len(tabs)} tabs)")
+        return self._json(200, {"document": {"id": d.id, "name": d.name}, "tabs": tabs, "autosave": offer, **state},
+                          [("Server-Timing", _server_timing(stages))] if stages else ())
 
     def _start_document(self, doc_id, folder):
         """Pool thread. Take the lock, then start the session (so it reads what the last holder saved)."""
         file_lock, holder = None, None
+        t0 = time.perf_counter()
         try:
             file_lock = doc_lock.acquire(folder, LOCK_PROGRAM, self.lock_timeout)
         except doc_lock.LockHeld as e:
             holder = e.holder
+        lock_s = time.perf_counter() - t0
         try:
             session = self._new_session(folder)
         except BaseException:
             if file_lock is not None:
                 file_lock.release()
             raise
-        return _Open(doc_id, folder, session, file_lock, holder)
+        d = _Open(doc_id, folder, session, file_lock, holder)
+        d.opened = open_stages(lock_s, getattr(session, "open_timing", None) or {})
+        return d
 
     @staticmethod
     def _new_session(folder):
@@ -1802,7 +1939,7 @@ class _Server:
                     if d.file_lock is not None:
                         d.file_lock.release()
                 finally:
-                    d.session.close()
+                    self._close_session(d.session)
         try:
             await self._off_loop(shut)
         finally:
@@ -1823,7 +1960,7 @@ class _Server:
                 d.file_lock = doc_lock.take_over(d.folder, LOCK_PROGRAM, self.lock_timeout)
                 old = d.session
                 d.session = self._new_session(d.folder)
-                old.close()
+                self._close_session(old)
                 d.tab_ids = frozenset(t["id"] for t in d.session.tabs())
                 d.revisions = {}
                 d.tabs_sig = None
@@ -3308,7 +3445,7 @@ class _Server:
 def make_server(session=None, port=0, allow_origins=(), client_ttl=CLIENT_TTL, client_expired=None, *,
                 registry=None, root=None, folder=None, lock_program=None, data_dir=None,
                 autosave_interval=AUTOSAVE_INTERVAL, autosave_burst=AUTOSAVE_BURST, lock_timeout=doc_lock.DEFAULT_TIMEOUT, file_roots=(),
-                export_roots=()):
+                export_roots=(), warm_worker=False):
     """A server on 127.0.0.1:`port` (bound, not yet serving). `file_roots` is a list of (name, folder) pairs, the
     read-only roots of GET /files (I11.2); `export_roots` the writable ones an export is saved into (I11.13;
     `export_roots.OverlapError` for one that overlaps a Document, the data folder or a file root). Over `session`: a single Document (the old routes
@@ -3318,9 +3455,11 @@ def make_server(session=None, port=0, allow_origins=(), client_ttl=CLIENT_TTL, c
     `shutdown`, `server_close` and close the session; `close_all` does the last three. `data_dir` is where the autosave
     lives (`<data_dir>/autosave-server`); without it there is none. `autosave_interval` and `autosave_burst` are the
     autosave timers in seconds, `lock_timeout` the age at which a heartbeat is stale; tests drive `autosave_now()`,
-    `expire_idle_now()` and `refresh_locks_now()` instead of waiting for them."""
+    `expire_idle_now()` and `refresh_locks_now()` instead of waiting for them. `warm_worker` (a Documents root
+    only; the command turns it on) keeps one engine worker started while no Document is open, so an open does not
+    wait for a process to start and import OCP: it costs that worker's memory while the server idles (F42)."""
     return _Server(session, port, allow_origins, client_ttl, client_expired, registry, root, folder, lock_program,
-                   data_dir, autosave_interval, autosave_burst, lock_timeout, file_roots, export_roots)
+                   data_dir, autosave_interval, autosave_burst, lock_timeout, file_roots, export_roots, warm_worker)
 
 
 def close_all(server, session=None, wait=10.0):
@@ -3373,6 +3512,9 @@ def main(argv=None):
                     help="a writable folder an export can be saved into from the client (repeatable; NAME as for "
                          "--file-root and different from every file root's; PATH an existing folder this user can "
                          "write, apart from the Documents, the data folder and the file roots)")
+    ap.add_argument("--no-warm-worker", action="store_true",
+                    help="on a Documents root, do not keep an engine worker started while no Document is open: "
+                         "saves its memory (about 120 MB), and every open then waits about 1.5 s longer")
     args = ap.parse_args(argv)
     export_roots = []
     for value in args.export_root:
@@ -3431,7 +3573,7 @@ def main(argv=None):
             return 1
         extra = {"registry": registry, "root": args.document}
     extra.update(data_dir=data, autosave_interval=args.autosave_interval, lock_timeout=args.lock_timeout,
-                 file_roots=file_roots, export_roots=export_roots)
+                 file_roots=file_roots, export_roots=export_roots, warm_worker=not args.no_warm_worker)
     try:
         server = make_server(session, args.port, args.allow_origin, args.client_expiry, **extra)
     except ER.OverlapError as e:

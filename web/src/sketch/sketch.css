@@ -83,6 +83,27 @@
 .sketch-status[data-tone='conflicting'] .sketch-solve {
   color: var(--c-danger);
 }
+/* Show constraints (F41): one strip-sized button under the view cube (72 px, inset as the cube is), below the cube's menu. */
+.sketch-view-options {
+  position: absolute;
+  top: calc(var(--inset) + 72px + var(--sp-8));
+  right: var(--inset);
+  z-index: 1;
+}
+.sketch-view-options .strip-button {
+  /* as wide as its label needs: "Constraints" does not fit the strip's 72 px */
+  width: auto;
+  min-width: var(--tool-w);
+  padding: 0 var(--sp-8);
+  border-color: var(--c-line);
+  background: var(--c-white);
+  color: var(--c-muted);
+}
+.sketch-view-options .strip-button[data-active] {
+  border-color: var(--c-accentLine);
+  background: var(--c-accentSoft);
+  color: var(--c-accentDark);
+}
 .sketch-error {
   display: flex;
   align-items: center;
@@ -149,6 +170,10 @@
 /* a refused-constraint note is on the row the hint wants: the hint goes under it */
 .constraint-note ~ .sketch-hint {
   top: calc(100% + var(--sp-8) + 60px);
+}
+/* What a new dimension measures (F39): the dialog's segments, above the value on the pad. */
+.dimension-kinds {
+  margin-bottom: var(--sp-8);
 }
 /* The server's refusal of a dimension's value, in the dialog area above the pad. */
 .dimension-refusal {

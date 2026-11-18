@@ -262,7 +262,7 @@ export class SketchMode {
     const f = s.view.frame
     const drawing = this.drawing
     const toView = (uv: Uv) => uvToView(view, f, uv)
-    return { sketch: s.view.sketch, layout: layoutSketch(drawing, toView), edges: s.view.edges, toUv: (x, y) => viewToUv(view, f, x, y), toView, pointer }
+    return { sketch: s.view.sketch, layout: layoutSketch(drawing, toView, { glyphs: s.showConstraints }), edges: s.view.edges, toUv: (x, y) => viewToUv(view, f, x, y), toView, pointer }
   }
 
   /** Sketch millimetres under one CSS pixel of the view, near its middle (for reaches that are measured on screen). */
@@ -389,7 +389,7 @@ export class SketchMode {
       this.drawnFor = s.view
       this.drawnLive = s.live
     }
-    this.layout = layoutSketch(this.drawing!, (uv) => uvToView(view, f, uv))
+    this.layout = layoutSketch(this.drawing!, (uv) => uvToView(view, f, uv), { glyphs: s.showConstraints })
     const handles = this.spots()
     const markup = sketchMarkup(this.layout, { selected: s.selected, aimed: s.aimed, handles, grabbed: this.handles.grabbed, preview: this.previewPath(s.preview) }, view.width, view.height)
     if (markup !== this.lastMarkup) {
@@ -426,7 +426,7 @@ export class SketchMode {
     const f = s.view.frame
     const drawing = this.drawing
     // measured against the view as it is now, not as the last frame drew it
-    const layout = (): ScreenLayout => layoutSketch(drawing, (uv) => uvToView(view, f, uv))
+    const layout = (): ScreenLayout => layoutSketch(drawing, (uv) => uvToView(view, f, uv), { glyphs: s.showConstraints })
     const o = uvToView(view, f, [0, 0])
     const x = uvToView(view, f, [1, 0])
     const back = view.state().back

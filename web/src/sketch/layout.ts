@@ -161,8 +161,11 @@ function layoutDim(d: Dim, proj: Project, centre: P): ScreenDim {
   return out
 }
 
-/** Put a drawing on screen with `proj` (sketch coordinates to CSS pixels from the view's top left). */
-export function layoutSketch(d: SketchDrawing, proj: Project): ScreenLayout {
+/**
+ * Put a drawing on screen with `proj` (sketch coordinates to CSS pixels from the view's top left). With `glyphs: false`
+ * (Show constraints off, F41) the layout has no constraint glyphs, so none is drawn and none is picked; dimensions stay.
+ */
+export function layoutSketch(d: SketchDrawing, proj: Project, opts: { glyphs?: boolean } = {}): ScreenLayout {
   const strokes: ScreenStroke[] = d.strokes.map((s) => ({ id: s.id, kind: s.kind, pts: s.pts.map(proj), closed: s.closed, construction: s.construction, status: s.status }))
   const o = proj([0, 0])
   const axes = ([[1, 0], [0, 1]] as const).map((u): [P, P] => {
@@ -181,7 +184,7 @@ export function layoutSketch(d: SketchDrawing, proj: Project): ScreenLayout {
     for (const o of glyphs) if (Math.abs(o.x - x) < GLYPH_SIZE + GLYPH_GAP && Math.abs(o.y - y) < GLYPH_SIZE + GLYPH_GAP) return false
     return true
   }
-  for (const g of d.glyphs) {
+  for (const g of opts.glyphs === false ? [] : d.glyphs) {
     for (const a of g.anchors) {
       const at = proj(a.at)
       const along = norm(sub(proj([a.at[0] + a.dir[0], a.at[1] + a.dir[1]]), at))

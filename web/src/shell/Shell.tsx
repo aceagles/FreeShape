@@ -47,7 +47,7 @@ import { DesktopToolbar } from '../tools/DesktopToolbar'
 import { ToolStrip } from '../tools/ToolStrip'
 import { stateOf, useToolTypes } from '../tools/useToolTypes'
 import { SketchBar } from '../sketch/SketchBar'
-import { SketchChip } from '../sketch/SketchChip'
+import { SketchChip, SketchViewOptions } from '../sketch/SketchChip'
 import { DimensionDock, DimensionHint } from '../sketch/DimensionPad'
 import { DimensionTool } from '../sketch/dimension'
 import { CopyHint, EditDock, EditHint } from '../sketch/EditPad'
@@ -619,7 +619,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     readOnly,
     tabKind,
     sketchOpen: sketchHere,
-    checks: { 'view.planes': anyPlaneShown(viewState, studio), ...Object.fromEntries(FILTER_KEYS.map((k) => [`select.${k}`, viewState.select[k]])) },
+    checks: { 'view.planes': anyPlaneShown(viewState, studio), 'view.constraints': sketch.showConstraints, ...Object.fromEntries(FILTER_KEYS.map((k) => [`select.${k}`, viewState.select[k]])) },
   }
   const canUndo = studio?.canUndo === true && !edits.busy && !editingHere && !sketch.open
   const canRedo = studio?.canRedo === true && !edits.busy && !editingHere && !sketch.open
@@ -891,6 +891,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     ...Object.fromEntries(FILTER_KEYS.map((k) => [`select.${k}`, () => tabView.toggleSelect(k)])),
     'select.reset': () => tabView.resetSelect(),
     'view.showAll': () => void visibilityKeys['view.showAll']!(),
+    'view.constraints': () => sketchStore.setShowConstraints(!sketchStore.getState().showConstraints),
     'document.cancelSketch': askCancelSketch,
     'document.newStudio': () => void add('studio'),
     'document.newAssembly': () => void add('assembly'),
@@ -1213,6 +1214,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
                 onContext={onStudioContext}
               />
             )}
+            {sketchHere && <SketchViewOptions store={sketchStore} />}
             <div className="chip-slot" data-testid="chip-slot" data-region="selection-chip">
               {sketchHere ? <SketchChip store={sketchStore} /> : <SelectionChip store={selection} />}
               {sketchHere && <ConstraintNote store={constraints} />}

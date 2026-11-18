@@ -133,6 +133,8 @@ export const viewMenu: readonly MenuEntry[] = [
   // the two the visibility keys share (card I9.8): P and Shift+Y; the tick of Show planes is `MenuState.checks`
   { command: 'view.planes', label: 'Show planes', chord: chordFor('view.planes'), check: true, checked: true, enabled: (s) => s.tabKind === 'studio' },
   { command: 'view.showAll', label: 'Show all parts', chord: chordFor('view.showAll'), enabled: hasView },
+  // the desktop keeps this in the sketch dialog ("Show constraints", no key); the client has no sketch dialog, so it is here (F41)
+  { command: 'view.constraints', label: 'Show constraints', check: true, checked: true, enabled: (s) => s.sketchOpen === true },
   { command: 'view.shiny', label: 'Shiny surfaces', check: true, checked: false },
   { command: 'view.through', label: 'Select through context', check: true, checked: false },
   { command: 'view.rotate', label: 'Rotate around', submenu: true },

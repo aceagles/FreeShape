@@ -57,12 +57,24 @@ export interface ViewportReport extends SceneStats {
   pickAt(x: number, y: number, pointer: PickPointer, filter?: readonly PickKind[]): PickHit | null
   /** Test hook (I10.3): where each drawn mate connector's triad is on screen (CSS pixels from the top left), by its id. */
   connectorScreens(): ConnectorScreen[]
+  /** Test hook (F40): a point of each curve drawn of the shown sketches (the middle of the curve; a point entity's place), on screen in CSS pixels from the view's top left. Empty while a sketch is open. */
+  sketchCurveScreens(): SketchCurveScreen[]
   /** Test hook (I12.5): each drawn canvas's centre on screen (CSS pixels from the top left), whether its picture is on it, and why its image failed, if it did. */
   canvasScreens(): CanvasScreen[]
   /** Test hook (I12.6): the frame of every canvas drawn, a dialog's preview ones too: its size, whether it is the preview, and where a point of its frame (mm from the centre along its drawn x and y) is on screen. */
   canvasFrames(): CanvasFrame[]
   /** Test hook (I9.9): what a selection box dragged from (x0, y0) to (x1, y1) would take, with the selection's filter. */
   boxHits(x0: number, y0: number, x1: number, y1: number): SelectionItemReport[]
+}
+
+/** A point of a drawn sketch curve on screen. */
+export interface SketchCurveScreen {
+  sketch: string
+  /** The sketch entity's id. */
+  id: string
+  construction: boolean
+  x: number
+  y: number
 }
 
 /** Where a mate connector's triad is on screen. */
@@ -345,11 +357,13 @@ export class ViewportController implements NavHost {
     this.requestRender()
   }
 
-  /** Solids see-through while a sketch is open, and the committed sketches' regions not drawn (the open sketch shows its own). */
+  /** Solids see-through while a sketch is open, and the committed sketches' regions and curves not drawn (the open sketch shows its own). */
   private seeThrough(root: Object3D, on: boolean): void {
     setSeeThrough(root, on)
-    const regions = root.getObjectByName('sketch-regions')
-    if (regions) regions.visible = !on
+    for (const name of ['sketch-regions', 'sketch-curves']) {
+      const drawn = root.getObjectByName(name)
+      if (drawn) drawn.visible = !on
+    }
   }
 
   /** Draw the selection and the Aim: once per change, and the view is drawn again once. */
@@ -618,6 +632,12 @@ export class ViewportController implements NavHost {
     }
   }
 
+  /** Where a point of each drawn sketch curve is on screen; none while a sketch is open (they are not drawn then). */
+  private sketchCurveScreens(): SketchCurveScreen[] {
+    if (this.sketchMode) return []
+    return (this.built?.sketchCurves ?? []).flatMap((c) => c.marks.map((m) => ({ sketch: c.sketch, id: m.id, construction: m.construction, ...this.view.project(m.at) })))
+  }
+
   private connectorScreens(): ConnectorScreen[] {
     return (this.built?.triads ?? []).filter((t) => t.kind === 'connector').map((t) => ({ id: t.id, ...this.view.project(t.o) }))
   }
@@ -634,7 +654,8 @@ export class ViewportController implements NavHost {
     if (this.disposed) return
     this.view.apply()
     this.sketchMode?.update()
-    this.built?.update(this.view.width, this.view.height, this.view.scale)
+    // the eye sits 12 depth radii from the target and the slab starts 2 from the eye: 4 toward it is well inside
+    this.built?.update(this.view.width, this.view.height, this.view.scale, { back: this.view.axes().back, reach: this.view.depthRadius * 4 })
     this.measure.update(this.view.width, this.view.height, this.view.scale)
     this.manipulators.update()
     this.renderer.render(this.scene, this.view.camera)
@@ -665,6 +686,7 @@ export class ViewportController implements NavHost {
       measureLine: this.measure.ends,
       pickAt: (x, y, pointer, filter) => this.pickAt(x, y, pointer, filter),
       connectorScreens: () => this.connectorScreens(),
+      sketchCurveScreens: () => this.sketchCurveScreens(),
       canvasScreens: () => this.canvasScreens(),
       canvasFrames: () => this.canvasFrames(),
       boxHits: (x0, y0, x1, y1) => this.boxHits({ x0, y0, x1, y1 }, this.selection.pickFilter).map(reportItem),

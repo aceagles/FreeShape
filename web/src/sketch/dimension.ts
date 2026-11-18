@@ -11,31 +11,31 @@ import type { SketchConstraint, SketchData, Uv } from './wire'
 /** The kinds of dimension the server makes (sketch.dimension's `made.type`). */
 export type DimensionType = 'distance' | 'hdistance' | 'vdistance' | 'radius' | 'diameter' | 'angle'
 
-/** What a dimension on the picks would be: its type and the value it measures now (mm; degrees for an angle). */
+/** What a dimension on the picks would be: its type, the value it measures now (mm; degrees for an angle), and the refs the server stores for it. */
 export interface DimensionSpec {
   type: DimensionType
   value: number
+  refs: string[]
 }
 
 const sub = (a: Uv, b: Uv): Uv => [a[0] - b[0], a[1] - b[1]]
 const len = (a: Uv): number => Math.hypot(a[0], a[1])
 const cross = (a: Uv, b: Uv): number => a[0] * b[1] - a[1] * b[0]
 
+type Option = { refs: string[]; value: number }
+
 /**
- * The dimension the picks take, as the server's `sketch_ops.dim_spec` decides it (the desktop's Dimension tool): one line
- * its length, one circle its diameter, one arc its radius; two lines an angle, or their distance when parallel; a point
- * (or a circle's or arc's centre) and a line, or two points, a distance. Two points far apart in both directions take a
- * horizontal or vertical distance when `pos` lies beside their box. Null when the picks take no dimension.
- * `a` and `b` are ids of points or entities; `b` is null for one item.
+ * The kind the picks take by themselves and every kind they can take (in the order the chooser lists them), as the server's
+ * `sketch_ops._dim_options` works them out: keep the two in step (tests/dimension_kinds_cases.json pins both).
  */
-export function dimensionSpec(sk: SketchData, a: string, b: string | null, pos: Uv | null): DimensionSpec | null {
+function dimensionOptions(sk: SketchData, a: string, b: string | null, pos: Uv | null): { type: DimensionType; options: Partial<Record<DimensionType, Option>> } | null {
   const kind = (id: string): string | null => (id in sk.points ? 'point' : (sk.entities[id]?.type ?? null))
   const P = (id: string | undefined): Uv | null => (id === undefined ? null : (sk.points[id] ?? null))
-  /** The point an item stands for: itself, a point entity's point, a circle's or arc's centre, a text's start. */
-  const pointOf = (id: string, t: string | null): Uv | null => {
-    if (t === 'point') return id in sk.points ? sk.points[id]! : P(sk.entities[id]?.p)
-    if (t === 'circle' || t === 'arc' || t === 'ellipse') return P(sk.entities[id]?.c)
-    if (t === 'text') return P(sk.entities[id]?.p)
+  /** The id of the point an item stands for: itself, a point entity's point, a circle's or arc's centre, a text's start. */
+  const pointOf = (id: string, t: string | null): string | null => {
+    if (t === 'point') return id in sk.points ? id : (sk.entities[id]?.p ?? null)
+    if (t === 'circle' || t === 'arc' || t === 'ellipse') return sk.entities[id]?.c ?? null
+    if (t === 'text') return sk.entities[id]?.p ?? null
     return null
   }
   const ends = (id: string): [Uv, Uv] | null => {
@@ -48,6 +48,7 @@ export function dimensionSpec(sk: SketchData, a: string, b: string | null, pos: 
     const d = sub(l[1], l[0])
     return Math.abs(cross(d, sub(p, l[0]))) / (len(d) || 1)
   }
+  const one = (type: DimensionType, refs: string[], value: number) => ({ type, options: { [type]: { refs, value } } })
   const ta = kind(a)
   const tb = b === null ? null : kind(b)
   if (ta === null || (b !== null && tb === null)) return null
@@ -55,41 +56,49 @@ export function dimensionSpec(sk: SketchData, a: string, b: string | null, pos: 
     const e = sk.entities[a]
     if (ta === 'line') {
       const l = ends(a)
-      return l ? { type: 'distance', value: len(sub(l[1], l[0])) } : null
+      return l ? one('distance', [a], len(sub(l[1], l[0]))) : null
     }
-    if (ta === 'circle' && e?.r !== undefined) return { type: 'diameter', value: 2 * e.r }
+    if (ta === 'circle' && e?.r !== undefined) return one('diameter', [a], 2 * e.r)
     if (ta === 'arc') {
       const c = P(e?.c)
       const p1 = P(e?.p1)
-      return c && p1 ? { type: 'radius', value: len(sub(p1, c)) } : null
+      return c && p1 ? one('radius', [a], len(sub(p1, c))) : null
     }
-    if (ta === 'ellipse' && e?.r !== undefined) return { type: 'radius', value: e.r }
+    if (ta === 'ellipse' && e?.r !== undefined) return one('radius', [a], e.r)
     return null
   }
   if (ta === 'line' && tb === 'line') {
     const l1 = ends(a)
     const l2 = ends(b)
-    if (!l1 || !l2) return null
+    const e2 = sk.entities[b]
+    if (!l1 || !l2 || !e2?.p1 || !e2.p2) return null
     const d1 = sub(l1[1], l1[0])
     const d2 = sub(l2[1], l2[0])
     const n1 = len(d1)
     const n2 = len(d2)
     if (n1 === 0 || n2 === 0) return null
     const cr = Math.abs(cross(d1, d2)) / (n1 * n2)
-    if (cr < 1e-3) return { type: 'distance', value: lineDistance(l2[0], l1) }
+    const q1 = lineDistance(l2[0], l1)
+    if (cr < 1e-3) return one('distance', [e2.p1, a], q1)
     const dt = (d1[0] * d2[0] + d1[1] * d2[1]) / (n1 * n2)
-    return { type: 'angle', value: (Math.atan2(cr, dt) * 180) / Math.PI }
+    // not parallel, a distance is that of the end of the second line farther from the first line (its first end when equally far)
+    const q2 = lineDistance(l2[1], l1)
+    const far: Option = q2 > q1 + 1e-9 ? { refs: [e2.p2, a], value: q2 } : { refs: [e2.p1, a], value: q1 }
+    return { type: 'angle', options: { angle: { refs: [a, b], value: (Math.atan2(cr, dt) * 180) / Math.PI }, distance: far } }
   }
   if (ta === 'line' || tb === 'line') {
     const line = ta === 'line' ? a : b
     const other = ta === 'line' ? b : a
-    const p = pointOf(other, ta === 'line' ? tb : ta)
+    const pid = pointOf(other, ta === 'line' ? tb : ta)
+    const p = P(pid ?? undefined)
     const l = ends(line)
-    return p && l ? { type: 'distance', value: lineDistance(p, l) } : null
+    return pid && p && l ? one('distance', [pid, line], lineDistance(p, l)) : null
   }
-  const A = pointOf(a, ta)
-  const B = pointOf(b, tb)
-  if (!A || !B) return null
+  const pa = pointOf(a, ta)
+  const pb = pointOf(b, tb)
+  const A = P(pa ?? undefined)
+  const B = P(pb ?? undefined)
+  if (!pa || !pb || !A || !B) return null
   let type: DimensionType = 'distance'
   if (pos !== null && Math.abs(A[0] - B[0]) > 1e-6 && Math.abs(A[1] - B[1]) > 1e-6) {
     const inU = Math.min(A[0], B[0]) <= pos[0] && pos[0] <= Math.max(A[0], B[0])
@@ -97,12 +106,99 @@ export function dimensionSpec(sk: SketchData, a: string, b: string | null, pos: 
     if (inU && !inV) type = 'hdistance'
     else if (inV && !inU) type = 'vdistance'
   }
-  const value = type === 'hdistance' ? Math.abs(A[0] - B[0]) : type === 'vdistance' ? Math.abs(A[1] - B[1]) : len(sub(A, B))
-  return { type, value }
+  const refs = [pa, pb]
+  return { type, options: { distance: { refs, value: len(sub(A, B)) }, hdistance: { refs, value: Math.abs(A[0] - B[0]) }, vdistance: { refs, value: Math.abs(A[1] - B[1]) } } }
+}
+
+/**
+ * The kinds of dimension the picks can take, in the order the chooser lists them (the server's `sketch_ops.dim_kinds`): two
+ * points (or centres) distance, hdistance, vdistance; two lines angle and distance, or only distance when parallel; anything
+ * else the one kind `dimensionSpec` gives. Empty when the picks take no dimension.
+ */
+export function dimensionKinds(sk: SketchData, a: string, b: string | null): DimensionType[] {
+  const got = dimensionOptions(sk, a, b, null)
+  return got ? (Object.keys(got.options) as DimensionType[]) : []
+}
+
+/**
+ * The dimension the picks take, as the server's `sketch_ops.dim_spec` decides it (the desktop's Dimension tool): one line
+ * its length, one circle its diameter, one arc its radius; two lines an angle, or their distance when parallel; a point
+ * (or a circle's or arc's centre) and a line, or two points, a distance. Two points far apart in both directions take a
+ * horizontal or vertical distance when `pos` lies beside their box. `kind` asks for one of `dimensionKinds` instead (two
+ * lines that are not parallel: the distance of the end of `b` farther from the line `a`). Null when the picks take no
+ * dimension, or not that kind. `a` and `b` are ids of points or entities; `b` is null for one item.
+ */
+export function dimensionSpec(sk: SketchData, a: string, b: string | null, pos: Uv | null, kind?: DimensionType): DimensionSpec | null {
+  const got = dimensionOptions(sk, a, b, pos)
+  const type = kind ?? got?.type
+  const o = got && type ? got.options[type] : undefined
+  return o && type ? { type, value: o.value, refs: o.refs } : null
+}
+
+/**
+ * Where the label of a dimension of kind `spec.type` goes when the user tapped at `at` and then chose the kind on the pad (F39):
+ * `at` itself when it suits the kind, else the place a drag to the natural side nearest `at` would give.
+ *  - an angle, a plain distance of two points, a length, a radius, a diameter: `at` always suits.
+ *  - a horizontal distance of two points suits beside their box above or below it (where the desktop's drag gives it): u is
+ *    kept when it lies between the points, else it is their middle; v is kept when it is outside the box, else it goes above or
+ *    below the box, whichever is nearer `at` (above on a tie). A vertical distance is the same with u and v swapped (right on a tie).
+ *  - a distance of a point from a line (two lines: the far end of the second from the first) suits when `at` is beside the
+ *    measured segment, the point to the foot of its perpendicular. Otherwise the label goes beside the middle of that segment,
+ *    on the side `at` is on.
+ * A label moved off the place tapped sits as far from the geometry as the tap was, within a fifth of the measured size and the
+ * whole of it (the box's diagonal; the segment's length).
+ */
+export function labelPlace(sk: SketchData, spec: DimensionSpec, at: Uv): Uv {
+  const P = (id: string | undefined): Uv | null => (id === undefined ? null : (sk.points[id] ?? null))
+  const clamp = (x: number, lo: number, hi: number): number => Math.min(Math.max(x, lo), hi)
+  const [ra, rb] = spec.refs
+  const A = P(ra)
+  if (spec.refs.length !== 2 || !A) return at
+  const B = P(rb)
+  if (spec.type === 'hdistance' || spec.type === 'vdistance') {
+    if (!B) return at
+    // i: the axis the dimension runs along; j: the one its label is off the box on
+    const i = spec.type === 'hdistance' ? 0 : 1
+    const j = 1 - i
+    const lo = [Math.min(A[0], B[0]), Math.min(A[1], B[1])]
+    const hi = [Math.max(A[0], B[0]), Math.max(A[1], B[1])]
+    const out = [at[0], at[1]]
+    const within = (k: number): boolean => lo[k]! <= at[k]! && at[k]! <= hi[k]!
+    if (!within(i)) out[i] = (lo[i]! + hi[i]!) / 2
+    if (within(j)) {
+      const diag = Math.hypot(hi[0]! - lo[0]!, hi[1]! - lo[1]!)
+      const off = clamp(Math.max(lo[i]! - at[i]!, at[i]! - hi[i]!, 0), 0.2 * diag, diag)
+      out[j] = at[j]! - lo[j]! < hi[j]! - at[j]! ? lo[j]! - off : hi[j]! + off
+    }
+    return [out[0]!, out[1]!]
+  }
+  const line = sk.entities[rb ?? '']
+  const l1 = P(line?.p1)
+  const l2 = P(line?.p2)
+  if (spec.type !== 'distance' || B || !l1 || !l2) return at
+  // a point and a line: the measured segment runs from the point to the foot of its perpendicular
+  const d = sub(l2, l1)
+  const n = len(d)
+  if (n === 0) return at
+  const u: Uv = [d[0] / n, d[1] / n]
+  const t = (A[0] - l1[0]) * u[0] + (A[1] - l1[1]) * u[1]
+  const foot: Uv = [l1[0] + u[0] * t, l1[1] + u[1] * t]
+  const seg = sub(foot, A)
+  const L = len(seg)
+  if (L < 1e-9) return at
+  const along = ((at[0] - A[0]) * seg[0] + (at[1] - A[1]) * seg[1]) / (L * L)
+  if (along >= 0 && along <= 1) return at
+  // beside the middle of the segment: off it along the line's direction, towards `at`
+  const side = (at[0] - A[0]) * u[0] + (at[1] - A[1]) * u[1]
+  const off = clamp(Math.abs(side), 0.2 * L, L) * (side < 0 ? -1 : 1)
+  return [(A[0] + foot[0]) / 2 + u[0] * off, (A[1] + foot[1]) / 2 + u[1] * off]
 }
 
 /** The text a pad opens with for a value: "25 mm", "45 deg". */
 export const padText = (type: string, value: number): string => `${formatValue(value)} ${type === 'angle' ? 'deg' : 'mm'}`
+
+/** A kind's name on the chooser: short, so three fit across the pad. */
+export const KIND_NAMES: Record<DimensionType, string> = { distance: 'Distance', hdistance: 'Horizontal', vdistance: 'Vertical', radius: 'Radius', diameter: 'Diameter', angle: 'Angle' }
 
 const LABELS: Record<string, string> = { distance: 'Distance', hdistance: 'Horizontal distance', vdistance: 'Vertical distance', radius: 'Radius', diameter: 'Diameter', angle: 'Angle', offset: 'Offset' }
 
@@ -127,6 +223,9 @@ export interface DimensionPadState {
   error: string | null
   /** Bumps on a refusal so the pad field starts again on the text that was tried. */
   seq: number
+  /** A new dimension whose picks can take more than one kind (F39): the kinds the chooser lists, and the one chosen. Not in the inline box. */
+  kinds?: readonly DimensionType[]
+  kind?: DimensionType
   /** Desktop mode with a mouse (card I9.16): the value is typed in the inline box at the dimension, not on the pad, and the dialog area stays shut. */
   inline?: true
 }
@@ -157,7 +256,9 @@ export interface DimensionDeps {
 /**
  * The Dimension tool (I7.11). Commit on one item (a line, a circle, an arc) or on two (two points, a point and a line, two
  * lines), then Commit once more where the label goes: the pad opens on the measured value and Enter sends sketch.dimension.
- * Where the label goes decides distance, horizontal or vertical distance for two points, as on the desktop. A double tap on
+ * Where the label goes decides distance, horizontal or vertical distance for two points, as on the desktop; when the picks can
+ * take more than one kind (two points; two lines that are not parallel) the pad's chooser changes it before Enter (F39), and
+ * the dimension about to be made is drawn on the view while the pad is open. A double tap on
  * a dimension's label opens the pad on its value (any tool) and Enter sends sketch.dimension.set. A refusal keeps the pad open
  * on what was tried, with the server's words, and the sketch as it was.
  */
@@ -168,8 +269,8 @@ export class DimensionTool implements SketchPointerTool {
   private last: { id: string; t: number } | null = null
   /** What the pad's Enter was for, to match the answer. */
   private sent: { type: string; constraint?: string } | null = null
-  /** Where the label of the pending dimension goes. */
-  private placing: { picks: string[]; pos: Uv | null; kind?: DimensionType } | null = null
+  /** Where the label of the pending dimension goes (`pos`: what is sent and previewed), and where the user tapped for it (`at`: `pos` until the chooser moves the label, F39). */
+  private placing: { picks: string[]; pos: Uv | null; at: Uv | null; kind?: DimensionType } | null = null
   private target: string | null = null
   /** Desktop mode: a mouse's dimension takes its value in the inline box (setDesktop). */
   private desktop = false
@@ -177,6 +278,8 @@ export class DimensionTool implements SketchPointerTool {
   private gesture: { picked: boolean; uv: Uv | null; moved: boolean; dropped: boolean } | null = null
   /** The preview of the dimension being placed is on the view (it is the store's `live`). */
   private previewKey: string | null = null
+  /** The dimension the open pad is about to make, drawn on the view until the pad closes (F39); null with no pad, a placed dimension's pad, or the inline box. */
+  private padPreview: SketchConstraint | null = null
   private readonly now: () => number
 
   constructor(private readonly deps: DimensionDeps) {
@@ -242,7 +345,7 @@ export class DimensionTool implements SketchPointerTool {
     if (!sk || picks.length === 0) return null
     const refs = picks.map((p) => p.id)
     const spec = dimensionSpec(sk, refs[0]!, refs[1] ?? null, at)
-    return spec === null ? null : { id: PREVIEW_DIM, type: spec.type, refs, value: spec.value, pos: at }
+    return spec === null ? null : { id: PREVIEW_DIM, type: spec.type, refs: spec.refs, value: spec.value, pos: at }
   }
 
   private showPreview(c: SketchConstraint | null): void {
@@ -252,8 +355,9 @@ export class DimensionTool implements SketchPointerTool {
     this.deps.sketch.setLive(c === null ? null : { points: {}, radii: {}, labels: {}, extra: [c] })
   }
 
+  /** The pointer's preview goes; the open pad's own preview (if any) stays. */
   private hidePreview(): void {
-    this.showPreview(null)
+    this.showPreview(this.padPreview)
   }
 
   /**
@@ -292,8 +396,12 @@ export class DimensionTool implements SketchPointerTool {
     this.deps.sketch.setSelection(picks)
   }
 
-  /** The sketch closed under the tool: nothing is half done. */
+  /** The sketch closed under the tool: nothing is half done. An answer that cleared the view's live state leaves the open pad's preview on. */
   private onSketch(): void {
+    if (this.padPreview !== null && this.deps.sketch.getState().open && this.deps.sketch.getState().live === null) {
+      this.previewKey = null
+      this.showPreview(this.padPreview)
+    }
     if (!this.deps.sketch.getState().open && (this.state.active || this.state.pad !== null || this.state.picks.length > 0)) {
       this.closePad()
       this.set({ ...OFF })
@@ -364,12 +472,46 @@ export class DimensionTool implements SketchPointerTool {
       return
     }
     const kind = spec.type === 'hdistance' || spec.type === 'vdistance' ? spec.type : undefined
-    this.placing = { picks, pos: uv, ...(kind ? { kind } : {}) }
+    this.placing = { picks, pos: uv, at: uv, ...(kind ? { kind } : {}) }
     const text = padText(spec.type, spec.value)
-    const label = picks.length === 1 && spec.type === 'distance' ? 'Length' : (LABELS[spec.type] ?? 'Value')
     this.target = null
     this.sent = null
-    this.openSession({ mode: 'new', label, value: text, initial: text, pending: false, error: null, seq: 0 }, pointer)
+    // the inline box has no chooser: there the label's place decides, as on the desktop
+    const inline = this.desktop && pointer === 'mouse'
+    const kinds = inline ? [] : dimensionKinds(sk, picks[0]!, picks[1] ?? null)
+    const pad: DimensionPadState = { mode: 'new', label: this.labelOf(picks, spec.type), value: text, initial: text, pending: false, error: null, seq: 0, ...(kinds.length > 1 ? { kinds, kind: spec.type } : {}) }
+    this.padPreview = inline ? null : this.previewConstraint(spec, uv)
+    this.openSession(pad, pointer)
+    this.hidePreview()
+  }
+
+  private labelOf(picks: readonly string[], type: DimensionType): string {
+    return picks.length === 1 && type === 'distance' ? 'Length' : (LABELS[type] ?? 'Value')
+  }
+
+  private previewConstraint(spec: DimensionSpec, pos: Uv | null): SketchConstraint {
+    return { id: PREVIEW_DIM, type: spec.type, refs: spec.refs, value: spec.value, ...(pos ? { pos } : {}) }
+  }
+
+  /**
+   * The pad's chooser (F39): the new dimension measures `kind` instead (one of the pad's `kinds`). The pad's label and value,
+   * and the preview on the view (drawn as the pointer's preview is, with its label where `labelPlace` puts it for that kind),
+   * become that kind's; the value starts again on its measure. Enter then sends the kind and that label place.
+   */
+  setKind = (kind: DimensionType): void => {
+    const pad = this.state.pad
+    const p = this.placing
+    const sk = this.deps.sketch.getState().view?.sketch
+    if (pad === null || pad.mode !== 'new' || pad.pending || p === null || !sk || pad.kind === kind || !pad.kinds?.includes(kind)) return
+    const spec = dimensionSpec(sk, p.picks[0]!, p.picks[1] ?? null, p.at, kind)
+    if (spec === null) return
+    // the label stays where it was tapped when that suits the kind, else it goes to the natural side (labelPlace)
+    const pos = p.at === null ? null : labelPlace(sk, spec, p.at)
+    this.placing = { ...p, kind, pos }
+    const text = padText(spec.type, spec.value)
+    this.padPreview = this.previewConstraint(spec, pos)
+    this.set({ pad: { ...pad, kind, label: this.labelOf(p.picks, spec.type), value: text, initial: text, error: null, seq: pad.seq + 1 } })
+    this.hidePreview()
   }
 
   /** Shows the value's session: in the inline box for a mouse in Desktop mode, else on the pad in the dialog area. */
@@ -478,6 +620,8 @@ export class DimensionTool implements SketchPointerTool {
     this.sent = null
     this.placing = null
     this.target = null
+    this.padPreview = null
+    this.hidePreview()
     this.clearPicks()
     this.set({ pad: null, hint: this.state.active ? this.hintFor([]) : null })
   }
@@ -488,6 +632,8 @@ export class DimensionTool implements SketchPointerTool {
     this.sent = null
     this.placing = null
     this.target = null
+    this.padPreview = null
+    this.hidePreview()
     this.set({ pad: null })
     if (!pad.inline) this.deps.closePad()
   }

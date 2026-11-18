@@ -30,7 +30,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
-from PySide6.QtCore import QCoreApplication, QObject, Signal
+from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
 
 from .. import blobstore
 from .. import docstore
@@ -38,20 +38,31 @@ from .. import features as F
 from .. import kernel as K
 from .. import links
 from .. import naming as N
+from ..memtrim import release_memory
 from .. import plugins
 from .. import tabkinds as TK
+from .. import timing
 from ..engine import LinkCycleError, ProcessEngine, TabErrored
 from ..engine import process as engine_process
 from ..document import PartStudioDoc, config_row
+from ..sketch import Sketch
 
 _LETTER = {"face": "F", "edge": "E", "vertex": "V"}
 _NO_CONFIGS = {"rows": [], "active": 0}
 _EMPTY = {"features": [], "rollback": None, "folders": {}, "overrides": {}, "configs": _NO_CONFIGS,
           "python_builds": {}}
 _LIGHT = ("variable", "sketch", "plane", "axis")        # feature types re-run on the GUI thread (see the module doc)
+RELEASE_AFTER_S = 0.5      # decoding plus drawing a result this long means a big payload: release_memory() after
 
 
 # =========================================================================== pure helpers
+
+def _sketch_from_engine(fid, so):
+    """A features.SketchResult from the engine's SketchOut: the solved sketch on the plane the engine built it on."""
+    pl = so.plane
+    plane = K.Plane(np.array(pl["origin"], float), np.array(pl["xdir"], float), np.array(pl["normal"], float))
+    return F.sketch_result(fid, plane, Sketch.from_dict(so.sketch))
+
 
 def snapshot(doc):
     """What the engine needs of a Part Studio: its features and rollback bar, folders and part colours / names,
@@ -86,6 +97,8 @@ def _build_blobs(doc):
             except (blobstore.BlobError, ValueError, TypeError):
                 pass
     for key, data in doc._context_blobs().items():      # the captures of its Context features: the worker has no other way to read them
+        out.setdefault(key, data)
+    for key, data in doc._import_blobs().items():       # the STEP files its imports read: an unsaved tab's live nowhere else
         out.setdefault(key, data)
     return out
 
@@ -238,6 +251,14 @@ def mesh_hash(m):
 
 # =========================================================================== per-tab record
 
+def _blank(doc):
+    """A new, empty Part Studio of no Document and no file -- the window's placeholder tab: its engine tab would
+    hold nothing, so it is opened at the first edit. Taking a worker for it at once made the next Document opened
+    wait for a cold one (#52)."""
+    return (getattr(doc, "tab_id", None) is None and not getattr(doc, "path", None)
+            and not getattr(doc, "features", None) and not getattr(doc, "read_only_version", None))
+
+
 class _Rec:
     def __init__(self, doc, kind="studio"):
         self.doc = doc
@@ -256,6 +277,11 @@ class _Rec:
         self.shown = {}              # part id -> engine hash of the part on screen
         self.meshes = {}             # part id -> hash of the mesh on screen
         self.revision = None
+        self.cancelled = False       # `StudioEngine.cancel`: the running build was stopped on purpose
+
+
+class Cancelled(Exception):
+    """A build stopped by `StudioEngine.cancel`: not a failure of the engine."""
 
 
 class _Result:
@@ -267,6 +293,7 @@ class _Result:
         self.planes = dict(getattr(out, "planes", None) or {})     # plane feature id -> Plane.to_dict()
         self.axes = dict(getattr(out, "axes", None) or {})         # axis feature id -> {"o", "d", "span"}
         self.canvases = list(getattr(out, "canvases", None) or [])  # [CanvasOut] (I12.1), for the 3D view (I12.3)
+        self.sketches = {sk.id: sk for sk in getattr(out, "sketches", None) or ()}   # sketch feature id -> SketchOut
         self.error_refs = dict(getattr(out, "error_refs", None) or {})   # failed feature id -> refs to where
         self.rebuilt = []            # tab ids the engine rebuilt because this tab's output changed (Link graph)
         self.extra = []              # [(rec, _Result)] for the Part Studios among them
@@ -292,6 +319,7 @@ class StudioEngine(QObject):
         self._closed = False
         self._finished.connect(self._on_finished)
         self.live = LiveTabs(self)   # Variable Studio / Assembly / Drawing tabs and the Link graph (I3.8)
+        self.fail_hooks = []         # called with the reason when the engine fails, before tabs rebuild here
 
     # ------------------------------------------------------------------ tabs
     def attach(self, doc):
@@ -304,9 +332,14 @@ class StudioEngine(QObject):
         self.live.attach_upstream(doc)
         rec = self._recs[id(doc)] = _Rec(doc)
         rec.want_tab = self.live.tab_id(doc)
+        timing.mark(f"engine: Part Studio {getattr(doc, 'name', '')!r} attached")
         doc.rebuild = lambda rec=rec: self._rebuild(rec)
         doc.listeners.append(lambda rec=rec: self._side_changed(rec))
-        self._request(rec)
+        if _blank(doc):             # nothing to build: it takes a worker at its first edit (#52)
+            rec.side = side(doc)
+            self.prewarm()
+        else:
+            self._request(rec)
 
     def attached(self, doc):
         return id(doc) in self._recs
@@ -328,6 +361,7 @@ class StudioEngine(QObject):
                 self._engine.close_tab(rec.tab)
             except Exception:       # noqa: BLE001 -- already gone
                 pass
+            timing.mark(f"engine: tab {rec.tab} closed (its worker ended)")
             rec.tab = None
 
     # ------------------------------------------------------------------ requests
@@ -357,6 +391,36 @@ class StudioEngine(QObject):
     def idle(self):
         return not any(r.busy or r.dirty for r in self._recs.values())
 
+    def cancel(self, doc):
+        """Stop the build running for `doc` now: its worker is ended rather than waited for, and the tab is
+        built again from scratch on its next request. False when nothing is running for it."""
+        rec = self._recs.get(id(doc))
+        if rec is None or not rec.busy:
+            return False
+        tab = rec.tab
+        if self._engine is None or tab is None:     # still opening: its result is simply superseded
+            return False
+        rec.cancelled = True
+        self._engine.abort(tab)
+        return True
+
+    def wait(self, doc, cancelled=lambda: False, tick=None, poll=0.02):
+        """Run the Qt event loop until `doc`'s build is back, so the window stays live meanwhile. `tick(seconds)`
+        is called as it goes (a progress line); once `cancelled()` is true the build is stopped (`cancel`) and
+        False is returned. True also when the engine fails or the tab goes: the caller then reads `broken`."""
+        rec = self._recs.get(id(doc))
+        t0 = time.monotonic()
+        while rec is not None and rec.alive and not self._closed and not self.broken and (rec.busy or rec.dirty):
+            if cancelled():
+                self.cancel(doc)
+                return False
+            QCoreApplication.processEvents()
+            time.sleep(poll)
+            if tick is not None:
+                tick(time.monotonic() - t0)
+        QCoreApplication.processEvents()
+        return True
+
     def settle(self, timeout=120.0):
         """Run the Qt event loop until every request has come back; False if `timeout` s pass first."""
         end = time.monotonic() + timeout
@@ -368,10 +432,28 @@ class StudioEngine(QObject):
         QCoreApplication.processEvents()
         return True
 
+    def prewarm(self):
+        """Start the warm spare worker in the background, if there is none, so the next tab opened does not wait
+        for a Python start plus `import OCP` (seconds on Windows, #52). It runs on the engine thread ahead of any
+        later tab, which then takes that spare even before it is warm, instead of starting another. Off with
+        FREESHAPE_PREWARM=0. Returns the Future, or None when off."""
+        if self._closed or self.broken or self.spares < 1 or os.environ.get("FREESHAPE_PREWARM") == "0":
+            return None
+        return self._pool.submit(self._prewarm)
+
+    def _prewarm(self):
+        if self._closed:
+            return
+        timing.mark("engine: prewarming a worker")
+        try:
+            engine_process.SPARES.fill(self._get_engine()._ctx, self.spares)
+        except Exception as e:      # noqa: BLE001 -- the next tab starts its own worker and reports the failure
+            timing.mark(f"engine: prewarm failed: {e}")
+
     # ------------------------------------------------------------------ the engine thread
     def _get_engine(self):
         if self._engine is None:
-            self._engine = ProcessEngine(spares=self.spares)
+            self._engine = ProcessEngine(spares=self.spares, placed=True)   # placed copies come once (PartOut.loc)
         return self._engine
 
     def _job(self, rec, snap):
@@ -392,8 +474,16 @@ class StudioEngine(QObject):
                     self.live.submit(eng, rec.tab, edit, rebuilt)
                 rec.have = snap
                 out = eng.outputs(rec.tab)
+                timing.mark(f"engine: rebuild of {rec.tab} back from the worker")
                 break
             except TabErrored:
+                if rec.cancelled:   # stopped on purpose: drop the worker, never build the same thing again
+                    try:
+                        eng.close_tab(rec.tab)
+                    except Exception:   # noqa: BLE001
+                        pass
+                    rec.tab, rec.have = None, _EMPTY
+                    raise Cancelled() from None
                 if attempt:
                     raise
                 try:                # the worker died: start the tab again from what the window holds
@@ -401,7 +491,9 @@ class StudioEngine(QObject):
                 except Exception:   # noqa: BLE001
                     pass
                 rec.tab = None
+        t0 = time.perf_counter()
         res = self._decode(rec, snap, out)
+        res.decode_s = time.perf_counter() - t0
         res.rebuilt, res.extra = rebuilt, self.live.collect(eng, rec, rebuilt)
         return res
 
@@ -411,6 +503,15 @@ class StudioEngine(QObject):
         for into, outs in ((parts, out.parts), (ctx, getattr(out, "context", None) or ())):
             for p in outs:
                 hit = rec.cache.get(p.hash) or cache.get(p.hash)
+                if hit is None and getattr(p, "loc", None) is not None:
+                    # a placed part: its geometry (shared by every copy) is read once, then moved into place
+                    key = "base:" + p.base
+                    base = rec.cache.get(key) or cache.get(key)
+                    if base is None:
+                        shape = K.shape_from_brep(p.brep)
+                        base = (shape, kernel_mesh(p.mesh, len(K.faces(shape))) if p.mesh is not None else None)
+                    cache[key] = base
+                    hit = (K.located(base[0], p.loc), K.moved_mesh(base[1], p.loc) if base[1] is not None else None)
                 if hit is None:
                     shape = K.shape_from_brep(p.brep)
                     hit = (shape, kernel_mesh(p.mesh, len(K.faces(shape))) if p.mesh is not None else None)
@@ -465,6 +566,11 @@ class StudioEngine(QObject):
         rec.busy = False
         try:
             res = fut.result()
+        except Cancelled:               # the Document as it is now goes to a new worker
+            rec.cancelled = False
+            if rec.alive and not self._closed:
+                self._request(rec)
+            return
         except BaseException as e:      # noqa: BLE001 -- the engine failed: the tab goes back to rebuilding here
             if rec.kind != "studio":    # only this tab's engine copy is lost: it refreshes on every change instead
                 self.live.mirror_failed(rec, e)
@@ -473,13 +579,26 @@ class StudioEngine(QObject):
             return
         applied = []
         if rec.kind == "studio" and rec.alive and not rec.dirty:   # else a newer request is on its way: skip drawing
+            t0 = time.perf_counter()
             applied.append(self.live.apply(rec, res))
+            timing.mark(f"open: parts drawn ({len(res.parts)} parts)")
+            if getattr(res, "decode_s", 0.0) + time.perf_counter() - t0 >= RELEASE_AFTER_S:
+                QTimer.singleShot(0, self._release_memory)     # once `res` (the payload's bytes) has gone
         self.live.finished(rec, res, applied)
         self._pump(rec)
         self.prune()
 
+    @staticmethod
+    def _release_memory():
+        """A big payload has been drawn: hand what decoding it freed back to the OS (memtrim)."""
+        t0 = time.perf_counter()
+        release_memory()
+        timing.mark(f"window: released freed memory in {1e3 * (time.perf_counter() - t0):.1f} ms")
+
     def _failed(self, rec, exc):
         self.broken = f"{type(exc).__name__}: {exc}"
+        for hook in list(self.fail_hooks):    # e.g. an import being waited on takes itself out first (see wait)
+            hook(self.broken)
         msg = f"The engine failed ({self.broken}); this Part Studio now rebuilds in the window"
         recs, self._recs = list(self._recs.values()), {}
         for r in recs:
@@ -509,10 +628,12 @@ class StudioEngine(QObject):
         n = len(res.snap["features"]) if res.snap["rollback"] is None else min(res.snap["rollback"],
                                                                                  len(res.snap["features"]))
         row = config_row(res.snap.get("configs"))        # the variables the engine built with, not the raw ones
-        # Planes and axes come from the engine, which built each one against the model as it was at that feature.
-        # Re-running them here would resolve their faces and edges in the finished parts, where a later feature
-        # may have changed (and so renamed) the face: the plane or axis would then silently vanish.
+        # Planes, axes and sketches come from the engine, which built each one against the model as it was at that
+        # feature. Re-running them here would resolve their faces and edges in the finished parts, where a later
+        # feature may have changed (and so renamed) the face: the plane, axis or sketch would then silently vanish
+        # (a sketch on a face that was later chamfered could not be shown or highlighted).
         planes, axes = getattr(res, "planes", None) or {}, getattr(res, "axes", None) or {}
+        sketches = getattr(res, "sketches", None) or {}
         for f in res.snap["features"][:n]:
             f = PartStudioDoc._configured(f, row)
             if f["type"] in _LIGHT and not f.get("suppressed"):
@@ -524,6 +645,12 @@ class StudioEngine(QObject):
                     st.axes[f["id"]] = {"o": [float(x) for x in ax["o"]], "d": [float(x) for x in ax["d"]],
                                         "span": None if ax.get("span") is None else [float(x) for x in ax["span"]]}
                     continue
+                if f["type"] == "sketch" and f["id"] in sketches:
+                    try:
+                        st.sketches[f["id"]] = _sketch_from_engine(f["id"], sketches[f["id"]])
+                        continue
+                    except Exception:   # noqa: BLE001 -- fall back to running it here
+                        pass
                 try:
                     F.RUNNERS[f["type"]](st, F.prepare(f, st))
                 except Exception:       # noqa: BLE001 -- the engine's `errors` already say why it failed
@@ -538,6 +665,8 @@ class StudioEngine(QObject):
         doc._apply_overrides(st)
         rec.shown = {p.id: p.hash for p, *_ in res.parts}
         rec.meshes = {}
+        if any(mesh is not None for _p, _s, mesh, _r in shown):    # room for them all before the first goes in
+            self.window.viewport.fit_mesh_cache(len(shown))
         for p, shape, mesh, _ref in shown:
             if mesh is not None:
                 self.window.viewport.seed_mesh(shape, mesh)

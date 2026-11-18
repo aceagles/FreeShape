@@ -1,13 +1,15 @@
 """Building the "import" feature of a STEP or BREP file, with no Qt: the desktop's Import STEP command
 (`MainWindow.import_step_file`) and `freeshape serve` (POST .../import) both make the feature here.
 
-The feature carries the file's bytes inline (base64 `params.data`); `PartStudioDoc.add_feature` turns that into a
-held blob before it first builds (I4.9). The parse happens when the feature builds, in the tab's worker."""
+The served feature carries the file's bytes inline (base64 `params.data`); `PartStudioDoc.add_feature` turns that
+into a held blob before it first builds (I4.9). The desktop's is handed its Part Studio and holds the blob at once.
+The parse happens when the feature builds, in the tab's worker."""
 from __future__ import annotations
 
 import base64
 import os
 
+from . import blobstore
 from .document import PartStudioDoc
 from .export_options import display_name
 
@@ -48,13 +50,17 @@ def clean_file_name(name, kind="step") -> str:
 
 def import_feature(fname, raw, doc=None) -> dict:
     """The import feature for the file `fname` holding `raw`. With `doc` it is made by `doc.make_feature` (the
-    desktop: the id and the type's defaults come from the Part Studio); without, the id is "" and the engine gives
-    the feature one when it adds it."""
+    desktop: the id and the type's defaults come from the Part Studio) and `doc` holds the bytes as the feature's
+    blob, so a big file is never copied into base64 text; without, the id is "", the bytes travel inline in
+    `params.data` and the engine gives the feature its id and its blob when it adds it."""
     if doc is not None:
         f = doc.make_feature("import")
-    else:
-        f = {"id": "", "type": "import", "suppressed": False}
-    f["name"] = "Import " + fname
+        f["name"] = "Import " + fname
+        key = blobstore.key_of(raw)
+        doc._blob_bytes[key] = raw          # held as the file's blob (I4.9), never as base64 text in the feature
+        f["params"] = {"blob": key, "filename": fname}
+        return f
+    f = {"id": "", "type": "import", "suppressed": False, "name": "Import " + fname}
     f["params"] = {"data": base64.b64encode(raw).decode(), "filename": fname}
     return f
 

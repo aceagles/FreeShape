@@ -2154,19 +2154,34 @@ class FeatureDialog(_ResizableFrame):
         try:
             if self.ftype == "split":
                 return self._split_arrows(p)
-            if self.ftype in ("extrude", "plane"):
+            if self.ftype == "extrude":
+                a = SCHEMA.extrude_arrow(p, self.base_state, getattr(self.main, "preview_state", None),
+                                         self.feature["id"])
+                if a is None:
+                    return []
+                symmetric, depth, flip = a["symmetric"], a["depth"], a["flip"]
+                value = depth / 2 if symmetric else depth       # the arrow points the way the extrude went
+
+                def on_drag(v, symmetric=symmetric, flip=flip):
+                    if symmetric:
+                        self._set_quiet("depth", round(abs(v) * 2, 6))
+                    else:                    # dragged back past the start: the other way from where it went
+                        self._set_quiet("depth", round(abs(v), 6))
+                        self._set_quiet("flip", flip if v >= 0 else not flip)
+                    self.main.viewport.manipulators[0]["label"] = fmt(self.feature["params"]["depth"]) + " mm"
+                    self.schedule_preview()
+                return [{"origin": np.asarray(a["origin"]), "dir": np.asarray(a["went"]), "value": value,
+                         "on_drag": on_drag, "on_done": self.schedule_preview, "snap": self._snap_step(),
+                         "min": 1e-3 if symmetric else None, "label": fmt(depth) + " mm"}]
+            if self.ftype == "plane":
                 out = []
                 for m in SCHEMA.manipulators(self.ftype, self.feature["params"], self.base_state):
-                    symmetric, fld = m["symmetric"], m["field"]
+                    fld = m["field"]
 
-                    def on_drag(v, symmetric=symmetric, fld=fld):
-                        if symmetric:
-                            self._set_quiet(fld, round(abs(v) * 2, 6))
-                        else:
-                            self._set_quiet(fld, round(abs(v), 6))
-                            self._set_quiet("flip", v < 0)
-                        lab = self.feature["params"][fld] if fld == "depth" else abs(v)
-                        self.main.viewport.manipulators[0]["label"] = fmt(lab) + " mm"
+                    def on_drag(v, fld=fld):
+                        self._set_quiet(fld, round(abs(v), 6))
+                        self._set_quiet("flip", v < 0)
+                        self.main.viewport.manipulators[0]["label"] = fmt(abs(v)) + " mm"
                         self.schedule_preview()
                     out.append({"origin": np.asarray(m["origin"]), "dir": np.asarray(m["dir"]), "value": m["value"],
                                 "on_drag": on_drag, "on_done": self.schedule_preview, "snap": self._snap_step(),
@@ -2176,6 +2191,27 @@ class FeatureDialog(_ResizableFrame):
             return []
         return []
 
+    def _cut_ghost(self):
+        """A red see-through ghost of the material a Remove or Intersect extrude takes away, as Onshape shows it."""
+        main, vp = self.main, self.main.viewport
+        ghosts = []
+        st = getattr(main, "preview_state", None)
+        if self.ftype == "extrude" and self.feature["params"].get("op") in ("remove", "intersect") and st is not None:
+            try:
+                gone = F.removed_material(self.base_state, st)
+                if gone is not None:
+                    from .. import history as H
+                    ghosts = [(K.tessellate(gone), H.GHOST_COLORS["removed"])]
+            except Exception:
+                ghosts = []
+        mine = getattr(main, "_cut_ghosts", None)
+        if ghosts:
+            if mine is None or vp.ghosts is mine or not vp.ghosts:
+                main._cut_ghosts = vp.ghosts = ghosts
+        elif mine is not None and vp.ghosts is mine:
+            vp.ghosts = []
+            main._cut_ghosts = None
+
     # ------------------------------------------------------------------ preview / commit
     def schedule_preview(self):
         self._timer.start(90)
@@ -2183,11 +2219,13 @@ class FeatureDialog(_ResizableFrame):
     def _do_preview(self):
         self.feature["name"] = self.title.text().strip() or self.feature["name"]
         vp = self.main.viewport
-        if vp._manip_drag is None:          # don't rebuild the arrow while it's being dragged
-            vp.manipulators = self.manipulators()
         if self.ftype == "fill":
             self._gap_points = []
         err = self.main.show_preview(self.feature, self.index, self.overlays())
+        if vp._manip_drag is None:          # don't rebuild the arrow while it's being dragged
+            vp.manipulators = self.manipulators()     # after the preview: the arrow follows the way it went
+        self._cut_ghost()
+        vp.update()
         if self.ftype == "fill":             # an open boundary: mark the two open ends and hold OK back
             gap = bool(err) and err.startswith(K.FILL_GAP)
             if gap:
@@ -2302,10 +2340,11 @@ class SketchDialog(_ResizableFrame):
         self.plane_field = SelectionField("plane", "Sketch plane", {"plane"}, multi=False)
         self.plane_field.activated.connect(self._activate)
         lay.addWidget(self.plane_field)
+        # the display toggles keep their last setting from one sketch to the next (MainWindow._sketch_display_toggles)
         self.show_cons = QCheckBox("Show constraints")
-        self.show_cons.setChecked(True)
+        self.show_cons.setChecked(str(main.settings.value("sketch_show_constraints", "true")).lower() != "false")
         self.show_regions = QCheckBox("Show sketch regions")
-        self.show_regions.setChecked(True)
+        self.show_regions.setChecked(str(main.settings.value("sketch_show_regions", "true")).lower() != "false")
         self.see_through = QCheckBox("See through solids while sketching")
         self.see_through.setChecked(str(main.settings.value("sketch_see_through", "true")).lower() != "false")
         lay.addWidget(self.show_cons)

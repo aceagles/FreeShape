@@ -16,6 +16,7 @@ from .. import kernel as K
 from . import theme
 from . import boxsel
 from . import navstyles
+from . import cursors
 from .camera import Camera, STANDARD_VIEWS, basis
 
 PLANE_HALF = 75.0          # the default planes are 150 x 150 mm
@@ -130,6 +131,7 @@ def _seg_dist(px, py, A, B):
 
 
 class Viewport(QOpenGLWidget):
+    MESH_CACHE_MIN = 600            # meshes the cache keeps at least; a bigger scene raises it (`fit_mesh_cache`)
     selectionChanged = Signal()
     hoverChanged = Signal(object)
     contextRequested = Signal(object, QPoint)       # Pick or None, global pos
@@ -189,6 +191,8 @@ class Viewport(QOpenGLWidget):
         self.count_badge.hide()
         self.selectionChanged.connect(self._update_count_badge)
         self._mesh_cache = {}
+        self._mesh_cache_limit = self.MESH_CACHE_MIN     # raised to fit the scene: a big import must not mesh itself again on every draw
+        self._base_meshes = {}           # unplaced geometry -> its mesh, for parts placed many times (K.tessellate)
         self._placed_cache = {}
         self.progress_cb = None   # callable(i, n, text) while a long import fills the scene
         self.feature_hl = None    # {"faces": {pid: {i}}, "edges": {pid: {i}}, "polys": [pts]} from the feature list
@@ -247,16 +251,21 @@ class Viewport(QOpenGLWidget):
         hit = self._mesh_cache.get(key)
         if hit is not None and hit[0].IsSame(shape) and hit[0].IsEqual(shape):
             return hit[1]
-        m = K.tessellate(shape)
-        if len(self._mesh_cache) > 600:
+        m = K.tessellate(shape, bases=self._base_meshes)
+        if len(self._mesh_cache) > self._mesh_cache_limit:
             self._mesh_cache.clear()
         self._mesh_cache[key] = (shape, m)
         return m
 
+    def fit_mesh_cache(self, n):
+        """Make room in the mesh cache for a scene of `n` parts. Called before the engine seeds a scene's meshes:
+        a cache that filled up halfway through would drop the first ones, and they would be meshed again here."""
+        self._mesh_cache_limit = max(self.MESH_CACHE_MIN, 2 * n)
+
     def seed_mesh(self, shape, mesh, kind="part"):
         """Show `mesh` (made elsewhere: the engine's worker) for `shape` instead of meshing it here: the next
         set_scene finds it in the cache."""
-        if len(self._mesh_cache) > 600:
+        if len(self._mesh_cache) > self._mesh_cache_limit:
             self._mesh_cache.clear()
         self._mesh_cache[(kind, hash(shape))] = (shape, mesh)
 
@@ -284,6 +293,9 @@ class Viewport(QOpenGLWidget):
         """parts: [(pid, shape, color, face_colors, transform, local_shape)] (the last three optional);
         planes: [(key, Plane, label)]; axes: [(key, origin, direction, span, label)]; sketches: [(fid, SketchResult)]."""
         parts = [tuple(x) + (None,) * (6 - len(x)) + (False,) * (7 - max(len(x), 6)) for x in parts]
+        self.fit_mesh_cache(len(parts))
+        if len(self._base_meshes) > self._mesh_cache_limit:
+            self._base_meshes.clear()
         cb = self.progress_cb if len(parts) > 15 else None
         built = []
         for i, (pid, shape, color, _fc, M, local, _ref) in enumerate(parts):
@@ -2206,6 +2218,8 @@ class Viewport(QOpenGLWidget):
                 self.update()
                 return
             if self._nav is not None:
+                if self._moved:
+                    self.setCursor(cursors.nav_cursor(self._nav))
                 if self._nav == "orbit":
                     if self._moved:
                         if self._pivot is None:   # the orbit began part-way through the drag (a chord)
@@ -2254,7 +2268,7 @@ class Viewport(QOpenGLWidget):
                 self.hoverChanged.emit(None)
                 self.update()
             return
-        self.setCursor(Qt.ArrowCursor)
+        self.refresh_cursor()
         if self.sketcher:
             self.sketcher.mouse_move(self, x, y, e)
             self.update()
@@ -2448,6 +2462,8 @@ class Viewport(QOpenGLWidget):
             self.update()
             return
         nav, self._nav = self._nav, None
+        if nav is not None:
+            self.refresh_cursor()
         if nav is not None and self._moved:
             return                                       # the drag turned / moved / zoomed the view: not a click
         if press[2] == Qt.RightButton and not self._moved:
@@ -2464,7 +2480,7 @@ class Viewport(QOpenGLWidget):
         if self._part_drag:
             self._part_drag = False
             self.drag_handler.release(pos.x(), pos.y(), e, self._moved)
-            self.setCursor(Qt.ArrowCursor)
+            self.refresh_cursor()
             if self._moved:
                 self.update()
                 return
@@ -2632,6 +2648,11 @@ class Viewport(QOpenGLWidget):
             M = rot_axis(Rr, math.radians(deg) * sign_v)
         pivot = np.zeros(3) if self.orbit_mode == "origin" else self.orbit_pivot(-1e6, -1e6)
         self.rotate_view_about(M @ Rb, M @ Ru, pivot, duration=0.15)
+
+    def refresh_cursor(self):
+        """The cursor for the mouse at rest: the active sketch tool's (cursors.tool_cursor), else the arrow."""
+        tool = getattr(self.sketcher, "tool", "select") if self.sketcher else "select"
+        self.setCursor(cursors.tool_cursor(tool))
 
     def keyPressEvent(self, e):
         if self.calibrating is not None and e.key() == Qt.Key_Escape:

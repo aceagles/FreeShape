@@ -78,7 +78,8 @@ def fetch_blobs(obj, lookup, have):
     """{key: bytes} of the blobs `lookup` holds that `obj` (decoded JSON: tab data or an edit) names and `have`
     does not hold yet, followed through blobs that are JSON themselves (a Context capture's listing names its
     neighbours' blobs). A blob key is any 64-hex string the lookup has, so a kind that adds blob keys to its data
-    needs nothing here."""
+    needs nothing here. Blobs are read with the import size limit (an imported STEP file is one of them): the tab
+    itself still refuses any other blob over the usual limit when it reads it."""
     found, todo = {}, [obj]
     while todo:
         x = todo.pop()
@@ -89,7 +90,7 @@ def fetch_blobs(obj, lookup, have):
             todo.extend(x)
         elif isinstance(x, str) and len(x) == 64 and x not in have and x not in found \
                 and _BLOB_KEY.fullmatch(x) and lookup.has(x):
-            b = found[x] = bytes(lookup.get(x))
+            b = found[x] = bytes(lookup.get(x, max_bytes=blobstore.IMPORT_MAX_BYTES))   # an imported STEP file can be big; the tab reads every other blob with the usual limit
             if b[:1] in (b"{", b"["):
                 try:
                     todo.append(json.loads(b.decode("utf-8")))
@@ -693,26 +694,30 @@ class StudioTab(_Tab):
                 else {}
             out = self._outputs_of(st, errors, refs)
             if not err:                              # I6.3: the dialog's drag arrows, read on the state before it
-                out.manipulators = self._manipulators(feat, index)
+                out.manipulators = self._manipulators(feat, index, st)
         except Exception as e:                       # noqa: BLE001  (a preview never takes the worker down)
             return {"feature": fid, "ok": False, "outputs": None, "error": f"{name}: {type(e).__name__}: {e}"}
         return {"feature": fid, "ok": not err, "outputs": out, "error": f"{name}: {err}" if err else None}
 
-    def _manipulators(self, feat, index):
-        """The drag arrows of a previewed feature, read on the model before it. They are a hint: any failure is []."""
+    def _manipulators(self, feat, index, built=None):
+        """The drag arrows of a previewed feature, read on the model before it and, for the way an extrude went, on
+        `built`, the previewed model. They are a hint: any failure is []."""
         try:
-            return plain(DSC.manipulators(feat["type"], feat["params"], self.doc.state_before(index)))
+            return plain(DSC.manipulators(feat["type"], feat["params"], self.doc.state_before(index), built,
+                                          feat["id"]))
         except Exception:                            # noqa: BLE001
             return []
 
     def _outputs_of(self, st, errors, error_refs):
         doc, enc = self.doc, self.engine.encoder
+        # I1.2: caches big enough that this model stays in them (a preview's `st` may hold more parts than the tabs)
+        enc.fit(max(self.engine.studio_part_count(), len(st.parts)))
         for p in st.parts.values():     # I3.7: hand each part its element-name map (encode.element_names reads it)
             if getattr(p, "named", None) is None:
                 p.named = st.named(p.id)
-        parts = [enc.part(p, hidden=p.id in doc.hidden_parts) for p in st.parts.values()
+        parts = [enc.part(p, hidden=p.id in doc.hidden_parts, placed=enc.placed) for p in st.parts.values()
                  if not p.reference]     # I5.3: a Context body never leaves the studio ...
-        context = [enc.part(p, hidden=p.id in doc.hidden_parts) for p in st.parts.values()
+        context = [enc.part(p, hidden=p.id in doc.hidden_parts, placed=enc.placed) for p in st.parts.values()
                    if p.reference]       # ... except to its own window, in `context`, so it can show and mark them
         sketches = []
         for fid, res in st.sketches.items():
@@ -1329,9 +1334,9 @@ _TAB_CLASS = {"studio": StudioTab, "assembly": AssemblyTab, "drawing": DrawingTa
 class InProcessEngine(Engine):
     LINKS = True         # record the Link graph and rebuild dependents (off in a worker: the parent owns the graph)
 
-    def __init__(self, meshes=True):
+    def __init__(self, meshes=True, placed=False):
         self.generation = 0
-        self.encoder = Encoder(meshes=meshes)
+        self.encoder = Encoder(meshes=meshes, placed=placed)
         self.inputs = CrossTabInputs(self)
         self.links = self.inputs.resolver
         self.document_id = None        # the Document these tabs belong to (`use_document`)
@@ -1339,6 +1344,11 @@ class InProcessEngine(Engine):
         self.by_tab_id = False         # a tab was opened by data with no path: tab-id sources match by id only
         self._tabs: dict[str, _Tab] = {}
         self._counter = 0
+
+    def studio_part_count(self):
+        """Parts in every Part Studio tab this engine holds: what the shared Encoder must keep (Encoder.fit)."""
+        return sum(len(getattr(t.doc.state, "parts", None) or ()) for t in self._tabs.values()
+                   if isinstance(t, StudioTab))
 
     def use_document(self, document_id, registry=None):
         """Say which Document the tabs belong to: a source naming another Document is then never matched to a

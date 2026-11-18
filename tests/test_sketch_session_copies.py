@@ -75,7 +75,10 @@ def _desk_mirror(d, sel, axis_at):
     s.set_tool("sk_mirror")
     s.mouse_move(VP, *_px(*axis_at), _Ev())
     s.mouse_press(VP, *_px(*axis_at), _Ev())
-    assert len(s.sk.entities) > len(d["entities"]) and s.tool == "select"
+    # the desktop picks the line first and stays on (master #39): the geometry selected before is mirrored by that
+    # click, in one step, and the tool ends as Esc or Enter end it
+    assert len(s.sk.entities) > len(d["entities"]) and s.tool == "sk_mirror"
+    s.set_tool("select")
     return s
 
 

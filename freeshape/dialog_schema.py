@@ -1540,7 +1540,37 @@ def _vec(v):
     return [float(x) for x in np.asarray(v, float).reshape(-1)]
 
 
-def manipulators(ftype, params, base_state):
+def extrude_arrow(p, base_state, built=None, fid=None):
+    """The drag arrow of an extrude with prepared params `p` (numbers, not expressions), or None when it has none:
+        origin     the profile centroid
+        went       unit vector, the way the extrude's first end went
+        depth      its depth, never negative
+        flip       whether it runs the other way from its start direction (Opposite direction, or a negative depth)
+        symmetric  True for the Symmetric end
+    `went` is the runner's own record (`ModelState.extrude_dirs[fid]`) in `built`, the model with the feature
+    built: that includes a cut turned round to go into the part, so arrow, preview and result agree. Without
+    `built` (before the first preview) it is worked out from the profile as the runner starts out."""
+    if p.get("end") == "through":
+        return None
+    profs = F._profiles(base_state, p)
+    if not profs:
+        return None
+    infos = [K.face_info(f) for f in profs]
+    area = sum(i["area"] for i in infos) or 1.0
+    origin = sum(np.array(i["c"]) * i["area"] for i in infos) / area
+    depth, flip = F.signed_extent(p.get("depth", 10), p.get("flip"))
+    got = getattr(built, "extrude_dirs", {}).get(fid) if built is not None and fid is not None else None
+    if got is not None:
+        went = np.asarray(got, float)
+    else:
+        n = np.asarray(F._profile_normal(base_state, p, profs), float)
+        if p.get("op") in ("remove", "intersect") and not p.get("regions"):
+            n = -n                       # cuts from a face go into the part
+        went = -n if flip else n
+    return {"origin": origin, "went": went, "depth": depth, "flip": flip, "symmetric": p.get("end") == "symmetric"}
+
+
+def manipulators(ftype, params, base_state, built=None, fid=None):
     """The drag arrows of a feature dialog as plain data, one dict each (the desktop's `FeatureDialog.manipulators`
     wraps this and adds its closures; the engine preview sends it to the Browser client):
         field      the param the arrow drives ("depth", "offset")
@@ -1553,34 +1583,31 @@ def manipulators(ftype, params, base_state):
         min        the smallest absolute value a drag may give, or None
         label      the value as the desktop prints it, with its unit
     `params` may hold expressions; they are evaluated against `base_state` (the model before the feature).
+    `built` is the model with the feature built (a preview's) and `fid` the feature's id in it: an Extrude's arrow
+    then follows the way the runner took it (`extrude_arrow`).
     Extrude and an offset Plane have an arrow, every other type has none (Split's keep-side arrows stay
     desktop-only). Never raises for a feature that cannot be drawn: it gives []. Qt-free."""
     if ftype not in ("extrude", "plane"):
         return []
-    fid = getattr(base_state, "current_fid", None)       # prepare() records the feature it is about to run
+    current = getattr(base_state, "current_fid", None)   # prepare() records the feature it is about to run
     try:
-        p = F.prepare({"id": fid, "type": ftype, "params": dict(params or {})}, base_state)["params"]
+        p = F.prepare({"id": current, "type": ftype, "params": dict(params or {})}, base_state)["params"]
     except K.KernelError:
         return []
     try:
         if ftype == "extrude":
-            if p.get("end") == "through":
+            a = extrude_arrow(p, base_state, built, fid)
+            if a is None:
                 return []
-            profs = F._profiles(base_state, p)
-            if not profs:
-                return []
-            n = np.asarray(F._profile_normal(base_state, p, profs), float)
-            if p.get("op") in ("remove", "intersect") and not p.get("regions"):
-                n = -n                   # cuts from a face go into the part
-            infos = [K.face_info(f) for f in profs]
-            area = sum(i["area"] for i in infos) or 1.0
-            origin = sum(np.array(i["c"]) * i["area"] for i in infos) / area
-            symmetric = p.get("end") == "symmetric"
-            depth, flip = F.signed_extent(p.get("depth", 10), p.get("flip"))
+            symmetric, depth, flip = a["symmetric"], a["depth"], a["flip"]
+            # `dir` is the axis a drag is measured along, the same whichever way the extrude now runs (the reader
+            # sets flip to value < 0): the way it went, turned back when it is flipped. The arrow's tip,
+            # origin + dir * value, is then where the extrude ends, also for a cut turned round into the part.
+            axis = a["went"] if symmetric or not flip else -a["went"]
             value = depth / 2 if symmetric else (-depth if flip else depth)
-            return [{"field": "depth", "flip": "flip", "origin": _vec(origin), "dir": _vec(n), "value": float(value),
-                     "symmetric": symmetric, "snap": "view", "min": 1e-3 if symmetric else None,
-                     "label": fmt(depth) + " mm"}]
+            return [{"field": "depth", "flip": "flip", "origin": _vec(a["origin"]), "dir": _vec(axis + 0.0),
+                     "value": float(value), "symmetric": symmetric, "snap": "view",
+                     "min": 1e-3 if symmetric else None, "label": fmt(depth) + " mm"}]
         if F.plane_type(p) != "offset":
             return []
         planes_ = [(k, r) for k, r in F.plane_items(p) if F.plane_role(k, r) == "plane"]

@@ -19,6 +19,7 @@ import hashlib
 import io
 import json
 import zlib
+from collections import OrderedDict
 
 import numpy as np
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
@@ -31,7 +32,7 @@ from .contract import FeatureOut, FolderOut, MateConnectorOut, MeshOut, PartOut,
 
 _BREP_VERSION = TopTools_FormatVersion.TopTools_FormatVersion_VERSION_1
 _KIND_OF_LETTER = {"F": "face", "E": "edge", "V": "vertex"}
-_CACHE_LIMIT = 512
+_CACHE_MIN = 512      # the least each Encoder cache keeps; `Encoder.fit` raises it to twice the model's parts
 
 
 def brep_text(shape) -> bytes:
@@ -74,8 +75,8 @@ def named_elements(named) -> dict:
     return out
 
 
-def mesh_out(shape) -> MeshOut:
-    m = K.tessellate(shape)
+def mesh_out(shape, bases=None) -> MeshOut:
+    m = K.tessellate(shape, bases=bases)
     return MeshOut(verts=np.asarray(m.verts, np.float32), normals=np.asarray(m.normals, np.float32),
                    tris=np.asarray(m.tris, np.uint32), tri_face=np.asarray(m.tri_face, np.int32) + 1,
                    edge_polys=[np.asarray(p, np.float32) for p in m.edge_polys],
@@ -83,52 +84,116 @@ def mesh_out(shape) -> MeshOut:
                    face_ranges=[(int(a), int(b)) for a, b in m.face_ranges])
 
 
+def _touch(cache, key):
+    """The entry under `key`, now the most recently used, or None."""
+    hit = cache.get(key)
+    if hit is not None:
+        cache.move_to_end(key)
+    return hit
+
+
 class Encoder:
     """Shape -> (BREP bytes, hash) and hash -> mesh, cached so an unchanged part is neither written nor
-    meshed again on the next `outputs`. Entries hold the shape itself, so its id() cannot be reused."""
+    meshed again on the next `outputs`. Entries hold the shape itself, so its id() cannot be reused.
 
-    def __init__(self, meshes=True):
+    Each cache drops its least recently used entries past `limit`. `fit(n)` sets the limit from the model:
+    twice its part count, never under _CACHE_MIN, so one `outputs` never evicts what it is about to read
+    again. A fixed 512 used to clear the caches partway through a model with more parts than that, and every
+    edit then encoded the whole model again (I1.2)."""
+
+    def __init__(self, meshes=True, placed=False):
         self.meshes = meshes
-        self._brep = {}      # id(shape) -> (shape, compressed brep, hash)
-        self._mesh = {}      # hash -> MeshOut
+        self.placed = placed     # `part(placed=True)` may send a placed part (PartOut.loc) -- the window reads it
+        self.limit = _CACHE_MIN
+        self._brep = OrderedDict()       # id(shape) -> (shape, compressed brep, hash)
+        self._mesh = OrderedDict()       # hash -> MeshOut
+        self._bases = OrderedDict()      # hash(unplaced shape) -> (unplaced shape, compressed brep, hash)
+        self._mesh_bases = OrderedDict()  # unplaced geometry -> its mesh, so a placed copy is not meshed again
+        #                                   (K.tessellate)
+
+    def fit(self, parts):
+        """Size the caches for a model of `parts` parts (StudioTab.outputs calls it before encoding)."""
+        self.limit = max(_CACHE_MIN, 2 * int(parts))
+        for cache in (self._brep, self._mesh, self._bases, self._mesh_bases):
+            self._trim(cache)
+
+    def _trim(self, cache):
+        while len(cache) > self.limit:
+            cache.popitem(last=False)
+
+    def _put(self, cache, key, value):
+        cache[key] = value
+        cache.move_to_end(key)
+        self._trim(cache)
 
     def brep(self, shape):
-        hit = self._brep.get(id(shape))
+        hit = _touch(self._brep, id(shape))
         if hit is None or hit[0] is not shape:
-            text = brep_text(shape)
-            hit = (shape, zlib.compress(text, 6), hashlib.sha256(text).hexdigest())
-            if len(self._brep) >= _CACHE_LIMIT:
-                self._brep.clear()
-            self._brep[id(shape)] = hit
+            hit = (shape, *self._write(shape))
+            self._put(self._brep, id(shape), hit)
         return hit[1], hit[2]
+
+    @staticmethod
+    def _write(shape):
+        """(compressed BREP, hash) of a shape, uncached."""
+        text = brep_text(shape)
+        return zlib.compress(text, 6), hashlib.sha256(text).hexdigest()
 
     def seed(self, shape, data, digest):
         """Record a shape rebuilt from (compressed BREP `data`, `digest`) -- a part another tab sent -- so it
         is passed on with the very bytes and hash it came with, never re-written."""
-        if len(self._brep) >= _CACHE_LIMIT:
-            self._brep.clear()
-        self._brep[id(shape)] = (shape, data, digest)
+        self._put(self._brep, id(shape), (shape, data, digest))
 
     def mesh(self, shape, digest):
         if not self.meshes:
             return None
-        hit = self._mesh.get(digest)
+        hit = _touch(self._mesh, digest)
         if hit is None:
-            hit = mesh_out(shape)
-            if len(self._mesh) >= _CACHE_LIMIT:
-                self._mesh.clear()
-            self._mesh[digest] = hit
+            hit = mesh_out(shape, self._mesh_bases)
+            self._put(self._mesh, digest, hit)
+            self._trim(self._mesh_bases)
         return hit
 
-    def part(self, part, hidden=False, mesh=True) -> PartOut:
-        """A features.Part as output, in its own coordinates (`mesh=False`: without its display mesh)."""
-        data, digest = self.brep(part.shape)
+    def base(self, shape):
+        """(BREP bytes, hash) of a shape with its location taken off: the same object for every placed copy of
+        one geometry, so it is written, hashed and sent once. Kept here only: `shape` is a fresh unplaced copy
+        on every call, so filing it under its id() in the BREP cache would never be hit again."""
+        key = hash(shape)
+        hit = _touch(self._bases, key)
+        if hit is None or not hit[0].IsSame(shape):
+            hit = (shape, *self._write(shape))
+            self._put(self._bases, key, hit)
+        return hit[1], hit[2]
+
+    def _placement(self, shape):
+        """(unplaced shape, 4x4 matrix) of a placed shape (a rotation and/or a move, not a mirror), else None."""
+        loc = shape.Location()
+        if loc.IsIdentity() or loc.Transformation().IsNegative():
+            return None
+        return shape.Located(K.TopLoc_Location()), K.location_matrix(loc)
+
+    def part(self, part, hidden=False, mesh=True, placed=False) -> PartOut:
+        """A features.Part as output, in its own coordinates (`mesh=False`: without its display mesh).
+        `placed=True`: a part whose shape is a placed copy goes as its unplaced geometry plus `loc` (see
+        contract.PartOut), so an assembly's hundred identical screws are written, meshed and sent once."""
+        place = self._placement(part.shape) if placed else None
+        loc = base = None
+        if place is None:
+            data, digest = self.brep(part.shape)
+            geo, geo_digest = part.shape, digest
+        else:
+            geo, M = place
+            data, base = self.base(geo)
+            geo_digest = base
+            loc = [[float(x) for x in row] for row in M]
+            digest = hashlib.sha256((base + json.dumps(loc)).encode()).hexdigest()
         fc = None
         if part.face_colors:      # kept 0-based by features.py; 1-based here, like every output index
             fc = {int(i) + 1: tuple(float(c) for c in rgb) for i, rgb in part.face_colors.items()}
         return PartOut(id=str(part.id), name=str(part.name), color=tuple(float(c) for c in part.color),
                        hidden=bool(hidden), brep=data, hash=digest, names=element_names(part),
-                       mesh=self.mesh(part.shape, digest) if mesh else None, face_colors=fc)
+                       mesh=self.mesh(geo, geo_digest) if mesh else None, face_colors=fc, loc=loc,
+                       base=base or "")
 
 
 def sketch_out(fid, name, result) -> SketchOut:

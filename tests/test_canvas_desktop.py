@@ -114,6 +114,9 @@ def _insert(w, path):
 def _empty_studio(w):
     """A new empty Part Studio tab (no parts, so nothing stands in front of a canvas)."""
     w.new_doc()
+    # a new tab turns the view to Isometric 60 ms later (MainWindow._open_in_tab). A blank Part Studio takes no engine
+    # build to wait for (master #58), so that timer is waited out here, before a test sets its own view
+    QTest.qWait(150)
     _settle(w)
     w.act_planes.setChecked(False)          # the default planes are picked too: leave them out of the clicks
     return w.doc

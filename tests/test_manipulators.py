@@ -127,3 +127,56 @@ def test_a_new_extrude_preview_has_an_arrow_and_a_fillet_preview_has_none():
         assert got["ok"] and got["outputs"].manipulators == []
     finally:
         eng.close()
+
+
+def _cut_into_a_block_under_top():
+    """A 20 x 20 x 10 block below the Top plane and a circle sketched on Top, whose normal (+Z) points out of the
+    part: a blind Remove from it misses going up, so the runner turns it round (features.run_extrude). Returns the
+    doc and the params of that cut, 5 deep."""
+    from conftest import block_doc, region_refs, sketch_feature
+    doc = block_doc(w=20, d=20, h=10)
+    ext = doc.features[-1]
+    doc.replace_feature(dict(ext, params=dict(ext["params"], flip=True)))
+    sid = sketch_feature(doc, lambda s: s.add_circle(s.add_point(10, 10), 3.0))
+    params = dict(doc.make_feature("extrude")["params"], regions=region_refs(doc, sid), op="remove", depth=5.0,
+                  end="blind")
+    return doc, params
+
+
+def _tip(m):
+    return np.asarray(m["dir"], float) * m["value"]
+
+
+def test_the_arrow_of_a_cut_the_runner_turned_round_ends_in_the_part():
+    """master #57 on the moved code: with the previewed model the arrow follows `ModelState.extrude_dirs`, and a drag
+    below zero still means flip (the wire's rule), whichever way Opposite direction is set."""
+    doc, params = _cut_into_a_block_under_top()
+    index = len(doc.features)
+    base = doc.state_before(index)
+    for flip in (False, True):
+        feat = {"id": "P1", "type": "extrude", "name": "Cut", "suppressed": False, "params": dict(params, flip=flip)}
+        built, err = doc.preview(feat, index)
+        assert not err and np.allclose(built.extrude_dirs["P1"], (0, 0, -1))
+        (m,) = DSC.manipulators("extrude", feat["params"], base, built, "P1")
+        assert np.allclose(_tip(m), (0, 0, -5.0)) and (m["value"] < 0) is flip and m["label"] == "5 mm"
+        assert all(type(x) is float for x in m["dir"]) and abs(np.linalg.norm(m["dir"]) - 1) < 1e-9
+    (m,) = DSC.manipulators("extrude", dict(params, flip=False), base)     # before a preview: the profile's normal
+    assert np.allclose(_tip(m), (0, 0, 5.0))
+    (m,) = DSC.manipulators("extrude", dict(params, end="symmetric"), base, built, "P1")
+    assert m["value"] == 2.5 and m["symmetric"]
+
+
+def test_an_engine_preview_of_a_turned_round_cut_sends_the_arrow_into_the_part(tmp_path):
+    doc, params = _cut_into_a_block_under_top()
+    path = str(tmp_path / "block.fshape")
+    doc.save(path)
+    eng = InProcessEngine()
+    try:
+        tab = eng.open_tab(path)
+        got = eng.preview(tab, None, "extrude", params)
+        assert got["ok"], got["error"]
+        (m,) = got["outputs"].manipulators
+        assert np.allclose(_tip(m), (0, 0, -5.0)) and m["value"] == 5.0 and m["field"] == "depth"
+        assert wire.from_wire(wire.to_wire(got["outputs"])).manipulators == got["outputs"].manipulators
+    finally:
+        eng.close()

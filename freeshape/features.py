@@ -256,6 +256,9 @@ class SketchResult:
     # face, edge and vertex, `region_names[i]` is the name of regions[i] (None if it has none).
     named: object = None
     region_names: list = field(default_factory=list)
+    # the part whose face the sketch is drawn on (None on a datum or standard plane): a mate connector on the
+    # sketch's geometry belongs to that part unless another owner is chosen
+    face_part: str = None
 
     def region_index(self, face):
         """The position of a region face in `regions`, or None."""
@@ -296,13 +299,16 @@ class ModelState:
     surface_counter: int = 0
     # canvas feature id -> the placed image (run_canvas, I12.1): plain values, in feature order. No part.
     canvases: dict = field(default_factory=dict)
+    # extrude feature id -> the unit direction its first end went, after every flip the runner applies (a negative
+    # depth, Opposite direction, a cut going into the part). The dialog's drag arrow reads it from the preview.
+    extrude_dirs: dict = field(default_factory=dict)
 
     def copy(self):
         return ModelState(dict(self.parts), dict(self.sketches), dict(self.planes), self.part_counter,
                           dict(self.vars), dict(self.sheet), dict(self.feature_part_counts), dict(self.old_ids),
                           set(self.recovered), {k: v for k, v in self.names.items() if k in self.parts},
                           dict(self.connectors), dict(self.history), dict(self.axes), self.surface_counter,
-                          dict(self.canvases))
+                          dict(self.canvases), dict(self.extrude_dirs))
 
     def named(self, pid):
         """The element map of part `pid`, or None when it has none or the part's shape has since been
@@ -467,7 +473,8 @@ def resolve(state: ModelState, ref, kind, fid=None):
     return best
 
 
-def resolve_plane(state: ModelState, ref) -> K.Plane:
+def resolve_plane(state: ModelState, ref, out=None) -> K.Plane:
+    """The plane `ref` names. For a face, `out` (a dict, when given) gets "part": the id of the face's part."""
     kind = ref.get("kind")
     if kind == "std":
         return K.std_plane(ref["name"])
@@ -476,7 +483,9 @@ def resolve_plane(state: ModelState, ref) -> K.Plane:
             raise K.KernelError("Missing plane reference")
         return state.planes[ref["fid"]]
     if kind == "face":
-        _, f = resolve(state, ref["face"], "face")
+        pid, f = resolve(state, ref["face"], "face")
+        if out is not None:
+            out["part"] = pid
         pl = K.planar_face_plane(f)
         if pl is None:
             raise K.KernelError("Face is not planar")
@@ -1297,6 +1306,19 @@ def apply_body(state: ModelState, body, op: str, fid: str, scope=None, named=Non
         raise K.KernelError("Feature does not intersect any part")
 
 
+def removed_material(before, after):
+    """The solid material in `before` that `after` no longer has, as one shape, or None when nothing went.
+    Parts both states share untouched are skipped, so only the parts a feature cut are compared."""
+    gone = [p.shape for p in before.parts.values() if not p.reference and K.solids(p.shape)
+            and not any(q.shape.IsSame(p.shape) for q in after.parts.values())]
+    if not gone:
+        return None
+    kept = [q.shape for q in after.parts.values() if K.solids(q.shape)
+            and not any(p.shape.IsSame(q.shape) for p in before.parts.values())]
+    out = K.compound(gone) if not kept else K.cut(K.compound(gone), K.compound(kept))
+    return out if out is not None and K.solids(out) else None
+
+
 def _apply_surfaces(state, surfs, op, fid, targets, tool):
     """The surface bodies of a tool body (new / add): `new` makes one `Surface n` part each; `add` sews each
     to the surface parts in `targets` it shares an edge with (the first keeps its id) and makes a new part
@@ -1606,7 +1628,7 @@ def _derived_sketch(out, fid, label):
 
 def run_mate_connector(state, f):
     """A Mate connector on a face or edge of a part (or on the studio origin, owned by a part). It belongs to the
-    picked element's part unless `owner` names another part or sketch (Onshape's Owner part).
+    picked element's part (for sketch geometry: the part whose face the sketch is on, else the sketch) unless `owner` names another part or sketch (Onshape's Owner part).
     The element is found by name (`resolve`); the frame comes from assembly.connector_frame (or snap_frame for a
     snap point) and X is rebuilt from the stored `x_ref` (I1.14), so an edit that changes which face edge is
     longest does not turn X round. `flip` reverses Z and keeps X. A missing element or owner part is an error."""
@@ -1626,7 +1648,12 @@ def run_mate_connector(state, f):
                                 else "Pick the part that owns the origin connector")
         pid, fr = owner, {"o": np.zeros(3), "z": np.array([0.0, 0.0, 1.0]), "x": np.array([1.0, 0.0, 0.0])}
     elif ref.get("sketch"):
+        # on a sketch drawn on a part's face the connector is that part's, as on the face itself (Onshape's
+        # connectors always have an owner part); on a sketch on a plane it is the sketch's
         pid, sketch_fid, fr = None, ref["sketch"], _sketch_connector_frame(state, ref)
+        on = getattr(state.sketches.get(ref["sketch"]), "face_part", None)
+        if on in state.parts:
+            pid, sketch_fid = on, None
         if p.get("x_ref") is not None:
             fr = AS.apply_x_ref(fr, p["x_ref"])
     else:
@@ -1930,7 +1957,8 @@ def refresh_used_edges(state, plane, sk, lost=None) -> bool:
 
 def run_sketch(state, f):
     p = f["params"]
-    plane = resolve_plane(state, p["plane"])
+    on = {}
+    plane = resolve_plane(state, p["plane"], on)
     sk = Sketch.from_dict(p["sketch"])
     # dimensions driven by variables are re-evaluated and the sketch re-solved
     driven = [c for c in sk.constraints if isinstance(c.get("expr"), str)]
@@ -1943,15 +1971,20 @@ def run_sketch(state, f):
     # part edges used in the sketch are projected again from the model as it is now
     if refresh_used_edges(state, plane, sk) or driven:
         sk.solve()
+    state.sketches[f["id"]] = sketch_result(f["id"], plane, sk)
+    state.sketches[f["id"]].face_part = on.get("part")
+
+
+def sketch_result(fid, plane, sk) -> SketchResult:
+    """The SketchResult of the solved sketch `sk` on `plane`: its region faces, their signatures and names."""
     regions, history, edges = K.sketch_regions(plane, sk.curves(), with_history=True)
     bb = K.bbox(K.compound(regions)) if regions else None
     try:
-        named = N.name_sketch(regions, history, edges, f["id"])
+        named = N.name_sketch(regions, history, edges, fid)
         names = [named.name_of(r) for r in regions]
     except N.NamingError:
         named, names = None, [None] * len(regions)     # unnameable ids: references fall back to signatures
-    state.sketches[f["id"]] = SketchResult(plane, sk, regions, [region_signature(r) for r in regions], bb,
-                                           named, names)
+    return SketchResult(plane, sk, regions, [region_signature(r) for r in regions], bb, named, names)
 
 
 def _profiles(state, p, fid=None, labels=None):
@@ -2192,6 +2225,11 @@ def _drafted_two_ways(state, fid, p, profs, direction, depth, depth2, symmetric,
     return body, name_feature(state, fid, [n for _, n in pieces], body, fused, "fuse_all", stamp=False)
 
 
+def _unit_tuple(v):
+    v = np.asarray(v, float)
+    return tuple(float(x) for x in v / (np.linalg.norm(v) or 1.0))
+
+
 def run_extrude(state, f):
     p = legacy_up_to(f["params"])
     creation = p.get("creation", "solid")
@@ -2269,15 +2307,18 @@ def run_extrude(state, f):
     if end in UP_TO:
         dist = _up_to_blind(state, p, profs, n)
         if dist is not None:
+            state.extrude_dirs[f["id"]] = _unit_tuple(n if dist > 0 else -n)
             body, hist = K.extrude(profs, n if dist > 0 else -n, abs(dist), with_history=True)
             named = name_feature(state, f["id"], _profile_names(state, p) + thin_seeds, body,
                                  K._chain(thin_hist, hist) if thin else hist, "extrude")
             apply_body(state, body, op, f["id"], p.get("scope"), named)
             return
+        state.extrude_dirs[f["id"]] = _unit_tuple(d)
         body, named = _named_up_to(state, f["id"], p, profs, "extrude", d, (thin_hist, thin_seeds))
         apply_body(state, body, op, f["id"], p.get("scope"), named)
         return
     body, hist = make(d)
+    used = d
     if cutting and end == "blind" and not p.get("second") and state.parts:
         # like Onshape, a cut that misses everything is tried in the other direction
         targets = [state.parts[i] for i in (p.get("scope") or state.parts) if i in state.parts]
@@ -2285,10 +2326,11 @@ def run_extrude(state, f):
             first = dict(drafted)
             alt, alt_hist = make(-d)
             if any(K.intersects(t.shape, alt) for t in targets):
-                body, hist = alt, alt_hist
+                body, hist, used = alt, alt_hist, -d
             else:
                 drafted.clear()
                 drafted.update(first)
+    state.extrude_dirs[f["id"]] = _unit_tuple(used)
     if "named" in drafted:
         named = drafted["named"]
     else:
@@ -3089,10 +3131,11 @@ def run_import(state, f):
                 items = K.import_step_with_colors(path)
             except Exception:
                 items = [(s, None, None, {}) for s in K.import_step(path)]   # plain geometry as a fallback
+        seeded = {}      # the same geometry placed again (an assembly's repeated screw) is named once
         for shape, name, color, fcols in items:
             part = state.new_part(shape, f["id"], tuple(color) if color else None)
             state.parts[part.id] = Part(part.id, name or part.name, part.shape, part.color, fcols or None)
-            state.set_named(part.id, _import_names(part.shape, f["id"]))
+            state.set_named(part.id, _import_names(part.shape, f["id"], seeded))
     finally:
         os.unlink(path)
 
@@ -3186,14 +3229,23 @@ def run_canvas(state, f):
         "pixels": [int(info.width), int(info.height)]}
 
 
-def _import_names(shape, fid):
+def _import_names(shape, fid, seeded=None):
     """The element map of an imported solid. A STEP file carries no history, and FreeCAD's reader
     attaches no element map either (spec I1.7), so every element is seeded from the feature id and
-    its position in the shape's own sub-shape order, which the same bytes always reproduce."""
+    its position in the shape's own sub-shape order, which the same bytes always reproduce.
+    A placed copy of a solid (same geometry, another location) has the same sub-shape order and so the
+    same names: `seeded` ({hash: (unplaced shape, names)}) keeps them so each geometry is named once."""
+    base = shape.Located(K.TopLoc_Location()) if seeded is not None else None
+    hit = seeded.get(hash(base)) if base is not None else None
+    if hit is not None and hit[0].IsSame(base):
+        return N.NamedShape(shape, dict(hit[1]))
     try:
-        return N.seed(shape, fid, N.OP_FOR["import"])
+        named = N.seed(shape, fid, N.OP_FOR["import"])
     except N.NamingError:
         return None
+    if base is not None:
+        seeded[hash(base)] = (base, named.names)
+    return named
 
 
 def _tool_names(state, fid, shape, label):

@@ -81,11 +81,18 @@ TOOL_HINTS = {
     "slot": "Click the two end centres of the slot, then type its width — or click an existing line, arc or chain "
             "to wrap a slot round it.",
     "insert_file": "Pick a DXF or SVG file; set its size and layers, and its curves join this sketch.",
-    "sk_mirror": "Select geometry, then click the line to mirror it about.",
+    "sk_mirror": "Select the mirror line.",
     "sk_lpattern": "Select geometry, then click a line for the direction; type the count and spacing.",
     "sk_cpattern": "Select geometry, then click the centre point; type the count and angle.",
 }
 PICK_FIRST_TOOLS = {"sk_mirror", "sk_lpattern", "sk_cpattern"}   # keep the selection when chosen
+
+# Prompts for tools that take several picks: tool -> fn(sketcher) giving the hint for the step it is on, or None
+# to fall back to TOOL_HINTS. hint() reads this, and the viewport shows it in its status line after every click.
+STEP_HINTS = {
+    "sk_mirror": lambda s: "Select entities to mirror. Esc or Enter to finish."
+                           if s.mirror_axis is not None else None,
+}
 
 
 def _default_popup(vp, x, y, rows, on_hover, on_choose, on_close):
@@ -94,6 +101,15 @@ def _default_popup(vp, x, y, rows, on_hover, on_choose, on_close):
     p = SelectOtherPopup(rows, on_hover, on_choose, on_close, parent=vp)
     p.popup_at(vp.mapToGlobal(QPoint(int(x), int(y))))
     return p
+
+
+class _Mods:
+    """The modifiers of a Select other choice, as the mouse event a replayed click reads them from."""
+    def __init__(self, mods):
+        self._m = mods
+
+    def modifiers(self):
+        return self._m
 
 
 class Sketcher:
@@ -113,6 +129,9 @@ class Sketcher:
         self.hover = None
         self.popup_factory = _default_popup      # (vp, x, y, rows, on_hover, on_choose, on_close); tests swap it
         self._popup = None
+        self._other_at = None        # (vp, x, y) where the Select other list was opened
+        self._other_edge_hover = False   # the list's hover put a part edge in the viewport's hover
+        self._forced = None          # a Select other row being replayed as a click: (kind, id) or a model edge Pick
         self._last_xy = None
         self.show_regions = True
         self.show_constraints = True
@@ -124,6 +143,8 @@ class Sketcher:
         self._dim_rects = {}
         self._glyph_rects = []
         self._editor: QLineEdit | None = None
+        self._editor_users = False   # the open box holds the user's own edit: Esc cancels just that
+        self._editor_finish = None
         self._drag = None
         self._box_start = None      # rubber-band selection: press point (screen) while dragging on empty space
         self._box = None
@@ -153,6 +174,9 @@ class Sketcher:
         self._first_cons = []   # inference constraints of the first click of a two-click tool
         self.infer_hits = []
         self._infer_cons = []
+        self.mid_mark = None    # (line id, snapped) for the midpoint square: the line under the cursor while drawing
+        self.mirror_axis = None     # Mirror: the line picked first; every entity picked after it is mirrored
+        self._mirrored = set()      # Mirror: entities mirrored (and their copies) this use of the tool
 
     def set_tool(self, tool):
         self._end_editor()
@@ -174,6 +198,11 @@ class Sketcher:
             return self._prompt_label
         if self.tool in CONSTRAINT_TOOLS:
             return CONSTRAINT_TOOLS[self.tool]
+        step = STEP_HINTS.get(self.tool)
+        if step is not None:
+            txt = step(self)
+            if txt:
+                return txt
         if self.tool == "dimension" and getattr(self, "dim_first", None) is not None:
             if self.dim_second is not None:
                 return "Click where the dimension should go."
@@ -221,6 +250,9 @@ class Sketcher:
         return np.array([s[0], s[1]])
 
     def hit(self, vp, x, y, kinds=("point", "entity", "constraint"), exclude=()):
+        f = self._forced
+        if f is not None:                    # a Select other row stands in for whatever is under the cursor
+            return f if isinstance(f, tuple) and f[0] in kinds and f[1] not in exclude else None
         h = self.hits(vp, x, y, kinds, exclude)
         return h[0] if h else None
 
@@ -612,6 +644,18 @@ class Sketcher:
             return "V"
         return None
 
+    def _mid_mark(self, snap):
+        """(line id, snapped) when the cursor is on a line or its midpoint, else None. Like Onshape, the line's
+        midpoint gets a hollow square while the line is hovered, filled once the cursor snaps to it."""
+        if not snap or snap[0] not in ("on", "mid"):
+            return None
+        e = self.sk.entities.get(snap[1])
+        if not e or e["type"] != "line":
+            return None
+        return snap[1], snap[0] == "mid"
+
+    MID_MARK_PX = 9.0
+
     def _hit_midpoint(self, vp, x, y, exclude=()):
         best = (8.0, None)
         for eid, e in self.sk.entities.items():
@@ -769,7 +813,7 @@ class Sketcher:
         if t == "dimension":
             return self._dimension_click(vp, x, y)
         if t == "use":
-            pk = vp.pick(x, y, kinds={"edge"}) or self._pick_axis(vp, x, y)
+            pk = self._edge_pick(vp, x, y)
             if pk and pk.kind == "axis":
                 self._use_axis(vp, pk)
             elif pk:
@@ -788,7 +832,10 @@ class Sketcher:
         if t in DRAW_TOOLS:
             return self._draw_click(vp, x, y)
         if t in ("sk_fillet", "offset", "slot", "sk_mirror", "sk_lpattern", "sk_cpattern"):
-            return self._ops_click(vp, x, y, e)
+            r = self._ops_click(vp, x, y, e)
+            if self.tool == t:
+                vp.status_text = self.hint()      # a tool that takes several picks says what to pick next
+            return r
         return False
 
     def mouse_drag(self, vp, x, y, e):
@@ -909,6 +956,7 @@ class Sketcher:
                     else (self.uv(vp, x, y), None))
         self.cursor_uv = uv
         self.snap_info = snap
+        self.mid_mark = self._mid_mark(snap)
         if self.tool == "arc_center" and len(self.temp) == 2 and uv is not None:
             c = self.temp[0][0]
             ang = math.atan2(uv[1] - c[1], uv[0] - c[0])
@@ -952,19 +1000,22 @@ class Sketcher:
             self.temp = []
 
     def escape(self):
-        had_editor = self._editor is not None
+        """One Esc, as in Onshape, and never one that changes nothing you can see:
+        - a value the user is editing (a dimension opened with a double-click, or an offered box they have
+          typed into) is cancelled, and nothing else changes;
+        - otherwise a tool other than Select is left, together with what it had half drawn, its picks and any
+          box it offered (a spline keeps the points clicked so far; a live value prompt keeps its value);
+        - with Select active, the selection is cleared."""
+        if self._editor is not None and self._editor_users:
+            self._close_editor()
+            return
         self._end_editor()
         if self.tool == "spline" and len(self.temp) >= 2:
             self._finish_spline()             # Esc keeps the curve drawn so far, like the line chain
-            return
-        if self.temp or self.chain_anchor is not None or self.dim_first or self.cons_picks:
-            self._reset_tool_state()
-            self.selection = []
-        elif had_editor:
-            pass                      # first Esc just dismisses the dimension box
-        elif self.tool != "select":
-            self.set_tool("select")
+        if self.tool != "select":
+            self.set_tool("select")           # also drops the half-drawn shape, the picks and the selection
         else:
+            self._reset_tool_state()
             self.selection = []
 
     def key_press(self, vp, e) -> bool:
@@ -973,12 +1024,15 @@ class Sketcher:
             self.escape()
             return True
         if k == Qt.Key_QuoteLeft:                # Onshape's shortcut for Select other
-            if self.tool != "select" or not self._last_xy:
+            if self._pick_kinds() is None or not self._last_xy:
                 return False
             self.open_select_other(vp, *self._last_xy)
             return True
         if k in (Qt.Key_Return, Qt.Key_Enter) and self.tool == "spline" and self.temp:
             self._finish_spline(vp)
+            return True
+        if k in (Qt.Key_Return, Qt.Key_Enter) and self.tool == "sk_mirror":
+            self.set_tool("select")              # Enter ends Mirror, as Esc does
             return True
         if k in (Qt.Key_Delete, Qt.Key_Backspace):
             self.delete_selection()
@@ -1186,8 +1240,31 @@ class Sketcher:
         if c and c["type"] in ("radius", "diameter"):
             label = "Show as diameter" if c["type"] == "radius" else "Show as radius"
             menu.addAction(label, lambda cid=c["id"]: (self.toggle_radius_diameter(cid), vp.update()))
-        if self.tool == "select" and len(self.hits(vp, x, y)) >= 2:
+        if len(self.select_other_rows(vp, x, y)) >= 2:
             menu.addAction("Select other\u2026", lambda: self.open_select_other(vp, x, y))
+
+    def _pick_kinds(self):
+        """What a click of the current tool picks, for Select other: None when the tool places points instead
+        (drawing tools snap rather than pick, so there is nothing to choose between)."""
+        t = self.tool
+        if t == "select":
+            return ("point", "entity", "constraint")
+        if t in CONSTRAINT_TOOLS or t in ("dimension", "sk_mirror", "sk_lpattern", "sk_cpattern"):
+            return ("point", "entity")
+        if t in ("trim", "extend", "offset"):
+            return ("entity",)
+        if t == "sk_fillet":
+            return ("point",)
+        if t == "use":
+            return ()
+        return None
+
+    def _edge_pick(self, vp, x, y):
+        """The part edge (or axis) a click of the use / dimension tool takes; a forced Select other row wins."""
+        f = self._forced
+        if f is not None:
+            return None if isinstance(f, tuple) else f
+        return vp.pick(x, y, kinds={"edge"}) or self._pick_axis(vp, x, y)
 
     def _hit_label(self, h):
         kind, i = h
@@ -1202,8 +1279,16 @@ class Sketcher:
         return f"{name} {i}" + (" (construction)" if e.get("construction") and e["type"] != "point" else "")
 
     def select_other_rows(self, vp, x, y):
-        """(label, id) for everything under (x, y), in hits() order."""
-        return [(self._hit_label(h), h[1]) for h in self.hits(vp, x, y)]
+        """(label, payload) for everything the current tool could pick at (x, y), in hits() order: payload is the
+        sketch id, or the part edge's Pick for the tools that take part edges (dimension, use)."""
+        kinds = self._pick_kinds()
+        if kinds is None:
+            return []
+        rows = [(self._hit_label(h), h[1]) for h in self.hits(vp, x, y, kinds)] if kinds else []
+        if self.tool in ("dimension", "use") and hasattr(vp, "pick_all"):
+            label = getattr(vp, "other_label", None)
+            rows += [(label(pk) if label else pk.label(), pk) for pk in vp.pick_all(x, y, kinds={"edge"})]
+        return rows
 
     def open_select_other(self, vp, x, y):
         """Pop up the list of everything under (x, y); needs two or more rows to be worth showing."""
@@ -1211,6 +1296,7 @@ class Sketcher:
         if len(rows) < 2:
             return None
         self._close_select_other()
+        self._other_at = (vp, x, y)
         self._popup = self.popup_factory(vp, x, y, rows, self._other_hover, self._other_choose, self._other_closed)
         return self._popup
 
@@ -1219,19 +1305,55 @@ class Sketcher:
         if p is not None and hasattr(p, "close"):
             p.close()
 
+    def _other_vp_update(self):
+        vp = self._other_at[0] if self._other_at else None
+        if vp is not None and hasattr(vp, "update"):
+            vp.update()
+
     def _other_hover(self, i):
-        self.hover = i
+        vp = self._other_at[0] if self._other_at else None
+        if isinstance(i, str):
+            self.hover = i
+        elif vp is not None:
+            self.hover = None
+            vp.hover = i                     # a part edge: the viewport draws it
+            self._other_edge_hover = True
+        self._other_vp_update()
+
+    def _kind_of(self, i):
+        if i in self.sk.points:
+            return "point"
+        return "entity" if i in self.sk.entities else "constraint"
 
     def _other_choose(self, i, mods=Qt.NoModifier):
-        if mods & Qt.ShiftModifier:
-            if i not in self.selection:
-                self.selection.append(i)
-        else:
-            self.selection = [i]
+        if self.tool == "select":
+            if mods & Qt.ShiftModifier:
+                if i not in self.selection:
+                    self.selection.append(i)
+            else:
+                self.selection = [i]
+            self._other_vp_update()
+            return
+        if self._other_at is None:
+            return
+        # any other tool: replay the click at the same spot with the chosen row standing in for the pick, so the
+        # tool (Equal, a dimension, Mirror's line) takes it exactly as it would a click on it
+        vp, x, y = self._other_at
+        self._forced = (self._kind_of(i), i) if isinstance(i, str) else i
+        try:
+            self.mouse_press(vp, x, y, _Mods(mods))
+        finally:
+            self._forced = None
+        self._other_vp_update()
 
     def _other_closed(self):
         self.hover = None
         self._popup = None
+        vp = self._other_at[0] if self._other_at else None
+        if vp is not None and self._other_edge_hover:
+            vp.hover = None
+        self._other_edge_hover = False
+        self._other_vp_update()
 
     # ------------------------------------------------------------------ drawing tools
     def _polygon_mode(self):
@@ -1518,14 +1640,14 @@ class Sketcher:
         if h is None and self.dim_second is None:
             # like Onshape: a part's edge (or corner) can be dimensioned to as well — it is brought into the
             # sketch as fixed construction geometry first
-            mp = self._model_point_hit(vp, x, y)
+            mp = self._model_point_hit(vp, x, y) if self._forced is None else None
             if mp is not None:
                 # a corner / edge midpoint / centre of the face being sketched on: a fixed point there
                 self.push_undo()
                 pid = self._model_point(mp[0], ("mpt", tuple(mp[0]), mp[1]))
                 self.changed(True)
                 h = ("point", pid)
-            pk = (vp.pick(x, y, kinds={"edge"}) or self._pick_axis(vp, x, y)) if h is None else None
+            pk = self._edge_pick(vp, x, y) if h is None else None
             if pk is not None:
                 eid = self._use_axis(vp, pk, click=(x, y)) if pk.kind == "axis" else \
                     self._use_edge(vp, pk, construction=True, click=(x, y))
@@ -1657,24 +1779,14 @@ class Sketcher:
             self._prompt(vp, (a + b) / 2, "Slot width", round(max(np.linalg.norm(b - a) / 3, 1e-3), 3), make,
                          expr_target=lambda: self._last_radius_constraint(), expr_scale=0.5)
             return True
-        # mirror / patterns: click geometry to (de)select it, then the line / centre
+        if t == "sk_mirror":
+            return self._mirror_click(vp, x, y)
+        # patterns: click geometry to (de)select it, then the line / centre
         sel = [i for i in self.selection if i in sk.entities]
         h = self.hit(vp, x, y, kinds=("point", "entity"))
-        if t in ("sk_mirror", "sk_lpattern"):
+        if t == "sk_lpattern":
             if h and h[0] == "entity" and sk.entities[h[1]]["type"] == "line" and sel and h[1] not in sel:
                 axis = h[1]
-                if t == "sk_mirror":
-                    self.push_undo()
-                    try:
-                        OPS.mirror(self.sk, sel, axis)
-                    except ValueError as err:
-                        self.undo_stack.pop()
-                        self._flash(vp, str(err))
-                        return True
-                    self.selection = []
-                    self.changed(True)
-                    self.set_tool("select")
-                    return True
                 e_ = sk.entities[axis]
                 # copies go towards the side you clicked on (away from the selection), not the
                 # way the line happened to be drawn
@@ -1707,6 +1819,57 @@ class Sketcher:
             else:
                 self.selection.append(h[1])
         return True
+
+    def _mirror_pick(self, vp, x, y):
+        """The entity a Mirror click is on: a point entity under the cursor, else the nearest curve. A bare end of a
+        line is not geometry of its own, so the click goes to the line. A Select other row stands in for the hits."""
+        f = self._forced
+        hits = [f] if isinstance(f, tuple) else [] if f is not None else self.hits(vp, x, y, kinds=("point", "entity"))
+        for kind, i in hits:
+            if kind == "entity":
+                return i
+            pe = next((k for k, e in self.sk.entities.items() if e["type"] == "point" and e.get("p") == i), None)
+            if pe is not None:
+                return pe
+        return None
+
+    def _mirror_click(self, vp, x, y):
+        """Mirror as in Onshape: the first click picks the mirror line, then each entity clicked is mirrored about
+        it straight away, linked by symmetric constraints. The tool stays on until Esc or Enter. Geometry selected
+        before the tool was chosen is mirrored as soon as the line is picked."""
+        sk = self.sk
+        if self.mirror_axis is not None and self.mirror_axis not in sk.entities:
+            self.mirror_axis = None             # the line was deleted or undone: pick it again
+        eid = self._mirror_pick(vp, x, y)
+        if eid is None:
+            return True
+        if self.mirror_axis is None:
+            if sk.entities[eid]["type"] != "line":
+                self._flash(vp, "Select a line to mirror about")
+                return True
+            self.mirror_axis = eid
+            pre = [i for i in self.selection if i in sk.entities and i != eid]
+            self.selection = [eid]              # the mirror line stays highlighted while the tool is on
+            if pre:
+                self._mirror_these(vp, pre)
+            return True
+        if eid == self.mirror_axis or eid in self._mirrored:
+            return True                         # already mirrored (or a copy): a second click does nothing
+        self._mirror_these(vp, [eid])
+        return True
+
+    def _mirror_these(self, vp, ids):
+        self.push_undo()
+        before = set(self.sk.entities)
+        try:
+            OPS.mirror(self.sk, ids, self.mirror_axis)
+        except ValueError as err:
+            self.undo_stack.pop()
+            self._flash(vp, str(err))
+            return
+        self._mirrored |= set(ids) | (set(self.sk.entities) - before)
+        self.selection = [self.mirror_axis]
+        self.changed(True)
 
     def _finish_pick_tool(self):
         self.selection = []
@@ -1795,6 +1958,7 @@ class Sketcher:
         ed.returnPressed.connect(lambda: finish(True))
         ed.editingFinished.connect(lambda: finish(False))
         self._editor = ed
+        self._editor_users = False
         self._editor_finish = lambda: finish(False)
         ed.show()
         ed.setFocus()
@@ -1862,11 +2026,17 @@ class Sketcher:
                 self._close_editor()
                 vp.update()
 
+        def typed(_t):
+            touched.append(True)
+            if self._editor is ed:
+                self._editor_users = True
+
         ed.tool_key = tool_key
-        ed.textEdited.connect(lambda _t: touched.append(True))     # typing only: not the value we set
+        ed.textEdited.connect(typed)     # typing only: not the value we set
         ed.returnPressed.connect(commit)
         ed.editingFinished.connect(dismiss)
         self._editor = ed
+        self._editor_users = False
         ed.show()
         ed.setFocus()
         ed.selectAll()
@@ -1931,6 +2101,7 @@ class Sketcher:
         ed.returnPressed.connect(commit)
         ed.editingFinished.connect(commit)
         self._editor = ed
+        self._editor_users = True
         ed.show()
         ed.setFocus()
 
@@ -1938,13 +2109,18 @@ class Sketcher:
         """Close any value box; a live prompt keeps the value it's showing."""
         fin = getattr(self, "_editor_finish", None)
         self._editor_finish = None
-        if fin is not None and self._editor is not None:
+        ed = self._editor
+        if fin is not None and ed is not None:
             fin()
-        else:
+        # a prompt closed with Enter leaves its finish behind, which then ignores the box open now: close that
+        # here, or it takes a second Esc. (_close_editor must not drop the finish itself: freeing the closures
+        # of a closed box at an arbitrary later moment crashed a later window's setFocus in the test suite.)
+        if ed is not None and self._editor is ed:
             self._close_editor()
 
     def _close_editor(self):
         ed = self._editor
+        self._editor_users = False
         if ed is not None:
             self._editor = None
             ed.hide()
@@ -2373,6 +2549,18 @@ class Sketcher:
             p.setBrush(QColor("#eaf2fd"))
             p.drawRoundedRect(r, 3, 3)
             p.drawText(r, Qt.AlignCenter, label)
+        # ---- the hovered line's midpoint: a hollow square, filled when the cursor snaps to it
+        mm = getattr(self, "mid_mark", None)
+        if mm and (self.tool in DRAW_TOOLS or self.tool in ("dimension", "slot")):
+            e = sk.entities.get(mm[0])
+            if e and e["type"] == "line":
+                s = self.scr(vp, (sk.P(e["p1"]) + sk.P(e["p2"])) / 2)
+                h = self.MID_MARK_PX / 2
+                col = QColor.fromRgbF(*theme.HOVER)
+                p.setPen(QPen(col, 1.5))
+                p.setBrush(col if mm[1] else Qt.NoBrush)
+                p.drawRect(QRectF(s[0] - h, s[1] - h, 2 * h, 2 * h))
+                p.setBrush(Qt.NoBrush)
         # ---- live length readout while drawing
         if self.cursor_uv is not None:
             txt = None

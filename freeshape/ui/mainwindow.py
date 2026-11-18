@@ -32,6 +32,7 @@ from .. import docstore
 from .. import doc_registry
 from .. import tabkinds as TK
 from .. import links
+from .. import timing
 from ..sketch import Sketch
 from . import theme, navstyles
 from . import filedlg
@@ -210,7 +211,8 @@ class MainWindow(QMainWindow):
         self._sketch_buttons = {}
         self.section_panel = None
         self.studio_interf = None   # the Interference detection panel of a Part Studio while open
-        # view state of the visibility keys: none of it is saved with the file
+        # view state of the visibility keys: none of it is saved with the file. Planes, axes and connectors on or
+        # off is kept in the app settings (_load_construction_view), so a restart does not show them again
         self.show_axes = True                               # construction axes (Shift+P)
         self.show_connectors = True                         # a Part Studio's mate connectors (K, Shift+P)
         self._transparent = weakref.WeakKeyDictionary()     # document -> ids of the parts made transparent (Shift+T)
@@ -240,6 +242,7 @@ class MainWindow(QMainWindow):
         self.set_select_through_context(
             str(self.settings.value("select_through_context", "true")).lower() != "false", save=False)
         self.set_context_alpha(self.settings.value("view/context_alpha", 0.3), save=False)
+        self._load_construction_view()
         self._add_tab(self._new_document())
         self._autosave_timer = QTimer(self)
         self._autosave_timer.timeout.connect(self.autosave)
@@ -1164,7 +1167,7 @@ class MainWindow(QMainWindow):
             self._sketch_buttons[name] = b
         h.addWidget(_sep())
         for name, tip in (("sk_fillet", "Sketch fillet — round a corner"), ("offset", "Offset (O)"),
-                          ("slot", "Slot"), ("sk_mirror", "Mirror — select geometry, then the mirror line"),
+                          ("slot", "Slot"), ("sk_mirror", "Mirror — select the mirror line, then the entities to mirror"),
                           ("sk_lpattern", "Linear pattern — select geometry, then a direction line"),
                           ("sk_cpattern", "Circular pattern — select geometry, then the centre point")):
             self._sketch_buttons[name] = self._tb(h, name, tip, lambda _=False, n=name: self._sk_tool(n),
@@ -1534,6 +1537,7 @@ class MainWindow(QMainWindow):
 
     def show_preview(self, feature, index, overlays):
         st, err = self.doc.preview(feature, index)
+        self.preview_state = st          # the feature dialog reads its drag arrow and cut ghost from it
         p = feature["params"]
         # sketches a feature uses stay visible while it is being edited
         show = {r["sketch"] for r in p.get("regions", [])}
@@ -1610,6 +1614,10 @@ class MainWindow(QMainWindow):
         vp.overlays = []
         vp.manipulators = []
         vp._manip_drag = None
+        if getattr(self, "_cut_ghosts", None) is not None and vp.ghosts is self._cut_ghosts:
+            vp.ghosts = []           # the dialog's removed-material ghost; another panel's ghosts are left alone
+        self._cut_ghosts = None
+        self.preview_state = None
         vp.clear_selection()
         self._populate_lists()
 
@@ -1783,6 +1791,10 @@ class MainWindow(QMainWindow):
             self._sk_tool("line")
 
     def _sketch_display_toggles(self):
+        if isinstance(self.dialog, SketchDialog):
+            for key, cb in (("sketch_show_constraints", self.dialog.show_cons),
+                            ("sketch_show_regions", self.dialog.show_regions)):
+                self.settings.setValue(key, "true" if cb.isChecked() else "false")
         if self.sketcher and self.dialog:
             self.sketcher.show_constraints = self.dialog.show_cons.isChecked()
             self.sketcher.show_regions = self.dialog.show_regions.isChecked()
@@ -1829,6 +1841,7 @@ class MainWindow(QMainWindow):
         if self.sketcher:
             self.viewport.status_text = self.sketcher.hint()
             self.viewport.update()
+        self.viewport.refresh_cursor()
 
     def _set_offset_both(self, on):
         if self.sketcher:
@@ -1879,6 +1892,7 @@ class MainWindow(QMainWindow):
         self.sketcher = None
         vp = self.viewport
         vp.sketcher = None
+        vp.refresh_cursor()
         vp.pick_handler = None
         vp.select_filter = None
         vp.status_text = ""
@@ -2223,6 +2237,7 @@ class MainWindow(QMainWindow):
 
     def open_any(self, path):
         """Open a FreeShape document, or import a STEP file — whatever the file is."""
+        timing.begin(f"open: {os.path.basename(os.path.normpath(path))}")
         if not os.path.exists(path):
             QMessageBox.information(self, APP_NAME, f"“{os.path.basename(path)}” can't be found — it may have "
                                     "been moved or deleted.")
@@ -2259,6 +2274,10 @@ class MainWindow(QMainWindow):
             return
         if isinstance(key, tuple):
             self._note_document_tab(self.folder, key[1])     # the tab its recent card shows
+        if doc.dirty and (isinstance(key, tuple) or doc.path):
+            # The card opens the saved file, so it shows the saved model: a picture of unsaved work would
+            # show what is not there if the work is then discarded or lost. Saving draws the card again.
+            return
         try:
             img = self.dwg.thumbnail() if doc.kind == "drawing" else self.viewport.render_thumbnail()
             if img is not None:
@@ -2501,9 +2520,12 @@ class MainWindow(QMainWindow):
         except (K.KernelError, OSError, ValueError) as e:
             QMessageBox.critical(self, APP_NAME, f"Could not open the Document {path}:\n{e}")
             return None
+        timing.mark("open: document read (manifest, tabs, git)")
         self._adopt_document(fd)
+        timing.mark("open: tabs added")
         self.show_workspace()
         self._note_git_problem(fd)
+        timing.mark("open: workspace shown")
         if fd.errors:
             QMessageBox.warning(self, APP_NAME, "Some tabs could not be opened:\n\n" + "\n".join(
                 f"• {fd.tab(t).name if fd.tab(t) else t}: {m}" for t, m in fd.errors.items()))
@@ -3636,12 +3658,17 @@ class MainWindow(QMainWindow):
         if self.mode == "sketch":
             if self.sketcher:
                 self.sketcher.escape()
+                self.viewport.status_text = self.sketcher.hint()
                 self.viewport.update()
+                self.viewport.setFocus()     # a closed value box leaves the focus nowhere: tool keys go dead
             return
         if self.mode == "dialog":
             self.cancel_dialog()
         elif self.mode == "idle":
+            # everything selected goes in one press: the model and the feature and parts lists
             self.viewport.clear_selection()
+            self.left.features.clearSelection()
+            self.left.parts.clearSelection()
 
     def _delete_key(self):
         if self._refuse_edit():
@@ -4232,7 +4259,27 @@ class MainWindow(QMainWindow):
         self.status.showMessage("Context hidden: Shift+Y shows it again" if hide else "Context shown", 6000)
 
     def _toggle_planes(self):
+        self._save_construction_view()
         self._reshow()
+
+    # app settings for P, Shift+P and K: (setting, attribute of the window or None for the planes action)
+    CONSTRUCTION_VIEW = (("view/show_planes", None), ("view/show_axes", "show_axes"),
+                         ("view/show_connectors", "show_connectors"))
+
+    def _load_construction_view(self):
+        """Planes, axes and mate connectors shown or hidden as they were left: hiding them with P, Shift+P or K
+        lasts until they are shown again, across restarts too."""
+        for key, attr in self.CONSTRUCTION_VIEW:
+            on = str(self.settings.value(key, "true")).lower() != "false"
+            if attr is None:
+                self.act_planes.setChecked(on)
+            else:
+                setattr(self, attr, on)
+
+    def _save_construction_view(self):
+        for key, attr in self.CONSTRUCTION_VIEW:
+            on = self.act_planes.isChecked() if attr is None else getattr(self, attr)
+            self.settings.setValue(key, "true" if on else "false")
 
     def _reshow(self):
         """Draw the 3D view again after a view switch changed (planes, axes, connectors): the same state as
@@ -4396,6 +4443,7 @@ class MainWindow(QMainWindow):
     def _svis_planes(self):
         on = not self.act_planes.isChecked()
         self.act_planes.setChecked(on)
+        self._save_construction_view()
         self._reshow()
         return "Planes shown: P hides them again" if on else "Planes hidden: P shows them again"
 
@@ -4403,12 +4451,14 @@ class MainWindow(QMainWindow):
         on = not (self.act_planes.isChecked() or self.show_axes or self.show_connectors)
         self.act_planes.setChecked(on)
         self.show_axes = self.show_connectors = on
+        self._save_construction_view()
         self._reshow()
         return ("Planes, axes and mate connectors shown: Shift+P hides them again" if on else
                 "Planes, axes and mate connectors hidden: Shift+P shows them again")
 
     def _svis_connectors(self):
         self.show_connectors = on = not self.show_connectors
+        self._save_construction_view()
         self._reshow()
         return "Mate connectors shown: K hides them again" if on else "Mate connectors hidden: K shows them again"
 
@@ -4609,9 +4659,15 @@ class MainWindow(QMainWindow):
             m.addAction("Cancel sketch", self.cancel_sketch)
             m.exec(gpos)
             return
+        lp = self.viewport.mapFromGlobal(gpos)
+        if self.mode == "dialog":
+            # an open feature dialog: only Select other, and the row goes to the dialog's field as a click would
+            if len(self.viewport.pick_all(lp.x(), lp.y())) >= 2:
+                m.addAction("Select other\u2026", lambda: self.viewport.open_select_other(lp.x(), lp.y()))
+                m.exec(gpos)
+            return
         if self.mode != "idle":
             return
-        lp = self.viewport.mapFromGlobal(gpos)
         osp = self.viewport.cam.to_screen(np.zeros(3))
         if abs(osp[0] - lp.x()) <= 10 and abs(osp[1] - lp.y()) <= 10:      # right-click on the Origin
             self._add_origin_connector_action(m)
@@ -5373,19 +5429,31 @@ class MainWindow(QMainWindow):
         with open(path, "rb") as fh:
             raw = fh.read()
         prog = ImportProgress(self, f"Importing {fname}")
+        eng = self.studio_engine
+        in_engine = eng is not None and not eng.broken and not into_current
         try:
-            if not F.is_brep_name(fname) and not read_step_in_background(raw, prog, self):
+            # the background read warms this process's STEP cache for a build here; an engine tab's worker reads
+            # the file itself, so on that path it would only read a big file twice
+            if not in_engine and not F.is_brep_name(fname) and not read_step_in_background(raw, prog, self):
                 self.status.showMessage("Import cancelled", 5000)
                 return
             doc = self.doc if into_current else step_import.new_studio(fname)
-            f = step_import.import_feature(fname, raw, doc)
+            f = step_import.import_feature(fname, raw, doc)   # holds the file as a blob in doc (I4.9)
             prog.stage("Building the parts…")
             self.viewport.progress_cb = prog.step
             if not into_current:
                 doc._thumb_for = os.path.abspath(path)
-            doc.add_feature(f)
-            if not into_current:
-                self._open_in_tab(doc)
+            if in_engine:
+                self._open_in_tab(doc)      # an engine tab first: the import then builds in its worker, not here
+            if eng is not None and eng.attached(doc):
+                how = self._build_import_in_engine(eng, doc, f, prog)
+                if how != "ok":
+                    self.status.showMessage("Import cancelled" if how == "cancelled" else "Import failed", 5000)
+                    return
+            else:
+                doc.add_feature(f)
+                if not into_current:
+                    self._open_in_tab(doc)
         finally:
             self.viewport.progress_cb = None
             prog.close()
@@ -5397,6 +5465,36 @@ class MainWindow(QMainWindow):
         if not doc.errors.get(f["id"]):
             self._add_recent(path)
             QTimer.singleShot(500, lambda d=doc: self._update_thumbnail(d))
+
+    def _build_import_in_engine(self, eng, doc, f, prog):
+        """Add the import feature `f` to `doc`, an engine tab, and wait for its worker to build it with the window
+        live: the progress window counts the time and Cancel stops the worker. Should the engine fail meanwhile,
+        the import takes itself out before the tabs fall back to building in the window, and says why (a 300 MB
+        assembly is not rebuilt on the window's thread behind the person's back). "ok", "cancelled" or "failed"."""
+        failed = []
+
+        def drop(why):
+            if f in doc.features:
+                doc.features.remove(f)
+            failed.append(why)
+        eng.fail_hooks.append(drop)
+        try:
+            doc.add_feature(f)
+            prog.stage("Building the parts…", cancellable=True)
+            label = prog.d.labelText()
+            ok = eng.wait(doc, cancelled=prog.d.wasCanceled,
+                          tick=lambda s: prog.d.setLabelText(f"{label}  ({int(s)} s)"))
+        finally:
+            eng.fail_hooks.remove(drop)
+        if not ok:
+            if f in doc.features:
+                doc.features.remove(f)
+                doc.rebuild()
+            return "cancelled"
+        if failed:
+            QMessageBox.warning(self, APP_NAME, f"The import stopped: the engine failed ({failed[0]})")
+            return "failed"
+        return "ok"
 
     def _prefetch_imports(self, path, prog):
         """Read the STEP files a .fshape imports in the background first (big ones only). False = cancelled. A file

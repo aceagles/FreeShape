@@ -44,6 +44,15 @@ folder. If the lock is taken from serve while the Document is open, the next hea
 the Document turns read-only and its sockets get a `lock` message. Closing releases the lock. At most one Document is
 open at a time; opening a second answers 409 naming the open one.
 
+## Saving with a sketch open
+
+`POST /documents/<id>/save` writes what every open sketch on the Document shows (FS-78, issue #76). Before it saves,
+the server commits each open sketch into its tab, as `sketch.commit` does, and leaves the sketch open. An existing
+sketch keeps its feature id; a new one gets its id at that save, and a later commit or save replaces that feature
+instead of adding another. A new sketch with nothing drawn is not written. Cancelling the sketch after a save leaves
+the saved state in the model. A sketch kept for the autosave because its client went away is not in the saved file,
+so the save rewrites the autosave with it instead of removing it.
+
 ## Documents as one file
 
 A Document travels as one `.fsdoc` file (`freeshape/doc_archive.py`, ADR 0017). Two routes carry it.

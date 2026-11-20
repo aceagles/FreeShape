@@ -893,7 +893,7 @@ class Sketcher:
                     sk.points[pid] = (np.array(base.points[pid]) + delta).tolist()
                     weights[(pid, 0)] = 1e3
                     weights[(pid, 1)] = 1e3
-        sk.solve(weights=weights)
+        sk.solve_drag(Sketch.from_dict(d["orig"]), weights)   # #77: riders come along; base shares sk.points
         if not sk.status.get("ok", True):
             # couldn't satisfy constraints with the dragged geometry there: fall back to the original
             sk.points = Sketch.from_dict(d["orig"]).points

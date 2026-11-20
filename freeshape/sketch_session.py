@@ -863,7 +863,8 @@ class SketchSession:
 
     def drag_move(self, body):
         """{"at": [u, v], "t"?: the client's send time}: solve the sketch as it was at drag_begin with the dragged
-        items moved by the offset from the start and held heavily (the desktop's Sketcher.mouse_drag). Returns
+        items moved by the offset from the start and held heavily, points riding on what moves carried along
+        (Sketch.solve_drag, the desktop's Sketcher.mouse_drag). Returns
         {"t", "solve_ms", "points": {id: [u, v]}, "radii": {entity id: r}, "held": bool}: `held` true when the
         constraints would not let the items go there and the original positions are returned. Does not change
         the sketch; drag_end keeps the last result."""
@@ -904,7 +905,7 @@ class SketchSession:
                     weights[(pid, 0)] = weights[(pid, 1)] = 1e3
         held = False
         try:
-            sk.solve(weights=weights)
+            sk.solve_drag(base, weights)        # #77: points riding on what moves come with it
             held = not sk.status.get("ok", True)
             if not held:
                 self.sk, saved = work, self.sk

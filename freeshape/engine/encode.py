@@ -207,8 +207,14 @@ def sketch_out(fid, name, result) -> SketchOut:
     region_names = [None if n is None else str(n) for n in (result.region_names or [])]
     body = {"plane": plane, "sketch": plain(sk), "regions": regions, "names": names, "region_names": region_names}
     digest = hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
+    outlines = []
+    for f in (result.regions or []):
+        try:
+            outlines.append(K.region_outline(pl, f))
+        except Exception:
+            outlines.append([])                     # a viewer falls back to its own outline for this region
     return SketchOut(id=str(fid), name=str(name), plane=plane, sketch=plain(sk), regions=regions,
-                     names=names, region_names=region_names, hash=digest)
+                     names=names, region_names=region_names, hash=digest, outlines=outlines)
 
 
 def connector_out(fid, entry) -> MateConnectorOut:

@@ -185,6 +185,9 @@ class SketchOut:
     #                                                   i into the sketch's region compound (SketchResult.named)
     region_names: list = field(default_factory=list)  # regions[i]'s element name, None if it has none
     hash: str = ""           # sha256 hex over plane, sketch, regions and names: changes when any of them does
+    outlines: list = field(default_factory=list)      # regions[i]'s outline in the plane's (u, v): outer loop, then
+    #                                                   its holes, each a list of [u, v] (kernel.region_outline); what a
+    #                                                   viewer draws and picks. Derived from the sketch, so not hashed
 
 
 @dataclass

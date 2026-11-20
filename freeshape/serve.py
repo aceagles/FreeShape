@@ -406,16 +406,18 @@ is one undo step. Other steps, undo, redo and commit are refused while one is op
   sketch.drag.begin {"type": "sketch.drag.begin", "point": id | "entity": id, "at": [u, v]}  start dragging a point
                 (not the origin) or an entity (a circle's radius follows `at`; a line or arc moves by its points) from
                 `at`, sketch coordinates. Answer {"type": "sketch.drag.begun"}.
-  sketch.drag.move  {"type": "sketch.drag.move", "at": [u, v], "t"?: number}  restore the original, move the items by
-                the offset from the start, weight them heavily and solve. `t` is the client's send time. The answer
-                {"type": "sketch.drag.moved", "t": echoed, "solve_ms": the server's solve time, "points": {id: [u, v]},
-                "radii": {entity id: r}, "held": bool} comes from a solve off the event loop; `held` is true when the
-                constraints refuse that position and the original is returned. Latest wins: a move that arrives
+  sketch.drag.move  {"type": "sketch.drag.move", "at": [u, v], "t"?: number}  put the items at their place at the
+                start plus the offset from the start, weight them heavily and solve, starting from the last move that
+                solved; a move that does not solve in one go is walked towards `at` in smaller steps (FS-78). `t` is
+                the client's send time. The answer {"type": "sketch.drag.moved", "t": echoed, "solve_ms": the server's
+                solve time, "points": {id: [u, v]}, "radii": {entity id: r}, "held": bool} comes from a solve off the
+                event loop; `held` is true when the constraints would not let the items reach `at`, and the furthest
+                place they reached is returned (the original when they reached nowhere). Latest wins: a move that arrives
                 while one is solving replaces any waiting move, and the replaced move gets no answer. The sketch itself
                 is unchanged until the end.
   sketch.drag.end   {"type": "sketch.drag.end", "cancel"?: bool}  waits for the waiting move to be solved, then keeps
                 the last solved result as one undo step and answers sketch.changed (as the steps above); a drag
-                whose last move was held or left everything where it was, or that never moved, adds no step; `cancel` drops the result.
+                that never got anything to move, or left everything where it was, adds no step; `cancel` drops the result.
   sketch.constrain {"type": "sketch.constrain", "tool", "picks": [point or entity id, ...]}  apply a constraint tool as
                 the desktop does, through freeshape.sketch_ops.constraints_for (I7.5). `tool` is one of coincident,
                 horizontal, vertical, parallel, perpendicular, tangent, equal, midpoint, concentric, symmetric, fix,

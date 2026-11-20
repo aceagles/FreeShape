@@ -59,15 +59,24 @@ export function inRegion(shape: RegionShape, u: number, v: number): boolean {
 const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 
 /**
- * The outlines of a sketch's regions, matched to the server's regions. The client has no region geometry on the wire (only
- * a centroid and an area per region), so the outlines come from the sketch: every closed loop of non-construction curves is
- * a region, with the loops directly inside it as its holes. Each of the server's regions takes the outline whose area and
- * centroid agree; a region that no outline agrees with (loops that cross each other split into pieces the client does not
- * make) has no shape here and is neither drawn nor picked.
+ * The outlines of a sketch's regions, matched to the server's regions. The server sends each region's outline
+ * (`Sketch.outlines`, FS-78), so every region it makes, including the pieces that crossing curves cut out, is drawn and
+ * picked with the shape it has there. A region without one (an older server) falls back to an outline made from the sketch:
+ * every closed loop of non-construction curves is a region, with the loops directly inside it as its holes, and the
+ * server's region takes the outline whose area and centroid agree. A region that has neither has no shape here and is
+ * neither drawn nor picked.
  */
 export function regionsOfSketch(sk: Sketch): SketchRegions | null {
   const data = parseSketchData(sk.sketch)
   if (!data || sk.regions.length === 0) return null
+  const x = sk.plane.xdir
+  const n = sk.plane.normal
+  const y = cross(n, x)
+  const o = sk.plane.origin
+  const sent = sk.regions.map((_, i) => (sk.outlines?.[i] ?? []).map((l) => l.map(([u, v]): Uv => [u, v])).filter((l) => l.length >= 3))
+  if (sent.every((l) => l.length > 0)) {
+    return { sketch: sk.id, origin: o, x, y, normal: n, shapes: sent.map((loops, index) => ({ index, loops })) }
+  }
   const loops = drawSketch(data, NO_STATUS).regions.filter((l) => l.length >= 3)
   const info = loops.map((l) => areaOf(l))
   // the smallest loop that holds a loop is its parent; the loops inside a loop are its holes
@@ -92,14 +101,14 @@ export function regionsOfSketch(sk: Sketch): SketchRegions | null {
     }
     return { loops: [l, ...holes.map((j) => loops[j]!)], area, c: [mx / area, my / area] as Uv }
   })
-  const x = sk.plane.xdir
-  const n = sk.plane.normal
-  const y = cross(n, x)
-  const o = sk.plane.origin
   const world = (c: Uv): Vec3 => [o[0] + c[0] * x[0] + c[1] * y[0], o[1] + c[0] * x[1] + c[1] * y[1], o[2] + c[0] * x[2] + c[1] * y[2]]
   const taken = new Set<number>()
   const shapes: RegionShape[] = []
   sk.regions.forEach((r, index) => {
+    if (sent[index]!.length > 0) {
+      shapes.push({ index, loops: sent[index]! })
+      return
+    }
     let best = -1
     let bestScore = Infinity
     faces.forEach((f, i) => {

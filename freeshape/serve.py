@@ -71,7 +71,9 @@ Routes (an exact table; no part of a request is ever joined to a file path):
     POST /documents/<id>/tabs/<tab>/mates/dialog                 open a mate dialog on an Assembly (I10.5; see
                                 "Mate dialogs" below)
     POST /documents/<id>/tabs/<tab>/mates/dialog/<did>/update|accept|cancel
-    POST /documents/<id>/save                  body: {} ; reply {"saved": [ids]}
+    POST /documents/<id>/save                  body: {} ; reply {"saved": [ids]}. Every sketch open on the Document
+                                is committed into its tab first and stays open (FS-78); an autosave that still holds a
+                                gone client's sketch is rewritten, not removed
     GET  /ws?client=<id>[&document=<id>]       the live channel (WebSocket, JSON text messages; `_Server._socket`)
   On a server over one Document folder the old un-prefixed routes stay as aliases for that Document:
     GET /tabs, GET /tabs/<id>/outputs, GET /tabs/<id>/mesh.json, POST /tabs/<id>/edit, POST /save
@@ -2371,6 +2373,7 @@ class _Server:
                 data = await self._off_loop(pack, folder)
             else:
                 if save == "1":                                    # the save route's own check, then its own save
+                    await self._save_open_sketches(d, client)      # FS-78: an open sketch is an unsaved edit
                     def check():
                         d.check_writable()
                         return d.session.has_unsaved()
@@ -2912,13 +2915,18 @@ class _Server:
         return None
 
     async def _save(self, d, client):
+        await self._save_open_sketches(d, client)                      # FS-78 (#76): the file has what a sketch shows
+
         def work():
             d.check_writable()
             saved = d.session.save()
             d.seq += 1
-            if self.data_dir is not None and d.file_lock is not None:
-                AS.remove(self.data_dir, d.file_lock.instance)         # saved: nothing left to recover
-            d.written = d.seq
+            if getattr(d, "kept_sketches", None):
+                self._autosave_write(d)              # a gone client's sketch is still only in the autosave: keep it
+            else:
+                if self.data_dir is not None and d.file_lock is not None:
+                    AS.remove(self.data_dir, d.file_lock.instance)     # saved: nothing left to recover
+                d.written = d.seq
             return saved, self._tab_view(d)
         try:
             saved, tabs = await self._in_session(d, work)
@@ -3417,25 +3425,7 @@ class _Server:
                 raise SketchError("the sketch is being committed")
             sk.committing = True
         try:
-            feature = self._kept_of(sk)["feature"]
-            if sk.feature is None:
-                def names():
-                    have = d.session.feature_names(sk.tab)
-                    if feature["name"] in have.values():          # a sketch made since took the name
-                        n = 1
-                        while f"Sketch {n}" in have.values():
-                            n += 1
-                        feature["name"] = f"Sketch {n}"
-                    return have
-                before = await self._in_session(d, names)
-                feature.pop("id", None)
-                rebuilt = await self._edit(d, sk.tab, {"op": "add_feature", "feature": feature}, client, None)
-                after = await self._in_session(d, lambda: d.session.feature_names(sk.tab))
-                made = [k for k in after if k not in before]
-                fid = next((k for k in made if after[k] == feature["name"]), made[0] if made else None)
-            else:
-                rebuilt = await self._edit(d, sk.tab, {"op": "replace_feature", "feature": feature}, client, None)
-                fid = sk.feature
+            fid, rebuilt = await self._commit_feature(d, sk, self._kept_of(sk)["feature"], client)
         finally:
             sk.committing = False
         if entry.data.get("sketch") is sk:
@@ -3443,6 +3433,63 @@ class _Server:
         return {"type": "sketch.committed", "document": d.id, "tab": sk.tab, "feature": fid, "rebuilt": rebuilt,
                 "revision": d.revisions.get(sk.tab)}
 
+
+    async def _commit_feature(self, d, sk, feature, client):
+        """Write `feature` (what sketch `sk` shows) into its tab: replace_feature for an existing sketch, add_feature
+        under a free name for a new one. (feature id, rebuilt tab ids). The caller holds `sk.committing`."""
+        if sk.feature is None:
+            def names():
+                have = d.session.feature_names(sk.tab)
+                if feature["name"] in have.values():              # a sketch made since took the name
+                    n = 1
+                    while f"Sketch {n}" in have.values():
+                        n += 1
+                    feature["name"] = f"Sketch {n}"
+                return have
+            before = await self._in_session(d, names)
+            feature.pop("id", None)
+            rebuilt = await self._edit(d, sk.tab, {"op": "add_feature", "feature": feature}, client, None)
+            after = await self._in_session(d, lambda: d.session.feature_names(sk.tab))
+            made = [k for k in after if k not in before]
+            fid = next((k for k in made if after[k] == feature["name"]), made[0] if made else None)
+        else:
+            rebuilt = await self._edit(d, sk.tab, {"op": "replace_feature", "feature": feature}, client, None)
+            fid = sk.feature
+        return fid, rebuilt
+
+    async def _save_open_sketches(self, d, client):
+        """FS-78 (#76). A save writes what every sketch open on `d` shows: each one that differs from its feature
+        is committed into its tab as sketch.commit does, but stays open, editing the feature it was written to (a
+        new sketch takes its feature id). A new sketch with nothing drawn is left out. A sketch whose commit fails
+        (its feature was deleted since, say) stays open and unsaved; the save goes on."""
+        from .sketch_session import SketchError
+        for c in self.clients.ids():
+            entry = self.clients.get(c)
+            sk = entry.data.get("sketch") if entry is not None else None
+            if sk is None or sk.document != d.id:
+                continue
+            feature = self._kept_of(sk)["feature"]
+            if sk.stored is None and not (feature["params"].get("sketch") or {}).get("entities"):
+                continue
+            if sk.stored is not None and json.dumps(feature, sort_keys=True) == json.dumps(sk.stored, sort_keys=True):
+                continue
+            with sk.lock:
+                if sk.committing:
+                    continue                                     # its own commit is on its way
+                sk.committing = True
+            try:
+                fid, _ = await self._commit_feature(d, sk, feature, client)
+                if fid is not None:
+                    stored = await self._in_session(d, lambda: d.session.sketch_feature(sk.tab, fid))
+                    with sk.lock:
+                        sk.feature, sk.stored = fid, stored
+            except DocumentLocked:
+                raise
+            except (SketchError, self.session_error) as e:
+                _log(f"save of {_clean(d.id, 16)}: open sketch {_clean(str(sk.name), 40)} not written: "
+                     f"{_clean(str(e), 200)}")
+            finally:
+                sk.committing = False
 
 def make_server(session=None, port=0, allow_origins=(), client_ttl=CLIENT_TTL, client_expired=None, *,
                 registry=None, root=None, folder=None, lock_program=None, data_dir=None,

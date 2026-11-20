@@ -82,6 +82,11 @@ export interface Sketch {
   /** Entry i is the Element name of regions[i], or null. */
   readonly regionNames: ReadonlyArray<string | null>
   readonly hash: string
+  /**
+   * Entry i is the outline of regions[i] in the sketch plane's (u, v): the outer loop, then one loop per hole, each a
+   * list of [u, v] points. Missing or empty when the server sent none (an older server); an entry is empty when it could not make that one.
+   */
+  readonly outlines?: ReadonlyArray<ReadonlyArray<ReadonlyArray<readonly [number, number]>>>
 }
 
 /**

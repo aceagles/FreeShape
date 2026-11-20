@@ -865,11 +865,12 @@ class SketchSession:
                      "cur_at": None}
 
     def drag_move(self, body):
-        """{"at": [u, v], "t"?: the client's send time}: move the dragged items to where the pointer is, held heavily
-        (the desktop's Sketcher.mouse_drag), and solve. Their target is always their place at drag_begin plus the
-        pointer's offset from the start, so the items themselves do not drift; the solve starts from the last move
-        that solved (FS-78), and a move that does not solve in one go is walked towards the pointer in smaller steps,
-        so a long drag follows the pointer instead of failing once it is a few millimetres from the press. Returns
+        """{"at": [u, v], "t"?: the client's send time}: move the dragged items to where the pointer is, held heavily,
+        points riding on what moves carried along (Sketch.solve_drag, #77; the desktop's Sketcher.mouse_drag), and
+        solve. Their target is always their place at drag_begin plus the pointer's offset from the start, so the items
+        themselves do not drift; the solve starts from the last move that solved (FS-78), and a move that does not
+        solve in one go is walked towards the pointer in smaller steps, so a long drag follows the pointer instead of
+        failing once it is a few millimetres from the press. Returns
         {"t", "solve_ms", "points": {id: [u, v]}, "radii": {entity id: r}, "held": bool}: `held` true when the
         constraints would not let the items reach the pointer, and the furthest place they did reach is returned
         (the drag-start sketch when they reached nowhere). Does not change the sketch; drag_end keeps the last result."""
@@ -939,7 +940,8 @@ class SketchSession:
                     sk.points[pid] = [float(base.points[pid][0]) + delta[0], float(base.points[pid][1]) + delta[1]]
                     weights[(pid, 0)] = weights[(pid, 1)] = 1e3
         try:
-            sk.solve(weights=weights)
+            # #77: points riding on what moves come with it, at their place on the curve at drag_begin (`base`)
+            sk.solve_drag(base, weights)
             if not sk.status.get("ok", True):
                 return None
             self._check_finite(work)

@@ -174,6 +174,17 @@ function sketch(x: unknown, where: string): Sketch {
       n === null ? null : str(n, `${where}.region_names`),
     ),
     hash: str(f['hash'], `${where}.hash`),
+    outlines:
+      f['outlines'] === undefined
+        ? []
+        : list(f['outlines'], `${where}.outlines`).map((o, i) =>
+            list(o, `${where}.outlines[${i}]`).map((l, j) =>
+              list(l, `${where}.outlines[${i}][${j}]`).map((p, k): readonly [number, number] => {
+                const uv = list(p, `${where}.outlines[${i}][${j}][${k}]`)
+                return [num(uv[0], `${where}.outlines[${i}][${j}][${k}]`), num(uv[1], `${where}.outlines[${i}][${j}][${k}]`)]
+              }),
+            ),
+          ),
   }
 }
 

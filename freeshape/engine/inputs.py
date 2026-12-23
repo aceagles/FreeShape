@@ -133,6 +133,18 @@ class CrossTabInputs:
         with self._resolving(src):
             return self.resolver.resolve_named(src)
 
+    def part_named(self, src):
+        """An AssemblyDoc.named_resolver: the element map of the part `part(src)` returns, so a mate end picked through
+        the engine stores the persistent Element name the desktop's (LinkResolver.resolve_named) stores. A worker's
+        parts carry the names the parent sent (worker._part); in this process the studio is asked (`named`). None
+        when the part has none."""
+        with self._resolving(src):
+            try:
+                nm = getattr(self.resolver.resolve_source(src), "named", None)
+            except K.KernelError:
+                return None
+            return nm if nm is not None else self.resolver.resolve_named(src)
+
     def variables(self, src):
         """{name: value} of the Variable Studio tab a "variable_studio_ref" source names (by tab id, uid, then
         file path), live and unsaved; None if no tab matches. A PartStudioDoc.var_inputs callable. A pinned Version of

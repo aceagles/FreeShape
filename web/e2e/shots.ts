@@ -3120,6 +3120,97 @@ export const shots: ShotState[] = [
     after: calibrateAfter,
   },
   {
+    // FS-78: the bracket's Slot cut (Extrude Remove) open: the slot it removes in red, the part see-through, the result solid
+    name: 'cut-ghost-slot',
+    mock: 'dialog',
+    steps: async (page) => {
+      await openApp(page)
+      await featureRow(page, 'Slot cut').dblclick()
+      await page.waitForFunction(() => (window.__freeshapeViewport?.removedTriangles ?? 0) > 0 && (window.__freeshapeViewport?.cutParts ?? 0) > 0)
+      await settled(page)
+    },
+  },
+  {
+    // FS-78: the bracket's Hole 1 open: the two holes it removes in red
+    name: 'cut-ghost-hole',
+    mock: 'dialog',
+    steps: async (page) => {
+      await openApp(page)
+      await featureRow(page, 'Hole 1').dblclick()
+      await page.waitForFunction(() => (window.__freeshapeViewport?.removedTriangles ?? 0) > 0 && (window.__freeshapeViewport?.cutParts ?? 0) > 0)
+      await settled(page)
+    },
+  },
+  {
+    // FS-78: Desktop mode, the Slot cut's floating dialog over the red ghost of the slot, beside the desktop's dialog
+    name: 'desktop-cut-ghost-slot',
+    mode: 'desktop',
+    desktop: 'desktop-dialog',
+    steps: async (page) => {
+      await openApp(page)
+      await featureRow(page, 'Slot cut').dblclick()
+      await page.waitForFunction(() => (window.__freeshapeViewport?.removedTriangles ?? 0) > 0 && (window.__freeshapeViewport?.cutParts ?? 0) > 0)
+      await settled(page)
+    },
+  },
+  {
+    // FS-78: Desktop mode, Hole 1 open over the red ghost of its holes
+    name: 'desktop-cut-ghost-hole',
+    mode: 'desktop',
+    desktop: 'desktop-dialog',
+    steps: async (page) => {
+      await openApp(page)
+      await featureRow(page, 'Hole 1').dblclick()
+      await page.waitForFunction(() => (window.__freeshapeViewport?.removedTriangles ?? 0) > 0 && (window.__freeshapeViewport?.cutParts ?? 0) > 0)
+      await settled(page)
+    },
+  },
+  {
+    // FS-78: the hinge's Instances list with the Base plate's and the Arm's mate connectors open as rows under them
+    name: 'assembly-connector-rows',
+    mock: 'browsing',
+    steps: async (page) => {
+      await openApp(page, { document: 'Hinge', model: false })
+      const doc = await idOf(page.request, 'Hinge')
+      for (const [fid, name, owner] of [['F90', 'Top', 'F2/1'], ['F91', 'Hub', 'F4/1']] as const) {
+        const params = { name, ref: { origin: true }, kind: 'face', click: null, snap: null, x_ref: null, flip: false, owner }
+        await page.request.post(`/documents/${doc}/tabs/T1/edit`, { data: { op: 'add_feature', feature: { id: fid, type: 'mate_connector', name, suppressed: false, params } } })
+      }
+      await openAssemblyTab(page, 3)
+      await page.locator('button[data-instance-caret]').nth(1).waitFor()
+      for (const caret of await page.locator('button[data-instance-caret]').all()) await caret.click()
+      await page.locator('button[data-connector]', { hasText: 'Hub' }).waitFor()
+      await settledAssembly(page)
+    },
+    after: async (page) => {
+      await closeAll(page.request)
+      await discardAutosaveOf(page.request, 'Hinge')
+    },
+  },
+  {
+    // FS-78: Desktop mode, the same rows at the desktop's density, beside the desktop's Assembly
+    name: 'desktop-assembly-connector-rows',
+    mode: 'desktop',
+    desktop: 'desktop-assembly',
+    steps: async (page) => {
+      await openApp(page, { document: 'Hinge', model: false })
+      const doc = await idOf(page.request, 'Hinge')
+      for (const [fid, name, owner] of [['F90', 'Top', 'F2/1'], ['F91', 'Hub', 'F4/1']] as const) {
+        const params = { name, ref: { origin: true }, kind: 'face', click: null, snap: null, x_ref: null, flip: false, owner }
+        await page.request.post(`/documents/${doc}/tabs/T1/edit`, { data: { op: 'add_feature', feature: { id: fid, type: 'mate_connector', name, suppressed: false, params } } })
+      }
+      await openAssemblyTab(page, 3)
+      await page.locator('button[data-instance-caret]').nth(1).waitFor()
+      for (const caret of await page.locator('button[data-instance-caret]').all()) await caret.click()
+      await page.locator('button[data-connector]', { hasText: 'Hub' }).waitFor()
+      await settledAssembly(page)
+    },
+    after: async (page) => {
+      await closeAll(page.request)
+      await discardAutosaveOf(page.request, 'Hinge')
+    },
+  },
+  {
     // FS-78: Desktop mode, the Top row of the feature list clicked: the row and the Top plane in the view are selected
     name: 'desktop-origin-selected',
     mode: 'desktop',

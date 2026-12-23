@@ -10,8 +10,8 @@ import { constructionPlan, deletionIds, isMovable } from './select'
 import type { Uv } from './wire'
 
 // Moving in a sketch (card I7.9): a pen press that goes past 6 px on a movable item drags it, a short one is an Aim and
-// selects, a finger never drags the item and moves it only by its Drag handle, and the item is drawn at the pointer
-// before the answer and at the solved place after it.
+// selects, a finger never drags the item and moves it only by its Drag handle, and what is drawn is always a solved sketch
+// carried on to the pointer (FS-78).
 type Msg = Record<string, unknown>
 interface Rig {
   store: SketchStore
@@ -20,6 +20,8 @@ interface Rig {
   view: ViewCamera
   say: (m: Msg) => void
   sent: Msg[]
+  /** Whether messages go out (the connection is up). */
+  online: (up: boolean) => void
   fire: (type: string, init: PointerEventInit) => void
   at: (kind: 'point' | 'entity' | 'dimension', id: string) => { x: number; y: number }
 }
@@ -31,9 +33,10 @@ function rig(): Rig {
   const view = new ViewCamera()
   view.resize(800, 600)
   const sent: Msg[] = []
+  let up = true
   const listeners = new Set<(m: Msg) => void>()
   const transport: SketchTransport = {
-    send: (m) => (sent.push(m), true),
+    send: (m) => up && (sent.push(m), true),
     onSketch: (l) => (listeners.add(l), () => listeners.delete(l)),
     onHello: () => () => {},
     stamp: () => 1234,
@@ -52,7 +55,7 @@ function rig(): Rig {
   mode.update()
   const fire = (type: string, init: PointerEventInit) => canvas.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, ...init }))
   const at = (kind: 'point' | 'entity' | 'dimension', id: string) => mode.report()!.screenOf(kind, id)!
-  return { store, mode, pointer, view, say, sent, fire, at }
+  return { store, mode, pointer, view, say, sent, online: (v) => (up = v), fire, at }
 }
 
 beforeEach(() => {
@@ -68,6 +71,23 @@ const pen = (x: number, y: number): PointerEventInit => ({ pointerId: 7, pointer
 const finger = (x: number, y: number): PointerEventInit => ({ pointerId: 3, pointerType: 'touch', clientX: x, clientY: y })
 const types = (): unknown[] => r.sent.map((m) => m['type'])
 const dragMessages = (): Msg[] => r.sent.filter((m) => String(m['type']).startsWith('sketch.drag.'))
+
+/** The server takes the drag on; `follow` is how each point goes with the pointer: [du/dx, dv/dx, du/dy, dv/dy]. */
+const begun = (follow: Record<string, number[]> = {}, radii: Record<string, number[]> = {}): Msg => ({ type: 'sketch.drag.begun', follow: { points: follow, radii } })
+const moved = (points: Record<string, Uv>, at: Uv, follow: Record<string, number[]> = {}, held = false): Msg => ({
+  type: 'sketch.drag.moved', t: 1234, at, solve_ms: 3, points: { ...rectAndCircle().points, ...points }, radii: { e5: 10 }, held, follow: { points: follow, radii: {} },
+})
+const changed = (): Msg => ({ ...openedMessage(), type: 'sketch.changed' })
+/** The point as drawn, in sketch millimetres. */
+const drawn = (id: string): Uv => {
+  r.mode.update()
+  const s = r.at('point', id)
+  return r.mode.report()!.uvAt(s.x, s.y)!
+}
+const near = (a: Uv, b: Uv): void => {
+  expect(a[0]).toBeCloseTo(b[0], 4)
+  expect(a[1]).toBeCloseTo(b[1], 4)
+}
 
 /** A pen press at `from`, `moves` steps to `to`, a lift there. */
 function penDrag(from: { x: number; y: number }, to: { x: number; y: number }, moves = 5): void {
@@ -98,7 +118,8 @@ describe('the pen drags the item it presses on', () => {
     penDrag(l, { x: l.x, y: l.y + 30 })
     expect(dragMessages()[0]).toMatchObject({ type: 'sketch.drag.begin', entity: 'e1' })
     expect(dragMessages().at(-1)).toEqual({ type: 'sketch.drag.end' })
-    r.say({ ...openedMessage(), type: 'sketch.changed' })
+    r.say(begun())
+    r.say(changed())
     r.sent.length = 0
     const c = r.at('entity', 'e5')
     penDrag(c, { x: c.x + 30, y: c.y })
@@ -182,54 +203,94 @@ describe('a finger moves an item only by its Drag handle', () => {
 })
 
 describe('what is drawn while dragging', () => {
-  it('the item is at the pointer before the reply and at the solved place after it', () => {
+  // the fixture's rectangle with e1 horizontal and e2 vertical: p3 pulled right and up takes p2 along in x only
+  const CORNER = { p3: [1, 0, 0, 1], p2: [1, 0, 0, 0] }
+
+  it('a constrained corner takes its rectangle along on every frame, before and between the answers', () => {
     const p = r.at('point', 'p3')
     r.fire('pointerdown', pen(p.x, p.y))
+    r.fire('pointermove', pen(p.x + 20, p.y + 10))
+    // the server has not spoken: nothing is drawn that might break a constraint
+    near(drawn('p3'), [60, 48])
+    r.say(begun(CORNER))
+    const square = (): void => {
+      expect(drawn('p3')[0]).toBeCloseTo(drawn('p2')[0], 4)
+      expect(drawn('p2')[1]).toBeCloseTo(0, 4)
+    }
+    for (const [x, y] of [[20, 10], [40, -15], [70, 30]] as const) {
+      r.fire('pointermove', pen(p.x + x, p.y + y))
+      const at = r.mode.report()!.uvAt(p.x + x, p.y + y)!
+      near(drawn('p3'), at)
+      square()
+      if (x === 40) r.say(moved({ p3: at, p2: [at[0], 0] }, at, CORNER))
+      square()
+    }
+  })
+
+  it('with one direction held, only the other follows the pointer', () => {
+    const p = r.at('point', 'p3')
+    r.fire('pointerdown', pen(p.x, p.y))
+    r.fire('pointermove', pen(p.x + 40, p.y + 25))
+    r.say(begun({ p3: [1, 0, 0, 0], p2: [1, 0, 0, 0] }))
+    const at = r.mode.report()!.uvAt(p.x + 40, p.y + 25)!
+    near(drawn('p3'), [at[0], 48])
+    near(drawn('p2'), [at[0], 0])
+  })
+
+  it('a late answer is carried on to where the pointer is now, not drawn where it was', () => {
+    const p = r.at('point', 'p3')
+    r.fire('pointerdown', pen(p.x, p.y))
+    r.fire('pointermove', pen(p.x + 10, p.y))
+    r.say(begun(CORNER))
+    const old = r.mode.report()!.uvAt(p.x + 10, p.y)!
+    r.fire('pointermove', pen(p.x + 60, p.y + 20))
+    const now = r.mode.report()!.uvAt(p.x + 60, p.y + 20)!
+    r.say(moved({ p3: old, p2: [old[0], 0] }, old, CORNER))
+    near(drawn('p3'), now)
+  })
+
+  it('a point nothing constrains is at the pointer before any reply', () => {
+    const p = r.at('point', 'c1')
+    r.fire('pointerdown', pen(p.x, p.y))
     r.fire('pointermove', pen(p.x + 40, p.y + 10))
-    r.mode.update()
-    // before any reply: where the pointer is
-    const there = r.at('point', 'p3')
-    expect(there.x).toBeCloseTo(p.x + 40, 3)
-    expect(there.y).toBeCloseTo(p.y + 10, 3)
-    expect(r.store.getState().live?.points['p3']).toBeDefined()
-    // the solve put it somewhere else
-    const solved = r.mode.report()!.uvAt(p.x + 25, p.y)!
-    r.say({ type: 'sketch.drag.moved', t: 1234, solve_ms: 3, points: { p3: solved }, radii: {}, held: false })
-    r.mode.update()
-    const after = r.at('point', 'p3')
-    expect(after.x).toBeCloseTo(p.x + 25, 3)
-    expect(after.y).toBeCloseTo(p.y, 3)
-    r.fire('pointerup', pen(p.x + 40, p.y + 10))
-    // the end's answer is the sketch, and the drag is over
-    r.say({ ...openedMessage(), type: 'sketch.changed' })
+    near(drawn('c1'), r.mode.report()!.uvAt(p.x + 40, p.y + 10)!)
+  })
+
+  it('the end keeps the last answer on screen until the sketch comes back', () => {
+    const p = r.at('point', 'p3')
+    penDrag(p, { x: p.x + 40, y: p.y })
+    r.say(begun(CORNER))
+    const at = r.mode.report()!.uvAt(p.x + 40, p.y)!
+    r.say(moved({ p3: at, p2: [at[0], 0] }, at, CORNER))
+    near(drawn('p2'), [at[0], 0])
+    r.say(changed())
     expect(r.store.getState().live).toBeNull()
     expect(r.store.drag.active).toBe(false)
   })
 
-  it('a dimension on the dragged point is drawn from the live points: its label follows the geometry before the reply', () => {
+  it('a dimension on the dragged point is drawn from the live points: its label follows the geometry', () => {
     const label = r.at('dimension', 'k3')
     const p = r.at('point', 'p2')
     r.fire('pointerdown', pen(p.x, p.y))
     r.fire('pointermove', pen(p.x + 40, p.y))
+    r.say(begun({ p2: [1, 0, 0, 0] }))
     r.mode.update()
-    // the 60 mm dimension spans p1 to p2: p2 is 40 px further right, so the label centre is 20 px further right
+    // the dimension spans p1 to p2: p2 is 40 px further right, so the label centre is 20 px further right
     expect(r.at('point', 'p2').x).toBeCloseTo(p.x + 40, 3)
     expect(r.at('dimension', 'k3').x).toBeCloseTo(label.x + 20, 3)
     expect(r.at('dimension', 'k3').y).toBeCloseTo(label.y, 3)
   })
 
-  it('a held answer (the constraints would not let the point go) puts the point and its dimension back where they were', () => {
-    const label = r.at('dimension', 'k3')
+  it('a point the constraints hold stays put however the pointer moves', () => {
     const p = r.at('point', 'p2')
-    const before = rectAndCircle().points
     r.fire('pointerdown', pen(p.x, p.y))
     r.fire('pointermove', pen(p.x + 40, p.y + 10))
-    r.say({ type: 'sketch.drag.moved', t: 1234, solve_ms: 3, points: before, radii: { e5: 10 }, held: true })
-    r.mode.update()
-    expect(r.at('point', 'p2').x).toBeCloseTo(p.x, 3)
-    expect(r.at('point', 'p2').y).toBeCloseTo(p.y, 3)
-    expect(r.at('dimension', 'k3').x).toBeCloseTo(label.x, 3)
-    expect(r.at('dimension', 'k3').y).toBeCloseTo(label.y, 3)
+    r.say(begun())
+    r.fire('pointermove', pen(p.x + 60, p.y + 20))
+    near(drawn('p2'), [60, 0])
+    r.say(moved({}, [70, -5], {}, true))
+    r.fire('pointermove', pen(p.x + 80, p.y + 30))
+    near(drawn('p2'), [60, 0])
   })
 
   it('a refused begin ends the drag at once', () => {
@@ -241,6 +302,18 @@ describe('what is drawn while dragging', () => {
     expect(r.store.getState().live).toBeNull()
   })
 
+  it('the refused drag\'s moves and end, answered with errors, do not close the next drag', () => {
+    const p = r.at('point', 'p3')
+    penDrag(p, { x: p.x + 40, y: p.y })
+    const c = r.at('point', 'c1')
+    r.fire('pointerdown', pen(c.x, c.y))
+    r.fire('pointermove', pen(c.x + 40, c.y))
+    r.say({ type: 'error', for: 'sketch.drag.begin', message: 'no' })
+    r.say({ type: 'error', for: 'sketch.drag.move', message: 'no drag is in progress' })
+    r.say({ type: 'error', for: 'sketch.drag.end', message: 'no drag is in progress' })
+    expect(r.store.drag.active).toBe(true)
+  })
+
   it('predict follows the server rule: a point and an entity move by the offset, a circle takes the pointer radius', () => {
     const data = rectAndCircle()
     expect(predict(data, { kind: 'point', id: 'p2' }, [0, 0], [3, 4]).points).toEqual({ p2: [63, 4] })
@@ -249,6 +322,93 @@ describe('what is drawn while dragging', () => {
     expect(predict(data, { kind: 'entity', id: 'e5' }, [40, 24], [45, 24]).radii).toEqual({ e5: 15 })
     expect(applyLive(data, predict(data, { kind: 'entity', id: 'e5' }, [40, 24], [45, 24])).entities['e5']!.r).toBe(15)
     expect(applyLive(data, null)).toBe(data)
+  })
+})
+
+describe('a drag that something else cuts across', () => {
+  it('a second drag begins before the first one\'s end is answered, and each answer goes to its own', () => {
+    const p = r.at('point', 'p3')
+    penDrag(p, { x: p.x + 40, y: p.y })
+    r.say(begun())
+    const c = r.at('point', 'c1')
+    r.fire('pointerdown', pen(c.x, c.y))
+    r.fire('pointermove', pen(c.x + 40, c.y))
+    expect(dragMessages().filter((m) => m['type'] === 'sketch.drag.begin').length).toBe(2)
+    r.say(changed())
+    expect(r.store.drag.active).toBe(true)
+    near(drawn('c1'), r.mode.report()!.uvAt(c.x + 40, c.y)!)
+    r.fire('pointerup', pen(c.x + 40, c.y))
+    expect(dragMessages().at(-1)).toEqual({ type: 'sketch.drag.end' })
+    r.say(begun())
+    r.say(changed())
+    expect(r.store.getState().live).toBeNull()
+  })
+
+  it('the answer to an earlier step does not end the drag', () => {
+    const c = r.at('point', 'c1')
+    r.fire('pointerdown', pen(c.x, c.y))
+    r.fire('pointermove', pen(c.x + 40, c.y))
+    r.say(changed())
+    expect(r.store.drag.active).toBe(true)
+    near(drawn('c1'), r.mode.report()!.uvAt(c.x + 40, c.y)!)
+    r.fire('pointerup', pen(c.x + 40, c.y))
+    expect(dragMessages().at(-1)).toEqual({ type: 'sketch.drag.end' })
+  })
+
+  it.each(['pen', 'touch'] as const)('a %s taken away by the system leaves the item where it had got to', (kind) => {
+    let at = r.at('point', 'p3')
+    if (kind === 'touch') {
+      r.store.select({ kind: 'point', id: 'p3' })
+      r.mode.update()
+      at = r.mode.report()!.handleOf('point', 'p3')!
+    }
+    const ev = kind === 'pen' ? pen : finger
+    r.fire('pointerdown', ev(at.x, at.y))
+    r.fire('pointermove', ev(at.x + 30, at.y))
+    r.fire('pointercancel', ev(at.x + 30, at.y))
+    expect(dragMessages().at(-1)).toEqual({ type: 'sketch.drag.end' })
+  })
+
+  it('a slow drag of 6 to 10 px is not taken by the quick menu', () => {
+    vi.useFakeTimers()
+    try {
+      const p = r.at('point', 'p3')
+      r.fire('pointerdown', pen(p.x, p.y))
+      r.fire('pointermove', pen(p.x + 8, p.y))
+      vi.advanceTimersByTime(1000)
+      expect(document.querySelector('[data-testid="quick-menu"]')).toBeNull()
+      expect(r.store.drag.active).toBe(true)
+      r.fire('pointermove', pen(p.x + 40, p.y))
+      expect(dragMessages().at(-1)).toMatchObject({ type: 'sketch.drag.move' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('an end lost with the connection is sent when the sketch is back, so the server does not stay in the drag', () => {
+    const p = r.at('point', 'p3')
+    r.fire('pointerdown', pen(p.x, p.y))
+    r.fire('pointermove', pen(p.x + 40, p.y))
+    r.say(begun())
+    r.online(false)
+    r.fire('pointerup', pen(p.x + 40, p.y))
+    r.online(true)
+    r.sent.length = 0
+    r.say({ ...openedMessage(), type: 'sketch.state' })
+    expect(r.sent).toEqual([{ type: 'sketch.drag.end' }])
+    r.say(changed())
+    expect(r.store.getState().live).toBeNull()
+  })
+
+  it('a drag goes on over a connection that dropped and came back', () => {
+    const p = r.at('point', 'p3')
+    r.fire('pointerdown', pen(p.x, p.y))
+    r.fire('pointermove', pen(p.x + 40, p.y))
+    r.say(begun())
+    r.say({ ...openedMessage(), type: 'sketch.state' })
+    expect(r.store.drag.active).toBe(true)
+    r.fire('pointerup', pen(p.x + 40, p.y))
+    expect(dragMessages().at(-1)).toEqual({ type: 'sketch.drag.end' })
   })
 })
 

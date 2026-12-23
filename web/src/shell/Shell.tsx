@@ -22,7 +22,7 @@ import type { ExportFormat, ExportResult, ImportReply } from '../files/filesApi'
 import type { PreviewState } from '../dialog/useFeatureDialog'
 import { AssemblyPanel } from '../assembly/AssemblyPanel'
 import { AssemblyViewport } from '../assembly/AssemblyViewport'
-import { instanceItem, selectedInstance } from '../assembly/select'
+import { connectorItem, instanceItem, selectedInstance } from '../assembly/select'
 import type { ViewContextEvent } from '../selection/aimCommit'
 import { useAssembly } from '../assembly/useAssembly'
 import { InsertPanel } from '../assembly/InsertPanel'
@@ -1095,6 +1095,8 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
                 edits={assembly.edits}
                 mates={mateActions}
                 onSelect={(i) => selection.set([instanceItem(i.id, i.part)])}
+                // a connector row (FS-78): one end of the mate being made, else its instance, as the desktop's list does
+                onConnector={(i, c) => (mating ? selection.commit(connectorItem(i.id, c.id)) : selection.set([instanceItem(i.id, i.part)]))}
                 onContext={onAssemblyRowContext}
                 onCollapsedChange={setCollapsed}
               />

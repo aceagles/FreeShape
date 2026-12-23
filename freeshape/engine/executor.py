@@ -27,7 +27,7 @@ from ..variable_studio import VariableStudioDoc
 from .contract import (ASSEMBLY_OPS, BadPick, DRAWING_OPS, STUDIO_OPS, VARIABLES_OPS, AssemblyOutputs, ConnectorOut,
                        DrawingOutputs, Engine, EngineError, InstanceConnectorOut, InstanceOut, MateOut, StudioOutputs,
                        VariablesOutputs, plain)
-from .encode import Encoder, connector_out, element_names, feature_list, sketch_out
+from .encode import Encoder, connector_out, element_names, feature_list, mesh_out, sketch_out
 from .inputs import CrossTabInputs
 from .linkgraph import live_package, package_digest, propagate
 from .. import blobstore
@@ -301,10 +301,16 @@ class StudioTab(_Tab):
     kind = "studio"
     OPS = STUDIO_OPS
 
+    previews = 0             # previews built on this tab (I5.4): a test counts the rebuilds a run of requests made
+
+    def __init__(self, engine, tab, doc, consumes=()):
+        super().__init__(engine, tab, doc, consumes)
+        # an import's stored build (#64) names the very BREP bytes the outputs wrote for each geometry: no second write
+        doc.import_brep = lambda shape, enc=engine.encoder: enc.base(shape)[0]
+
     def export(self, fmt, parts, options):
         self.sync()
         return export_document(self.doc, fmt, parts, options)
-    previews = 0             # previews built on this tab (I5.4): a test counts the rebuilds a run of requests made
 
     def _refs(self):
         return [f for f in self.doc.features if links.feature_source(f) is not None and not f.get("suppressed")]
@@ -695,6 +701,7 @@ class StudioTab(_Tab):
             out = self._outputs_of(st, errors, refs)
             if not err:                              # I6.3: the dialog's drag arrows, read on the state before it
                 out.manipulators = self._manipulators(feat, index, st)
+                out.removed = self._removed(feat, index, st)
         except Exception as e:                       # noqa: BLE001  (a preview never takes the worker down)
             return {"feature": fid, "ok": False, "outputs": None, "error": f"{name}: {type(e).__name__}: {e}"}
         return {"feature": fid, "ok": not err, "outputs": out, "error": f"{name}: {err}" if err else None}
@@ -708,10 +715,20 @@ class StudioTab(_Tab):
         except Exception:                            # noqa: BLE001
             return []
 
+    def _removed(self, feat, index, built):
+        """The mesh of the material a previewed feature takes away (dialog_schema.removed_shape), or None. A hint
+        like the drag arrows: any failure is None, and the preview still answers."""
+        try:
+            gone = DSC.removed_shape(feat["type"], feat["params"], self.doc.state_before(index), built)
+            return mesh_out(gone) if gone is not None else None
+        except Exception:                            # noqa: BLE001
+            return None
+
     def _outputs_of(self, st, errors, error_refs):
         doc, enc = self.doc, self.engine.encoder
         # I1.2: caches big enough that this model stays in them (a preview's `st` may hold more parts than the tabs)
         enc.fit(max(self.engine.studio_part_count(), len(st.parts)))
+        enc.set_model([p.shape for p in st.parts.values()])     # I2.3: small parts are meshed relative to it
         for p in st.parts.values():     # I3.7: hand each part its element-name map (encode.element_names reads it)
             if getattr(p, "named", None) is None:
                 p.named = st.named(p.id)
@@ -996,10 +1013,12 @@ class AssemblyTab(_ConsumerTab):
         doc, world = self.doc, {}
         for i, pick in enumerate(picks):
             iid = pick["part"]
+            if doc.instance(iid) is None:      # refused for every kind, a skipped one too
+                raise BadPick(f"picks[{i}].part: no instance {iid!r} with a part in this tab")
             if pick["kind"] not in ("face", "edge", "part"):
                 continue
             if iid not in world:
-                world[iid] = doc.world_shape(iid) if doc.instance(iid) is not None else None
+                world[iid] = doc.world_shape(iid)
             if world[iid] is None:
                 raise BadPick(f"picks[{i}].part: no instance {iid!r} with a part in this tab")
         shapes = _SubShapes(world)
@@ -1411,6 +1430,7 @@ class InProcessEngine(Engine):
             elif kind == "assembly":
                 doc = A.AssemblyDoc.from_data(data, path=path, resolver=self.inputs.part, blobs=blobs)
                 doc.connector_resolver = self.inputs.connectors
+                doc.named_resolver = self.inputs.part_named     # mate ends store Element names, as on the desktop
             else:
                 doc = D.DrawingDoc.from_data(data, path=path, resolver=self.inputs.drawing_shape, blobs=blobs)
         if name:
@@ -1443,6 +1463,7 @@ class InProcessEngine(Engine):
             doc = A.AssemblyDoc()
             doc.resolver = self.inputs.part
             doc.connector_resolver = self.inputs.connectors
+            doc.named_resolver = self.inputs.part_named
         else:
             doc = D.DrawingDoc()
             doc.resolver = self.inputs.drawing_shape

@@ -106,3 +106,35 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+
+/* Mate connector rows under an instance (FS-78), as the desktop's Instances list shows them: a caret before an instance
+   that offers connectors, in the place of the cube (its column kept empty on the others, so the names line up), and
+   under it, while open, one indented, muted row per connector with its name only. */
+.instance-caret {
+  flex: none;
+  width: var(--touch);
+  align-self: stretch;
+  height: auto;
+  margin-right: calc(-1 * var(--sp-14));
+}
+.connector-select {
+  padding-left: calc(var(--touch) + var(--sp-16));
+  color: var(--c-muted);
+}
+.connector-select .row-name {
+  color: var(--c-muted);
+}
+.shell[data-mode='desktop'] .instance-caret {
+  width: var(--d-icon-chevron);
+  margin-right: calc(-1 * var(--d-row-pad-x) + 2px);
+}
+.shell[data-mode='desktop'] .instance-caret svg {
+  width: var(--d-icon-chevron);
+  height: var(--d-icon-chevron);
+}
+.shell[data-mode='desktop'] .connector-select {
+  padding-left: calc(var(--d-icon-chevron) + 2px + 16px);
+}
+.shell[data-mode='desktop'] .connector-row:hover {
+  background: var(--d-hover);
+}

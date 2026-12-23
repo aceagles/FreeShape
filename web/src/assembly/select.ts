@@ -17,6 +17,17 @@ export const instanceItem = (instance: string, part: string | null): SelectionIt
   instance,
 })
 
+/** One of an instance's own mate connectors (FS-78), as a triad pick of it gives (viewport/pick.ts `connectorHit`): a mate field takes it. */
+export const connectorItem = (instance: string, connector: string): SelectionItem => ({
+  id: idOfItem('connector', null, null, -1, connector, instance),
+  kind: 'connector',
+  part: null,
+  index: -1,
+  name: null,
+  key: connector,
+  instance,
+})
+
 /**
  * The instances a selection box takes in an Assembly (I9.9): each drawn instance whose part's triangles, where the view
  * draws them now, lie wholly inside the box, or (dragged right to left) touch it. `objects` are the drawn instances (an

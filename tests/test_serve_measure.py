@@ -319,7 +319,10 @@ def test_an_assembly_measures_instances_where_they_are_placed(root):
     assert gap > 500 and moved["line"] is not None, moved
     # refusals name the field; a part id of the Part Studio is not an instance id
     for picks, field in (([_pick("nope", "part")], "picks[0].part"), ([_pick(a.id, "face", 99999)], "picks[0].index"),
-                         ([_pick(a.id, "part"), _pick(a.id, "edge", 0)], "picks[1].index")):
+                         ([_pick(a.id, "part"), _pick(a.id, "edge", 0)], "picks[1].index"),
+                         # a kind an Assembly does not measure is still refused on an unknown instance (FS-78)
+                         ([_pick("nope", "vertex", 1)], "picks[0].part"),
+                         ([_pick(a.id, "part"), _pick("nope", "region", 1)], "picks[1].part")):
         assert _measure(r, doc_id, picks, tab="T2", expect=400)["error"].startswith(field)
 
 

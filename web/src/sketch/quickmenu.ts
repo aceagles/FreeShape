@@ -91,7 +91,8 @@ export class QuickMenu implements HoldHandler {
   }
 
   open(x: number, y: number): boolean {
-    if (!this.store.getState().open) return false
+    // a slow drag that is still within the hold's slop is a drag: opening here would take the item off the pen
+    if (!this.store.getState().open || this.store.drag.active) return false
     this.close()
     this.press = { x, y }
     this.aimed = -1

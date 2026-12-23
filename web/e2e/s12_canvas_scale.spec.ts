@@ -16,18 +16,20 @@ import { waitPictured } from './support/canvas.ts'
 // (Height follows, 50); the ruler measures two points 40 mm apart on the picture, the real distance is typed as 50, and the canvas becomes 125 x 62.5;
 // Accept keeps it. A sketch is then opened on Top and a line drawn over the calibrated length, from -25 to 25 mm either side of the plane's origin
 // (the ruler's two points, 40 mm of the old picture, are 50 mm of the new one): its ends are read back from the sketch in mm. Desktop mode uses the
-// toolbar, the mouse and the typed box; Tablet mode the strip, the pad and pen events. A third test answers whether a JPEG with an EXIF orientation is
-// sized as it is shown (it reports; see its comment). Every check after an action waits on state (a poll or a locator).
+// toolbar, the mouse and the typed box; Tablet mode the strip, the pad and pen events. A third test proves a JPEG with an Exif orientation is sized as
+// it is shown, upright (FS-78). Every check after an action waits on state (a poll or a locator).
 //
 // Against the real server: every step (upload, dialog, calibrate, accept, the sketch). The sketch is opened by the test hook `openSketch`, as the
 // slice's other specs do, because a pick of the Top plane now lands on the canvas that lies on it; it is not committed.
 const NAME = 'Canvas scale fixture'
 const PNG = resolve(import.meta.dirname, 'fixtures/canvas.png')
+let docId = ''
 
 test.beforeEach(async ({ page }) => {
   await closeAll(page.request)
   removeDocument(NAME)
   const made = (await (await page.request.post('/documents', { data: { name: NAME } })).json()) as { id: string }
+  docId = made.id
   await page.request.post(`/documents/${made.id}/open`, { data: {} })
   await page.request.post(`/documents/${made.id}/save`, { data: {} })
   await page.request.post(`/documents/${made.id}/close`, { data: {} })
@@ -220,13 +222,14 @@ test.describe('Desktop mode', () => {
     await expectLineOverCanvas(page)
   })
 
-  // A photo's EXIF orientation: the browser shows a JPEG stored 40 x 20 with orientation 6 as 20 x 40, while the server sizes the canvas from the stored
-  // pixels. The test uploads one through the real tool and reports what each side says; it asserts only what is certain (the server's stored size), so
-  // that a fix on either side does not fail it, and it prints the answer.
-  test('a JPEG with an EXIF orientation: what the server and the browser each say its size is (reported)', async ({ page }) => {
+  // FS-78: a photo's Exif orientation. A JPEG stored 40 x 20 with orientation 6 ("rotate 90 degrees clockwise") is shown 20 x 40 by the browser, and the
+  // server sizes the canvas as it is shown: 20 x 40 pixels, 20 x 40 at 96 dpi, so the picture is not stretched. Then all eight orientations through the
+  // upload route: the pixels the server answers are the size the browser decodes, and the browser turns the picture the way the Exif definitions (and
+  // the desktop, freeshape/ui/canvas_image.py) say: the stored top-left block lands in the expected corner.
+  test('a JPEG with an Exif orientation is sized as it is shown, upright, for all eight orientations', async ({ page }) => {
     await openApp(page, { document: NAME, model: false })
     await expect.poll(async () => (await readViewport(page)).frames).toBeGreaterThan(0)
-    // a 40 x 20 JPEG made by the browser itself, with an Exif APP1 (orientation 6, "rotate 90 degrees clockwise") spliced in after its SOI
+    // a 40 x 20 JPEG made by the browser itself: red, with a blue 10 x 10 block at its stored top left
     const jpegB64 = await page.evaluate(async () => {
       const c = document.createElement('canvas')
       c.width = 40
@@ -236,7 +239,7 @@ test.describe('Desktop mode', () => {
       g.fillRect(0, 0, 40, 20)
       g.fillStyle = '#33c'
       g.fillRect(0, 0, 10, 10)
-      const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/jpeg', 0.9))
+      const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/jpeg', 0.95))
       const bytes = new Uint8Array(await blob!.arrayBuffer())
       let s = ''
       for (const b of bytes) s += String.fromCharCode(b)
@@ -244,28 +247,65 @@ test.describe('Desktop mode', () => {
     })
     const plain = Buffer.from(jpegB64, 'base64')
     expect(plain.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]))
-    const tiff = Buffer.concat([Buffer.from('MM\x00*', 'latin1'), Buffer.from([0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0])])
-    const app1 = Buffer.concat([Buffer.from([0xff, 0xe1, 0, 0]), Buffer.from('Exif\x00\x00', 'latin1'), tiff])
-    app1.writeUInt16BE(app1.length - 2, 2)
-    const turned = Buffer.concat([plain.subarray(0, 2), app1, plain.subarray(2)])
+    /** The JPEG with an Exif APP1 (IFD0 holding the orientation tag) spliced in after its SOI, as a camera writes it. */
+    const tagged = (o: number) => {
+      const tiff = Buffer.concat([Buffer.from('MM\x00*', 'latin1'), Buffer.from([0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, o, 0, 0, 0, 0, 0, 0])])
+      const app1 = Buffer.concat([Buffer.from([0xff, 0xe1, 0, 0]), Buffer.from('Exif\x00\x00', 'latin1'), tiff])
+      app1.writeUInt16BE(app1.length - 2, 2)
+      return Buffer.concat([plain.subarray(0, 2), app1, plain.subarray(2)])
+    }
+    /** The browser's own decode: its size, and which corner the blue block is in (t/b then l/r). */
+    const decoded = (b64: string) =>
+      page.evaluate(async (data) => {
+        const bin = atob(data)
+        const bytes = new Uint8Array(bin.length)
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+        const el = new Image()
+        el.src = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }))
+        await el.decode()
+        const [w, h] = [el.naturalWidth, el.naturalHeight]
+        const c = document.createElement('canvas')
+        c.width = w
+        c.height = h
+        const g = c.getContext('2d')!
+        g.drawImage(el, 0, 0)
+        const blue = (x: number, y: number) => {
+          const [r, , b] = g.getImageData(x, y, 1, 1).data
+          return b! > 150 && r! < 120
+        }
+        const corner = (['tl', 'tr', 'bl', 'br'] as const).filter((k) => blue(k[1] === 'l' ? 3 : w - 4, k[0] === 't' ? 3 : h - 4))
+        return { size: [w, h], corner }
+      }, b64)
+
+    const turned = tagged(6)
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.locator('.desktop-toolbar [data-tool="canvas"]').click()])
     const [reply] = await Promise.all([page.waitForResponse((r) => r.url().includes('/images?name=') && r.request().method() === 'POST'), chooser.setFiles({ name: 'turned.jpg', mimeType: 'image/jpeg', buffer: turned })])
     const up = (await reply.json()) as { pixels: [number, number]; width: number; height: number }
-    expect(up.pixels).toEqual([40, 20])
+    const MM = 25.4 / 96
+    expect(up.pixels).toEqual([20, 40])
+    expect(up.width).toBeCloseTo(20 * MM, 6)
+    expect(up.height).toBeCloseTo(40 * MM, 6)
     await expect(page.getByRole('dialog', { name: /Canvas/ })).toBeVisible()
     await expect.poll(async () => (await frames(page)).filter((f) => f.preview).length).toBe(1)
-    const shown = await page.evaluate(async (b64) => {
-      const bin = atob(b64)
-      const bytes = new Uint8Array(bin.length)
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-      const el = new Image()
-      el.src = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }))
-      await el.decode()
-      return [el.naturalWidth, el.naturalHeight]
-    }, turned.toString('base64'))
-    const preview = (await frames(page)).find((f) => f.preview)!
-    const verdict = shown[0] === 20 && shown[1] === 40 ? 'the picture is drawn turned (20 x 40) on a 40 x 20 canvas: STRETCHED' : 'the browser shows the stored size: consistent'
-    console.log(`EXIF orientation 6: server pixels ${JSON.stringify(up.pixels)}, canvas ${preview.width.toFixed(3)} x ${preview.height.toFixed(3)} mm; the browser decodes it ${shown[0]} x ${shown[1]}: ${verdict}`)
-    test.info().annotations.push({ type: 'exif', description: verdict })
+    expect((await decoded(turned.toString('base64'))).size).toEqual([20, 40])
+    await expect
+      .poll(async () => {
+        const f = (await frames(page)).find((x) => x.preview)
+        return f ? [Math.round(f.width * 1e3) / 1e3, Math.round(f.height * 1e3) / 1e3] : null
+      })
+      .toEqual([Math.round(20 * MM * 1e3) / 1e3, Math.round(40 * MM * 1e3) / 1e3])
+
+    // all eight, through the route: the server's pixels are the browser's decoded size; the stored top left is where the Exif definition puts it
+    const CORNER: Record<number, string> = { 1: 'tl', 2: 'tr', 3: 'br', 4: 'bl', 5: 'tl', 6: 'tr', 7: 'br', 8: 'bl' }
+    const headers = { 'X-Client-Id': 'client-s12-exif', 'Content-Type': 'application/octet-stream' }
+    for (let o = 1; o <= 8; o++) {
+      const data = tagged(o)
+      const r = await page.request.post(`/documents/${docId}/tabs/T1/images?name=o${o}.jpg`, { data, headers })
+      expect(r.ok(), await r.text()).toBe(true)
+      const server = ((await r.json()) as { pixels: [number, number] }).pixels
+      const browser = await decoded(data.toString('base64'))
+      expect({ o, server, corner: browser.corner }).toEqual({ o, server: browser.size, corner: [CORNER[o]] })
+      expect(server).toEqual(o >= 5 ? [20, 40] : [40, 20])
+    }
   })
 })

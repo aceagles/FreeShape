@@ -1,6 +1,6 @@
 """#77: dragging a sketch carries the points that ride on what moves (point_on a line, circle or arc) instead of
 leaving them where they were, in the browser client's SketchSession.drag_* and the desktop Sketcher.mouse_drag
-(both solve with Sketch.solve_drag). Each test builds its own sketch, so each passes alone."""
+(both use freeshape/sketch_drag.py). Each test builds its own sketch, so each passes alone."""
 import os
 import sys
 
@@ -12,6 +12,7 @@ import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 
 from freeshape.sketch import Sketch  # noqa: E402
+from freeshape.sketch_drag import SketchDrag  # noqa: E402
 from freeshape.sketch_session import SketchSession  # noqa: E402
 from tests.test_sketch_session import TOP  # noqa: E402
 
@@ -80,13 +81,13 @@ def test_web_corner_drag_still_resizes_an_unsized_rectangle():
     assert s.sk.status["ok"]
 
 
-def test_solve_drag_falls_back_to_the_plain_solve_when_nothing_rides():
+def test_what_is_joined_only_by_a_shared_end_stays_where_it_was():
     sk = Sketch()
     a, b = sk.add_point(0.0, 0.0), sk.add_point(5.0, 0.0)
     sk.add_line(a, b)
-    base = sk.copy()
-    sk.points[b] = [8.0, 2.0]
-    assert sk.solve_drag(base, {(b, 0): 1e3, (b, 1): 1e3})
+    d = SketchDrag(sk, "point", b, (5.0, 0.0))
+    assert d.move((8.0, 2.0))
+    d.result(sk)
     assert sk.P(b) == pytest.approx([8.0, 2.0]) and sk.P(a) == pytest.approx([0.0, 0.0])
 
 

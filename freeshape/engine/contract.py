@@ -331,6 +331,11 @@ class StudioOutputs(TabOutputs):
     # The Canvas features' placed images (I12.1), [CanvasOut] in feature order. Absent in an older payload:
     # from_wire then gives [].
     canvases: list = field(default_factory=list)
+    # The material the previewed feature takes away (FS-78), as one display mesh in the studio's coordinates:
+    # dialog_schema.removed_shape, for a Hole, a Boolean Subtract / Intersect, or a feature set to Remove /
+    # Intersect, and only when it took something away. The client draws it as the desktop's red cut ghost (#57).
+    # Only a preview carries it; committed outputs, and an older payload, give None.
+    removed: MeshOut | None = None
 
 
 @dataclass
@@ -510,7 +515,8 @@ class Engine(abc.ABC):
              "feature": the feature id (None for a new one), "ok": bool,
              "outputs": a StudioOutputs of the previewed model (its revision, features, can_undo and can_redo are
                         the committed tab's; `errors` holds the previewed feature's error, if any; `manipulators`
-                        holds the dialog's drag arrows, dialog_schema.manipulators, empty for most types), or None,
+                        holds the dialog's drag arrows, dialog_schema.manipulators, empty for most types; `removed`
+                        the material a removing feature takes away, dialog_schema.removed_shape, else None), or None,
              "error": None, or a message naming the feature when it cannot build ("Extrude 1: ..."),
              "superseded": True only on a request a newer one replaced before it started (no outputs then)}.
         A preview that cannot build is an answer with "ok": False, not an exception. EngineError for an unknown

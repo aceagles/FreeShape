@@ -66,6 +66,10 @@ export interface SceneStats {
   sketchConstruction: number
   /** Parts of a dialog's preview drawn as the translucent ghost over the model (see SceneOptions.ghost). */
   ghostParts: number
+  /** A preview that takes material away (FS-78): the base parts it replaces, drawn see-through (and still picked). */
+  cutParts: number
+  /** Triangles of the red ghost of the material that preview takes away; 0 when none is drawn. */
+  removedTriangles: number
   /** The default planes the tab's view state hides (not drawn, not picked); a plane a person made follows its eye. */
   hiddenDefaultPlanes: string[]
   /** Parts drawn see-through by Shift+T. */
@@ -94,6 +98,8 @@ export const EMPTY_STATS: SceneStats = {
   sketchCurves: 0,
   sketchConstruction: 0,
   ghostParts: 0,
+  cutParts: 0,
+  removedTriangles: 0,
   hiddenDefaultPlanes: [],
   transparentParts: 0,
   connectors: 0,
@@ -109,6 +115,9 @@ export interface SceneOptions {
    * A feature dialog's preview (card F3), drawn over the model translucent in the accent colour: each of its parts the
    * drawn outputs do not have as they are (`ghostParts`). It is never picked and never highlighted: while a dialog is
    * open the drawn outputs are the model the dialog picks against, and the ghost only shows what the feature would make.
+   * A ghost that carries `removed` (a feature that takes material away, FS-78) is drawn as the desktop draws a cut
+   * (#57): the base parts it replaces see-through (still picked), its result solid in the part's own colour, and the
+   * material it takes away as a red ghost.
    */
   ghost?: StudioOutputs | null
   /** Default planes not to draw (by name). The studio's own planes follow their eyes. */
@@ -126,14 +135,30 @@ export const GHOST_ALPHA = 0.45
 /** How far a ghost part's colour goes from its own toward the accent colour. */
 const GHOST_TINT = 0.6
 
+/**
+ * The red of the material a cut takes away, and how opaque it is: the desktop's history.GHOST_COLORS["removed"], which
+ * its Extrude dialog draws over a Remove (#57).
+ */
+export const REMOVED_RGB: readonly [number, number, number] = [0.85, 0.15, 0.12]
+export const REMOVED_ALPHA = 0.55
+
+/** Ids of the parts of `base` that the preview `ghost` takes away or changes: drawn see-through under a cut's result. */
+export function replacedParts(ghost: StudioOutputs, base: StudioOutputs): Set<string> {
+  const now = new Map(ghost.parts.map((p) => [p.id, p.hash]))
+  return new Set(base.parts.filter((p) => !p.hidden && now.get(p.id) !== p.hash).map((p) => p.id))
+}
+
 /** Parts of the preview `ghost` that `base` does not have as they are: a new part, or one whose BREP hash differs. */
 export function ghostParts(ghost: StudioOutputs, base: StudioOutputs): Part[] {
   const had = new Map(base.parts.filter((p) => !p.hidden).map((p) => [p.id, p.hash]))
   return ghost.parts.filter((p) => !p.hidden && p.mesh !== null && had.get(p.id) !== p.hash)
 }
 
-/** The ghost of one preview part: shaded faces only, translucent, drawn over coincident faces of the model. No BVH, so nothing picks it. */
-function ghostMesh(part: Part, mesh: PartMesh, materials: Material[]): Mesh {
+/**
+ * The ghost of one preview part: shaded faces only, translucent, drawn over coincident faces of the model. No BVH, so nothing picks it.
+ * `cut`: the result of a feature that takes material away, drawn solid in the part's own colour over its see-through base (FS-78).
+ */
+function ghostMesh(part: Part, mesh: PartMesh, materials: Material[], cut = false): Mesh {
   const g = new BufferGeometry()
   g.setAttribute('position', new BufferAttribute(mesh.positions, 3))
   g.setAttribute('normal', new BufferAttribute(mesh.normals, 3))
@@ -141,8 +166,9 @@ function ghostMesh(part: Part, mesh: PartMesh, materials: Material[]): Mesh {
   const own = colorOf(part)
   // the accent as plain 0..1 numbers, like the part colours (as previewTint does), not through three's colour management
   const accent = [1, 3, 5].map((i) => parseInt(color.accent.slice(i, i + 2), 16) / 255)
-  const c: Rgb = [0, 1, 2].map((i) => own[i]! * (1 - GHOST_TINT) + accent[i]! * GHOST_TINT) as unknown as Rgb
-  const m = shadedMaterial(rgb(c), { alpha: GHOST_ALPHA })
+  const tint = cut ? 0 : GHOST_TINT
+  const c: Rgb = [0, 1, 2].map((i) => own[i]! * (1 - tint) + accent[i]! * tint) as unknown as Rgb
+  const m = shadedMaterial(rgb(c), { alpha: cut ? 1 : GHOST_ALPHA })
   // the model's faces are pushed back (shadedMaterial); the ghost is pulled forward so a face both have shows the ghost
   m.polygonOffsetFactor = -1
   m.polygonOffsetUnits = -1
@@ -150,6 +176,22 @@ function ghostMesh(part: Part, mesh: PartMesh, materials: Material[]): Mesh {
   const out = new Mesh(g, m)
   out.name = `ghost:${part.id}`
   out.renderOrder = 5
+  return out
+}
+
+/** The red ghost of the material a cut takes away (FS-78): translucent, pulled in front of the result's walls it shares, never picked. */
+function removedMesh(mesh: PartMesh, materials: Material[]): Mesh {
+  const g = new BufferGeometry()
+  g.setAttribute('position', new BufferAttribute(mesh.positions, 3))
+  g.setAttribute('normal', new BufferAttribute(mesh.normals, 3))
+  g.setIndex(new BufferAttribute(mesh.indices, 1))
+  const m = shadedMaterial(rgb(REMOVED_RGB), { alpha: REMOVED_ALPHA })
+  m.polygonOffsetFactor = -2
+  m.polygonOffsetUnits = -2
+  materials.push(m)
+  const out = new Mesh(g, m)
+  out.name = 'removed-ghost'
+  out.renderOrder = 6
   return out
 }
 
@@ -466,6 +508,9 @@ export function buildScene(outputs: StudioOutputs, opts: SceneOptions = {}): Bui
   }
 
   const drawn = outputs.parts.filter((p) => !p.hidden && p.mesh)
+  // a preview that takes material away (FS-78): the parts it replaces are seen through, so its result and the cut show
+  const cut = opts.ghost?.removed ? opts.ghost : null
+  const replaced = cut ? replacedParts(cut, outputs) : new Set<string>()
   for (const [list, translucent] of [
     [drawn, false],
     [outputs.context.filter((p) => !p.hidden && p.mesh), true],
@@ -473,8 +518,10 @@ export function buildScene(outputs: StudioOutputs, opts: SceneOptions = {}): Bui
     for (const part of list) {
       const mesh = part.mesh as PartMesh
       const seeThrough = !translucent && opts.transparent?.has(part.id) === true
-      const m = partGroup(part, mesh, translucent || seeThrough, materials)
+      const faded = !translucent && replaced.has(part.id)
+      const m = partGroup(part, mesh, translucent || seeThrough || faded, materials)
       if (seeThrough) stats.transparentParts++
+      if (faded) stats.cutParts++
       geometries.push(m.geometry)
       root.add(m)
       const lines = edgeLines(part, mesh, materials, lineMats)
@@ -554,11 +601,17 @@ export function buildScene(outputs: StudioOutputs, opts: SceneOptions = {}): Bui
     const ghost = new Group()
     ghost.name = 'preview-ghost'
     for (const part of ghostParts(opts.ghost, outputs)) {
-      const m = ghostMesh(part, part.mesh as PartMesh, materials)
+      const m = ghostMesh(part, part.mesh as PartMesh, materials, cut !== null)
       geometries.push(m.geometry)
       ghost.add(m)
     }
     stats.ghostParts = ghost.children.length
+    if (cut?.removed) {
+      const m = removedMesh(cut.removed, materials)
+      geometries.push(m.geometry)
+      ghost.add(m)
+      stats.removedTriangles = cut.removed.indices.length / 3
+    }
     root.add(ghost)
   }
 

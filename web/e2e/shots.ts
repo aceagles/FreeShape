@@ -3131,6 +3131,22 @@ export const shots: ShotState[] = [
       await settled(page)
     },
   },
+  {
+    // FS-78: two_boxes.step inserted into the Hinge's Assembly by From file…: the view is fitted to take in the new boxes
+    name: 'assembly-insert-fitted',
+    mock: null, // the layout has no Assembly
+    steps: async (page) => {
+      await openApp(page, { document: 'Hinge', model: false })
+      const before = (await openAssemblyTab(page)).drawn
+      await page.locator('[data-strip="assembly"] [data-tool="insert"]').click()
+      const chooser = page.waitForEvent('filechooser')
+      await page.getByTestId('insert-panel').getByRole('button', { name: 'From file…' }).click()
+      await (await chooser).setFiles(new URL('./fixtures/two_boxes.step', import.meta.url).pathname)
+      await page.getByTestId('insert-said').filter({ hasText: 'Inserted 2 parts' }).waitFor()
+      await page.waitForFunction((n) => (window.__freeshapeAssembly?.drawn ?? 0) >= n + 2, before)
+      await settledAssembly(page)
+    },
+  },
 ]
 
 /** I11.14: the server lists an export root "shared" (the shots server has none); a save answers 409 exists when `taken`, else 201. */

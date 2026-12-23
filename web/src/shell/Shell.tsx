@@ -92,7 +92,7 @@ import { isRunnable, MENU_BAR, STANDARD_VIEW_ITEMS } from './menus'
 import { useContextMenu } from './Menu'
 import { assemblyViewMenu, instanceMenu, mateMenu, sketchViewMenu, studioViewMenu } from './contextMenus'
 import type { Commands, MenuItem, MenuState } from './menus'
-import { runViewCommand, viewOnScreen } from '../viewport/viewCommands'
+import { fitToInserted, runViewCommand, viewOnScreen } from '../viewport/viewCommands'
 import { ViewVisibility } from '../viewport/visibility'
 import { anyPlaneShown, visibilityCommands } from './visibilityCommands'
 import { tokenVars } from './vars'
@@ -644,6 +644,8 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const insertedStep = (reply: StepInsertReply, said: string) => {
     store.setTabs(reply.tabs)
     setInsertNote(said)
+    // the desktop fits the view after an insert: what came in may land outside it (FS-78)
+    fitToInserted(reply.instances.map((i) => i.id))
   }
   const importedFile = (reply: ImportReply, newTab: boolean) => {
     store.setTabs(reply.tabs)

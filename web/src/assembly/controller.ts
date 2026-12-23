@@ -40,6 +40,8 @@ export interface AssemblyReport extends AssemblyStats {
   connectorScreens(): ConnectorScreen[]
   /** Screen position (CSS pixels from the view's top left) of the middle of a drawn instance's bounding box, or null. */
   screenOf(instance: string): { x: number; y: number } | null
+  /** Where the instance's bounding box lies on screen (CSS pixels from the view's top left), or null when it is not drawn. */
+  screenBoxOf(instance: string): { left: number; top: number; right: number; bottom: number } | null
   /** The move gizmo as drawn (positions in CSS pixels from the view's top left), or null when nothing movable is selected. */
   gizmo: GizmoShape | null
   /** Each instance's placement (4 x 4, row-major) as drawn: the outputs on screen, or where a drag has put it (F17). */
@@ -80,6 +82,8 @@ export class AssemblyController implements NavHost {
   private frames = 0
   private pending = 0
   private fitted = false
+  /** The instances an insert made (FS-78): the view is fitted once all of them are drawn, as the desktop fits after an insert. */
+  private fitFor: ReadonlySet<string> | null = null
   private disposed = false
   /**
    * A drag drawn ahead of the outputs (F17). `solved`: the placements move_to replies brought, newer than the outputs on
@@ -285,7 +289,27 @@ export class AssemblyController implements NavHost {
     this.applyLook()
     this.revision = outputs.revision
     if (!this.fitted) this.fit()
+    this.fitIfShown()
     this.requestRender()
+  }
+
+  /**
+   * Fit the view once every instance of `ids` is drawn: the new instances of an insert into this Assembly (FS-78). The desktop
+   * fits after every insert (assembly_ui.py `insert_step`, `insert_studio_parts`: `vp.fit()`), so what was inserted is in view.
+   * The outputs may arrive before or after the insert's answer; a tab change (`clear`) forgets the request.
+   */
+  fitWhenShown(ids: readonly string[]): void {
+    if (this.disposed || ids.length === 0) return
+    this.fitFor = new Set(ids)
+    this.fitIfShown()
+  }
+
+  private fitIfShown(): void {
+    if (this.fitFor === null || this.latest === null) return
+    const drawn = new Set(this.latest.instances.map((i) => i.id))
+    if (![...this.fitFor].every((id) => drawn.has(id))) return
+    this.fitFor = null
+    this.fit()
   }
 
   /** K shows the instances' connectors; so does a dialog's selection field that wants one (card I10.3). */
@@ -318,6 +342,7 @@ export class AssemblyController implements NavHost {
     this.live = null
     this.dragging = false
     this.fitted = false
+    this.fitFor = null
     this.requestRender()
   }
 
@@ -386,6 +411,23 @@ export class AssemblyController implements NavHost {
     return { x: this.view.width / 2 + d.dot(right) / this.view.scale, y: this.view.height / 2 - d.dot(up) / this.view.scale }
   }
 
+  private screenBoxOf(instance: string): { left: number; top: number; right: number; bottom: number } | null {
+    const o = this.built?.objects.get(instance)
+    const g = o?.geometry
+    if (!o || !g) return null
+    g.computeBoundingBox()
+    const { min, max } = g.boundingBox!
+    const { right, up } = this.view.axes()
+    const xs: number[] = []
+    const ys: number[] = []
+    for (const x of [min.x, max.x]) for (const y of [min.y, max.y]) for (const z of [min.z, max.z]) {
+      const d = new Vector3(x, y, z).applyMatrix4(o.matrix).sub(this.view.target)
+      xs.push(this.view.width / 2 + d.dot(right) / this.view.scale)
+      ys.push(this.view.height / 2 - d.dot(up) / this.view.scale)
+    }
+    return { left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) }
+  }
+
   requestRender(): void {
     if (this.pending || this.disposed) return
     this.pending = requestAnimationFrame(() => {
@@ -413,6 +455,7 @@ export class AssemblyController implements NavHost {
       frames: this.frames,
       pickAt: (x, y, pointer, filter) => this.pickAt(x, y, pointer, filter),
       screenOf: (id) => this.screenOf(id),
+      screenBoxOf: (id) => this.screenBoxOf(id),
       connectorScreens: () => (this.built?.triads ?? []).filter((t) => t.kind === 'connector').map((t) => ({ id: t.id, instance: t.instance, ...this.view.project(t.o) })),
       gizmo: this.gizmo.current(),
       measureLine: this.measure.ends,

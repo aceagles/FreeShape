@@ -1411,6 +1411,7 @@ class InProcessEngine(Engine):
             elif kind == "assembly":
                 doc = A.AssemblyDoc.from_data(data, path=path, resolver=self.inputs.part, blobs=blobs)
                 doc.connector_resolver = self.inputs.connectors
+                doc.named_resolver = self.inputs.part_named     # mate ends store Element names, as on the desktop
             else:
                 doc = D.DrawingDoc.from_data(data, path=path, resolver=self.inputs.drawing_shape, blobs=blobs)
         if name:
@@ -1443,6 +1444,7 @@ class InProcessEngine(Engine):
             doc = A.AssemblyDoc()
             doc.resolver = self.inputs.part
             doc.connector_resolver = self.inputs.connectors
+            doc.named_resolver = self.inputs.part_named
         else:
             doc = D.DrawingDoc()
             doc.resolver = self.inputs.drawing_shape

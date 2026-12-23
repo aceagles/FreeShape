@@ -512,6 +512,52 @@ def test_the_preview_route_sends_the_previewed_model_and_cancel_and_accept_disca
     assert _revision(r, doc_id) == rev + 1
 
 
+def test_remove_on_an_extrude_of_a_solid_previews_a_cut_commits_it_and_reopens_as_remove(root):
+    """FS-78: the bracket's Slot cut (F7) is an Extrude on a solid. Set to Add and accepted, then set back to Remove
+    as the dialog does it: the update is taken, the preview is the cut, Accept commits it, and it reopens as Remove."""
+    r, doc_id, _ = _open(root)
+    cut = _volume(r, doc_id)
+    loop_run = lambda *a: asyncio.get_running_loop().run_in_executor(None, *a)      # noqa: E731
+
+    async def go():
+        async with aiohttp.ClientSession() as s:
+            async with s.ws_connect(f"{r.base}/ws?client={A}&document={doc_id}") as ws:
+                await _next_of(ws, "hello")
+                opened = await loop_run(_dlg, r, doc_id, "F7")
+                assert opened["values"]["op"]["value"] == "remove"
+                await loop_run(_update, r, doc_id, opened["dialog"], {"op": "add"})
+                assert (await _next_of(ws, "preview"))["ok"] is True
+                added = (await loop_run(_preview_volume, r, doc_id, opened["dialog"]))[0]
+                await loop_run(r.ok, "POST", _path(doc_id, opened["dialog"], "accept"), {})
+                filled = await loop_run(_volume, r, doc_id)
+                assert filled > cut + 1
+
+                opened = await loop_run(_dlg, r, doc_id, "F7")
+                assert opened["values"]["op"]["value"] == "add"
+                got = await loop_run(_update, r, doc_id, opened["dialog"], {"op": "remove"})
+                assert got["values"]["op"]["value"] == "remove"
+                msg = await _next_of(ws, "preview")
+                assert msg["ok"] is True and msg["error"] is None
+                assert (await loop_run(_preview_volume, r, doc_id, opened["dialog"]))[0] < added - 1
+                await loop_run(r.ok, "POST", _path(doc_id, opened["dialog"], "accept"), {})
+                return filled
+    filled = asyncio.run(asyncio.wait_for(go(), 180))
+    assert _volume(r, doc_id) == pytest.approx(cut, abs=1e-3) and _volume(r, doc_id) < filled
+    assert _dlg(r, doc_id, "F7")["values"]["op"]["value"] == "remove"
+
+
+@pytest.mark.parametrize("ftype", ["extrude", "revolve", "sweep", "loft"])
+def test_a_new_solid_feature_takes_remove_and_intersect_and_a_surface_refuses_them(root, ftype):
+    """FS-78: each of the four lists Result twice (solid, surface); the row that shows decides what Result takes."""
+    r, doc_id, _ = _open(root)
+    did = r.ok("POST", f"/documents/{doc_id}/tabs/T1/features/dialog", {"type": ftype}, expect=201)["dialog"]
+    for op in ("remove", "intersect"):
+        assert _update(r, doc_id, did, {"op": op})["values"]["op"]["value"] == op
+    assert _update(r, doc_id, did, {"creation": "surface"})["values"]["op"]["value"] == "add"
+    for op in ("remove", "intersect"):
+        assert "not one of the options" in str(_update(r, doc_id, did, {"op": op}, expect=400))
+
+
 def test_a_preview_that_finishes_after_cancel_is_dropped(root, tmp_path):
     from test_engine_preview import _hold
     r, doc_id, _ = _open(root)

@@ -522,15 +522,13 @@ def run():
         fd.save()
         served = tab_json(folder, state["asm"])
         desk = tab_json(deskdir, asm.id)
-        # A mate's reference to a picked face or edge may carry its persistent element name. The desktop's resolver gives one; the
-        # engine's Assembly has no `resolve_named`, so a served mate holds the signature alone (found again by signature, flagged
-        # recovered, after the Part Studio changes). Everything else must be equal; the difference is printed, not hidden.
+        # A mate's reference to a picked face or edge carries its persistent element name on both paths (FS-78): the engine's
+        # Assembly reads it as the desktop's resolver does, so a served mate is found by name, not by signature, after the
+        # Part Studio changes. The names must be present and equal; then everything else must be equal.
         served_names, desk_names = element_names(served), element_names(desk)
-        for where, name in served_names.items():
-            check(desk_names.get(where) == name, f"{where}: served name {name!r}, desktop {desk_names.get(where)!r}")
+        check(desk_names, "the desktop's mate references carry no element name")
+        check(served_names == desk_names, f"element names differ: served {served_names!r}, desktop {desk_names!r}")
         same(served, desk, "assembly")
-        if set(desk_names) - set(served_names):
-            print(f"  note: the desktop's mate references carry an element name where the served ones carry none: {sorted(set(desk_names) - set(served_names))}", flush=True)
 
     @step("the same Derived made in the desktop window on that copy: its saved feature list is the served one")
     def _():

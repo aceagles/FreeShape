@@ -1003,10 +1003,12 @@ class AssemblyTab(_ConsumerTab):
         doc, world = self.doc, {}
         for i, pick in enumerate(picks):
             iid = pick["part"]
+            if doc.instance(iid) is None:      # refused for every kind, a skipped one too
+                raise BadPick(f"picks[{i}].part: no instance {iid!r} with a part in this tab")
             if pick["kind"] not in ("face", "edge", "part"):
                 continue
             if iid not in world:
-                world[iid] = doc.world_shape(iid) if doc.instance(iid) is not None else None
+                world[iid] = doc.world_shape(iid)
             if world[iid] is None:
                 raise BadPick(f"picks[{i}].part: no instance {iid!r} with a part in this tab")
         shapes = _SubShapes(world)
@@ -1418,6 +1420,7 @@ class InProcessEngine(Engine):
             elif kind == "assembly":
                 doc = A.AssemblyDoc.from_data(data, path=path, resolver=self.inputs.part, blobs=blobs)
                 doc.connector_resolver = self.inputs.connectors
+                doc.named_resolver = self.inputs.part_named     # mate ends store Element names, as on the desktop
             else:
                 doc = D.DrawingDoc.from_data(data, path=path, resolver=self.inputs.drawing_shape, blobs=blobs)
         if name:
@@ -1450,6 +1453,7 @@ class InProcessEngine(Engine):
             doc = A.AssemblyDoc()
             doc.resolver = self.inputs.part
             doc.connector_resolver = self.inputs.connectors
+            doc.named_resolver = self.inputs.part_named
         else:
             doc = D.DrawingDoc()
             doc.resolver = self.inputs.drawing_shape

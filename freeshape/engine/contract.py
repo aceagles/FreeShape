@@ -301,7 +301,7 @@ class CanvasOut:
     selectable: bool = True
     hidden: bool = False     # the eye in the feature list (doc.hidden_features)
     filename: str = ""
-    pixels: list = field(default_factory=list)        # [width, height] of the image in pixels
+    pixels: list = field(default_factory=list)        # [width, height] of the image in pixels, as shown (upright)
 
 
 @dataclass

@@ -97,7 +97,8 @@ JPEG on a plane; the image is a blob of the Part Studio.
   POST /documents/<id>/tabs/<tab>/images?name=<file name>   body: the image (application/octet-stream, at most
                          MAX_IMAGE = 20 MiB, Content-Length required; X-Client-Id required: the upload belongs to that
                          client). 200 {"document", "tab", "blob": sha256 hex, "filename", "format": "png" | "jpeg",
-                         "pixels": [w, h], "width", "height"} (the default size in mm: the pixels at the image's own
+                         "pixels": [w, h], "width", "height"} (all as shown, an Exif quarter turn applied; the default
+                         size in mm: the pixels at the image's own
                          resolution, else 96 dpi). The bytes are held among the tab's blobs (engine request hold_blob):
                          nothing is edited, no revision moves; they are written on a save only if a canvas names them.
                          415 unless the body starts as a whole PNG or JPEG (the message says what the file is), 413 over
@@ -2288,7 +2289,7 @@ class _Server:
         key = await self._in_session(d, lambda: d.session.hold_blob(tab, data))
         del data
         width, height = info.default_size_mm()
-        made = {"filename": filename, "format": info.format, "pixels": [info.width, info.height],
+        made = {"filename": filename, "format": info.format, "pixels": list(info.shown_pixels()),
                 "width": width, "height": height}
         table = self._client_images(client, make=True)
         mine = table.setdefault((d.id, tab), {})

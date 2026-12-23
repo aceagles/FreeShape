@@ -1424,9 +1424,8 @@ class MainWindow(QMainWindow):
         key = hashlib.sha256(raw).hexdigest()
         cache = self.__dict__.setdefault("_canvas_images", {})
         if key not in cache:
-            from PySide6.QtGui import QImage
-            img = QImage.fromData(raw)
-            cache[key] = None if img.isNull() else img
+            from .canvas_image import decode
+            cache[key] = decode(raw)                # upright by its Exif orientation (FS-78)
         return key, cache[key]
 
     def _canvas_image(self, key):
@@ -1435,12 +1434,12 @@ class MainWindow(QMainWindow):
             return None
         cache = self.__dict__.setdefault("_canvas_images", {})
         if key not in cache:
-            from PySide6.QtGui import QImage
+            from .canvas_image import decode
             try:
-                img = QImage.fromData(self.doc._blob_get(key))
+                img = decode(self.doc._blob_get(key))  # upright by its Exif orientation (FS-78)
             except (blobstore.BlobError, ValueError, TypeError, AttributeError):
                 img = None
-            cache[key] = None if img is None or img.isNull() else img
+            cache[key] = img
             while len(cache) > 16:                  # the oldest picture goes
                 cache.pop(next(iter(cache)))
         return cache[key]

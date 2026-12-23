@@ -191,13 +191,17 @@ export class SketchStore {
   /** Listen to the connection (done by the constructor; call it again after `detach`, as React's strict mode does). */
   attach(): void {
     if (this.off.length > 0) return
-    this.drag.attach()
-    this.off = [this.transport.onSketch((m) => this.onMessage(m)), this.transport.onHello(() => this.state.open && this.transport.send({ type: 'sketch.state' }))]
+    const heard = (m: Record<string, unknown>): void => {
+      this.onMessage(m)
+      // after the store: a drag that goes on is drawn over the sketch the message brought
+      this.drag.onMessage(m)
+    }
+    this.off = [this.transport.onSketch(heard), this.transport.onHello(() => this.state.open && this.transport.send({ type: 'sketch.state' }))]
   }
 
   /** Stop listening to the connection. */
   detach(): void {
-    this.drag.detach()
+    this.drag.drop()
     for (const f of this.off) f()
     this.off = []
   }

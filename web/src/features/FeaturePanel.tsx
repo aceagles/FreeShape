@@ -1,3 +1,4 @@
+import type { ComponentProps } from 'react'
 import { Icon, paths } from '../shell/icons'
 import { size } from '../theme/tokens'
 import type { FeatureEntry, StudioOutputs } from '../wire'
@@ -25,7 +26,7 @@ interface Props {
   onSelectPart: (id: string) => void
   onCollapsedChange: (collapsed: boolean) => void
   /** Desktop mode: the Origin rows of the feature list (see FeatureList). */
-  origin?: { hidden: ReadonlySet<string>; toggle: (name: string) => void }
+  origin?: ComponentProps<typeof FeatureList>['origin']
   /** Desktop mode: what a part's context menu asks of the shell (see PartsList). */
   partActions?: { isolate: (id: string) => void; remove: (id: string) => void }
 }

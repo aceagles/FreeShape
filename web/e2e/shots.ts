@@ -3119,6 +3119,18 @@ export const shots: ShotState[] = [
     },
     after: calibrateAfter,
   },
+  {
+    // FS-78: Desktop mode, the Top row of the feature list clicked: the row and the Top plane in the view are selected
+    name: 'desktop-origin-selected',
+    mode: 'desktop',
+    desktop: 'desktop-studio',
+    steps: async (page) => {
+      await openApp(page)
+      await page.locator('[data-origin="Top"]').click()
+      await page.waitForFunction(() => window.__freeshapeViewport?.selection.items.some((i) => i.kind === 'plane' && i.key === 'Top'))
+      await settled(page)
+    },
+  },
 ]
 
 /** I11.14: the server lists an export root "shared" (the shots server has none); a save answers 409 exists when `taken`, else 201. */

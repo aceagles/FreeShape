@@ -38,7 +38,7 @@ import { MeasureReadout } from '../measure/MeasureReadout'
 import { useMeasure } from '../measure/useMeasure'
 import { SelectionChip } from '../selection/SelectionChip'
 import { filterKinds, FILTER_KEYS } from '../selection/filter'
-import { itemOf, partItem, SelectionStore } from '../selection/store'
+import { itemOf, partItem, planeItem, SelectionStore } from '../selection/store'
 import { useSelection } from '../selection/useSelection'
 import { ASSEMBLY_TOOLBAR, DESKTOP_TOOLBAR, FEATURE_STRIP } from '../tools/defs'
 import { picksOf } from '../tools/picks'
@@ -1109,7 +1109,17 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
               onSelect={api.selectFeature}
               onSelectPart={api.selectPart}
               onCollapsedChange={setCollapsed}
-              origin={desktop ? { hidden: new Set(viewState.hiddenPlanes), toggle: tabView.toggleDefaultPlane } : undefined}
+              origin={
+                desktop
+                  ? {
+                      hidden: new Set(viewState.hiddenPlanes),
+                      toggle: tabView.toggleDefaultPlane,
+                      // a click on Top, Front or Right acts as a click on the plane in the view (FS-78)
+                      pick: (n) => selection.listPick(planeItem(n)),
+                      selected: new Set(picked.items.flatMap((i) => (i.kind === 'plane' && i.key !== null ? [i.key] : []))),
+                    }
+                  : undefined
+              }
               partActions={desktop ? { isolate: (id) => void tabView.toggleIsolate([id]), remove: (id) => startTool('delete_part', [{ part: id, kind: 'part' }]) } : undefined}
             />
             )}

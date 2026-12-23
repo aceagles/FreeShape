@@ -27,7 +27,7 @@ from ..variable_studio import VariableStudioDoc
 from .contract import (ASSEMBLY_OPS, BadPick, DRAWING_OPS, STUDIO_OPS, VARIABLES_OPS, AssemblyOutputs, ConnectorOut,
                        DrawingOutputs, Engine, EngineError, InstanceConnectorOut, InstanceOut, MateOut, StudioOutputs,
                        VariablesOutputs, plain)
-from .encode import Encoder, connector_out, element_names, feature_list, sketch_out
+from .encode import Encoder, connector_out, element_names, feature_list, mesh_out, sketch_out
 from .inputs import CrossTabInputs
 from .linkgraph import live_package, package_digest, propagate
 from .. import blobstore
@@ -695,6 +695,7 @@ class StudioTab(_Tab):
             out = self._outputs_of(st, errors, refs)
             if not err:                              # I6.3: the dialog's drag arrows, read on the state before it
                 out.manipulators = self._manipulators(feat, index, st)
+                out.removed = self._removed(feat, index, st)
         except Exception as e:                       # noqa: BLE001  (a preview never takes the worker down)
             return {"feature": fid, "ok": False, "outputs": None, "error": f"{name}: {type(e).__name__}: {e}"}
         return {"feature": fid, "ok": not err, "outputs": out, "error": f"{name}: {err}" if err else None}
@@ -707,6 +708,15 @@ class StudioTab(_Tab):
                                           feat["id"]))
         except Exception:                            # noqa: BLE001
             return []
+
+    def _removed(self, feat, index, built):
+        """The mesh of the material a previewed feature takes away (dialog_schema.removed_shape), or None. A hint
+        like the drag arrows: any failure is None, and the preview still answers."""
+        try:
+            gone = DSC.removed_shape(feat["type"], feat["params"], self.doc.state_before(index), built)
+            return mesh_out(gone) if gone is not None else None
+        except Exception:                            # noqa: BLE001
+            return None
 
     def _outputs_of(self, st, errors, error_refs):
         doc, enc = self.doc, self.engine.encoder

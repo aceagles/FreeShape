@@ -3119,6 +3119,52 @@ export const shots: ShotState[] = [
     },
     after: calibrateAfter,
   },
+  {
+    // FS-78: the bracket's Slot cut (Extrude Remove) open: the slot it removes in red, the part see-through, the result solid
+    name: 'cut-ghost-slot',
+    mock: 'dialog',
+    steps: async (page) => {
+      await openApp(page)
+      await featureRow(page, 'Slot cut').dblclick()
+      await page.waitForFunction(() => (window.__freeshapeViewport?.removedTriangles ?? 0) > 0 && (window.__freeshapeViewport?.cutParts ?? 0) > 0)
+      await settled(page)
+    },
+  },
+  {
+    // FS-78: the bracket's Hole 1 open: the two holes it removes in red
+    name: 'cut-ghost-hole',
+    mock: 'dialog',
+    steps: async (page) => {
+      await openApp(page)
+      await featureRow(page, 'Hole 1').dblclick()
+      await page.waitForFunction(() => (window.__freeshapeViewport?.removedTriangles ?? 0) > 0 && (window.__freeshapeViewport?.cutParts ?? 0) > 0)
+      await settled(page)
+    },
+  },
+  {
+    // FS-78: Desktop mode, the Slot cut's floating dialog over the red ghost of the slot, beside the desktop's dialog
+    name: 'desktop-cut-ghost-slot',
+    mode: 'desktop',
+    desktop: 'desktop-dialog',
+    steps: async (page) => {
+      await openApp(page)
+      await featureRow(page, 'Slot cut').dblclick()
+      await page.waitForFunction(() => (window.__freeshapeViewport?.removedTriangles ?? 0) > 0 && (window.__freeshapeViewport?.cutParts ?? 0) > 0)
+      await settled(page)
+    },
+  },
+  {
+    // FS-78: Desktop mode, Hole 1 open over the red ghost of its holes
+    name: 'desktop-cut-ghost-hole',
+    mode: 'desktop',
+    desktop: 'desktop-dialog',
+    steps: async (page) => {
+      await openApp(page)
+      await featureRow(page, 'Hole 1').dblclick()
+      await page.waitForFunction(() => (window.__freeshapeViewport?.removedTriangles ?? 0) > 0 && (window.__freeshapeViewport?.cutParts ?? 0) > 0)
+      await settled(page)
+    },
+  },
 ]
 
 /** I11.14: the server lists an export root "shared" (the shots server has none); a save answers 409 exists when `taken`, else 201. */

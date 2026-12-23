@@ -281,6 +281,8 @@ function studio(f: Fields, common: Common): StudioOutputs {
     canRedo: f['can_redo'] === undefined ? false : bool(f['can_redo'], `${w}.can_redo`),
     // an older payload, and every committed one, has none
     manipulators: f['manipulators'] === undefined ? [] : list(f['manipulators'], `${w}.manipulators`).map((m, i) => manipulator(m, `${w}.manipulators[${i}]`)),
+    // only a preview of a feature that takes material away has one (FS-78); an older payload has no field
+    removed: f['removed'] === undefined || f['removed'] === null ? null : mesh(f['removed'], `${w}.removed`),
   }
 }
 

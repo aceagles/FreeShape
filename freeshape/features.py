@@ -3240,7 +3240,7 @@ def run_canvas(state, f):
         "filename": str(p.get("filename") or ""), "origin": clean(origin), "xdir": clean(xdir),
         "ydir": clean(ydir), "normal": clean(n), "width": float(w), "height": float(h), "opacity": float(opacity),
         "flip_h": flip_h, "flip_v": flip_v, "selectable": bool(p.get("selectable", True)),
-        "pixels": [int(info.width), int(info.height)]}
+        "pixels": [int(v) for v in info.shown_pixels()]}    # as shown: an Exif quarter turn swaps them (FS-78)
 
 
 # ---- stored build of an import (#64): the file is read once; the document keeps the parts it gave as BREP blobs

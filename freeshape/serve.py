@@ -407,16 +407,16 @@ Dragging in a sketch (I7.4; Sketcher.mouse_drag is the model). The sketch stays 
 is one undo step. Other steps, undo, redo and commit are refused while one is open.
   sketch.drag.begin {"type": "sketch.drag.begin", "point": id | "entity": id, "at": [u, v]}  start dragging a point
                 (not the origin) or an entity (a circle's radius follows `at`; a line or arc moves by its points) from
-                `at`, sketch coordinates. Answer {"type": "sketch.drag.begun"}.
-  sketch.drag.move  {"type": "sketch.drag.move", "at": [u, v], "t"?: number}  put the items at their place at the
-                start plus the offset from the start, weight them heavily and solve, starting from the last move that
-                solved; a move that does not solve in one go is walked towards `at` in smaller steps (FS-78). `t` is
-                the client's send time. The answer {"type": "sketch.drag.moved", "t": echoed, "solve_ms": the server's
-                solve time, "points": {id: [u, v]}, "radii": {entity id: r}, "held": bool} comes from a solve off the
-                event loop; `held` is true when the constraints would not let the items reach `at`, and the furthest
-                place they reached is returned (the original when they reached nowhere). Latest wins: a move that arrives
-                while one is solving replaces any waiting move, and the replaced move gets no answer. The sketch itself
-                is unchanged until the end.
+                `at`, sketch coordinates. Answer {"type": "sketch.drag.begun", "follow"} (see the next message).
+  sketch.drag.move  {"type": "sketch.drag.move", "at": [u, v], "t"?: number}  move the item by the offset from the
+                start, or as near to that as the constraints let it, with what is joined to it (FS-78,
+                freeshape/sketch_drag.py). `t` is the client's send time. The answer {"type": "sketch.drag.moved", "t":
+                echoed, "at": echoed, "solve_ms": the server's solve time, "points": {id: [u, v]}, "radii": {entity id:
+                r}, "held": bool, "follow": {"points": {id: [du/dx, dv/dx, du/dy, dv/dy]}, "radii": {id: [dr/dx,
+                dr/dy]}}} comes from a solve off the event loop; `held` is true when the item is not where the pointer
+                has it; `follow` is how far everything moves per mm the pointer goes on from `at`, to draw the next moves
+                before their answers. Latest wins: a move that arrives while one is solving replaces any waiting move,
+                and the replaced move gets no answer. The sketch itself is unchanged until the end.
   sketch.drag.end   {"type": "sketch.drag.end", "cancel"?: bool}  waits for the waiting move to be solved, then keeps
                 the last solved result as one undo step and answers sketch.changed (as the steps above); a drag
                 that never got anything to move, or left everything where it was, adds no step; `cancel` drops the result.
@@ -3285,9 +3285,8 @@ class _Server:
                 with sk.lock:
                     if sk.committing:
                         raise SketchError("the sketch is being committed")
-                    sk.drag_begin(body)
-            await self._off_loop(begin)
-            return {"type": "sketch.drag.begun"}
+                    return sk.drag_begin(body)
+            return {"type": "sketch.drag.begun", **await self._off_loop(begin)}
         if kind == "sketch.drag.move":
             if sk.drag is None:
                 raise SketchError("no drag is in progress")

@@ -276,7 +276,7 @@ class FeatureDialog:
                     raise SessionError(f"{at}: must be true or false")
             elif kind in ("choice", "ops"):
                 if not any(value == o[0] and isinstance(value, bool) == isinstance(o[0], bool)
-                           for o in spec.get("options") or []):
+                           for o in self._options(key, spec)):
                     raise SessionError(f"{at}: not one of the options")
             elif kind == "text":
                 if not isinstance(value, str) or len(value) > MAX_DIALOG_TEXT:
@@ -293,6 +293,14 @@ class FeatureDialog:
                 raise SessionError(f"{at}: this row cannot be set here")
             out[key] = value
         return out
+
+    def _options(self, key, spec):
+        """The options of the row for `key` that shows now. A type can list one key twice with a `visible` rule each
+        (Extrude's Result: all four for a solid, New and Add for a surface), and self.specs holds only the last."""
+        for row in DSC._schema_for(self.type, self.params):
+            if row.get("key") == key and row.get("t") == spec["t"] and (row.get("visible") is None or DSC._call(row["visible"], self.params, True)):
+                return row.get("options") or []
+        return spec.get("options") or []
 
     def _check_derived(self, changes):
         """check() for a Derived: a choice takes one of its options, a tick list a list of the ids it lists."""

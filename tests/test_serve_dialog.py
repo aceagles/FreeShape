@@ -205,6 +205,17 @@ def test_a_choice_changes_which_fields_are_visible(root):
     assert _field(got, "depth")["visible"] is True and _field(got, "depth2")["visible"] is True
 
 
+def test_result_takes_remove_and_intersect_on_a_solid_and_refuses_them_on_a_surface(root):
+    """Extrude lists Result twice, all four for a solid and New/Add for a surface: the row that shows decides."""
+    r, doc_id, _ = _open(root)
+    did = _dlg(r, doc_id)["dialog"]
+    for op in ("remove", "intersect", "new", "add"):
+        assert _update(r, doc_id, did, {"op": op})["values"]["op"]["value"] == op
+    _update(r, doc_id, did, {"creation": "surface"})
+    assert "not one of the options" in str(_update(r, doc_id, did, {"op": "remove"}, expect=400))
+    assert _update(r, doc_id, did, {"op": "new"})["values"]["op"]["value"] == "new"
+
+
 def test_up_to_face_names_its_pick_field_as_the_one_to_activate(root):
     r, doc_id, _ = _open(root)
     did = _dlg(r, doc_id)["dialog"]

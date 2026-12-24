@@ -6,8 +6,7 @@ import { emptyDocument } from './support/canvas.ts'
 import { closeAll, removeDocument } from './support/docs.ts'
 
 // Browser Parity P1, card I1.2: the add-tab menu makes a Variable Studio and a Drawing. The Variable Studio draws an
-// empty read-only table, not the "not drawn here yet" line; a Drawing still says "Drawings are not drawn here yet."
-// (until I4.2). Tablet mode, 1024 x 768, touch: the add-tab menu is the Popover of the top bar's tab strip.
+// empty read-only table, not the "not drawn here yet" line; a Drawing draws its sheet (I4.2). Tablet mode, 1024 x 768, touch: the add-tab menu is the Popover of the top bar's tab strip.
 
 test.afterEach(async ({ page }) => closeAll(page.request))
 
@@ -44,7 +43,8 @@ test('a Variable Studio is added from the tab menu and shows an empty table; a D
   await expect(tabs).toHaveCount(before + 2)
   await expect(tabs.last()).toHaveAttribute('aria-current', 'page')
   await expectAddWhole(page)
-  await expect(page.getByTestId('viewport-empty')).toHaveText('Drawings are not drawn here yet.')
+  await expect(page.getByTestId('sheet-view')).toBeVisible()
+  await expect(page.getByTestId('viewport-empty')).toHaveCount(0)
   await expect(page.getByTestId('variables-table')).toHaveCount(0)
 })
 

@@ -1508,7 +1508,18 @@ class DrawingTab(_ConsumerTab):
                               errors={"": str(doc.error)} if doc.error else {}, consumes=self.consumes,
                               source=plain(copy.deepcopy(doc.source)), sheet=plain(dict(doc.sheet)),
                               title=plain(dict(doc.title)), views=plain(copy.deepcopy(doc.views)),
-                              annots=plain(copy.deepcopy(doc.annots)), curves=curves, model=model)
+                              annots=plain(copy.deepcopy(doc.annots)), curves=curves, model=model,
+                              items=[{"owner": owner, "items": [_item_out(it) for it in lst]}
+                                     for owner, lst in doc.items_by_owner().items()],
+                              paper=[float(x) for x in doc.sheet_size()])
+
+
+def _item_out(x):
+    """A drawing item (DrawingOutputs.items) as plain data, its tuples as lists: a list is a plain JSON array on the
+    wire, where a tuple is a tagged object several times its size."""
+    if isinstance(x, (tuple, list, np.ndarray)):
+        return [_item_out(v) for v in x]
+    return plain(x)
 
 
 _TAB_CLASS = {"studio": StudioTab, "assembly": AssemblyTab, "drawing": DrawingTab, "variables": VariablesTab}

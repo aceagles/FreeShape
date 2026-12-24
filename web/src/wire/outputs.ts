@@ -21,6 +21,11 @@ import type {
   Sketch,
   SketchRegion,
   ConfigRow,
+  DrawingOutputs,
+  DrawingPart,
+  SheetGroup,
+  SheetItem,
+  SheetPoint,
   StudioOutputs,
   TabOutputs,
   Vec3,
@@ -423,6 +428,66 @@ function variables(f: Fields, common: Common): VariablesOutputs {
   }
 }
 
+function sheetPoint(x: unknown, where: string): SheetPoint {
+  const a = list(x, where)
+  if (a.length !== 2) fail(`${where}: expected 2 numbers`)
+  return [num(a[0], where), num(a[1], where)]
+}
+
+/** One drawing item ([kind, layer, owner, ...] in DrawingOutputs.items); null for a kind this client does not draw. */
+function sheetItem(x: unknown, where: string): SheetItem | null {
+  const a = list(x, where)
+  const kind = str(a[0], `${where}[0]`)
+  const layer = str(a[1], `${where}[1]`)
+  const p = (i: number) => sheetPoint(a[i], `${where}[${i}]`)
+  const n = (i: number) => num(a[i], `${where}[${i}]`)
+  switch (kind) {
+    case 'line':
+      return { kind, layer, p0: p(3), p1: p(4) }
+    case 'circle':
+      return { kind: 'arc', layer, c: p(3), r: n(4), a0: 0, a1: 360 }
+    case 'arc':
+      return { kind, layer, c: p(3), r: n(4), a0: n(5), a1: n(6) }
+    case 'poly':
+      return { kind, layer, pts: list(a[3], `${where}[3]`).map((q, i) => sheetPoint(q, `${where}[3][${i}]`)) }
+    case 'tri':
+      return { kind, layer, pts: [p(3), p(4), p(5)] }
+    case 'text':
+      return { kind, layer, at: p(3), text: str(a[4], `${where}[4]`), height: n(5), angle: n(6), halign: str(a[7], `${where}[7]`), valign: str(a[8], `${where}[8]`) }
+    default:
+      return null
+  }
+}
+
+function drawingParts(x: unknown, where: string): DrawingPart[] {
+  return list(x ?? [], where).map((e, i) => {
+    const r = record(e, `${where}[${i}]`)
+    return { id: str(r['id'], `${where}[${i}].id`), type: str(r['type'], `${where}[${i}].type`) }
+  })
+}
+
+function drawing(f: Fields, common: Common): DrawingOutputs {
+  const w = 'DrawingOutputs'
+  const sheet = record(f['sheet'] ?? {}, `${w}.sheet`)
+  const paper = list(f['paper'] ?? [], `${w}.paper`)
+  const groups: SheetGroup[] = list(f['items'] ?? [], `${w}.items`).map((g, i) => {
+    const r = record(g, `${w}.items[${i}]`)
+    const owner = r['owner'] === null || r['owner'] === undefined ? null : str(r['owner'], `${w}.items[${i}].owner`)
+    const items = list(r['items'], `${w}.items[${i}].items`).flatMap((it, j) => sheetItem(it, `${w}.items[${i}].items[${j}]`) ?? [])
+    return { owner, items }
+  })
+  return {
+    kind: 'drawing',
+    ...common,
+    paper: paper.length === 2 ? sheetPoint(paper, `${w}.paper`) : [420, 297],
+    size: typeof sheet['size'] === 'string' ? sheet['size'] : 'A3',
+    portrait: sheet['portrait'] === true,
+    views: drawingParts(f['views'], `${w}.views`),
+    annots: drawingParts(f['annots'], `${w}.annots`),
+    groups,
+  }
+}
+
 /** Decode a GET /tabs/<id>/outputs payload. A Part Studio is fully typed; other tab kinds give the common fields. */
 export function decodeOutputs(input: WireInput): TabOutputs {
   const root = decodeWire(input)
@@ -441,6 +506,7 @@ export function decodeOutputs(input: WireInput): TabOutputs {
   if (cls === 'StudioOutputs') return studio(f, common)
   if (cls === 'AssemblyOutputs') return assembly(f, common)
   if (cls === 'VariablesOutputs') return variables(f, common)
+  if (cls === 'DrawingOutputs') return drawing(f, common)
   return { kind: str(f['kind'], 'kind'), ...common }
 }
 

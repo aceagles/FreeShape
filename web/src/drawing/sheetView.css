@@ -1,0 +1,83 @@
+/* The sheet viewer of a Drawing tab (card I4.2): fills the view region like the 3D view. */
+.sheet-view {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: rgb(236, 238, 241);
+}
+.sheet-view-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  /* SheetGestures takes every touch: the page must not scroll or zoom under them. */
+  touch-action: none;
+}
+
+/* What a tap selected, top left as the selection chip is in a Part Studio; the top right is the tab menu's. */
+.sheet-chip {
+  position: absolute;
+  top: var(--inset);
+  left: var(--inset);
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  height: 52px;
+  box-sizing: border-box;
+  padding: 0 var(--sp-4) 0 var(--sp-14);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-lg);
+  background: var(--c-white);
+}
+.sheet-chip-swatch {
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  border-radius: 3px;
+  background: rgb(31, 111, 209);
+  border: 1px solid var(--c-ink);
+}
+.sheet-chip-text {
+  margin-right: var(--sp-6);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.sheet-chip[data-empty] .sheet-chip-swatch {
+  background: transparent;
+  border-color: var(--c-muted);
+}
+.sheet-chip[data-empty] .sheet-chip-text {
+  color: var(--c-muted);
+}
+.sheet-chip-clear {
+  height: var(--touch);
+  padding: 0 var(--sp-12);
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--c-accentDark);
+  font-weight: 600;
+  cursor: pointer;
+}
+.sheet-chip-clear:disabled {
+  color: var(--c-muted);
+  cursor: default;
+}
+
+/* The drawing's error (its source gone, say): along the bottom of the view, over the sheet. */
+.sheet-view-error {
+  position: absolute;
+  left: var(--inset);
+  right: var(--inset);
+  bottom: var(--inset);
+  margin: 0;
+  padding: var(--sp-8) var(--sp-12);
+  border-radius: var(--r-sm);
+  background: var(--c-white);
+  color: #c5221f;
+  font-size: var(--fs-small);
+  text-align: center;
+}

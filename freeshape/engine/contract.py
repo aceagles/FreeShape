@@ -387,6 +387,13 @@ class DrawingOutputs(TabOutputs):
     annots: list = field(default_factory=list)
     curves: dict = field(default_factory=dict)         # view id -> {"visible", "hidden", "tangent"}
     model: str | None = None                           # content hash of the shape being drawn
+    # The sheet's picture (I4.2): DrawingDoc.items() grouped as items_by_owner groups them, in its order, so a
+    # client can replace one owner's items. Each group is {"owner": None (border and title block) | view id |
+    # annotation id, "items": [item]}; an item is DrawingDoc's item tuple as a list, points as [x, y] in paper mm
+    # (y up): [kind, layer, owner, ...] -- line p0 p1 · arc c r a0deg a1deg · circle c r · poly [pts] ·
+    # tri p0 p1 p2 (filled) · text pos text height angle_deg halign valign. Absent in an older payload: [].
+    items: list = field(default_factory=list)
+    paper: list = field(default_factory=list)          # [width, height] of the sheet in mm, as oriented ([] if older)
 
 
 # =========================================================================== plain data

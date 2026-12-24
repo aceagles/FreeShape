@@ -3749,3 +3749,53 @@ shots.push(
     },
   },
 )
+
+/** I4.2: add an A3 landscape Drawing of the bracket's first part with the standard views, and wait until its sheet is drawn. */
+async function openBracketSheet(page: Page): Promise<{ x: number; y: number }> {
+  await openApp(page)
+  await page.getByRole('button', { name: 'Add tab' }).click()
+  await page.getByRole('menuitem', { name: 'Drawing' }).click()
+  const dialog = page.getByRole('dialog', { name: 'New drawing' })
+  await dialog.getByTestId('new-drawing-part').selectOption({ index: 0 })
+  await dialog.getByTestId('new-drawing-size').selectOption('A3')
+  await dialog.getByTestId('new-drawing-orientation').selectOption('landscape')
+  await dialog.getByRole('button', { name: 'Create', exact: true }).click()
+  await dialog.waitFor({ state: 'detached' })
+  await page.waitForFunction(() => (window.__freeshapeSheet?.counts.filter((c) => c.owner !== null).length ?? 0) >= 4)
+  const box = (await page.getByTestId('sheet-canvas').boundingBox())!
+  return { x: box.width / 2, y: box.height / 2 }
+}
+
+shots.push(
+  // I4.2: the Drawing tab's sheet viewer, fitted, pinched in, and with a view selected by a tap
+  {
+    name: 'sheet-fitted',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      await openBracketSheet(page)
+    },
+    after: (page) => closeAll(page.request),
+  },
+  {
+    name: 'sheet-zoomed',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      const c = await openBracketSheet(page)
+      await twoFingers(page, { x: c.x - 40, y: c.y }, { x: c.x + 40, y: c.y }, { x: c.x - 140, y: c.y }, { x: c.x + 140, y: c.y })
+      await page.waitForTimeout(100)
+    },
+    after: (page) => closeAll(page.request),
+  },
+  {
+    name: 'sheet-selected',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      await openBracketSheet(page)
+      const view = await page.evaluate(() => window.__freeshapeSheet!.counts.find((c) => c.owner !== null)!.owner!)
+      const at = (await page.evaluate((v) => window.__freeshapeSheet!.screenOf(v), view))!
+      await fingerTap(page, at)
+      await page.getByTestId('sheet-selection').filter({ hasText: `View ${view}` }).waitFor()
+    },
+    after: (page) => closeAll(page.request),
+  },
+)

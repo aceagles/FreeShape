@@ -27,6 +27,8 @@ import { connectorItem, instanceItem, selectedInstance } from '../assembly/selec
 import type { ViewContextEvent } from '../selection/aimCommit'
 import { useAssembly } from '../assembly/useAssembly'
 import { StudioTable } from '../variables/StudioTable'
+import { SheetView } from '../drawing/SheetView'
+import { useDrawingOutputs } from '../drawing/useDrawingOutputs'
 import { useVariablesOutputs } from '../variables/useVariables'
 import { InsertPanel } from '../assembly/InsertPanel'
 import { MateDialog, mateDialogKeys } from '../assembly/MateDialog'
@@ -296,6 +298,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const column = desktop ? desktopColumnWidth(width, collapsed, leftWidth) : columnWidth(width, collapsed)
   const tabKind = tabs.find((t) => t.id === currentTab)?.kind ?? null
   const variableStudio = useVariablesOutputs(store, currentTab, tabKind === 'variables')
+  const drawingOutputs = useDrawingOutputs(store, currentTab, tabKind === 'drawing')
   const { outputs, error: studioError, retry: retryStudio } = useStudioOutputs(store, currentTab)
   // the outputs of the tab on screen (the loader keeps the last Part Studio's while an Assembly is open)
   const studio = outputs !== null && outputs.tab === currentTab && tabKind === 'studio' ? outputs : null
@@ -1277,6 +1280,8 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
           <div className="shell-viewport" ref={setViewportEl} data-region="viewport" data-testid="shell-viewport" data-dialog-base={base !== null ? '' : undefined}>
             {tabKind === 'variables' ? (
               <StudioTable outputs={variableStudio} store={store} tab={currentTab} />
+            ) : tabKind === 'drawing' ? (
+              <SheetView outputs={drawingOutputs} />
             ) : tabKind === 'assembly' ? (
               <AssemblyViewport outputs={drawnAssembly} selection={selection} drag={mating ? undefined : assembly.edits.drag} visibility={viewState} measureLine={measureLine} onContext={onAssemblyContext} />
             ) : (
@@ -1293,7 +1298,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
               />
             )}
             {sketchHere && <SketchViewOptions store={sketchStore} />}
-            {tabKind !== 'variables' && (
+            {tabKind !== 'variables' && tabKind !== 'drawing' && (
               <div className="chip-slot" data-testid="chip-slot" data-region="selection-chip">
                 {sketchHere ? <SketchChip store={sketchStore} /> : <SelectionChip store={selection} />}
                 {sketchHere && <ConstraintNote store={constraints} />}

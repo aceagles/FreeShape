@@ -8,8 +8,34 @@ import { viewCanvas } from './support/viewport.ts'
 // screen's edges and only what is read or tapped keeps clear of the notch and the home indicator. No browser emulates
 // env(safe-area-inset-*), so these tests set the custom properties shell.css reads them through (--safe-*) to what an
 // iPhone reports on its side: 59 px left and right, 21 px at the foot. What a real phone reports is not tested here.
+// Nor does a desktop browser turn its screen: `turned` puts a stand-in for screen.orientation in the page before the
+// client starts, which is what src/shell/notch.ts reads to tell which side the notch is on.
 const PHONE = { width: 874, height: 402 }
 const INSET = { right: 59, bottom: 21, left: 59 }
+/** The room kept on the side without the notch: --corner-clear in shell.css. */
+const CORNER = 20
+
+/** How the page's screen says it is turned, from before the client starts. `null`: the browser has no way to say. */
+const turned = (page: Page, type: string | null, angle = 0) =>
+  page.addInitScript(
+    ([t, a]) => {
+      const orientation = t === null ? undefined : Object.assign(new EventTarget(), { type: t, angle: a })
+      Object.defineProperty(window.screen, 'orientation', { configurable: true, get: () => orientation })
+      Object.defineProperty(window, 'orientation', { configurable: true, get: () => undefined })
+    },
+    [type, angle] as const,
+  )
+/** Turns the screen of a page that `turned` set up, and tells the page as a browser does. */
+const turnTo = (page: Page, type: string, angle: number) =>
+  page.evaluate(
+    ([t, a]) => {
+      const o = window.screen.orientation as unknown as EventTarget & { type: string; angle: number }
+      o.type = t
+      o.angle = a
+      o.dispatchEvent(new Event('change'))
+    },
+    [type, angle] as const,
+  )
 
 test.afterEach(async ({ page }) => closeAll(page.request))
 
@@ -26,7 +52,10 @@ test.describe('a phone on its side, 874 x 402', () => {
   test.use({ viewport: PHONE })
 
   test('the bars and the view span the screen; the controls keep clear of the notch and the home indicator', async ({ page }) => {
+    // the browser cannot say which way the screen is turned: the full inset on both sides
+    await turned(page, null)
     await openApp(page, { document: 'Hinge' })
+    await expect(page.locator(':root')).not.toHaveAttribute('data-notch')
     await setInsets(page)
     const viewport = page.getByTestId('shell-viewport')
     await expect.poll(async () => (await rect(viewport)).right).toBe(PHONE.width)
@@ -74,6 +103,43 @@ test.describe('a phone on its side, 874 x 402', () => {
     await expect(link).toHaveAccessibleName('Connected, connection details')
     const box = await rect(link)
     expect(box.right - box.left).toBeGreaterThanOrEqual(44)
+  })
+
+  test('the notch on the left: the right side keeps only the corner; the screen turned over swaps the sides', async ({ page }) => {
+    await turned(page, 'landscape-primary', 90)
+    await openApp(page, { document: 'Hinge' })
+    await setInsets(page)
+    await expect(page.locator(':root')).toHaveAttribute('data-notch', 'left')
+    const bar = page.locator('.top-bar > *')
+    const strip = page.locator('.tool-strip > *').first()
+    const column = page.getByTestId('left-column')
+    const cube = page.locator('.viewport-cube-slot')
+    const edges = async () => ({
+      barLeft: (await rect(bar.first())).left,
+      barRight: (await rect(bar.last())).right,
+      strip: (await rect(strip)).left,
+      column: (await rect(column)).left,
+      cube: (await rect(cube)).right,
+    })
+    const notchLeft = { barLeft: INSET.left, barRight: PHONE.width - CORNER, strip: INSET.left, column: INSET.left, cube: PHONE.width - CORNER }
+    const notchRight = { barLeft: CORNER, barRight: PHONE.width - INSET.right, strip: CORNER, column: CORNER, cube: PHONE.width - INSET.right }
+    await expect.poll(edges).toEqual(notchLeft)
+    // the tabs get what the right side gave up
+    const tabs = await rect(page.locator('.top-bar-tabs'))
+
+    await turnTo(page, 'landscape-secondary', 270)
+    await expect(page.locator(':root')).toHaveAttribute('data-notch', 'right')
+    await expect.poll(edges).toEqual(notchRight)
+    expect((await rect(page.locator('.top-bar-tabs'))).left).toBe(tabs.left - (INSET.left - CORNER))
+    // the view still runs to both edges, and the column's rows end above the home indicator
+    const view = await rect(page.getByTestId('shell-viewport'))
+    expect([view.right, view.bottom]).toEqual([PHONE.width, PHONE.height])
+    expect((await rect(page.locator('.left-column .panel'))).bottom).toBeLessThanOrEqual(PHONE.height - INSET.bottom)
+
+    // a turn the client can read nothing from (a screen whose natural way up is landscape): the full inset on both sides
+    await turnTo(page, 'landscape-primary', 0)
+    await expect(page.locator(':root')).not.toHaveAttribute('data-notch')
+    await expect.poll(edges).toEqual({ ...notchLeft, barRight: PHONE.width - INSET.right, cube: PHONE.width - INSET.right })
   })
 
   test('the mode switch is one button: it shows the current mode, and a tap changes to the other and back', async ({ page }) => {

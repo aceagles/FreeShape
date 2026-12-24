@@ -873,6 +873,23 @@ textarea,
   --safe-right: env(safe-area-inset-right, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
+  /* How far what is read or tapped keeps from the left and right edges: the inset, unless the notch is known to be on
+     the other side (below). Every rule uses these two; --safe-left and --safe-right stay what the phone reports. */
+  --clear-left: var(--safe-left);
+  --clear-right: var(--safe-right);
+  /* The room a phone's rounded screen corner needs on the side with no notch. An iPhone's corner has a radius of 39 to
+     62 px; the nearest thing drawn is a bar's first icon, 10 px inside its 44 px button and 14 px down the bar, where
+     the widest corner has curved in by 23 px. 20 px puts that icon 30 px from the edge. */
+  --corner-clear: 20px;
+}
+/* FS-78: a phone on its side has its notch on one side, but iOS reports the same inset on both. notch.ts sets data-notch
+   when the browser says which way the screen is turned; the side without the notch then keeps only the corner's room.
+   Not known (no data-notch): the full inset on both sides. min() leaves a side whose inset is already smaller alone. */
+:root[data-notch='left'] {
+  --clear-right: min(var(--safe-right), var(--corner-clear));
+}
+:root[data-notch='right'] {
+  --clear-left: min(var(--safe-left), var(--corner-clear));
 }
 .shell {
   box-sizing: border-box;
@@ -881,23 +898,23 @@ textarea,
 .top-bar,
 .tool-strip,
 .shell .desktop-toolbar {
-  padding-left: max(var(--sp-8), var(--safe-left));
-  padding-right: max(var(--sp-8), var(--safe-right));
+  padding-left: max(var(--sp-8), var(--clear-left));
+  padding-right: max(var(--sp-8), var(--clear-right));
 }
 .shell[data-mode='desktop'] .top-bar {
-  padding-left: max(8px, var(--safe-left));
-  padding-right: max(12px, var(--safe-right));
+  padding-left: max(8px, var(--clear-left));
+  padding-right: max(12px, var(--clear-right));
 }
 .read-only-banner {
-  padding-left: max(var(--sp-14), var(--safe-left));
-  padding-right: max(var(--sp-8), var(--safe-right));
+  padding-left: max(var(--sp-14), var(--clear-left));
+  padding-right: max(var(--sp-8), var(--clear-right));
 }
 /* the column keeps its width and starts where the inset ends; the white beside it is the row's own background */
 .shell-main {
   background: var(--c-white);
 }
 .left-column {
-  margin-left: var(--safe-left);
+  margin-left: var(--clear-left);
 }
 /* Tablet mode has nothing under the column, so its last row stops above the home indicator; the view runs under it */
 .shell[data-mode='tablet'] .left-column {
@@ -906,12 +923,12 @@ textarea,
 .tab-strip {
   height: calc(32px + var(--safe-bottom));
   padding-bottom: var(--safe-bottom);
-  padding-left: var(--safe-left);
-  padding-right: max(var(--sp-8), var(--safe-right));
+  padding-left: var(--clear-left);
+  padding-right: max(var(--sp-8), var(--clear-right));
 }
 .debug-popover {
   top: calc(var(--safe-top) + var(--top-bar) + var(--sp-4));
-  right: max(var(--sp-8), var(--safe-right));
+  right: max(var(--sp-8), var(--clear-right));
 }
 
 /* FS-78: a top bar under 960 px wide (a phone on its side, a small tablet upright) gives its width to the tabs: the items

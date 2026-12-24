@@ -3,11 +3,11 @@
 .measure-readout {
   position: absolute;
   /* clear of a phone's notch and home indicator (shell.css): the view runs under both */
-  right: max(var(--inset), var(--safe-right, 0px));
+  right: max(var(--inset), var(--clear-right, 0px));
   bottom: max(var(--inset), var(--safe-bottom, 0px));
   z-index: 2;
   box-sizing: border-box;
-  max-width: min(420px, calc(100% - var(--inset) - max(var(--inset), var(--safe-right, 0px))));
+  max-width: min(420px, calc(100% - var(--inset) - max(var(--inset), var(--clear-right, 0px))));
   max-height: calc(100% - var(--inset) - max(var(--inset), var(--safe-bottom, 0px)));
   overflow: auto;
   padding: var(--sp-8) var(--sp-12);

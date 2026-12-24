@@ -49,7 +49,7 @@ import { SelectionChip } from '../selection/SelectionChip'
 import { filterKinds, FILTER_KEYS } from '../selection/filter'
 import { itemOf, partItem, planeItem, SelectionStore } from '../selection/store'
 import { useSelection } from '../selection/useSelection'
-import { ASSEMBLY_TOOLBAR, DESKTOP_TOOLBAR, FEATURE_STRIP } from '../tools/defs'
+import { ASSEMBLY_TOOLBAR, DESKTOP_TOOLBAR, FEATURE_STRIP, RELATION_IDS } from '../tools/defs'
 import { picksOf } from '../tools/picks'
 import type { Pick } from '../tools/picks'
 import { DesktopToolbar } from '../tools/DesktopToolbar'
@@ -1014,6 +1014,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     'document.save': () => void save(),
     'document.saveArchive': downloadDocument,
     ...(archiveOpen.supported === true ? { 'document.openArchive': archiveOpen.pick } : {}),
+    ...Object.fromEntries(RELATION_IDS.map((id) => [`document.relation.${id}`, () => startRelation(id)])),
     'document.shortcuts': () => setModal({ kind: 'shortcuts' }),
     'document.open': () => back(),
     'document.importNew': () => openExplorer('new'),

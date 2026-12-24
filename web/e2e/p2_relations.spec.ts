@@ -96,6 +96,18 @@ test.describe('Desktop mode', () => {
     await page.getByRole('menuitem', { name: 'Delete', exact: true }).click()
     await expect(relationRows(page)).toHaveCount(0)
   })
+
+  test('Document > Add relation (Assembly) lists the four types and opens the dialog on the one chosen', async ({ page }) => {
+    await twoRevolutes(page)
+    await page.locator('[data-region="top-bar"]').getByRole('button', { name: 'Document', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Add relation (Assembly)' }).click()
+    for (const name of ['Linear relation', 'Gear relation', 'Rack pinion relation', 'Screw relation']) await expect(page.getByRole('menuitem', { name })).toBeEnabled()
+    await page.getByRole('menuitem', { name: 'Screw relation' }).click()
+    await expect(relationDialog(page)).toBeVisible()
+    await expect(relationDialog(page).getByRole('radio', { name: 'Screw' })).toHaveAttribute('aria-checked', 'true')
+    await page.keyboard.press('Escape')
+    await expect(relationDialog(page)).toHaveCount(0)
+  })
 })
 
 test.describe('Tablet mode', () => {

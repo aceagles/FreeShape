@@ -1,4 +1,5 @@
 import { chordFor } from '../input/bindings'
+import { RELATION_IDS, typeName } from '../tools/defs'
 
 /**
  * The Desktop-mode menus, as data: the desktop's Document, View and Select menus (freeshape/ui/mainwindow.py,
@@ -58,6 +59,9 @@ const editable = (s: MenuState): boolean => !s.readOnly
 const canExport = (s: MenuState): boolean => (s.tabKind === 'studio' || s.tabKind === 'assembly') && s.sketchOpen !== true
 const hasView = (s: MenuState): boolean => s.tabKind === 'studio' || s.tabKind === 'assembly'
 
+/** Document > Add relation (Assembly): one item per relation type, each opening the relation dialog on that type (card I2.9). */
+export const relationItems: readonly MenuItem[] = RELATION_IDS.map((id): MenuItem => ({ command: `document.relation.${id}`, label: `${typeName(id)} relation`, enabled: (s) => !s.readOnly && s.tabKind === 'assembly' && s.sketchOpen !== true }))
+
 /** Document (mainwindow.py `_build_topbar`, the Document menu). */
 export const documentMenu: readonly MenuEntry[] = [
   { command: 'document.newStudio', label: 'New Part Studio', chord: chordFor('document.newStudio'), enabled: editable },
@@ -87,7 +91,7 @@ export const documentMenu: readonly MenuEntry[] = [
   SEP,
   { command: 'document.plugins', label: 'Plugins', submenu: true },
   SEP,
-  { command: 'document.relation', label: 'Add relation (Assembly)', submenu: true },
+  { command: 'document.relation', label: 'Add relation (Assembly)', submenu: true, items: relationItems },
   SEP,
   { command: 'document.shortcuts', label: 'Keyboard shortcuts' },
   { command: 'document.about', label: 'About FreeShape' },

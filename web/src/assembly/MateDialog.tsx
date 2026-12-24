@@ -375,9 +375,7 @@ export function MateDialog({ store, documentId, documentName, tab, start, types,
   }
   const heldAt = (dof: string, bound: number | null): boolean => {
     if (bound === null || view === null) return false
-    // the server names the held bound in limit_holds; the engine clears that map once the solve ends, so a preview that
-    // reports a limit held (limits_active) is read from the Mate value sitting on the bound as well
-    const at = view.limit_holds[dof] ?? (view.limits_active ? view.values.find((v) => v.dof === dof)?.value : undefined)
+    const at = view.limit_holds[dof]
     return at !== undefined && Math.abs(at - bound) < 1e-3
   }
 

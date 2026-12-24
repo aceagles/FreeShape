@@ -277,12 +277,12 @@ class MateSession:
         other mates, "limits_active": the solve ended with a limit held, "limit_holds": {dof: the bound it is held
         at}}. Read while the preview is in place (`preview_detached`)."""
         doc, mid = self.doc, self.mate["id"]
-        holds = (getattr(doc, "_limit_holds", None) or {}).get(mid) or {}
+        holds = (getattr(doc, "_limit_holds_last", None) or {}).get(mid) or {}
         return {"limit_failed": mid in (getattr(doc, "_limit_failed", None) or ()),
                 "limits_active": bool(getattr(doc, "_limits_active", False)),
                 "limit_holds": {str(d): float(b) for d, b in holds.items()}}
 
-    _STATUS = ("errors", "dof", "_conflicts", "_limit_failed", "_limits_active", "_limit_holds")
+    _STATUS = ("errors", "dof", "_conflicts", "_limit_failed", "_limits_active", "_limit_holds", "_limit_holds_last")
 
     def preview_detached(self):
         """Preview on the Assembly as it is now and put it back exactly. Returns {"placements": {instance id: 4x4},

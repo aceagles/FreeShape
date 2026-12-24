@@ -210,7 +210,7 @@ class RelationSession:
         return self.build()
 
     # ------------------------------------------------------------------ preview
-    _STATUS = ("errors", "dof", "_conflicts", "_limit_failed", "_limits_active", "_limit_holds")
+    _STATUS = ("errors", "dof", "_conflicts", "_limit_failed", "_limits_active", "_limit_holds", "_limit_holds_last")
 
     def preview_detached(self):
         """Add the relation to the Assembly as accept would, solve, read, and put the Assembly back exactly. Returns

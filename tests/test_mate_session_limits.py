@@ -2,9 +2,11 @@
 Each test opens its own copy of the hinge example's Assembly, so each passes alone by node id."""
 import os
 
+import numpy as np
 import pytest
 
 from conftest import EXAMPLES_DIR
+from freeshape import assembly as A
 from freeshape import mate_session as MS
 from freeshape.engine import InProcessEngine
 
@@ -89,3 +91,33 @@ def test_a_limit_that_is_not_a_number_is_refused():
         with pytest.raises(ValueError, match=r"limit\.rz\.max: must be a number"):
             MS.parse_changes({"limit.rz.max": bad})
     assert MS.parse_changes({"limit.rz.max": None, "limit.rz.min": 5}) == {"limit.rz.max": None, "limit.rz.min": 5.0}
+
+
+def test_a_preview_past_a_bound_reports_the_hold_the_solve_ended_with():
+    """I2.9: `limit_holds` named the bound only inside the solve, so the served dialog always read {}."""
+    eng, tab, doc = _open()
+    try:
+        eng.mate_dialog_open(tab, "d1", {"type": "revolute", "picks": MS.parse_picks([PLATE_EDGE, ARM_EDGE])})
+        eng.mate_dialog_update(tab, "d1", MS.parse_changes({"limit.rz.min": 0, "limit.rz.max": 90}))
+        eng.submit_edit(tab, eng.mate_dialog_result(tab, "d1"))
+        eng.mate_dialog_close(tab, "d1")
+        mate = eng.outputs(tab).mates[0]
+        FA = doc.world_frame(doc.mate(mate.id)["a"])
+        arm = next(i["id"] for i in doc.instances if not i.get("fixed"))
+        # the stored mate has no limit and its arm stands at 120 degrees; the dialog's copy limits it to 90, so the
+        # preview's solve brings the arm to 90 and holds it there
+        s = MS.MateSession.start(doc, mate=mate.id)
+        doc.mate(mate.id).pop("limits")
+        assert s.mate["limits"] == {"rz": [0.0, 90.0]}
+        doc.move_instance(arm, A.rot_about(FA["z"], np.radians(120.0), FA["o"]), checkpoint=False)
+        got = s.preview_detached()
+        assert got["limits_active"] is True and got["limit_holds"] == {"rz": 90.0}, got
+        assert [v["value"] for v in got["values"]] == [pytest.approx(90.0, abs=1e-4)]
+        again = s.preview_detached()                          # the preview left the Assembly as it was
+        assert again["limit_holds"] == {"rz": 90.0}
+        assert doc._limit_holds_last == {} and doc._limit_holds == {}
+        s.mate["limits"] = {"rz": [0.0, 200.0]}
+        free = s.preview_detached()
+        assert free["limits_active"] is False and free["limit_holds"] == {}
+    finally:
+        eng.close()

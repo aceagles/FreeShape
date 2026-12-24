@@ -54,9 +54,12 @@ from freeshape.ui import mainwindow as MW  # noqa: E402
 # region's outline and box ("outer", "box", for upstream's region matching). Every key and value from before is
 # still there, in the same order (compared key by key against 85ec8f2). Before the merge the values were
 # 03356164...edf1a628 (Document tab) and a5627f80...254a44e3 (loose file).
-BEFORE_DOCUMENT_TAB = {"name": "<ID>.T1.fshape", "sha": "212afa0ee05c7c6c23d92df4206dc1bb0c0c12865a6fcb3df7535cc9be393f95"}
+# Re-recorded once more when a new Extrude's draft_angle default went from upstream's 3.0 to the fork's 5.0 (the
+# value the fork's dialog seeds): with 3.0 put back the bytes give the values recorded just after the merge,
+# 212afa0e...be393f95 and dcd475e0...5482eaf4, so that one number is the whole difference.
+BEFORE_DOCUMENT_TAB = {"name": "<ID>.T1.fshape", "sha": "38a6a748b04e2af2f54bae0490c761cb422b92459758e6c602bf1dac22ee6734"}
 BEFORE_LOOSE = {"name": "loose-fixed.fshape",
-                "sha": "dcd475e0a8f71387ea5a6b21f937cb4c4c549a19e2e4a8403e09489c5482eaf4"}
+                "sha": "781f8d6fe234d8f54ab8820b38db4de621cbfb3b45a95f226a1cfac26fd7bb1e"}
 FIXED_TIME = 1234.5
 
 

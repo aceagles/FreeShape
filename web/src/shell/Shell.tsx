@@ -1254,7 +1254,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
           {/* data-dialog-base: the view draws an open dialog's base model, the one its picks resolve against (a test hook) */}
           <div className="shell-viewport" ref={setViewportEl} data-region="viewport" data-testid="shell-viewport" data-dialog-base={base !== null ? '' : undefined}>
             {tabKind === 'variables' ? (
-              <StudioTable outputs={variableStudio} />
+              <StudioTable outputs={variableStudio} store={store} tab={currentTab} />
             ) : tabKind === 'assembly' ? (
               <AssemblyViewport outputs={drawnAssembly} selection={selection} drag={mating ? undefined : assembly.edits.drag} visibility={viewState} measureLine={measureLine} onContext={onAssemblyContext} />
             ) : (

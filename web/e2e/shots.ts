@@ -3381,6 +3381,39 @@ export const shots: ShotState[] = [
       await settled(page)
     },
   },
+  {
+    // I1.3: a Variable Studio with two rows, b = #a * 2 evaluated; the layout has no such tab
+    name: 'variable-studio-rows',
+    mock: 'browsing',
+    steps: async (page) => {
+      await studioWithRows(page)
+    },
+    after: studioAfter,
+  },
+  {
+    // I1.3: a row whose expression fails shows the engine's message on that row
+    name: 'variable-studio-row-error',
+    mock: 'browsing',
+    steps: async (page) => {
+      await studioWithRows(page)
+      await studioExpression(page, 2, '#nope')
+      await page.getByTestId('variables-error').filter({ hasText: 'nope' }).waitFor()
+    },
+    after: studioAfter,
+  },
+  {
+    // I1.3: the pad open on row b's expression, with the variables in scope listed
+    name: 'variable-studio-pad',
+    mock: 'browsing',
+    steps: async (page) => {
+      await studioWithRows(page)
+      await page.getByRole('button', { name: 'Expression of row 2' }).click()
+      await page.getByTestId('variables-pad').waitFor()
+      await page.getByTestId('pad').getByRole('button', { name: 'Variables', exact: true }).click()
+      await page.getByTestId('pad-variables').waitFor()
+    },
+    after: studioAfter,
+  },
 ]
 
 /** I1.1: the Bracket open at the rollback bar above its first feature, and the Variable dialog open from the Create group. */
@@ -3588,4 +3621,43 @@ async function calibrateEnds(page: Page): Promise<{ a: { x: number; y: number };
 async function calibrateAfter(page: Page): Promise<void> {
   await closeAll(page.request)
   ;(await import('./support/docs.ts')).removeDocument('Canvas shot')
+}
+
+
+const STUDIO_SHOT = 'Studio shot'
+
+/** I1.3: a Document of its own with a Variable Studio holding a = 10 and b = #a * 2. */
+async function studioWithRows(page: Page): Promise<void> {
+  const { emptyDocument } = await import('./support/canvas.ts')
+  await emptyDocument(page, STUDIO_SHOT)
+  await openApp(page, { document: STUDIO_SHOT, model: false })
+  await page.getByRole('button', { name: 'Add tab' }).click()
+  await page.getByRole('menuitem', { name: 'Variable Studio' }).click()
+  const rows = page.getByTestId('variables-row')
+  const wanted = [
+    ['a', '10'],
+    ['b', '#a * 2'],
+  ] as const
+  for (const [i, [name, expression]] of wanted.entries()) {
+    await page.getByRole('button', { name: 'Add row', exact: true }).click()
+    await rows.nth(i).waitFor()
+    const field = page.getByRole('textbox', { name: `Name of row ${i + 1}` })
+    await field.fill(name)
+    await field.press('Enter')
+    await studioExpression(page, i + 1, expression)
+  }
+  await rows.nth(1).getByTestId('variables-value').filter({ hasText: '20' }).waitFor()
+}
+
+async function studioExpression(page: Page, row: number, text: string): Promise<void> {
+  await page.getByRole('button', { name: `Expression of row ${row}` }).click()
+  await page.getByTestId('variables-pad').waitFor()
+  await page.keyboard.type(text)
+  await page.keyboard.press('Enter')
+  await page.getByTestId('variables-pad').waitFor({ state: 'detached' })
+}
+
+async function studioAfter(page: Page): Promise<void> {
+  await closeAll(page.request)
+  ;(await import('./support/docs.ts')).removeDocument(STUDIO_SHOT)
 }

@@ -1,9 +1,10 @@
-/* The Variable Studio's read-only table, filling the view (card I1.2). */
+/* The Variable Studio's table, filling the view (cards I1.2, I1.3). */
 .variables {
   position: absolute;
   inset: 0;
-  overflow: auto;
-  padding: var(--sp-14);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background: var(--c-viewport);
   color: var(--c-ink);
 }
@@ -17,7 +18,7 @@
   text-align: left;
   padding: var(--sp-8) var(--sp-12);
   border-bottom: 1px solid var(--c-line);
-  vertical-align: top;
+  vertical-align: middle;
 }
 .variables th {
   font-weight: 600;
@@ -30,4 +31,89 @@
 .variables-error {
   color: var(--c-danger);
   overflow-wrap: anywhere;
+}
+
+.variables-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-12);
+  padding: var(--sp-8) var(--sp-14);
+  border-bottom: 1px solid var(--c-line);
+}
+.variables-note {
+  font-size: var(--fs-small);
+  color: var(--c-muted);
+}
+.variables-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--sp-14);
+}
+.variables-button,
+.variables-cell {
+  min-height: 36px;
+  padding: 0 var(--sp-12);
+  border: 1px solid var(--c-line);
+  border-radius: 6px;
+  background: var(--c-surface);
+  color: var(--c-ink);
+  font: inherit;
+}
+.variables-button:disabled,
+.variables-cell:disabled,
+.variables-name:disabled {
+  opacity: 0.5;
+}
+.variables-cell {
+  width: 100%;
+  min-width: 8em;
+  text-align: left;
+  font-family: ui-monospace, monospace;
+}
+.variables-delete {
+  color: var(--c-danger);
+}
+.variables-actions {
+  white-space: nowrap;
+}
+.variables-actions .variables-button + .variables-button {
+  margin-left: var(--sp-6);
+}
+.variables-name {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 6em;
+  min-height: 36px;
+  padding: 0 var(--sp-8);
+  border: 1px solid var(--c-line);
+  border-radius: 6px;
+  background: var(--c-surface);
+  color: var(--c-ink);
+  font: inherit;
+}
+.variables tr[data-editing] td {
+  background: var(--c-surface);
+}
+.variables-failure {
+  padding: var(--sp-8) var(--sp-14);
+  color: var(--c-danger);
+  font-size: var(--fs-small);
+}
+.variables-pad {
+  flex: none;
+  max-height: 60%;
+  overflow: auto;
+  background: var(--c-surface);
+  border-top: 1px solid var(--c-line);
+}
+.variables-pad .pad-field-wrap {
+  padding: var(--sp-8) var(--sp-12) 0;
+}
+.variables-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
 }

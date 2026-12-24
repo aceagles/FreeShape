@@ -80,8 +80,9 @@ def test_r_is_the_centre_rectangle_and_g_the_corner_rectangle():
 
 def test_the_rectangle_keys_are_shown_where_the_tools_are_listed():
     w, s, vp = _sketching()
-    assert "Corner rectangle (G)" in w._sketch_buttons["rect"].toolTip()
-    assert "Center rectangle (R)" in w._sketch_buttons["center_rect"].toolTip()
+    tips = w._sketch_buttons["rect"].property("tips")        # the two share a ▾ button: each tool has its own tip
+    assert "Corner rectangle (G)" in tips["rect"]
+    assert "Center rectangle (R)" in w._sketch_buttons["center_rect"].property("tips")["center_rect"]
 
 
 @pytest.mark.parametrize("tool, key, want", [

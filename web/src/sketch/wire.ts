@@ -78,6 +78,7 @@ export interface SketchView {
   canRedo: boolean
   frame: Frame
   edges: FrameEdge[]
+  /** The tab revision the frame and the edges were read at: `sketch.use_edge` sends it back with a pick. */
   revision: number | null
 }
 
@@ -119,19 +120,38 @@ export function parseFrame(raw: unknown): Frame | null {
   return { origin: raw['origin'], xdir: raw['xdir'], ydir: raw['ydir'], normal: raw['normal'] }
 }
 
+/** What depends on the model under the sketch: the plane's frame, the model edges a pick names, and the tab revision both were read at. */
+export interface SketchFrame {
+  frame: Frame
+  edges: FrameEdge[]
+  revision: number | null
+}
+
+const parseEdges = (raw: unknown[]): FrameEdge[] =>
+  raw.filter(isObj).map((e) => ({ pick: e['pick'], points: Array.isArray(e['points']) ? e['points'].filter(isUv) : [], height: isNum(e['height']) ? e['height'] : 0 }))
+
+/**
+ * A `sketch.frame` message (FS-78): the server sends it when the tab under the open sketch was rebuilt, with the frame and the
+ * edges as the model has them now. Null when a field is missing or of the wrong shape.
+ */
+export function parseSketchFrame(m: unknown): (SketchFrame & { document: string; tab: string }) | null {
+  if (!isObj(m) || typeof m['document'] !== 'string' || typeof m['tab'] !== 'string' || !Array.isArray(m['edges'])) return null
+  const frame = parseFrame(m['frame'])
+  if (!frame) return null
+  return { document: m['document'], tab: m['tab'], frame, edges: parseEdges(m['edges']), revision: isNum(m['revision']) ? m['revision'] : null }
+}
+
 /**
  * The fields of a `sketch.opened` or `sketch.state` message as a SketchView, or null when one is missing or of the wrong
- * shape. A `sketch.changed` has no frame: pass the one the open gave as `frame`, and the edges as `edges`.
+ * shape. A `sketch.changed` has no frame, edges or revision: pass the ones the sketch has as `keep`.
  */
-export function parseSketchView(m: unknown, keep?: { frame: Frame; edges: FrameEdge[] }): SketchView | null {
+export function parseSketchView(m: unknown, keep?: SketchFrame): SketchView | null {
   if (!isObj(m) || typeof m['document'] !== 'string' || typeof m['tab'] !== 'string') return null
   const sketch = parseSketchData(m['sketch'])
   const status = parseSketchStatus(m['status'])
   const frame = m['frame'] === undefined ? (keep?.frame ?? null) : parseFrame(m['frame'])
   if (!sketch || !status || !frame) return null
-  const edges: FrameEdge[] = Array.isArray(m['edges'])
-    ? m['edges'].filter(isObj).map((e) => ({ pick: e['pick'], points: Array.isArray(e['points']) ? e['points'].filter(isUv) : [], height: isNum(e['height']) ? e['height'] : 0 }))
-    : (keep?.edges ?? [])
+  const edges: FrameEdge[] = Array.isArray(m['edges']) ? parseEdges(m['edges']) : (keep?.edges ?? [])
   return {
     document: m['document'],
     tab: m['tab'],
@@ -144,6 +164,6 @@ export function parseSketchView(m: unknown, keep?: { frame: Frame; edges: FrameE
     canRedo: m['can_redo'] === true,
     frame,
     edges,
-    revision: isNum(m['revision']) ? m['revision'] : null,
+    revision: isNum(m['revision']) ? m['revision'] : (keep?.revision ?? null),
   }
 }

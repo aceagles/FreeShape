@@ -139,3 +139,40 @@ it('parseSketchView refuses a message without a sketch or a frame', () => {
   delete m['frame']
   expect(parseSketchView(m)).toBeNull()
 })
+
+it('a frame message replaces the frame, the edges and the revision together and leaves the sketch, the selection and the tool (FS-78)', () => {
+  const r = rig()
+  r.store.open({ document: 'd1', tab: 't1', feature: 'f1' })
+  const old = [{ pick: { part: 'P1', index: 7 }, points: [[0, 0], [5, 0]], height: 0 }]
+  r.say(openedMessage(rectAndCircle(), undefined, { edges: old }))
+  r.store.chooseTool('line')
+  r.store.setDrawing(1)
+  r.store.setSelection([{ kind: 'entity', id: 'e1' }])
+  r.store.setPreview({ kind: 'trim', from: [0, 0], to: [1, 0] })
+  const before = r.store.getState()
+  const edges = [{ pick: { part: 'P1', index: 2 }, points: [[0, 0], [5, 0]], height: 0 }]
+  r.say({ type: 'sketch.frame', document: 'd1', tab: 't1', feature: 'f1', frame: TILTED, edges, revision: 9 })
+  const s = r.store.getState()
+  expect(s.view?.edges).toEqual(edges)
+  expect(s.view?.frame).toEqual(TILTED)
+  expect(s.view?.revision).toBe(9)
+  expect(s.view?.sketch).toBe(before.view?.sketch)
+  expect(s.selected).toBe(before.selected)
+  expect([s.tool, s.toolSeq, s.drawing, s.openSeq, s.faceSeq]).toEqual([before.tool, before.toolSeq, before.drawing, before.openSeq, before.faceSeq])
+  expect(s.preview).toEqual({ kind: 'trim', from: [0, 0], to: [1, 0] }) // only a model edge's preview came from the old list
+  // one for another tab, or one that is malformed, changes nothing
+  r.say({ type: 'sketch.frame', document: 'd1', tab: 't2', feature: null, frame: TILTED, edges: [], revision: 10 })
+  r.say({ type: 'sketch.frame', document: 'd1', tab: 't1', feature: null, edges: [], revision: 10 })
+  expect(r.store.getState()).toBe(s)
+  // a step's answer has no edges of its own: the refreshed ones stay
+  r.say({ ...openedMessage(), type: 'sketch.changed', frame: undefined, edges: undefined, revision: undefined })
+  expect(r.store.getState().view?.edges).toEqual(edges)
+  expect(r.store.getState().view?.revision).toBe(9)
+})
+
+it('a frame message with no sketch open is ignored', () => {
+  const r = rig()
+  r.say({ type: 'sketch.frame', document: 'd1', tab: 't1', feature: null, frame: TILTED, edges: [], revision: 2 })
+  expect(r.store.getState().open).toBe(false)
+  expect(r.store.getState().view).toBeNull()
+})

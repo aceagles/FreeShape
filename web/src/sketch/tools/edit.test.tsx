@@ -3,7 +3,7 @@ import { afterEach, expect, it } from 'vitest'
 import { FilletPad } from '../EditPad'
 import { SketchStore } from '../store'
 import type { SketchTransport } from '../store'
-import { openedMessage, rectAndCircle } from '../testFixture'
+import { FRONT, openedMessage, rectAndCircle } from '../testFixture'
 import { EditTools, edgeAt } from './edit'
 import { cornerOf, trimPiece } from './trim'
 
@@ -140,7 +140,24 @@ it('Use edge: a Commit on a model edge sends sketch.use_edge with that edge pick
   const r = rig()
   r.choose('use_edge')
   r.commit(null, [20, -4.5])
-  expect(r.sent).toEqual([{ type: 'sketch.use_edge', pick: { part: 'P1', index: 7 } }])
+  expect(r.sent).toEqual([{ type: 'sketch.use_edge', pick: { part: 'P1', index: 7 }, revision: 3 }])
+})
+
+it('Use edge after the model changed: the edge aimed at is dropped, and a Commit sends the new pick with the new revision (FS-78)', () => {
+  const r = rig()
+  r.choose('use_edge')
+  r.aim(null, [20, -4])
+  expect(r.store.getState().preview).toEqual({ kind: 'edge', points: EDGES[0]!.points })
+  // the part lost edges: the one along v = -5 is number 2 now
+  r.say({ type: 'sketch.frame', document: 'd1', tab: 't1', feature: null, frame: FRONT, edges: [{ ...EDGES[0]!, pick: { part: 'P1', index: 2 } }], revision: 4 })
+  expect(r.store.getState().preview).toBeNull()
+  expect(r.tool.getState().tool).toBe('use_edge')
+  r.commit(null, [20, -4.5])
+  expect(r.sent).toEqual([{ type: 'sketch.use_edge', pick: { part: 'P1', index: 2 }, revision: 4 }])
+  // a step's answer carries no edges: the new list and its revision stay
+  r.say({ ...openedMessage(), type: 'sketch.changed', edges: undefined, frame: undefined, revision: undefined })
+  r.commit(null, [20, -4.5])
+  expect(r.sent[1]).toEqual({ type: 'sketch.use_edge', pick: { part: 'P1', index: 2 }, revision: 4 })
 })
 
 it('Use edge: Aim marks the edge and a Commit away from any edge says so and sends nothing', () => {

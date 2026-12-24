@@ -366,6 +366,8 @@ The answer goes to the sending socket only. A message with an unknown field, a v
 sketch cannot take is answered with
     {"type": "error", "id", "for": <the message type>, "message": a sentence naming the field}
 and changes nothing; the socket stays open. A step that is refused leaves the sketch and its undo stack as they were.
+Each refusal is one line in the server log, "sketch refused: tab <tab> sketch <feature id, or name of a new one>:
+<message type>: <reason>" (a refused sketch.drag.move is left out: a drag sends many a second).
   sketch.open   {"type": "sketch.open", "document", "tab", "feature": id}  an existing sketch feature of a Part Studio, or
                 {"type": "sketch.open", "document", "tab", "plane": ref}   a new sketch on a plane reference, as a sketch's
                 "plane" param stores it: {"kind": "std", "name": "Top" | "Front" | "Right"}, {"kind": "plane", "fid"}
@@ -379,7 +381,15 @@ and changes nothing; the socket stays open. A step that is refused leaves the sk
                            "constraints": {id: "ok" | "conflicting"}} (sketch_session.status_of);
                   frame    {"origin", "xdir", "ydir", "normal"} and edges [{"pick", "points", "height"}]: the engine's
                            sketch_frame (contract.Engine.sketch_frame, I7.1);
-                  revision the tab's revision when it opened; name "Sketch <n>" for a new sketch.
+                  revision the tab's revision the frame and the edges were read at; name "Sketch <n>" for a new
+                           sketch.
+  sketch.frame  a push, never asked for (FS-78): {"type": "sketch.frame", "document", "tab", "feature", "frame", "edges",
+                "revision"}, sent to the sockets of the client whose sketch is open on `tab` after every rebuild of
+                that tab (an edit by any client, undo, redo, recover, a save that commits the open sketch). `frame`,
+                `edges` and `revision` replace the ones sketch.opened gave: the edges are numbered by the model as it
+                is, so a pick from an older list would name another edge, or none. The sketch, its undo stack and a
+                drag in progress are untouched. When the engine cannot give the frame any more (the sketch's plane
+                or feature is gone) nothing is sent, the server logs it, and the session keeps what it had.
   sketch.add    {"type": "sketch.add", "shape", "picks", "construction"?, "radius"?, "sweep"?, "constraints"?}
                 shape "point" (1 pick), "line" (start, end), "rect" (corner, opposite corner), "center_rect" (centre,
                 corner), "circle" (centre, and "radius"), "arc3" (start, end, a point it passes through: a clockwise
@@ -394,8 +404,8 @@ and changes nothing; the socket stays open. A step that is refused leaves the sk
                 Each of these four answers {"type": "sketch.changed", "document", "tab", "feature", "name", "plane",
                 "sketch", "status", "can_undo", "can_redo"}, the whole sketch after the step's solve; sketch.add adds
                 "made": {"points": [point id per pick], "entities": [ids the builder returned]}.
-  sketch.state  {"type": "sketch.state"}  answers {"type": "sketch.state"} with the fields of sketch.opened but
-                "revision" (a client that reconnected asks for it).
+  sketch.state  {"type": "sketch.state"}  answers {"type": "sketch.state"} with the fields of sketch.opened, the
+                frame, edges and revision as the newest sketch.frame gave them (a client that reconnected asks for it).
   sketch.commit {"type": "sketch.commit"}  writes the sketch through the normal edit path: replace_feature (an
                 existing sketch) or add_feature (a new one, at the rollback bar), so the `changed` push and the revision
                 are an edit's; the regions and names come from the rebuild. Answer {"type": "sketch.committed",
@@ -467,8 +477,11 @@ dimension as its "expr", as the desktop does.
   sketch.trim   {"type": "sketch.trim", "entity": an entity's id, "at": [u, v]}  remove the piece under `at` as the
                 desktop's Trim tool (sketch_ops.trim): a line is cut back to its neighbouring crossings with other lines,
                 circles and arcs; a circle or arc goes whole. made {"removed": id, "made": [ids of the lines left]}.
-  sketch.use_edge {"type": "sketch.use_edge", "pick": {"part", "index"}: an `edges[].pick` of sketch.opened,
-                "construction"?: bool (default true)}  bring a model edge in as fixed geometry through the engine's
+  sketch.use_edge {"type": "sketch.use_edge", "pick": {"part", "index"}: an `edges[].pick` of sketch.opened or of
+                the newest sketch.frame, "construction"?: bool (default true), "revision"?: the `revision` that came
+                with that edge list}  With "revision", a pick whose list is older than the tab is refused (an error
+                naming "pick") instead of being read against the new numbers; the sketch.frame with the new list is
+                on its way or already there. Bring a model edge in as fixed geometry through the engine's
                 project_edge, with its reference stored as `src` so it follows the part (the desktop's Use tool). An
                 edge that is neither straight nor circular on the plane is an error. An edge already in the sketch is
                 not added again (no step; "construction" given sets the flag of the one there). made {"entity": id
@@ -2945,6 +2958,8 @@ class _Server:
         if sig != d.tabs_sig:
             d.tabs_sig = sig
             await self._broadcast({"type": "tabs", "document": d.id, "tabs": tabs}, d)
+        if changed.get("rebuilt"):
+            await self._refresh_sketch_frames(d, changed["rebuilt"])
 
     async def _broadcast(self, message, d):
         """`message` as JSON text to every socket subscribed to Document `d`; one that is slow or dead is dropped."""
@@ -3163,6 +3178,7 @@ class _Server:
             await self._push(ws, {"type": "error", "id": ident, "for": kind, "document": e.document,
                                   "message": str(e), "locked": True, "holder": e.holder})
         except (self.session_error, SketchError) as e:
+            self._log_refused(client, kind, e)
             await self._push(ws, {"type": "error", "id": ident, "for": kind[:40], "message": str(e)})
         except Exception as e:                                   # noqa: BLE001
             _log(f"sketch message {_clean(kind, 40)}: {type(e).__name__}: {_clean(str(e), 300)}")
@@ -3170,6 +3186,18 @@ class _Server:
         else:
             if out is not None:                                  # a drag move is answered by its solve, later
                 await self._push(ws, {**out, "id": ident})
+
+    def _log_refused(self, client, kind, error):
+        """One log line for a sketch message that was refused: the tab, the sketch (its feature id, or its name
+        while it is new), the message type and the reason. A drag sends many moves a second, so a refused move
+        is left out."""
+        if kind == "sketch.drag.move":
+            return
+        entry = self.clients.get(client)
+        sk = entry.data.get("sketch") if entry is not None else None
+        where = "no sketch open" if sk is None else \
+            f"tab {_clean(str(sk.tab), 64)} sketch {_clean(str(sk.feature or sk.name), 64)}"
+        _log(f"sketch refused: {where}: {_clean(str(kind), 40)}: {_clean(str(error), 300)}")
 
     MAX_SKETCHES = 64                                            # sketch sessions open on this server at once
 
@@ -3180,7 +3208,7 @@ class _Server:
                       "sketch.cancel": set(), "sketch.constrain": {"tool", "picks"}, "sketch.unconstrain": {"constraint"},
                       "sketch.fits": {"selection"}, "sketch.dimension": {"picks", "pos", "kind", "value"},
                       "sketch.dimension.set": {"constraint", "value", "pos"}, "sketch.fillet": {"point", "radius"},
-                      "sketch.trim": {"entity", "at"}, "sketch.use_edge": {"pick", "construction"},
+                      "sketch.trim": {"entity", "at"}, "sketch.use_edge": {"pick", "construction", "revision"},
                       "sketch.mirror": {"ids", "line", "preview"},
                       "sketch.linear_pattern": {"ids", "line", "at", "count", "spacing", "floor", "preview"},
                       "sketch.circular_pattern": {"ids", "centre", "count", "angle", "preview"},
@@ -3225,12 +3253,18 @@ class _Server:
             if d is None:
                 raise SketchError("the sketch's Document is not open")
 
+            seen = body.pop("revision", None)                    # the revision of the edge list the pick is from
+            if seen is not None and (isinstance(seen, bool) or not isinstance(seen, int)):
+                raise SketchError("revision: must be a whole number (the revision of the edges the pick is from)")
+
             def project():
                 with sk.lock:
                     if sk.committing:
                         raise SketchError("the sketch is being committed")
                     sk._not_dragging()
                     pick, plane = sk.use_edge_pick(body), sk.plane
+                if seen is not None and seen != d.revisions.get(sk.tab):
+                    raise SketchError("pick: the model has changed since this edge was shown; pick the edge again")
                 return d.session.project_edge(sk.tab, plane, pick)
             got = await self._in_session(d, project)
 
@@ -3336,7 +3370,53 @@ class _Server:
     @staticmethod
     def _sketch_full(sk):
         with sk.lock:
-            return {**sk.view(), "frame": sk.frame, "edges": sk.edges}
+            return {**sk.view(), "frame": sk.frame, "edges": sk.edges, "revision": sk.frame_revision}
+
+    @classmethod
+    def _take_frame(cls, sk, frame, revision):
+        """Give sketch `sk` what the engine's sketch_frame answered at tab revision `revision`: the plane's frame,
+        the model edges a pick names, and the variables an expression may use. All three depend on the model."""
+        took = {k: [float(x) for x in frame[k]] for k in ("origin", "xdir", "ydir", "normal")}
+        edges = cls._json_plain(frame["edges"])
+        variables = {k: v for k, v in dict(frame.get("variables") or {}).items()
+                     if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool)}
+        with sk.lock:
+            sk.frame, sk.edges, sk.variables, sk.frame_revision = took, edges, variables, revision
+
+    async def _refresh_sketch_frames(self, d, rebuilt, only=None):
+        """FS-78. The tabs `rebuilt` of Document `d` have a new revision: every sketch open on one of them gets the
+        engine's sketch_frame again (the model edges are numbered by the model as it is now, so a list from before
+        would name other edges, or none), and its client is sent
+            {"type": "sketch.frame", "document", "tab", "feature", "frame", "edges", "revision"}.
+        The sketch itself, its undo stack and a drag in progress are untouched. A sketch that is being committed
+        is left out (its session ends, or `_save_open_sketches` asks for it by `only` once the commit is done). A
+        frame the engine cannot give any more (the sketch's plane or feature is gone) is logged and the sketch
+        keeps what it had."""
+        for c in self.clients.ids():
+            entry = self.clients.get(c)
+            sk = entry.data.get("sketch") if entry is not None else None
+            if sk is None or sk.document != d.id or sk.tab not in rebuilt:
+                continue
+            if (sk is not only) if only is not None else sk.committing:
+                continue
+
+            def work(sk=sk):
+                frame = d.session.sketch_frame(sk.tab, sk.feature if sk.feature is not None else sk.plane)
+                return frame, d.revisions.get(sk.tab)
+            try:
+                frame, revision = await self._in_session(d, work)
+                self._take_frame(sk, frame, revision)
+            except Exception as e:                               # noqa: BLE001  (the edit itself is done and answered)
+                _log(f"sketch frame not refreshed: tab {_clean(str(sk.tab), 64)} sketch "
+                     f"{_clean(str(sk.feature or sk.name), 64)}: {type(e).__name__}: {_clean(str(e), 300)}")
+                continue
+            if entry.data.get("sketch") is not sk:
+                continue                                         # cancelled or committed meanwhile
+            message = {"type": "sketch.frame", "document": d.id, "tab": sk.tab, "feature": sk.feature,
+                       "frame": sk.frame, "edges": sk.edges, "revision": revision}
+            for ws, owner in list(self._sockets.items()):
+                if owner == c and d.id in self._subs.get(ws, ()):
+                    await self._push(ws, message)
 
     @classmethod
     def _json_plain(cls, x):
@@ -3404,16 +3484,13 @@ class _Server:
                 while f"Sketch {n}" in names:
                     n += 1
                 sk = SketchSession(d.id, tab, None, plane, None, name=f"Sketch {n}")
-            sk.frame = {k: [float(x) for x in frame[k]] for k in ("origin", "xdir", "ydir", "normal")}
-            sk.edges = self._json_plain(frame["edges"])
-            sk.variables = {k: v for k, v in dict(frame.get("variables") or {}).items()
-                            if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool)}
+            self._take_frame(sk, frame, d.revisions.get(tab))
             return sk, d.revisions.get(tab)
-        sk, revision = await self._in_session(d, work)
+        sk, _ = await self._in_session(d, work)
         if entry.data.get("sketch") is not None:                 # another socket of this client opened one meanwhile
             raise SketchError("a sketch is already open for this client; commit or cancel it first")
         entry.data["sketch"] = sk
-        return {"type": "sketch.opened", **await self._off_loop(self._sketch_full, sk), "revision": revision}
+        return {"type": "sketch.opened", **await self._off_loop(self._sketch_full, sk)}
 
     async def _sketch_commit(self, entry, sk, client):
         from .sketch_session import SketchError
@@ -3483,6 +3560,7 @@ class _Server:
                     stored = await self._in_session(d, lambda: d.session.sketch_feature(sk.tab, fid))
                     with sk.lock:
                         sk.feature, sk.stored = fid, stored
+                await self._refresh_sketch_frames(d, [sk.tab], only=sk)     # the commit rebuilt what follows it
             except DocumentLocked:
                 raise
             except (SketchError, self.session_error) as e:

@@ -87,7 +87,7 @@ import { paletteEntries } from './paletteEntries'
 import type { PaletteEnv } from './paletteEntries'
 import { Shortcuts } from './Shortcuts'
 import { ModeProvider, useMode } from './mode'
-import { clampLeftWidth, columnWidth, desktopColumnWidth, readLeftWidth, storeLeftWidth } from './layout'
+import { clampLeftWidth, columnWidth, COMPACT_BELOW, desktopColumnWidth, readLeftWidth, storeLeftWidth } from './layout'
 import { Splitter } from './Splitter'
 import { isRunnable, MENU_BAR, STANDARD_VIEW_ITEMS } from './menus'
 import { useContextMenu } from './Menu'
@@ -1022,6 +1022,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
           menu={{ commands, state: menuState }}
           palette={{ open: paletteOpen, toggle: () => setPaletteOpen((o) => !o), shortcuts: () => setModal({ kind: 'shortcuts' }) }}
           narrow={width < NARROW_BELOW}
+          compact={width < COMPACT_BELOW}
         />
         {savedNote !== null && <SavedNote text={savedNote} onDismiss={dismissSaved} />}
         {dropping !== null && (

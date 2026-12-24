@@ -473,11 +473,18 @@ textarea,
   white-space: nowrap;
   cursor: pointer;
 }
-.mode-option[aria-pressed='true'] {
+.mode-option[aria-pressed='true'],
+.mode-current {
   background: var(--c-white);
   color: var(--c-ink);
   font-weight: 600;
   box-shadow: inset 0 0 0 1px var(--c-line);
+}
+/* FS-78: under 960 px wide the switch is one button (TopBar.tsx): the current mode's name and two arrows; a tap changes mode */
+.mode-current {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
 }
 
 /* ------------------------------------------------------------------------------------------------------------------

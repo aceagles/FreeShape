@@ -53,6 +53,8 @@ export const paths = {
   drop: 'M12 3c4 5 6 8 6 11a6 6 0 0 1-12 0c0-3 2-6 6-11z',
   /** Download: an arrow into a tray. */
   download: 'M12 3v12 M8 11l4 4 4-4 M5 13v7h14v-7',
+  /** Two arrows passing: the one-button mode switch of a narrow top bar changes to the other mode. */
+  swap: 'M7 4L3 8l4 4 M3 8h14 M17 12l4 4-4 4 M21 16H7',
   /** A row's menu: three dots in a column. */
   more: 'M12 5.5h.01 M12 12h.01 M12 18.5h.01',
 } as const

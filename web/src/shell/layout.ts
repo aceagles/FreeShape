@@ -11,6 +11,9 @@ export function viewportWidth(windowWidth: number, collapsed: boolean): number {
   return windowWidth - columnWidth(windowWidth, collapsed)
 }
 
+/** Below this window width the top bar is compact: a phone on its side, a small tablet upright (shell.css has the same 960 px). */
+export const COMPACT_BELOW = 960
+
 /** localStorage key holding the width the left column was dragged to on this device (Desktop mode). */
 export const LEFT_WIDTH_KEY = 'freeshape.leftWidth'
 /** The desktop program's width for its left column. */

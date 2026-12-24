@@ -74,8 +74,31 @@ test.describe('a phone on its side, 874 x 402', () => {
     await expect(link).toHaveAccessibleName('Connected, connection details')
     const box = await rect(link)
     expect(box.right - box.left).toBeGreaterThanOrEqual(44)
-    // the mode switch is still there, both ways
-    await expect(page.getByTestId('mode-toggle').getByRole('button')).toHaveCount(2)
+  })
+
+  test('the mode switch is one button: it shows the current mode, and a tap changes to the other and back', async ({ page }) => {
+    await openApp(page, { document: 'Hinge' })
+    await setInsets(page)
+    const buttons = page.getByTestId('mode-toggle').getByRole('button')
+    await expect(buttons).toHaveCount(1)
+    await expect(buttons).toHaveText('Tablet')
+    await expect(buttons).toHaveAccessibleName('Tablet mode, switch to Desktop mode')
+    const box = await rect(buttons)
+    expect(box.right - box.left).toBeGreaterThanOrEqual(44)
+    expect(box.bottom - box.top).toBe(44)
+    const twoWide = 150 // the two-button switch at this width took about this much of the bar
+    expect(box.right - box.left).toBeLessThan(twoWide / 2 + 20)
+
+    await buttons.tap()
+    await expect(page.getByTestId('shell')).toHaveAttribute('data-mode', 'desktop')
+    await expect(buttons).toHaveCount(1)
+    await expect(buttons).toHaveText('Desktop')
+    await expect(buttons).toHaveAccessibleName('Desktop mode, switch to Tablet mode')
+    // Desktop mode's bar still ends inside the screen
+    expect((await rect(buttons)).right).toBeLessThanOrEqual(PHONE.width - INSET.right)
+    await buttons.tap()
+    await expect(page.getByTestId('shell')).toHaveAttribute('data-mode', 'tablet')
+    await expect(buttons).toHaveText('Tablet')
   })
 })
 
@@ -85,6 +108,10 @@ test('a tablet (1024 x 768, no insets) keeps its top bar: 8 px in from each edge
   expect((await rect(items.first())).left).toBe(8)
   expect((await rect(items.last())).right).toBe(1024 - 8)
   await expect(page.getByTestId('link-status').locator('.link-label')).toBeVisible()
+  // the mode switch keeps its two buttons, the current mode pressed
+  const modes = page.getByTestId('mode-toggle').getByRole('button')
+  await expect(modes).toHaveText(['Desktop', 'Tablet'])
+  await expect(modes.nth(1)).toHaveAttribute('aria-pressed', 'true')
   expect((await rect(page.getByTestId('left-column'))).left).toBe(0)
   expect((await rect(page.getByTestId('shell-viewport'))).right).toBe(1024)
   expect((await rect(page.locator('.viewport-cube-slot'))).right).toBe(1024 - 12)

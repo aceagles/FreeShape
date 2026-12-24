@@ -68,6 +68,8 @@ function ExportButton({ canExport, onExport, onDownload }: { canExport: boolean;
   )
 }
 
+const MODE_NAME: Record<Mode, string> = { desktop: 'Desktop', tablet: 'Tablet' }
+
 interface Props {
   store: ConnectionStore
   currentTab: string | null
@@ -97,13 +99,15 @@ interface Props {
   palette: { open: boolean; toggle: () => void; shortcuts: () => void }
   /** Desktop mode: the window is under 1180 px wide, so Home and Search tools show their icons only (as on the desktop). */
   narrow: boolean
+  /** The window is under 960 px wide (a phone, a small tablet upright): the mode switch is one button that shows the current mode. */
+  compact?: boolean
 }
 
 /**
  * The top bar: back to the home screen, the Document name, the tab switcher with add tab, undo and redo (on while the current
  * Part Studio can undo or redo), save with a dot while something is unsaved, and the connection state.
  */
-export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, onUndo, onRedo, debugOpen, onSelectTab, onAddTab, onRenameTab, onDeleteTab, onBack, onSave, onExport, canExport, onDownload, onToggleDebug, menu, palette, narrow }: Props) {
+export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, onUndo, onRedo, debugOpen, onSelectTab, onAddTab, onRenameTab, onDeleteTab, onBack, onSave, onExport, canExport, onDownload, onToggleDebug, menu, palette, narrow, compact = false }: Props) {
   const { document, tabs } = useConnection(store)
   const mode = useMode()
   const setMode = useSetMode()
@@ -132,11 +136,27 @@ export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, 
   )
   // full screen for the whole app (fullscreen.ts); not shown where the browser has no Fullscreen API
   const fullscreen = fullscreenSupported() && <FullscreenButton />
-  const modeToggle = (
+  const other: Mode = mode === 'desktop' ? 'tablet' : 'desktop'
+  // under 960 px wide the two buttons are one: it shows the mode the client is in, and a tap changes to the other
+  const modeToggle = compact ? (
+    <div className="mode-toggle" data-single="" data-testid="mode-toggle">
+      <button
+        type="button"
+        className="mode-option mode-current"
+        data-mode={mode}
+        aria-label={`${MODE_NAME[mode]} mode, switch to ${MODE_NAME[other]} mode`}
+        title={`Switch to ${MODE_NAME[other]} mode`}
+        onClick={() => setMode(other)}
+      >
+        {MODE_NAME[mode]}
+        <Icon d={paths.swap} px={14} />
+      </button>
+    </div>
+  ) : (
     <div className="mode-toggle" role="group" aria-label="Mode" data-testid="mode-toggle">
       {(['desktop', 'tablet'] as Mode[]).map((m) => (
         <button key={m} type="button" className="mode-option" aria-pressed={mode === m} data-mode={m} onClick={() => setMode(m)}>
-          {m === 'desktop' ? 'Desktop' : 'Tablet'}
+          {MODE_NAME[m]}
         </button>
       ))}
     </div>

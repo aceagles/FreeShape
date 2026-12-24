@@ -5,3 +5,5 @@ numpy>=1.24
 ezdxf>=1.1
 fonttools>=4.40
 aiohttp>=3.14.5,<4
+psycopg[binary]>=3.3.11,<4
+boto3>=1.45.8,<2

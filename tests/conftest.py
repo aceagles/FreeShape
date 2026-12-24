@@ -47,6 +47,9 @@ from freeshape import kernel as K  # noqa: E402
 from freeshape.document import Document  # noqa: E402
 from freeshape.sketch import ORIGIN, Sketch  # noqa: E402
 
+# Hosted Mode test services (pg_dsn, s3_endpoint): fixtures live in hosted_fixtures.py, registered here.
+from hosted_fixtures import pg_dsn, pg_server, s3_endpoint, s3_server  # noqa: E402,F401
+
 GOLDEN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "golden")
 EXAMPLES_DIR = os.path.join(ROOT, "examples")
 

@@ -14,7 +14,9 @@ import itertools
 import json
 import os
 import re
+from collections import OrderedDict
 from concurrent.futures import Future
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -38,6 +40,7 @@ from .. import sketch_ops as OPS
 from ..sketch import Sketch
 from .. import links
 from .. import mate_session as MS
+from ..sources import as_resolver
 from .. import tabkinds as TK
 
 KINDS = TK.KINDS            # the registered tab kinds (freeshape/tabkinds.py), a live view
@@ -194,6 +197,9 @@ class _Tab:
     def base_outputs(self, fid):
         raise EngineError(f"only a Part Studio has a feature dialog (this tab is a {self.kind})")
 
+    def outputs_at(self, index):
+        raise EngineError(f"only a Part Studio has a rollback bar (this tab is a {self.kind})")
+
     def hold_blob(self, data):
         raise EngineError(f"only a Part Studio holds images (this tab is a {self.kind})")
 
@@ -302,9 +308,14 @@ class StudioTab(_Tab):
     OPS = STUDIO_OPS
 
     previews = 0             # previews built on this tab (I5.4): a test counts the rebuilds a run of requests made
+    # outputs_at (I5.6): its prefix cache holds this many builds, and the counts a test reads
+    AT_CACHE_SIZE = 8
+    at_hits = 0              # outputs_at calls answered from the prefix cache
+    at_builds = 0            # outputs_at calls that built (a miss)
 
     def __init__(self, engine, tab, doc, consumes=()):
         super().__init__(engine, tab, doc, consumes)
+        self._at_cache = OrderedDict()      # outputs_at: prefix key -> (StudioOutputs, {feature id: error}), LRU
         # an import's stored build (#64) names the very BREP bytes the outputs wrote for each geometry: no second write
         doc.import_brep = lambda shape, enc=engine.encoder: enc.base(shape)[0]
 
@@ -589,6 +600,57 @@ class StudioTab(_Tab):
     def outputs(self):
         self.sync()
         return self._outputs_of(self.doc.state, dict(self.doc.errors), getattr(self.doc, "error_refs", {}))
+
+    # ------------------------------------------------------------------ one person's rollback view (I5.6)
+    def _at_index(self, index):
+        """`index` as outputs_at reads it: an int from 0, clamped to the feature count; None is every feature."""
+        n = len(self.doc.features)
+        if index is None:
+            return n
+        if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+            raise EngineError(f"outputs_at: index must be an int from 0 (got {index!r})")
+        return min(index, n)
+
+    def _at_key(self, index):
+        """The prefix cache's key: a hash of features[:index] and of what else goes into those outputs -- the
+        configuration table, part overrides and aliases, the eyes -- and, for a studio that reads other tabs, the
+        engine generation it last synced at (an upstream edit may change what the prefix builds)."""
+        doc = self.doc
+        prefix = [{k: v for k, v in f.items() if k != "folder"} for f in doc.features[:index]]
+        what = [prefix, doc.configs, doc.part_overrides, dict(doc.part_aliases), sorted(doc.hidden_parts),
+                sorted(doc.hidden_features), self.seen if self._refs() else None]
+        return hashlib.sha1(json.dumps(what, sort_keys=True, default=str).encode()).hexdigest()
+
+    def outputs_at(self, index):
+        """`Engine.outputs_at`: the studio built from features[:index], the stored rollback left where it is. A
+        miss builds through `doc.compute`, so the doc's rebuild cache (ADR 0002) serves every feature it already
+        built; the encoded outputs go into an LRU of AT_CACHE_SIZE builds. Reads only: doc.state, doc.errors and
+        doc.rollback are not touched."""
+        self.sync()
+        doc = self.doc
+        index = self._at_index(index)
+        key = self._at_key(index)
+        hit = self._at_cache.get(key)
+        if hit is not None:
+            self._at_cache.move_to_end(key)
+            self.at_hits += 1
+        else:
+            errors = {}
+            st = doc.compute(doc.features, index, errors).copy()
+            refs = dict(getattr(doc, "_error_refs", {}))
+            doc._apply_overrides(st)
+            hit = (self._outputs_of(st, errors, refs), dict(errors))
+            self._at_cache[key] = hit
+            while len(self._at_cache) > self.AT_CACHE_SIZE:
+                self._at_cache.popitem(last=False)
+            self.at_builds += 1
+        out, errors = hit
+        # the feature list as this view shows it: the bar at `index`, each feature's error from this build
+        view = SimpleNamespace(features=doc.features, folders=getattr(doc, "folders", {}), errors=errors,
+                               hidden_features=doc.hidden_features, active_count=lambda: index)
+        features, folders, rollback = feature_list(view)
+        return replace(out, revision=self.revision, consumes=self.consumes, features=features, folders=folders,
+                       rollback=rollback, can_undo=bool(doc.can_undo()), can_redo=bool(doc.can_redo()))
 
     # ------------------------------------------------------------------ the sketch session's queries (I7.1)
     def _sketch_plane(self, plane):
@@ -1497,7 +1559,9 @@ class InProcessEngine(Engine):
 
     def use_document(self, document_id, registry=None):
         """Say which Document the tabs belong to: a source naming another Document is then never matched to a
-        tab, and is read at its pinned Version through `registry` (the rule of ProcessEngine.use_document)."""
+        tab, and is read at its pinned Version through `registry`, a sources.SourceResolver (the rule of
+        ProcessEngine.use_document)."""
+        registry = as_resolver(registry)
         self.document_id = document_id
         self.links.own_id = document_id
         self.cross = links.LinkResolver(registry=registry) if registry is not None else None
@@ -1674,6 +1738,9 @@ class InProcessEngine(Engine):
 
     def base_outputs(self, tab, feature):
         return self._get(tab).base_outputs(feature)
+
+    def outputs_at(self, tab, index):
+        return self._get(tab).outputs_at(index)
 
     def hold_blob(self, tab, data):
         return self._get(tab).hold_blob(data)

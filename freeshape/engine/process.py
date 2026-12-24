@@ -53,6 +53,7 @@ from .. import document as D
 from .. import gui_gc
 from .. import links
 from .. import migrations as M
+from ..sources import as_resolver
 from .. import tabkinds as TK
 from .. import timing
 from . import worker as W
@@ -431,8 +432,11 @@ class ProcessEngine(Engine):
     # ------------------------------------------------------------------ the Link graph
     def use_document(self, document_id, registry=None):
         """Say which Document the tabs belong to. A source naming another Document is then never matched to a
-        tab, and is resolved through `registry` at its pinned Version (`_external`)."""
-        if document_id != self.document_id or registry is not getattr(self.cross, "registry", None):
+        tab, and is resolved through `registry` (a sources.SourceResolver; a bare Document registry is wrapped
+        in a FolderRegistryResolver) at its pinned Version (`_external`)."""
+        registry = as_resolver(registry)
+        cur = getattr(self.cross, "sources", None)
+        if document_id != self.document_id or (registry is not cur and registry != cur):
             self.document_id = document_id
             self.cross = links.LinkResolver(registry=registry) if registry is not None else None
             if self.cross is not None:
@@ -441,15 +445,15 @@ class ProcessEngine(Engine):
 
     def _external(self, src):
         """(id, package, state) of the pinned view a cross-Document source names, or None when it does not
-        resolve (the consumer's worker then reports the unresolved link). Cached per Document, folder path,
-        Version and tab: a Version does not change."""
+        resolve (the consumer's worker then reports the unresolved link). Cached per Document, source key (the
+        folder path), Version and tab: a Version does not change."""
         kind = src.get("kind")
         if kind not in ("studio", "assembly", "variables") or self.cross is None:
             return None
         try:
             doc = src.get("document") or self.document_id      # no Document named: a Version of this one (I1.11)
             config = src.get("config") if kind == "studio" else None
-            key = (doc, self.cross.registry.trusted_path(doc), src.get("version"), src.get("tab"), kind, config)
+            key = (doc, self.cross.sources.source_key(doc), src.get("version"), src.get("tab"), kind, config)
             hit = self._pinned.get(key)
             if hit is None:
                 pkg = cross_package(kind, self.cross._cross_doc(dict(src, document=doc), kind), self._pin_enc,
@@ -744,6 +748,11 @@ class ProcessEngine(Engine):
     def base_outputs(self, tab, feature):
         """The model a feature dialog picks against, from the tab's worker (contract.Engine.base_outputs). A query."""
         return self._call(self._get(tab), "base", feature)
+
+    def outputs_at(self, tab, index):
+        """The Part Studio built from features[:index] by the tab's worker, its stored rollback unmoved
+        (contract.Engine.outputs_at). A query: no edit is logged, no revision moves and nothing is rebuilt."""
+        return self._call(self._get(tab), "outputs_at", index)
 
     def hold_blob(self, tab, data):
         """Bytes (an image a Canvas will name) held among the Part Studio's blobs by its worker; the sha256 key

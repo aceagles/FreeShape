@@ -262,7 +262,7 @@ def test_a_new_sketch_on_top_with_a_rectangle_commits_four_lines_and_one_region(
             got = await _ask(ws, {"type": "sketch.open", "document": r.doc, "tab": "T1", "plane": TOP})
             assert got["type"] == "sketch.opened" and got["feature"] is None and got["name"] == "Sketch 1"
             assert got["frame"]["normal"] == pytest.approx([0, 0, 1]) and got["edges"]
-            assert set(got["edges"][0]) == {"pick", "points", "height"}
+            assert set(got["edges"][0]) == {"pick", "points", "heights", "height"}
             assert got["sketch"]["entities"] == {} and got["status"]["ok"] is True
             before = [f.id for f in (await _outputs(s, r)).features]
             got = await _ask(ws, {"type": "sketch.add", **RECT})

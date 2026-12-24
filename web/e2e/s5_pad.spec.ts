@@ -51,6 +51,19 @@ test('taps enter 12.5 mm and Enter commits it once', async ({ page }) => {
   await expect.poll(() => page.evaluate(() => window.__freeshape?.padResult())).toEqual({ committed: true, text: '12.5 mm' })
 })
 
+test('a finger on the keys types each key once, fast taps on one key included, and Enter commits once', async ({ page }) => {
+  await openPad(page, { value: '' })
+  const touch = async (name: string) => {
+    const box = (await page.getByTestId('pad').getByRole('button', { name, exact: true }).boundingBox())!
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+  }
+  for (const n of ['7', '7', '7', '8', 'Decimal point', '5']) await touch(n)
+  await expect.poll(() => fieldText(page)).toBe('7778.5')
+  await touch('Enter')
+  await expect(page.getByTestId('pad')).toHaveCount(0)
+  await expect.poll(() => page.evaluate(() => window.__freeshape?.padResult())).toEqual({ committed: true, text: '7778.5' })
+})
+
 test('the pad is not a native input, and the # key inserts a variable', async ({ page }) => {
   await openPad(page, { value: '25 mm', variables: ['depth', 'wall'] })
   expect(await page.locator('input, textarea, select, [contenteditable]').count()).toBe(0)

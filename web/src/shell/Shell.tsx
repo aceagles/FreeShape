@@ -75,6 +75,7 @@ import { StudioViewport } from '../viewport/StudioViewport'
 import { planDrop, useFileDrop } from '../viewport/fileDrop'
 import type { PreviewLook } from '../viewport/controller'
 import type { InstanceEntry, MateEntry, StudioOutputs } from '../wire'
+import { featureListPick } from '../dialog/featureField'
 import { DialogArea, DialogHost } from './DialogArea'
 import { explainError, explainLoadError } from './errors'
 import { DebugPopover, useDebugPanel } from './LinkStatus'
@@ -339,6 +340,8 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
       setPanelCollapsed: setCollapsed,
       selectedFeature,
       selectFeature: (id) => {
+        // a dialog's active field wants features (FS-78): the row is the field's, as on the desktop, and is not selected
+        if (id !== null && featureListPick(id)) return
         if (id !== null) selection.clear()
         setPickedFeature(id === null || currentTab === null ? null : { tab: currentTab, id, revision: selection.getState().revision })
       },
@@ -1175,17 +1178,14 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
               onSelect={api.selectFeature}
               onSelectPart={api.selectPart}
               onCollapsedChange={setPanelCollapsed}
-              origin={
-                desktop
-                  ? {
-                      hidden: new Set(viewState.hiddenPlanes),
-                      toggle: tabView.toggleDefaultPlane,
-                      // a click on Top, Front or Right acts as a click on the plane in the view (FS-78)
-                      pick: (n) => selection.listPick(planeItem(n)),
-                      selected: new Set(picked.items.flatMap((i) => (i.kind === 'plane' && i.key !== null ? [i.key] : []))),
-                    }
-                  : undefined
-              }
+              // both modes: a touch user had no way to hide the default planes without these rows' eyes (FS-78)
+              origin={{
+                hidden: new Set(viewState.hiddenPlanes),
+                toggle: tabView.toggleDefaultPlane,
+                // a click on Top, Front or Right acts as a click on the plane in the view (FS-78)
+                pick: (n) => selection.listPick(planeItem(n)),
+                selected: new Set(picked.items.flatMap((i) => (i.kind === 'plane' && i.key !== null ? [i.key] : []))),
+              }}
               partActions={desktop ? { isolate: (id) => void tabView.toggleIsolate([id]), remove: (id) => startTool('delete_part', [{ part: id, kind: 'part' }]) } : undefined}
             />
             )}

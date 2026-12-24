@@ -176,11 +176,14 @@ function regionIndex(ref: Record<string, unknown>, outputs: StudioOutputs, sketc
 /**
  * What a chip says. An element with an Element name shows the name. A sketch region (which has no name until the sketch
  * has named it) reads "Region 2 of Sketch 1": the sketch's name from the feature list, the number from matching the
- * reference against the sketch's regions. A plane or axis by feature shows the feature's name. Anything else is its kind.
+ * reference against the sketch's regions. A plane or axis by feature shows the feature's name, and so does a feature.
+ * Anything else is its kind.
  */
 export function itemLabel(item: SelItem, outputs: StudioOutputs | null, fallback: StudioOutputs | null = null): string {
   const ref = asRecord(item.ref)
   const featureName = (id: unknown): string | null => (typeof id === 'string' ? (outputs?.features.find((f) => f.id === id)?.name ?? null) : null)
+  // a feature (Mirror and the patterns repeat features): its reference is the feature's id, and the chip says its name
+  if (item.kind === 'feature') return featureName(item.ref) ?? (typeof item.ref === 'string' ? (fallback?.features.find((f) => f.id === item.ref)?.name ?? null) : null) ?? 'Feature'
   if (item.kind === 'region' && ref) {
     const id = typeof ref['sketch'] === 'string' ? ref['sketch'] : ''
     const sketch = featureName(id) ?? (id === '' ? null : id)

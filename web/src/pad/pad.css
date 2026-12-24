@@ -74,6 +74,8 @@
   font-size: var(--fs-padKey);
   font-weight: 500;
   cursor: pointer;
+  /* a key never scrolls or zooms: a finger that slides on it must not be taken for a pan (which cancels the press) */
+  touch-action: none;
 }
 .pad-key-digit {
   background: var(--c-white);

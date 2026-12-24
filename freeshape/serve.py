@@ -402,11 +402,15 @@ Each refusal is one line in the server log, "sketch refused: tab <tab> sketch <f
                 is, so a pick from an older list would name another edge, or none. The sketch, its undo stack and a
                 drag in progress are untouched. When the engine cannot give the frame any more (the sketch's plane
                 or feature is gone) nothing is sent, the server logs it, and the session keeps what it had.
-  sketch.add    {"type": "sketch.add", "shape", "picks", "construction"?, "radius"?, "sweep"?, "constraints"?}
+  sketch.add    {"type": "sketch.add", "shape", "picks", "construction"?, "radius"?, "sweep"?, "sides"?, "mode"?,
+                "width"?, "minor"?, "closed"?, "constraints"?}
                 shape "point" (1 pick), "line" (start, end), "rect" (corner, opposite corner), "center_rect" (centre,
                 corner), "circle" (centre, and "radius"), "arc3" (start, end, a point it passes through: a clockwise
                 pick swaps the ends), "arc_center" (centre, start, end direction, and "sweep": below 0 the pen went
-                clockwise), each built by freeshape.sketch_ops. A pick is [u, v] (a new point, sketch coordinates)
+                clockwise), "polygon" (centre, corner, and "sides" 3 to 30, "mode" "inscribed" or "circumscribed"),
+                "slot" (the two end centres, and "width"), "ellipse" (centre, major-axis end, and "minor", the minor
+                radius), "spline" (2 to 200 picks, and "closed"); each field is refused on the other shapes. Built
+                by freeshape.sketch_ops. A pick is [u, v] (a new point, sketch coordinates)
                 or {"at": [u, v], "point": id} (that existing point). constraints [{"type", "refs", "value"?}] (at
                 most 64) are attached in the same step: a ref is an id in the sketch, "$p<i>" (the point of pick i)
                 or "$e<i>" (entity i of "made"); a coincident between a new point and an old one merges them.
@@ -415,7 +419,9 @@ Each refusal is one line in the server log, "sketch refused: tab <tab> sketch <f
   sketch.undo, sketch.redo  {"type": ...}  inside the session; nothing to undo or redo is an error
                 Each of these four answers {"type": "sketch.changed", "document", "tab", "feature", "name", "plane",
                 "sketch", "status", "can_undo", "can_redo"}, the whole sketch after the step's solve; sketch.add adds
-                "made": {"points": [point id per pick], "entities": [ids the builder returned]}.
+                "made": {"points": [point id per pick], "entities": [ids the builder returned]}: for a polygon the lines
+                round from the corner then its construction circle; a slot top line, bottom line, arc at pick 0, arc
+                at pick 1, construction centre line; an ellipse or spline one id.
   sketch.state  {"type": "sketch.state"}  answers {"type": "sketch.state"} with the fields of sketch.opened, the
                 frame, edges and revision as the newest sketch.frame gave them (a client that reconnected asks for it).
   sketch.commit {"type": "sketch.commit"}  writes the sketch through the normal edit path: replace_feature (an
@@ -3239,7 +3245,8 @@ class _Server:
     MAX_SKETCHES = 64                                            # sketch sessions open on this server at once
 
     _SKETCH_FIELDS = {"sketch.open": {"tab", "feature", "plane"},
-                      "sketch.add": {"shape", "picks", "construction", "radius", "sweep", "constraints"},
+                      "sketch.add": {"shape", "picks", "construction", "radius", "sweep", "sides", "mode", "width",
+                                     "minor", "closed", "constraints"},
                       "sketch.delete": {"ids"}, "sketch.construction": {"ids", "value"},
                       "sketch.undo": set(), "sketch.redo": set(), "sketch.state": set(), "sketch.commit": set(),
                       "sketch.cancel": set(), "sketch.constrain": {"tool", "picks"}, "sketch.unconstrain": {"constraint"},

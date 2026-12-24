@@ -48,9 +48,15 @@ from freeshape.ui import mainwindow as MW  # noqa: E402
 # 74f2ef37...b475b73 (Document tab) and 078cba49...b238e0 (loose file).
 # The upstream 2.0 merge took the Part Studio format to version 4, and the Onshape parity 2 run to version 5; neither
 # changed anything else in these bytes: the tests put the 3 back (`_as_version_3`) and compare with the sha256 recorded after I4.9.
-BEFORE_DOCUMENT_TAB = {"name": "<ID>.T1.fshape", "sha": "03356164071d5d8a4ef023a1b5bd6db5a648e14dd44d9c0ac2aecf39edf1a628"}
+# The upstream 3.4 merge changed the bytes without touching the writer: the Extrude in the fixed Document saves
+# upstream's new options with their defaults (creation, curves, thickness, thin_side, end2, draft, draft_angle,
+# own_direction, direction, start_offset, start_dist, start_flip, flip2), and its region reference also holds the
+# region's outline and box ("outer", "box", for upstream's region matching). Every key and value from before is
+# still there, in the same order (compared key by key against 85ec8f2). Before the merge the values were
+# 03356164...edf1a628 (Document tab) and a5627f80...254a44e3 (loose file).
+BEFORE_DOCUMENT_TAB = {"name": "<ID>.T1.fshape", "sha": "212afa0ee05c7c6c23d92df4206dc1bb0c0c12865a6fcb3df7535cc9be393f95"}
 BEFORE_LOOSE = {"name": "loose-fixed.fshape",
-                "sha": "a5627f800d3a521caa8812bcd2e3c343e4585c62b74381c3a8125707254a44e3"}
+                "sha": "dcd475e0a8f71387ea5a6b21f937cb4c4c549a19e2e4a8403e09489c5482eaf4"}
 FIXED_TIME = 1234.5
 
 

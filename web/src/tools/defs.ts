@@ -15,7 +15,7 @@ export type StripDef =
 const t = (id: string, label: string, icon: string = id): ToolDef => ({ id, label, icon })
 
 /**
- * The feature strip, in the layout's order: Sketch, Create, Modify, Plane, Copy. A tool the layout does not name is in the
+ * The feature strip, in the layout's order: Sketch, Create, Modify, Plane, Copy, then Mate connector. A tool the layout does not name is in the
  * group nearest its place on the desktop's feature toolbar (freeshape/ui/mainwindow.py `_build_feature_toolbar`), which runs
  *   Sketch | Extrude Revolve Sweep Rib Loft Boundary-surface | Fillet Chamfer Draft Shell Hole Thread Delete-face Move-face
  *   Offset-surface Thicken Enclose Fill Delete-part | the sheet metal tools | Plane Axis | Mirror Linear-pattern
@@ -23,6 +23,8 @@ const t = (id: string, label: string, icon: string = id): ToolDef => ({ id, labe
  * so Create takes what the desktop has up to Fillet, Modify takes everything from Fillet to the sheet metal tools, Axis
  * (next to Plane) goes in Copy after the patterns (Mirror leads, so the group's icon is a copy), with Boolean, Split and Move. The labels are the
  * feature labels the server has, except the two patterns, shortened to fit a strip button (freeshape/features.py FEATURE_LABELS).
+ * Mate connector is the desktop's last button of that cluster. It has its own button after Copy, labelled "Connector" to
+ * fit: it copies nothing, and a touch user did not find it at the foot of the Copy list (FS-78).
  */
 export const FEATURE_STRIP: readonly StripDef[] = [
   { kind: 'tool', tool: t('sketch', 'Sketch') },
@@ -64,8 +66,9 @@ export const FEATURE_STRIP: readonly StripDef[] = [
     kind: 'group',
     key: 'copy',
     name: 'Copy',
-    tools: [t('mirror', 'Mirror'), t('linear_pattern', 'Linear'), t('circular_pattern', 'Circular'), t('axis', 'Axis'), t('boolean', 'Boolean'), t('split', 'Split'), t('move', 'Move'), t('mate_connector', 'Mate connector')],
+    tools: [t('mirror', 'Mirror'), t('linear_pattern', 'Linear'), t('circular_pattern', 'Circular'), t('axis', 'Axis'), t('boolean', 'Boolean'), t('split', 'Split'), t('move', 'Move')],
   },
+  { kind: 'tool', tool: t('mate_connector', 'Connector') },
 ]
 
 /** The tools of the groups: the ones that have a pin button. */
@@ -180,7 +183,8 @@ export const DESKTOP_TOOLBAR: DesktopLayout = {
     fromStrip('boolean'),
     fromStrip('split'),
     fromStrip('move'),
-    fromStrip('mate_connector'),
+    // its own def: the strip's button is labelled "Connector" to fit, the row has the full name
+    feature(t('mate_connector', 'Mate connector')),
     SEP,
     command(t('import', 'Import STEP')),
     fromStrip('canvas'),

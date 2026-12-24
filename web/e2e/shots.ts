@@ -2884,8 +2884,7 @@ export const shots: ShotState[] = [
     mock: 'dialog',
     steps: async (page) => {
       await openApp(page)
-      await page.locator('.tool-strip').getByRole('button', { name: /^Copy/ }).click()
-      await page.getByRole('menuitem', { name: /^Mate connector/ }).click()
+      await page.locator('.tool-strip > [data-tool="mate_connector"]').click()
       await page.getByRole('dialog', { name: /^Mate connector/ }).waitFor()
       await page.getByTestId('shell-viewport').and(page.locator('[data-dialog-base]')).waitFor()
       const spots = await faceSpots(page, page.request, 'touch')

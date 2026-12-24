@@ -7,7 +7,8 @@ import { makeStore, stubFetch, tab } from '../test/fakes'
 import type { Call } from '../test/fakes'
 import { idOfItem } from '../selection/store'
 import type { SelectionItem, SelectionStore } from '../selection/store'
-import { DESKTOP_TOOLBAR, desktopToolIds, FEATURE_STRIP } from '../tools/defs'
+import { DESKTOP_TOOLBAR, desktopTip, desktopToolIds, FEATURE_STRIP, groupTools, toolIds } from '../tools/defs'
+import { iconNames } from '../tools/icons'
 import type { Description, FieldSpec, OpenReply } from './dialogApi'
 import { refPick } from './selectionFields'
 
@@ -121,12 +122,55 @@ const commit = (s: () => SelectionStore, item: SelectionItem) =>
     s().commit(s().getAimed())
   })
 
-it('Mate connector is after Move in the desktop row and in the Copy group of the Tablet strip', () => {
+it('Mate connector is after Move in the desktop row, and has its own button after Copy on the Tablet strip', () => {
   const row = desktopToolIds(DESKTOP_TOOLBAR)
   expect(row[row.indexOf('move') + 1]).toBe('mate_connector')
-  const copy = FEATURE_STRIP.find((d) => d.kind === 'group' && d.key === 'copy')
-  expect(copy?.kind === 'group' && copy.tools.map((t) => t.id).slice(-2)).toEqual(['move', 'mate_connector'])
-  expect(copy?.kind === 'group' && copy.tools.find((t) => t.id === 'mate_connector')?.label).toBe('Mate connector')
+  const entry = DESKTOP_TOOLBAR.items.find((e) => e.kind !== 'separator' && e.tool.id === 'mate_connector')
+  expect(entry !== undefined && entry.kind !== 'separator' && [entry.tool.label, desktopTip(entry)]).toEqual(['Mate connector', 'Mate connector'])
+  const copy = FEATURE_STRIP.findIndex((d) => d.kind === 'group' && d.key === 'copy')
+  const own = FEATURE_STRIP[copy + 1]
+  expect(own?.kind === 'tool' && own.tool).toEqual({ id: 'mate_connector', label: 'Connector', icon: 'mate_connector' })
+  expect(groupTools(FEATURE_STRIP).some((t) => t.id === 'mate_connector')).toBe(false)
+  expect(iconNames()).toContain('mate_connector')
+})
+
+// FS-78: a touch user found no way to add a Mate connector. It is a button of the strip itself, so one tap starts it.
+async function startFromStrip(width: number, height: number) {
+  vi.stubGlobal('innerWidth', width)
+  vi.stubGlobal('innerHeight', height)
+  const { bytes } = fixture('bracket')
+  const calls = stubFetch((c) => {
+    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes }
+    if (c.method === 'GET' && c.url.includes('/features/types'))
+      return { json: { document: 'd', tab: 'T1', revision: 1, types: toolIds(FEATURE_STRIP).map((type) => ({ type, label: type, standard: true, can_start: true })) } }
+    if (c.method === 'POST' && c.url.endsWith('/features/dialog')) return { status: 201, json: open({ feature: null }) }
+    if (c.url.endsWith('/cancel')) return { json: { cancelled: true } }
+    if (c.method === 'GET' && c.url.endsWith('/dialog/did1/base')) return { bytes, headers: { 'X-Revision': String(bracket.revision) } }
+    return undefined
+  })
+  const { store, sock } = makeStore()
+  store.watch('d')
+  render(<Shell store={store} documentId="d" onLeave={() => {}} />)
+  sock.say({ type: 'hello', client: 'abcdefgh', document: { id: 'd', name: 'Bracket' }, tabs: [tab('T1', 'studio', 'Part Studio 1')], read_only: false, holder: null })
+  await waitFor(() => expect(window.__freeshapeViewport?.revision).toBe(bracket.revision))
+  const button = () => document.querySelector<HTMLButtonElement>('.tool-strip[data-strip="feature"] > .strip-button[data-tool="mate_connector"]')
+  await waitFor(() => expect(button()?.disabled).toBe(false))
+  return { button: button()!, starts: () => calls.filter((c: Call) => c.method === 'POST' && c.url.endsWith('/features/dialog')) }
+}
+
+it.each([
+  ['an iPad at 1080 x 778', 1080, 778, null],
+  ['a phone held upright at 390 x 844', 390, 844, 'upright'],
+])('Tablet, %s: Connector is a button of the Part Studio strip, and a tap on it starts the Mate connector dialog', async (_name, width, height, phone) => {
+  const { button, starts } = await startFromStrip(width, height)
+  expect(document.querySelector('.shell')?.getAttribute('data-phone')).toBe(phone)
+  expect(button.querySelector('.strip-label')?.textContent).toBe('Connector')
+  expect(button.querySelector('svg, img')).not.toBeNull()
+  expect(button.hasAttribute('aria-haspopup')).toBe(false)
+  fireEvent.click(button)
+  const form = await screen.findByTestId('dialog-form')
+  expect(starts().map((c) => c.body)).toEqual([{ type: 'mate_connector' }])
+  expect(within(form).getByRole('group', { name: 'Face or edge (click it in the view)' })).toBeTruthy()
 })
 
 it('Tablet: the dialog has Name, the element field, Owner part and Flip, and no native text input', async () => {

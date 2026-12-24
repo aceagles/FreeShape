@@ -61,7 +61,7 @@ const rowButton = (name: string) => within(row(name)).getByRole('menuitem')
 it('the strip has the layout order, the groups show their names, and the pins start empty', () => {
   harness()
   const labels = [...document.querySelectorAll('.tool-strip > .strip-button .strip-label')].map((e) => e.textContent)
-  expect(labels).toEqual(['Sketch', 'Create', 'Modify', 'Plane', 'Copy'])
+  expect(labels).toEqual(['Sketch', 'Create', 'Modify', 'Plane', 'Copy', 'Connector'])
   expect(document.querySelectorAll('[data-pinned]').length).toBe(0)
   expect(screen.queryByRole('button', { name: /More/ })).toBeNull()
 })
@@ -174,10 +174,10 @@ it('pinning Fillet adds a Fillet button after the groups, the pin survives a rel
   cleanup()
   harness({ pins: new PinStore(storage) })
   expect(strip().at(-1)).toBe('fillet')
-  expect(screen.getByRole('toolbar').querySelectorAll('.strip-button').length).toBe(6)
+  expect(screen.getByRole('toolbar').querySelectorAll('.strip-button').length).toBe(7)
   // pinning again removes it
   pinFillet()
-  expect(strip()).toEqual(['sketch', 'Create', 'Modify', 'plane', 'Copy'])
+  expect(strip()).toEqual(['sketch', 'Create', 'Modify', 'plane', 'Copy', 'mate_connector'])
   cleanup()
   harness({ pins: new PinStore(storage) })
   expect(document.querySelectorAll('[data-pinned]').length).toBe(0)
@@ -189,18 +189,18 @@ it('with the cap reached, a pin button on an unpinned tool does nothing and the 
   const pins = new PinStore(storage)
   six.forEach((id) => pins.toggle('feature', id))
   harness({ pins })
-  expect(document.querySelectorAll('.tool-strip > .strip-button').length).toBe(5 + 6)
+  expect(document.querySelectorAll('.tool-strip > .strip-button').length).toBe(6 + 6)
   fireEvent.pointerDown(group('Modify'))
   fireEvent.pointerUp(group('Modify'))
   expect(screen.getByText(STRIP_FULL_TEXT)).toBeTruthy()
   const pin = screen.getByRole('button', { name: 'Pin Draft' })
   expect(pin.hasAttribute('data-dim')).toBe(true)
   fireEvent.pointerUp(pin)
-  expect(document.querySelectorAll('.tool-strip > .strip-button').length).toBe(5 + 6)
+  expect(document.querySelectorAll('.tool-strip > .strip-button').length).toBe(6 + 6)
   expect(screen.getByRole('button', { name: 'Unpin Fillet' }).hasAttribute('data-dim')).toBe(false)
   // an unpin still works at the cap
   fireEvent.pointerUp(screen.getByRole('button', { name: 'Unpin Fillet' }))
-  expect(document.querySelectorAll('.tool-strip > .strip-button').length).toBe(5 + 5)
+  expect(document.querySelectorAll('.tool-strip > .strip-button').length).toBe(6 + 5)
   expect(screen.queryByText(STRIP_FULL_TEXT)).toBeNull()
 })
 
@@ -211,7 +211,7 @@ it('the cap is 6 and 10 on the feature strip, 2 and 6 on the sketch strip', () =
 it('at 1024 x 768 with six pins, and at 1366 with ten, the buttons take less than the strip', () => {
   expect(stripWidth(FEATURE_STRIP, 6)).toBeLessThanOrEqual(1024)
   expect(stripWidth(FEATURE_STRIP, 10)).toBeLessThanOrEqual(1366)
-  expect(stripWidth(FEATURE_STRIP, 0)).toBe(2 * 8 + 5 * 72 + 4 * 2 + 20)
+  expect(stripWidth(FEATURE_STRIP, 0)).toBe(2 * 8 + 6 * 72 + 5 * 2 + 20)
 })
 
 it('a selection becomes picks with indices from 1, and leaves out what the server has no pick for', () => {

@@ -161,6 +161,7 @@ class SketchSession:
         self.stored = None                     # the stored feature dict of an existing sketch (the server sets it)
         self.committing = False                # a commit is on its way (the server sets it, under `lock`)
         self.variables = {}                    # #name -> number, the Document's variables an expression may use
+        self.frame_revision = None             # the tab revision `frame`, `edges` and `variables` were read at
         self.drag = None                       # the drag in progress (drag_begin), or None
         self.drag_pending = None               # serve.py: the one move waiting for the solver (latest wins)
         self.drag_worker = None                # serve.py: the task that solves the waiting moves

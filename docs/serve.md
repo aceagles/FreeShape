@@ -53,6 +53,32 @@ instead of adding another. A new sketch with nothing drawn is not written. Cance
 the saved state in the model. A sketch kept for the autosave because its client went away is not in the saved file,
 so the save rewrites the autosave with it instead of removing it.
 
+## Model edges while a sketch is open
+
+`sketch.opened` lists the model edges of the tab, each with the pick (`part`, `index`) that `sketch.use_edge` sends
+back, and the tab `revision` the list was read at. The index is the edge's number in the part as built, so it is only
+good for that revision (FS-78).
+
+After every rebuild of the tab the server sends each client with a sketch open on it:
+
+```
+{"type": "sketch.frame", "document", "tab", "feature", "frame", "edges", "revision"}
+```
+
+The client replaces its frame, edges and revision with these. The routes that rebuild a tab under an open sketch are
+an edit by any client (`/edit` or the socket's `edit`), undo and redo, recover, and a save, which commits the open
+sketch and so rebuilds the features that follow it. The sketch's entities, its undo stack and a drag in progress are
+not touched. `sketch.state` answers with the newest frame, edges and revision.
+
+`sketch.use_edge` takes an optional `revision`, the one that came with the list the pick is from. A pick whose
+revision is not the tab's is refused with an error naming `pick`, so a tap made just before the new list arrives is
+never read against the new numbers. A client that sends no `revision` is checked by the index range only, as before.
+
+An edge already brought into the sketch does not depend on these numbers: it stores a reference to the edge by name
+(`src`), which the rebuild resolves. If the edge is gone the sketch feature fails with a message that says so.
+
+A refused sketch message is logged: `sketch refused: tab <tab> sketch <feature id or name>: <type>: <reason>`.
+
 ## Documents as one file
 
 A Document travels as one `.fsdoc` file (`freeshape/doc_archive.py`, ADR 0017). Two routes carry it.

@@ -137,13 +137,14 @@ def test_tool_two_clicks_then_sides_prompt():
     s.mouse_press(vp, 400, 300, _Ev())
     s.mouse_move(vp, 500, 300, _Ev())
     s.mouse_press(vp, 500, 300, _Ev())
-    assert s._editor is not None and s._prompt_label.startswith("Polygon sides")
+    # the merged tool is upstream's (v3.4): its prompt reads "Number of sides" and it takes up to 64 sides
+    assert s._editor is not None and s._prompt_label.startswith("Number of sides")
     assert sum(e["type"] == "line" for e in s.sk.entities.values()) == 6      # live preview, default 6
     s._editor.setText("8")
     s._editor.textEdited.emit("8")
     assert sum(e["type"] == "line" for e in s.sk.entities.values()) == 8
-    s._editor.setText("31")
-    s._editor.textEdited.emit("31")
+    s._editor.setText("65")
+    s._editor.textEdited.emit("65")
     assert s._prompt_label.startswith("⚠") and not any(e["type"] == "line" for e in s.sk.entities.values())
     s._editor.setText("5")
     s._editor.textEdited.emit("5")

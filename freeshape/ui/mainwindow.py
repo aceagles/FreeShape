@@ -7809,6 +7809,16 @@ class MainWindow(QMainWindow):
     def _open_docs(self):
         return [d for d in (self.docs.get(self.tabs.tabData(i)) for i in range(self.tabs.count())) if d is not None]
 
+    def _show_error(self, text):
+        """An error box that does not stop the program while it is up: shown over the window (and said in the
+        status bar), but the call returns at once, so nothing waits on it — a script export that fails half way
+        can't leave the window stuck behind a box nobody can answer. Returns the box."""
+        box = QMessageBox(QMessageBox.Critical, APP_NAME, text, QMessageBox.Ok, self)
+        box.setAttribute(Qt.WA_DeleteOnClose)
+        self.status.showMessage(text.replace("\n", " "), 10000)
+        box.open()
+        return box
+
     def export_script(self):
         """Document → Export as Python script…: this tab and the tabs linked to it (the Part Studios its assembly
         uses, its drawings …) as one script that builds them all again, variables first."""
@@ -7835,7 +7845,7 @@ class MainWindow(QMainWindow):
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(text)
         except Exception as e:
-            QMessageBox.critical(self, APP_NAME, f"Couldn't write the script:\n{e}")
+            self._show_error(f"Couldn't write the script:\n{e}")
             return
         names = ", ".join(d.name for d in docs)
         self.status.showMessage(f"Script saved: {os.path.basename(path)} ({names})", 8000)

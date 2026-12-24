@@ -136,6 +136,10 @@ def test_other_axis_fields_offer_the_axis_pick(make_win):
     for ftype, key in (("circular_pattern", "axis_sel"), ("linear_pattern", "dir_sel"), ("move", "axis_sel")):
         w.start_feature(ftype)
         dlg = w.dialog
+        if key == "dir2_sel":
+            dlg._set("second", True)                     # (a box takes picks once it shows: turn on what shows it)
+        if ftype == "move":
+            dlg._set("type", "rotate")
         dlg.activate(dlg.fields[key])
         assert "axis" in w.viewport.select_filter, ftype
         dlg.handle_pick(Pick("axis", (ids["axis"],)))

@@ -2657,9 +2657,9 @@ class FeatureDialog(_ResizableFrame):
             kinds.add("sketch_line")
         if "sketch_point" in want:
             kinds.add("sketch_point")
-        if "axis_feature" in want or "axis" in want:
-            kinds.add("axis")
-        if "connector" in want or "axis" in want or "axis_connector" in want:
+        if "axis_feature" in want or "axis" in want or "direction" in want:
+            kinds.add("axis")                            # (an Axis feature or a connector's Z gives a direction too)
+        if "connector" in want or "axis" in want or "axis_connector" in want or "direction" in want:
             kinds.add("connector")
         if "part" in want:
             kinds.add("part")
@@ -3634,8 +3634,9 @@ class FeatureDialog(_ResizableFrame):
         got = on_field_set(self.ftype, key, value, self._field_values(), p)
         p.clear()
         p.update(got.params)
-        if key == "separate" and value and p.get("op", "new") != "new":
-            # separate parts only makes sense for New: switch to it (and stop choosing the op automatically)
+        if key == "separate" and value and before.get("op", "new") != "new":
+            # separate parts only makes sense for New: switch to it (and stop choosing the op automatically).
+            # (The shared rule above has already set the op: compare with what it was.)
             p["op"] = "new"
             p.pop("scope", None)
             self._op_chosen = True

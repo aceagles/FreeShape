@@ -24,6 +24,8 @@ Routes (an exact table; no part of a request is ever joined to a file path):
     GET  <file of the client>   a file of the built client, looked up in a table of the files found under
                                 freeshape/static/app/ (see `_client_files`); a path not in the table is 404
     GET  /health                {"ok", "version", "qt_imported", "qt_modules"}
+    GET  /fonts                 {"fonts": [family, ...]}  the font families a sketch text can be drawn in (OpenCascade's font
+                                manager, read once); needs no session
     GET  /documents             {"documents": [{id, name, modified, holder, open, missing}]}  (ids from the registry)
     POST /documents             body {"name"}; makes a Document folder under the root, reply 201 {id, name}
     POST /documents/<id>/open   opens the session and takes the lock as holder "browser"; 409 naming the open one
@@ -511,6 +513,13 @@ dimension as its "expr", as the desktop does.
                 on a closed chain, both also goes the other way. made {"made": [ids], "constraint": the offset dimension}.
   sketch.extend {"type": "sketch.extend", "line": a line's id, "end": "p1" | "p2"}  lengthen that end to the nearest
                 crossing beyond it (sketch_ops.extend). made {"point", "target", "from", "to"}. Nothing to reach is an error.
+  sketch.text   {"type": "sketch.text", "at": [u, v], "text": 1 to 200 characters, "size"?: mm > 0 (default 10), "font"?:
+                family (default "Arial"), "bold"?, "italic"?: bool, "angle"?: degrees}  add a text with its bottom-left at
+                `at` (SketchSession.add_text). Longer text is refused. made {"entity", "point", "font": as asked, "used": the
+                family drawn, "fallback": true when the font is not installed and another is drawn}. Every sketch state
+                (sketch.changed, sketch.state) carries "outlines": {text id: [[[u, v], ...], ...]} while the sketch holds text.
+  sketch.text.set {"type": "sketch.text.set", "entity": a text's id, and any of "text", "size", "font", "bold", "italic",
+                "angle" as sketch.text takes them}  change those fields of the text. made as sketch.text.
   sketch.use_edge {"type": "sketch.use_edge", "pick": {"part", "index"}: an `edges[].pick` of sketch.opened or of
                 the newest sketch.frame, "construction"?: bool (default true), "revision"?: the `revision` that came
                 with that edge list}  With "revision", a pick whose list is older than the tab is refused (an error
@@ -1626,6 +1635,8 @@ class _Server:
         """`(route, doc_id, tab, wanted method)` for a raw path, or None. The Document-keyed routes always match
         on the Document id in the path; the un-prefixed ones (`/tabs`, `/tabs/<id>/...`, `/save`) match only on a
         single-Document server and carry doc_id None (the caller fills in the one Document)."""
+        if path == "/fonts":
+            return "/fonts", None, None, "GET"
         if path == "/documents":
             return "documents", None, None, None             # GET lists, POST creates
         if path == "/documents/archive":
@@ -1781,6 +1792,9 @@ class _Server:
             from . import __version__
             qt = _qt_modules()
             return self._json(200, {"ok": True, "version": __version__, "qt_imported": bool(qt), "qt_modules": qt})
+        if route == "/fonts":                                    # the font manager is read once; no session needed
+            from .sketch_session import font_families
+            return self._json(200, {"fonts": await self._off_loop(font_families)})
         if route == "documents.list":
             return self._json(200, {"documents": await self._off_loop(self._list_documents)})
         if route == "documents.create":
@@ -3308,6 +3322,8 @@ class _Server:
                       "sketch.dimension.set": {"constraint", "value", "pos"}, "sketch.fillet": {"point", "radius"},
                       "sketch.trim": {"entity", "at"},
                       "sketch.offset": {"entity", "distance", "both"}, "sketch.extend": {"line", "end"},
+                      "sketch.text": {"at", "text", "size", "font", "bold", "italic", "angle"},
+                      "sketch.text.set": {"entity", "text", "size", "font", "bold", "italic", "angle"},
                       "sketch.use_edge": {"pick", "construction", "revision"},
                       "sketch.mirror": {"ids", "line", "preview"},
                       "sketch.linear_pattern": {"ids", "line", "at", "count", "spacing", "floor", "preview"},
@@ -3390,6 +3406,10 @@ class _Server:
                     made = sk.trim(body)
                 elif kind in ("sketch.offset", "sketch.extend"):
                     made = getattr(sk, kind[7:])(body)
+                elif kind == "sketch.text":
+                    made = sk.add_text(body)
+                elif kind == "sketch.text.set":
+                    made = sk.set_text(body)
                 elif kind == "sketch.use_edge":
                     made = sk.use_edge(body, got)
                 elif kind in ("sketch.mirror", "sketch.linear_pattern", "sketch.circular_pattern"):

@@ -37,6 +37,8 @@ MAX_STEP_CONSTRAINTS = 64       # constraints one add message may attach
 MAX_EXPR = 200                  # characters of an expression a dimension or fillet may take
 MAX_IDS = 1000                  # ids one delete or construction message may name
 MAX_PATTERN_COUNT = 500         # instances one linear or circular pattern may make (the desktop has no limit)
+MAX_TEXT = 200                  # characters one text entity may hold
+MAX_FONT = 100                  # characters of a font family name
 MAX_COORD = 1e9                 # largest absolute coordinate a pick may give (mm)
 
 SHAPES = {                      # shape -> number of picks, in the order the desktop's tool is clicked
@@ -122,6 +124,29 @@ def _ids(value, at):
     return list(dict.fromkeys(value))
 
 
+_FONTS: list | None = None
+
+
+def font_families() -> list:
+    """The font families the server can draw, sorted, from OpenCascade's font manager. Read once and kept."""
+    global _FONTS
+    if _FONTS is None:
+        from OCP.Font import Font_FontMgr
+        names = {f.FontName().ToCString() for f in list(Font_FontMgr.GetInstance_s().GetAvailableFonts())}
+        _FONTS = sorted(names, key=str.casefold)
+    return list(_FONTS)
+
+
+def font_used(font, bold=False, italic=False) -> str:
+    """The family OpenCascade draws `font` with: itself when installed, else the fallback it picks."""
+    from OCP.Font import Font_FontMgr, Font_FontAspect, Font_StrictLevel_Any
+    from OCP.TCollection import TCollection_AsciiString
+    aspect = (Font_FontAspect.Font_FA_BoldItalic if bold and italic else Font_FontAspect.Font_FA_Bold if bold else
+              Font_FontAspect.Font_FA_Italic if italic else Font_FontAspect.Font_FA_Regular)
+    got = Font_FontMgr.GetInstance_s().FindFont(TCollection_AsciiString(str(font)), Font_StrictLevel_Any, aspect)
+    return got.FontName().ToCString() if got is not None else str(font)
+
+
 def status_of(sk: Sketch):
     """The solve status of `sk` (after `sk.solve()`), per item, as the desktop colours it:
         {"ok": every constraint met, "dof": degrees of freedom left,
@@ -179,9 +204,26 @@ class SketchSession:
     def view(self):
         """{"document", "tab", "feature", "name", "plane", "sketch": {points, entities, constraints}, "status",
         "can_undo", "can_redo"}."""
-        return {"document": self.document, "tab": self.tab, "feature": self.feature, "name": self.name,
-                "plane": copy.deepcopy(self.plane), "sketch": self.sk.to_dict(), "status": self._status,
-                "can_undo": bool(self.undo_stack), "can_redo": bool(self.redo_stack)}
+        out = {"document": self.document, "tab": self.tab, "feature": self.feature, "name": self.name,
+               "plane": copy.deepcopy(self.plane), "sketch": self.sk.to_dict(), "status": self._status,
+               "can_undo": bool(self.undo_stack), "can_redo": bool(self.redo_stack)}
+        outlines = self._text_outlines()
+        if outlines:
+            out["outlines"] = outlines
+        return out
+
+    def _text_outlines(self):
+        """{text entity id: [outline, ...]}, each outline a list of [u, v] (Sketch.polylines). Only when the sketch has
+        text. Text a font cannot draw has an empty list."""
+        out = {}
+        for eid, e in self.sk.entities.items():
+            if e["type"] == "text":
+                try:
+                    out[eid] = [[[round(float(x), 5), round(float(y), 5)] for x, y in loop]
+                                for loop in self.sk.polylines(eid)]
+                except Exception:                                # noqa: BLE001  (a font that cannot be drawn)
+                    out[eid] = []
+        return out
 
     def params(self):
         """The sketch feature's params to store at commit: {"plane", "sketch"}."""
@@ -738,6 +780,74 @@ class SketchSession:
             if got is None:
                 raise SketchError("extend: nothing lies beyond that end to reach")
             out.update(got)
+        self._step(change)
+        return out
+
+    TEXT_FIELDS = {"text", "size", "font", "bold", "italic", "angle"}
+
+    def _text_values(self, body, at, need_text):
+        """The checked text fields of `body` that are present: text (1 to MAX_TEXT characters), size (> 0), font (a
+        family name), bold, italic (bool), angle (degrees)."""
+        vals = {}
+        if "text" in body or need_text:
+            t = body.get("text")
+            if not isinstance(t, str) or not 1 <= len(t) <= MAX_TEXT:
+                raise SketchError(f"{at}.text: must be text of 1 to {MAX_TEXT} characters")
+            vals["text"] = t
+        if "size" in body:
+            vals["size"] = _finite(body["size"], f"{at}.size", positive=True)
+        if "font" in body:
+            f = body["font"]
+            if not isinstance(f, str) or not 1 <= len(f) <= MAX_FONT or not f.isprintable():
+                raise SketchError(f"{at}.font: must be a font family name of 1 to {MAX_FONT} characters")
+            vals["font"] = f
+        for k in ("bold", "italic"):
+            if k in body:
+                if not isinstance(body[k], bool):
+                    raise SketchError(f"{at}.{k}: must be true or false")
+                vals[k] = body[k]
+        if "angle" in body:
+            vals["angle"] = _finite(body["angle"], f"{at}.angle")
+        return vals
+
+    def _text_reply(self, eid):
+        e = self.sk.entities[eid]
+        used = font_used(e["font"], e["bold"], e["italic"])
+        return {"entity": eid, "point": e["p"], "font": e["font"], "used": used,
+                "fallback": used.casefold() != str(e["font"]).casefold()}
+
+    def add_text(self, body):
+        """{"at": [u, v], "text": 1 to MAX_TEXT characters, "size"?: mm > 0 (default 10), "font"?: family (default
+        "Arial"), "bold"?, "italic"?: bool, "angle"?: degrees}: add a text with its bottom-left at `at` (a new point
+        there), as one step. A font the server does not have draws with the fallback OpenCascade picks. Returns
+        {"entity", "point", "font": as asked, "used": the family drawn, "fallback": bool}."""
+        _only(body, {"at"} | self.TEXT_FIELDS, "add_text")
+        uv = _uv(body.get("at"), "add_text.at")
+        vals = self._text_values(body, "add_text", True)
+        out = {}
+
+        def change():
+            eid = self.sk.add_text(self.sk.add_point(*uv), **vals)
+            out.update(self._text_reply(eid))
+        self._step(change)
+        return out
+
+    def set_text(self, body):
+        """{"entity": a text's id, plus any of "text", "size", "font", "bold", "italic", "angle" as add_text takes
+        them}: change those fields of the text, as one step. Returns as add_text."""
+        _only(body, {"entity"} | self.TEXT_FIELDS, "set_text")
+        eid = body.get("entity")
+        e = self.sk.entities.get(eid) if isinstance(eid, str) else None
+        if e is None or e["type"] != "text":
+            raise SketchError("set_text.entity: not a text of the sketch")
+        vals = self._text_values(body, "set_text", False)
+        if not vals:
+            raise SketchError("set_text: give at least one of text, size, font, bold, italic, angle")
+        out = {}
+
+        def change():
+            self.sk.entities[eid].update(vals)
+            out.update(self._text_reply(eid))
         self._step(change)
         return out
 

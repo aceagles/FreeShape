@@ -946,6 +946,48 @@ def folder_name_for(name):
     return stem
 
 
+def _folder_session(doc_id, folder):
+    """The session factory of folder mode: the Document in `folder` (`doc_id` is only the registry's key)."""
+    from .session import DocumentSession
+    return DocumentSession(folder)
+
+
+class _HostedBackend:
+    """The store factory of `serve --hosted` (I1.8): a Document is a row of the hosted database, opened by id as a
+    HostedSession on a PostgresStore. `freeshape.hosted` is imported here, when one is made, never at module load."""
+
+    def __init__(self, dsn, blobs):
+        import functools
+        from .hosted import db
+        from .hosted.blobs import ObjectBlobStore
+        self._db = db
+        self._connect = functools.partial(db.connect, dsn)
+        self._blobs = ObjectBlobStore(blobs.url, blobs.bucket, blobs.access_key, blobs.secret_key)
+
+    def migrate(self):
+        """Apply the pending migrations; the new version. Raises db.SchemaTooNew."""
+        with self._connect() as conn:
+            return self._db.migrate(conn)
+
+    def exists(self, doc_id):
+        try:
+            key = uuid.UUID(doc_id)
+        except ValueError:
+            return False
+        with self._connect() as conn:
+            return conn.execute("SELECT 1 FROM document WHERE id = %s", (key,)).fetchone() is not None
+
+    def session(self, doc_id, folder=None):
+        from .hosted.microversions import HostedSession
+        from .hosted.store_pg import PostgresStore
+        store = PostgresStore(self._connect, self._blobs, doc_id)
+        try:
+            return HostedSession(store)
+        except BaseException:
+            store.close()
+            raise
+
+
 class _Open:
     """One open Document: its session, the lock that serialises calls into the session (`lock`, held on the thread
     pool, never on the event loop), the Document-lock file this server holds (`file_lock`, a doc_lock.Lock, or None
@@ -1048,7 +1090,8 @@ class _Server:
     def __init__(self, session=None, port=0, allow_origins=(), client_ttl=CLIENT_TTL, client_expired=None,
                  registry=None, root=None, folder=None, lock_program=None, data_dir=None,
                  autosave_interval=AUTOSAVE_INTERVAL, autosave_burst=AUTOSAVE_BURST,
-                 lock_timeout=doc_lock.DEFAULT_TIMEOUT, file_roots=(), export_roots=(), warm_worker=False):
+                 lock_timeout=doc_lock.DEFAULT_TIMEOUT, file_roots=(), export_roots=(), warm_worker=False,
+                 hosted=None):
         from .session import SessionError
         self.session_error = SessionError
         # F42: on a Documents root, keep one engine worker started (OCP imported) while no Document is open, so
@@ -1063,6 +1106,8 @@ class _Server:
         self._check_export_roots(export_roots, file_roots, folder, root, data_dir, registry)
         self.export_roots = {name: ER.ExportRoot(name, path) for name, path in export_roots}     # I11.13: writable
         self.registry = registry
+        self.hosted = hosted                                     # a _HostedBackend: Documents are database rows
+        self.session_factory = hosted.session if hosted is not None else _folder_session    # (doc id, folder) -> session
         self.root = os.path.realpath(root) if root is not None else None
         self.lock_program = lock_program
         self.data_dir = os.fspath(data_dir) if data_dir is not None else None    # None: no autosave
@@ -1222,6 +1267,8 @@ class _Server:
                     except OSError:
                         pass
                 d.session.close()
+                if getattr(d.session, "hosted", False):
+                    d.session.store.close()
             finally:
                 if got:
                     d.lock.release()
@@ -1242,6 +1289,8 @@ class _Server:
         try:
             session.close(keep_spares=True) if self.warm_worker else session.close()
         finally:
+            if getattr(session, "hosted", False):
+                session.store.close()                            # its database connection
             if self.warm_worker:
                 self._warm()
 
@@ -1741,11 +1790,13 @@ class _Server:
         d = self.docs.get(doc_id)
         if d is not None:
             return d
-        if self.registry is not None and await self._off_loop(self._known, doc_id):
+        if await self._off_loop(self._known, doc_id):
             return self._fail(409, "the Document is not open", document=doc_id)
         return self._fail(404, "not found")
 
     def _known(self, doc_id):
+        if self.hosted is not None:
+            return self.hosted.exists(doc_id)
         return self.registry is not None and self.registry.trusted_path(doc_id) is not None
 
     async def _route(self, route, doc_id, tab, body, request=None):
@@ -1924,10 +1975,14 @@ class _Server:
                 if blocker is not None:
                     return self._fail(409, f"another Document is open: {blocker.name!r} ({blocker.id}); close it first",
                                       open={"id": blocker.id, "name": blocker.name})
-                if self.registry is None:
+                if self.registry is None and self.hosted is None:
                     return self._fail(404, "not found")
-                folder = await self._off_loop(self.registry.trusted_path, doc_id)
-                if folder is None:
+                if self.hosted is not None:                      # a row of the database, no folder
+                    folder, found = None, await self._off_loop(self.hosted.exists, doc_id)
+                else:
+                    folder = await self._off_loop(self.registry.trusted_path, doc_id)
+                    found = folder is not None
+                if not found:
                     return self._fail(404, "not found")
                 d = await self._off_loop(self._start_document, doc_id, folder)
                 stages = d.opened
@@ -1949,13 +2004,14 @@ class _Server:
         """Pool thread. Take the lock, then start the session (so it reads what the last holder saved)."""
         file_lock, holder = None, None
         t0 = time.perf_counter()
-        try:
-            file_lock = doc_lock.acquire(folder, LOCK_PROGRAM, self.lock_timeout)
-        except doc_lock.LockHeld as e:
-            holder = e.holder
+        if self.hosted is None:                                  # hosted: no lock file, the database is the authority
+            try:
+                file_lock = doc_lock.acquire(folder, LOCK_PROGRAM, self.lock_timeout)
+            except doc_lock.LockHeld as e:
+                holder = e.holder
         lock_s = time.perf_counter() - t0
         try:
-            session = self._new_session(folder)
+            session = self.session_factory(doc_id, folder)
         except BaseException:
             if file_lock is not None:
                 file_lock.release()
@@ -1963,11 +2019,6 @@ class _Server:
         d = _Open(doc_id, folder, session, file_lock, holder)
         d.opened = open_stages(lock_s, getattr(session, "open_timing", None) or {})
         return d
-
-    @staticmethod
-    def _new_session(folder):
-        from .session import DocumentSession
-        return DocumentSession(folder)
 
     async def _close_document(self, doc_id, discard=False):
         """POST /documents/<id>/close: autosave what is not saved (or, with {"discard": true}, remove this server's
@@ -2031,7 +2082,7 @@ class _Server:
                     return False
                 d.file_lock = doc_lock.take_over(d.folder, LOCK_PROGRAM, self.lock_timeout)
                 old = d.session
-                d.session = self._new_session(d.folder)
+                d.session = self.session_factory(d.id, d.folder)
                 self._close_session(old)
                 d.tab_ids = frozenset(t["id"] for t in d.session.tabs())
                 d.revisions = {}
@@ -3642,7 +3693,7 @@ class _Server:
 def make_server(session=None, port=0, allow_origins=(), client_ttl=CLIENT_TTL, client_expired=None, *,
                 registry=None, root=None, folder=None, lock_program=None, data_dir=None,
                 autosave_interval=AUTOSAVE_INTERVAL, autosave_burst=AUTOSAVE_BURST, lock_timeout=doc_lock.DEFAULT_TIMEOUT, file_roots=(),
-                export_roots=(), warm_worker=False):
+                export_roots=(), warm_worker=False, hosted=None):
     """A server on 127.0.0.1:`port` (bound, not yet serving). `file_roots` is a list of (name, folder) pairs, the
     read-only roots of GET /files (I11.2); `export_roots` the writable ones an export is saved into (I11.13;
     `export_roots.OverlapError` for one that overlaps a Document, the data folder or a file root). Over `session`: a single Document (the old routes
@@ -3654,9 +3705,12 @@ def make_server(session=None, port=0, allow_origins=(), client_ttl=CLIENT_TTL, c
     autosave timers in seconds, `lock_timeout` the age at which a heartbeat is stale; tests drive `autosave_now()`,
     `expire_idle_now()` and `refresh_locks_now()` instead of waiting for them. `warm_worker` (a Documents root
     only; the command turns it on) keeps one engine worker started while no Document is open, so an open does not
-    wait for a process to start and import OCP: it costs that worker's memory while the server idles (F42)."""
+    wait for a process to start and import OCP: it costs that worker's memory while the server idles (F42).
+    `hosted` (a `_HostedBackend`, made by `serve --hosted`) opens Documents by id from the hosted database instead of
+    a registry: no lock file, no autosave, no registry (I1.8)."""
     return _Server(session, port, allow_origins, client_ttl, client_expired, registry, root, folder, lock_program,
-                   data_dir, autosave_interval, autosave_burst, lock_timeout, file_roots, export_roots, warm_worker)
+                   data_dir, autosave_interval, autosave_burst, lock_timeout, file_roots, export_roots, warm_worker,
+                   hosted)
 
 
 def close_all(server, session=None, wait=10.0):
@@ -3686,9 +3740,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m freeshape serve",
                                  description="Serve one Document, or a folder of Documents, over HTTP on 127.0.0.1 "
                                              "(no authentication).")
-    ap.add_argument("document", help="a Document folder (serves that one Document), or a Documents root "
-                                     "(a folder that is not itself a Document: serves the registry's Documents "
-                                     "and makes new ones inside it)")
+    ap.add_argument("document", nargs="?", default=None,
+                    help="a Document folder (serves that one Document), or a Documents root "
+                         "(a folder that is not itself a Document: serves the registry's Documents "
+                         "and makes new ones inside it); not used with --hosted")
     ap.add_argument("--data-dir", default=None, metavar="DIR",
                     help="the app's data directory, whose documents.json is the registry (default: the "
                          "desktop's, or $FREESHAPE_DATA_DIR); used with a Documents root")
@@ -3712,6 +3767,16 @@ def main(argv=None):
     ap.add_argument("--no-warm-worker", action="store_true",
                     help="on a Documents root, do not keep an engine worker started while no Document is open: "
                          "saves its memory (about 120 MB), and every open then waits about 1.5 s longer")
+    ap.add_argument("--hosted", action="store_true",
+                    help="serve Documents from the hosted database (--db) and object store (--blobs), opened by id; "
+                         "no registry, lock file or folder autosave")
+    ap.add_argument("--db", default=None, metavar="DSN",
+                    help="with --hosted: the Postgres DSN, without a password (set PGPASSWORD)")
+    ap.add_argument("--blobs", default=None, metavar="URL",
+                    help="with --hosted: the S3 URL with the bucket, https://host[:port]/<bucket> "
+                         "(credentials in FS_S3_KEY and FS_S3_SECRET)")
+    ap.add_argument("--hosted-config", default=None, metavar="FILE",
+                    help="with --hosted: a TOML file with allow_origins (the public origins; as --allow-origin)")
     args = ap.parse_args(argv)
     export_roots = []
     for value in args.export_root:
@@ -3736,7 +3801,21 @@ def main(argv=None):
     if not args.client_expiry >= 0:
         print("freeshape serve: --client-expiry must be 0 or more.", file=sys.stderr)
         return 2
-    for value in args.allow_origin:
+    hosted_origins = []
+    if args.hosted_config is not None and not args.hosted:
+        print("freeshape serve: --hosted-config needs --hosted.", file=sys.stderr)
+        return 2
+    if (args.db is not None or args.blobs is not None) and not args.hosted:
+        print("freeshape serve: --db and --blobs need --hosted.", file=sys.stderr)
+        return 2
+    if args.hosted_config is not None:
+        from .hosted import config as HC                         # imported only once --hosted is seen
+        try:
+            hosted_origins = list(HC.load(args.hosted_config).allow_origins)
+        except HC.ConfigError as e:
+            print(f"freeshape serve: {_clean(str(e), 300)}.", file=sys.stderr)
+            return 2
+    for value in [*args.allow_origin, *hosted_origins]:
         try:
             parse_allow_origin(value)
         except ValueError as e:
@@ -3747,6 +3826,11 @@ def main(argv=None):
         return 2
     if not 0 <= args.port <= 65535:
         print("freeshape serve: --port must be 0..65535.", file=sys.stderr)
+        return 2
+    if args.hosted:
+        return _main_hosted(args, [*args.allow_origin, *hosted_origins], file_roots, export_roots)
+    if args.document is None:
+        print("freeshape serve: a Document folder is needed (or --hosted).", file=sys.stderr)
         return 2
     if not os.path.isdir(args.document):
         print(f"freeshape serve: {args.document!r} is not a folder.", file=sys.stderr)
@@ -3787,6 +3871,11 @@ def main(argv=None):
         if session is not None:
             session.close()
         raise
+    return _run(server, session)
+
+
+def _run(server, session=None):
+    """Serve until SIGINT or SIGTERM, print the ready line once listening, then stop and close everything."""
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
@@ -3800,6 +3889,45 @@ def main(argv=None):
     finally:
         close_all(server, session)
     return 0
+
+
+def _main_hosted(args, origins, file_roots, export_roots):
+    """`serve --hosted` (I1.8), after the shared checks: build the store factory from --db and --blobs, run the
+    migrations (refusing a database newer than this code), and serve Documents by id. Returns the exit status."""
+    if args.document is not None:
+        print("freeshape serve: --hosted takes no Document folder.", file=sys.stderr)
+        return 2
+    if not args.db or not args.blobs:
+        print("freeshape serve: --hosted needs --db and --blobs.", file=sys.stderr)
+        return 2
+    from .hosted import config as HC                             # imported only once --hosted is seen
+    from .hosted import db
+    try:
+        blobs = HC.blob_target(args.blobs)
+    except HC.ConfigError as e:
+        print(f"freeshape serve: {_clean(str(e), 300)}.", file=sys.stderr)
+        return 2
+    backend = _HostedBackend(args.db, blobs)
+    try:
+        backend.migrate()
+    except db.SchemaTooNew as e:
+        print(f"freeshape serve: refusing to start: the database is at schema version {e.found} but this "
+              f"FreeShape knows up to version {e.supported}; upgrade FreeShape.", file=sys.stderr)
+        return 1
+    except Exception as e:                                       # noqa: BLE001 -- unreachable database, bad DSN
+        print(f"freeshape serve: cannot reach the hosted database: {type(e).__name__}: {_clean(str(e), 300)}",
+              file=sys.stderr)
+        return 1
+    try:
+        server = make_server(None, args.port, origins, args.client_expiry, file_roots=file_roots,
+                             export_roots=export_roots, warm_worker=not args.no_warm_worker, hosted=backend)
+    except ER.OverlapError as e:
+        print(f"freeshape serve: refusing --export-root: {e}.", file=sys.stderr)
+        return 2
+    except OSError as e:
+        print(f"freeshape serve: cannot listen on {BIND_HOST}:{args.port}: {e}", file=sys.stderr)
+        return 1
+    return _run(server)
 
 
 if __name__ == "__main__":

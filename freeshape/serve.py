@@ -44,11 +44,14 @@ Routes (an exact table; no part of a request is ever joined to a file path):
     POST /documents/<id>/tabs/<tab>/measure    body: {"picks": [pick, ...]}; reply {"document", "tab", "revision",
                                 "measure": null or {"title", "rows", "line"}} (F38; see "Measure" below)
     POST /documents/<id>/tabs/<tab>/import[?name=<file>&new_tab=1]  body: the STEP or BREP bytes (application/octet-stream,
-                                up to MAX_UPLOAD, this route only); one add_feature of an import feature (I11.1); reply
+                                up to MAX_UPLOAD, 256 MiB, this route only); one add_feature of an import feature
+                                (I11.1); reply
                                 {"document", "tab", "feature", "parts", "rebuilt", "tabs"}; 415 not STEP/BREP, 413, 423;
                                 or the body {"root", "entry"} (application/json): the entry of a file root (I11.2)
     GET  /files                                the file roots: {"roots": [{"name", "files", "max_upload"}],
-                                "export_roots": [{"name", "max_bytes"}]} (I11.2, I11.13; see "File roots" below)
+                                "max_upload", "export_roots": [{"name", "max_bytes"}]} (I11.2, I11.13; see "File roots"
+                                below); "max_upload" is MAX_UPLOAD, the most an upload from a device may be (each root
+                                repeats it for older clients; it is not a limit on the root's own files)
     GET  /files/<root>[?dir=<folder>&q=<words>&offset=&limit=]  one folder of the root, or the search results
     POST /files/<root>/rescan                  rebuild the root's index; reply {"root", "files"}
     GET  /documents/<id>/archive[?save=1]      the Document's saved folder as one .fsdoc download (I11.5; see "Archive"
@@ -543,13 +546,16 @@ to a path (`dir` is looked up in the index's folders, files are reached by opaqu
                          "licence", "authors" and "url" are as the root's manifest.csv wrote them, or null.
   POST /files/<root>/rescan  body {}; rebuilds the index; {"root", "files"}
   POST .../tabs/<tab>/import with {"root", "entry"}: the entry's file is read through the index (409 if it is no longer a
-                         regular file inside the root, 413 over MAX_UPLOAD, 404 for an unknown root or entry) and imported
-                         as an upload named after the file; `new_tab` works as for an upload.
+                         regular file inside the root, 404 for an unknown root or entry) and imported
+                         as an upload named after the file; `new_tab` works as for an upload. MAX_UPLOAD does not apply:
+                         the file is on the server already. The one size refusal (413, from the file's size, before it
+                         is read) is MAX_ROOT_IMPORT, 2 GiB, the largest imported file a Document can read back.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import errno
 import gzip
 import json
@@ -566,6 +572,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import autosave as AS
+from . import blobstore
 from . import doc_lock
 from . import export_roots as ER
 from . import file_roots as FR
@@ -1000,8 +1007,11 @@ class _Open:
         raise DocumentLocked(self.id, state["holder"])
 
 
-MAX_UPLOAD = 64 * 1024 * 1024   # the body limit of POST .../import alone (the component library's largest file is 52 MB)
-UPLOAD_DEADLINE = 120.0         # seconds for the whole body of that upload
+MAX_UPLOAD = 256 * 1024 * 1024  # the body limit of a STEP or BREP uploaded to POST .../import, that route alone
+UPLOAD_DEADLINE = 300.0         # seconds for the whole body of that upload (as ARCHIVE_DEADLINE: the same size)
+# A file root's entry imported by {root, entry} is not an upload (the file is on the server already), so MAX_UPLOAD
+# does not apply. The one limit left is the largest imported file a Document can read back from its blobs.
+MAX_ROOT_IMPORT = blobstore.IMPORT_MAX_BYTES
 _IMPORT_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/tabs/([A-Za-z0-9_-]{1,64})/import$")
 MAX_ARCHIVE = 256 * 1024 * 1024     # the body limit of POST /documents/archive (I11.5), the other one besides MAX_UPLOAD
 ARCHIVE_DEADLINE = 300.0        # seconds for the whole body of that upload
@@ -2147,7 +2157,9 @@ class _Server:
         the Part Studio `tab`, or of a new Part Studio named after the file with new_tab=1. 200 {"document", "tab",
         "feature": {"id", "name", "error"}, "parts": [{"id", "name"}], "rebuilt", "tabs"}. 415 unless the body starts
         with ISO-10303-21; (STEP) or DBRep_DrawableShape (BREP); 413 over MAX_UPLOAD, from the Content-Length, before
-        any of it is read; 423 on a read-only Document. `name` is shown only (see `step_import.clean_file_name`).
+        any of it is read (the text gives both sizes in MiB and says a bigger file goes through a file root); 423 on
+        a read-only Document. `name` is shown only (see `step_import.clean_file_name`). A file root's entry is held to
+        MAX_ROOT_IMPORT instead, never to MAX_UPLOAD.
         On an Assembly tab (I11.6) the body is a STEP file only: one `insert_step` edit, one instance per solid, one
         undo step; 200 {"document", "tab", "rebuilt", "tabs", "instances": [{"id", "name"}]}; 400 with new_tab=1,
         415 for a body that is not STEP (BREP too), 400 for a STEP that cannot be read or has no solid."""
@@ -2174,7 +2186,7 @@ class _Server:
                 return self._fail(400, "Content-Length is not a number")
             n = int(raw)
             if n > MAX_UPLOAD:
-                return self._fail(413, f"body over {MAX_UPLOAD} bytes")
+                return self._fail(413, self._upload_too_big(n))
 
         def check():                                                 # refused before the body is read
             d.check_writable()
@@ -2187,7 +2199,7 @@ class _Server:
         name = request.query.get("name")
         if by_ref:
             try:
-                name, data = await self._off_loop(root.read, eid, MAX_UPLOAD)
+                name, data = await self._off_loop(root.read, eid, MAX_ROOT_IMPORT)
             except FR.FileRootError as e:
                 return self._fail(e.status, str(e))
         else:
@@ -2204,17 +2216,23 @@ class _Server:
             return self._fail(415, "an Assembly takes a STEP file (ISO-10303-21;) only")
         fname = step_import.clean_file_name(name, fmt)
         client, _ = self._edit_meta(request.headers.get("X-Client-Id"), None)
+        # The edit carries the file as base64 text. The bytes are let go of first, and the encoder's own bytes before
+        # the edit runs, so only the text (4/3 of the file) is held here while the engine works.
+        text = base64.b64encode(data)
+        del data
+        text = text.decode("ascii")
         if kind == "assembly":                                       # I11.6: the solids become instances
-            return await self._import_step_into_assembly(d, tab, fname, data, client)
+            return await self._import_step_into_assembly(d, tab, fname, text, client)
         if new_tab == "1":
             if len(d.tab_ids) >= MAX_TABS:
                 return self._fail(409, f"a Document holds at most {MAX_TABS} tabs")
             stem = os.path.splitext(fname)[0]
             tab, _ = await self._tabs_changed(d, lambda: d.session.add_tab("studio", stem))
         before = await self._in_session(d, lambda: d.session.outputs(tab))
-        feature = step_import.import_feature(fname, data)
-        del data
+        feature = step_import.import_feature_base64(fname, text)
+        del text
         rebuilt = await self._edit(d, tab, {"op": "add_feature", "feature": feature}, client, None)
+        del feature
         after, tabs = await self._in_session(d, lambda: (d.session.outputs(tab), self._tab_view(d)))
         seen = {f.id for f in before.features}
         made = next((f for f in after.features if f.id not in seen), None)
@@ -2224,14 +2242,20 @@ class _Server:
             "feature": None if made is None else {"id": made.id, "name": made.name, "error": made.error},
             "parts": [{"id": p.id, "name": p.name} for p in after.parts if p.id not in held]})
 
-    async def _import_step_into_assembly(self, d, tab, fname, data, client):
-        """The Assembly branch of `_import` (I11.6): one `insert_step` edit carrying the bytes (base64, inside the
-        engine only; the HTTP body was octet-stream, so MAX_BODY does not apply). A refused edit changes nothing."""
-        import base64
+    def _upload_too_big(self, n):
+        """The 413 text for an uploaded file of `n` bytes: both sizes in MiB, and where a bigger file goes."""
+        where = ("A bigger file can be imported from a server folder (Component library)." if self.file_roots else
+                 "A bigger file can be imported from a server folder: start serve with --file-root NAME=PATH.")
+        return (f"the file is {FR.size_text(n)}; an upload can be at most {FR.size_text(MAX_UPLOAD)}. {where}")
+
+    async def _import_step_into_assembly(self, d, tab, fname, text, client):
+        """The Assembly branch of `_import` (I11.6): one `insert_step` edit carrying the file as base64 `text` (inside
+        the engine only; the HTTP body was octet-stream, so MAX_BODY does not apply). A refused edit changes nothing."""
         before = await self._in_session(d, lambda: d.session.outputs(tab))
-        edit = {"op": "insert_step", "data": base64.b64encode(data).decode(), "filename": fname}
-        del data
+        edit = {"op": "insert_step", "data": text, "filename": fname}
+        del text
         rebuilt = await self._edit(d, tab, edit, client, None)      # a refusal is the usual 400
+        del edit
         after, tabs = await self._in_session(d, lambda: (d.session.outputs(tab), self._tab_view(d)))
         held = {i.id for i in before.instances}
         return self._json(200, {
@@ -2505,7 +2529,7 @@ class _Server:
             for r in self.file_roots.values():
                 index = await self._off_loop(r.index)
                 roots.append({"name": r.name, "files": len(index.items), "max_upload": MAX_UPLOAD})
-            return self._json(200, {"roots": roots, "export_roots": [
+            return self._json(200, {"roots": roots, "max_upload": MAX_UPLOAD, "export_roots": [
                 {"name": r.name, "max_bytes": MAX_EXPORT_SAVE} for r in self.export_roots.values()]})
         root = self._file_root(_FILES_PATH.match(request.raw_path.split("?", 1)[0]).group(1))
         if root is None:

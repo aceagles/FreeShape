@@ -60,8 +60,14 @@ def import_feature(fname, raw, doc=None) -> dict:
         doc._blob_bytes[key] = raw          # held as the file's blob (I4.9), never as base64 text in the feature
         f["params"] = {"blob": key, "filename": fname}
         return f
+    return import_feature_base64(fname, base64.b64encode(raw).decode())
+
+
+def import_feature_base64(fname, text) -> dict:
+    """`import_feature` without `doc` for bytes already written as base64 `text`, so a caller holding a big file can
+    let go of the bytes before the edit is made (freeshape/serve.py `_import`)."""
     f = {"id": "", "type": "import", "suppressed": False, "name": "Import " + fname}
-    f["params"] = {"data": base64.b64encode(raw).decode(), "filename": fname}
+    f["params"] = {"data": text, "filename": fname}
     return f
 
 

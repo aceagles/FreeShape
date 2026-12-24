@@ -28,12 +28,15 @@ SHORTCUTS = [
     ]),
     ("Showing", [
         ("P", "Planes on / off (the default ones and yours)"),
-        ("Shift+P", "Hide (or show) all planes and sketches"),
+        ("Shift+P", "Hide (or show) planes, axes and mate connectors"),
+        ("Shift+T", "Make the selected parts transparent (again: solid)"),
+        ("K", "Mate connectors on / off"),
+        ("J", "Mates on / off (Assembly)"),
         ("Shift+H", "Hide (or show) sketches"),
         ("Y", "Hide the selected part (or the one under the mouse)"),
         ("Shift+Y", "Show hidden parts"),
         ("Shift+I", "Isolate the selected part (or the one under the mouse)"),
-        ("Shift+X", "Section view"),
+        ("Shift+X", "Section view (also in a sketch)"),
         ("Shift+R", "View in high quality"),
     ]),
     ("Selecting", [
@@ -61,10 +64,10 @@ SHORTCUTS = [
         ("?", "This list"),
     ]),
     ("Sketch", [
-        ("L", "Line"), ("R", "Corner rectangle"), ("C", "Circle"), ("A", "3-point arc"),
+        ("L", "Line"), ("R", "Center rectangle"), ("G", "Corner rectangle"), ("C", "Circle"), ("A", "3-point arc"),
         ("Shift+A", "Tangent arc"), ("P, Shift+S", "Point"), ("D", "Dimension"), ("Q", "Construction"),
         ("U", "Use (project) part edges"), ("O", "Offset"), ("M", "Trim"), ("X", "Extend"),
-        ("Shift+X", "Polygon (a hexagon to start)"), ("Shift+F", "Sketch fillet"),
+        ("Shift+F", "Sketch fillet"),
         ("I", "Coincident"), ("H", "Horizontal"), ("V", "Vertical"), ("E", "Equal"), ("T", "Tangent"),
         ("B", "Parallel"), ("Shift+L", "Perpendicular"), ("Shift+O", "Concentric"), ("Shift+M", "Midpoint"),
         ("Shift+Q", "Symmetric"), ("Shift+J", "Fix"),
@@ -76,6 +79,10 @@ SHORTCUTS = [
     ]),
     ("Drawing", [
         ("P", "Projected view"), ("N", "Note"),
+    ]),
+    ("File", [
+        ("Ctrl+Shift+L", "Component library"),
+        ("Ctrl+Alt+H", "Compare Versions"),
     ]),
 ]
 

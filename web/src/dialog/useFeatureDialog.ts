@@ -24,6 +24,20 @@ export function removesMaterial(type: string, values: Readonly<Record<string, { 
   return (type === 'boolean' ? ['subtract', 'intersect'] : ['remove', 'intersect']).includes(String(op))
 }
 
+/** The types that work on picked edges of a part and change it where it stands: without a preview the view shows the part as it was before them. */
+const EDGE_TRIMS: ReadonlySet<string> = new Set(['chamfer', 'fillet'])
+
+/**
+ * Whether a dialog asks for a preview as soon as it opens (the server previews on an update, not on open): a type with drag
+ * arrows, a Canvas, a feature that takes material away, and a Chamfer or Fillet that opens with its edges already picked
+ * (FS-78 item 22: an existing one opened for edit, or a new one started with edges selected). With nothing picked a Chamfer or
+ * Fillet has nothing to build, and asking would only show its "Select edges" error.
+ */
+export function previewsOnOpen(type: string, values: Readonly<Record<string, { value: unknown } | undefined>>, fields: Readonly<Record<string, readonly unknown[] | undefined>>): boolean {
+  if (PREVIEW_ON_OPEN.has(type) || removesMaterial(type, values)) return true
+  return EDGE_TRIMS.has(type) && Object.values(fields).some((items) => (items?.length ?? 0) > 0)
+}
+
 /** The model a dialog's update produced, drawn in place of the committed one. */
 export interface PreviewState {
   outputs: StudioOutputs
@@ -247,10 +261,10 @@ export function useFeatureDialog({ store, documentId, documentName, tab, feature
     [documentId, tab, client],
   )
 
-  // The server previews on an update, not on open. A dialog of a feature that has drag arrows (or a Canvas) sends its first number back
+  // The server previews on an update, not on open. A dialog that previews on open (previewsOnOpen) sends its first number back
   // unchanged once it is open, so the preview (and the arrows it carries) is there from the start, as on the desktop.
   useEffect(() => {
-    if (!opened || !(PREVIEW_ON_OPEN.has(opened.description.type) || removesMaterial(opened.description.type, opened.values))) return
+    if (!opened || !previewsOnOpen(opened.description.type, opened.values, opened.fields)) return
     const text = (key: string | null): string => {
       const v = key ? opened.values[key] : undefined
       return v?.text ? v.text : typeof v?.value === 'number' ? String(v.value) : ''

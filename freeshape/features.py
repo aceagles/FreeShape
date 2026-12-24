@@ -3480,15 +3480,18 @@ def run_revolve(state, f):
 
 def _group_by_part(state, refs, kind, lost=None):
     """{part id: [faces / edges]} the references name. With `lost` (a list), a reference that can't be found any
-    more is noted there (its index) and left out, rather than failing the feature (#111)."""
+    more is noted there (its index) and left out, rather than failing the feature (#111); a `_Lost` list also
+    keeps each one's error (the lost-element error of a named reference, ADR 0003)."""
     groups = {}
     for i, r in enumerate(refs):
         try:
             pieces = resolve_pieces(state, r, kind)
-        except K.KernelError:
+        except K.KernelError as exc:
             if lost is None:
                 raise
             lost.append(i)
+            if isinstance(lost, _Lost):
+                lost.errors.append(exc)
             continue
         for pid, sub in pieces:
             _need_solid_part(state, pid)
@@ -3498,14 +3501,27 @@ def _group_by_part(state, refs, kind, lost=None):
     return groups
 
 
+class _Lost(list):
+    """The indices of the picks `_group_by_part` could not find, with the error each one raised (`errors`)."""
+
+    def __init__(self):
+        super().__init__()
+        self.errors = []
+
+
 def _note_lost(state, f, lost, total, what="edges"):
     """A fillet or chamfer that left out picks it can't find any more (#111): it still rounds the rest, and says so
-    (orange in the feature list); with none of them left it fails."""
+    (orange in the feature list); with none of them left it fails. The failure also says which named element was
+    lost, as the lost-element error does (ADR 0003): its text follows, and its `element_name` is on the error."""
     if not lost:
         return
     if len(lost) >= total:
-        raise K.KernelError(f"None of the {what} picked can be found any more (the part has changed) — edit it and "
-                            f"pick them again")
+        named = next((e for e in getattr(lost, "errors", ()) if getattr(e, "element_name", None)), None)
+        err = K.KernelError(f"None of the {what} picked can be found any more (the part has changed) — edit it and "
+                            f"pick them again" + (f"\n{named}" if named is not None else ""))
+        if named is not None:
+            err.element_name = named.element_name
+        raise err
     state.warnings[f["id"]] = (f"{len(lost)} of the {total} {what} picked can't be found any more (the part has "
                                f"changed), so they were left out — edit it to pick them again or take them out")
 
@@ -3558,7 +3574,7 @@ def _attach_failure_refs(err, state, pid, part):
 
 def run_fillet(state, f):
     p = f["params"]
-    lost = []
+    lost = _Lost()
     groups = _group_by_part(state, p.get("edges", []), "edge", lost)
     _note_lost(state, f, lost, len(p.get("edges", [])))
     if not groups:
@@ -3667,7 +3683,7 @@ def _chamfer_faces(state, pid, edges, flip):
 
 def run_chamfer(state, f):
     p = f["params"]
-    lost = []
+    lost = _Lost()
     groups = _group_by_part(state, p.get("edges", []), "edge", lost)
     _note_lost(state, f, lost, len(p.get("edges", [])))
     if groups:
@@ -3957,7 +3973,9 @@ def run_axis(state, f):
 
 
 def _selected_parts(state, p):
-    ids = [i for i in p.get("parts", []) if i in state.parts]
+    # (a part id, or upstream's ["part", id] pair as its Delete part and Rib save them)
+    picked = [i[1] if isinstance(i, (list, tuple)) and len(i) == 2 else i for i in p.get("parts", [])]
+    ids = [i for i in picked if isinstance(i, str) and i in state.parts]
     if not ids:
         raise K.KernelError("Select parts")
     return ids
@@ -6438,7 +6456,9 @@ _UPSTREAM_FORM = {
     "thicken": lambda p: "items" in p,
     "enclose": lambda p: "items" in p,
     "rib": lambda p: "curves" in p or "direction" in p,
-    "fill": lambda p: "continuity" in p or "points" in p,
+    # (upstream's fill edges are [kind, reference] pairs; the fork's are references or {"ref", "continuity"})
+    "fill": lambda p: ("continuity" in p or "points" in p
+                       or any(isinstance(e, (list, tuple)) for e in p.get("edges") or [])),
 }
 
 

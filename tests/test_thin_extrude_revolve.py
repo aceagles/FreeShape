@@ -359,11 +359,13 @@ def test_thin_revolve_names_are_unchanged_after_the_sketch_is_edited():
     assert face_names(doc, only(doc).id) == before
 
 
-def test_an_extrude_with_no_creation_key_is_unchanged():
+def test_a_plain_solid_extrude_is_unchanged():
     doc = PartStudioDoc()
     sid = sketch_feature(doc, lambda s: rect_lines(s, 0, 0, 20, 10), TOP)
     f = add(doc, "extrude", regions=region_refs(doc, sid), depth=10, op="new")
-    assert not ({"creation", "curves", "thickness1", "thickness2", "mid_plane", "flip_wall"} & set(f["params"]))
+    # none of the fork's Thin keys; creation and curves are in every new Extrude (upstream's defaults, R60)
+    assert not ({"thickness1", "thickness2", "mid_plane", "flip_wall"} & set(f["params"]))
+    assert f["params"]["creation"] == "solid" and f["params"]["curves"] == []
     p = only(doc)
     assert K.volume(p.shape) == pytest.approx(2000) and len(K.faces(p.shape)) == 6 and p.name == "Part 1"
 
@@ -454,7 +456,8 @@ def test_the_dialog_commits_a_thin_extrude(make_win):
     QApplication.processEvents()
     assert dlg.active_field is dlg.fields["curves"]
     dlg._set("op", "new")
-    dlg.handle_pick(Pick("sketch_line", (sid, ents(doc, sid, "line")[0])))
+    for lid in ents(doc, sid, "line"):               # a click takes one curve, not its chain (upstream #85)
+        dlg.handle_pick(Pick("sketch_line", (sid, lid)))
     dlg._set("thickness1", 2)
     dlg._set("depth", 10)
     w.commit_dialog()
@@ -504,7 +507,8 @@ def test_a_thin_extrude_made_in_the_engine_window_is_a_wall(engine_win):
     dlg._set("creation", "thin")
     QApplication.processEvents()
     dlg._set("op", "new")
-    dlg.handle_pick(Pick("sketch_line", (sid, ents(doc, sid, "line")[0])))
+    for lid in ents(doc, sid, "line"):               # a click takes one curve, not its chain (upstream #85)
+        dlg.handle_pick(Pick("sketch_line", (sid, lid)))
     dlg._set("thickness1", 2)
     dlg._set("depth", 10)
     w.commit_dialog()
@@ -532,7 +536,8 @@ def test_a_thin_revolve_made_in_the_engine_window_is_a_tube(engine_win):
     dlg._set("creation", "thin")
     QApplication.processEvents()
     dlg._set("op", "new")
-    dlg.handle_pick(Pick("sketch_line", (sid, ents(doc, sid, "line")[0])))
+    for lid in ents(doc, sid, "line"):               # a click takes one curve, not its chain (upstream #85)
+        dlg.handle_pick(Pick("sketch_line", (sid, lid)))
     dlg._set("axis_std", "X")
     dlg._set("mid_plane", True)
     dlg._set("thickness1", 2)

@@ -698,11 +698,17 @@ def move_rotate_about_edge():
 
 # =========================================================================== thread
 
+# These goldens were recorded before upstream 3.4 gave a new Thread a lead-in chamfer and a fit preset
+# (which overrules the clearance number; the default number is now 0.15). The cases keep the thread
+# they recorded: no lead-in, no clearance unless the case types one. Upstream's tests/test_thread_options.py covers the new options.
+_PLAIN_THREAD = {"lead_in": False, "fit": "none"}
+
+
 @case(FREEFORM)
 def thread_internal_auto():
     doc = _hole(standard="custom", diameter=5.0, end="through", style="simple")
     hole = face_refs(only_part(doc), lambda i: abs(i.get("r", 0) - 2.5) < 1e-6, expect=1)
-    add(doc, "thread", faces=hole, size="auto")
+    add(doc, "thread", faces=hole, size="auto", **_PLAIN_THREAD)
     return doc
 
 
@@ -712,7 +718,7 @@ def thread_external_length():
     sid = circle_sketch(doc, 0, 0, 3)
     add(doc, "extrude", regions=region_refs(doc, sid), depth=20.0, op="new")
     shaft = face_refs(only_part(doc), lambda i: abs(i.get("r", 0) - 3) < 1e-6, expect=1)
-    add(doc, "thread", faces=shaft, size="M6", length_mode="length", length=12.0)
+    add(doc, "thread", faces=shaft, size="M6", length_mode="length", length=12.0, **_PLAIN_THREAD)
     assert vol(doc) < 9 * PI * 20
     return doc
 
@@ -721,7 +727,7 @@ def thread_external_length():
 def thread_internal_left_hand_clearance():
     doc = _hole(standard="custom", diameter=5.0, end="through", style="simple")
     hole = face_refs(only_part(doc), lambda i: abs(i.get("r", 0) - 2.5) < 1e-6, expect=1)
-    add(doc, "thread", faces=hole, size="M6", left_hand=True, clearance=0.1)
+    add(doc, "thread", faces=hole, size="M6", left_hand=True, clearance=0.1, lead_in=False, fit="custom")
     return doc
 
 

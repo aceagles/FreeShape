@@ -53,7 +53,7 @@ def test_round_faces_have_an_axis_and_flat_ones_and_spheres_do_not():
     def axes(shape):
         return [a for a in map(K.face_axis, K.faces(shape)) if a is not None]
     for shape in (BRepPrimAPI_MakeCone(5, 2, 8).Shape(), BRepPrimAPI_MakeTorus(10, 2).Shape()):
-        (_p, d, *_base), = axes(shape)                   # (the fork's face_axis also gives the base point's face)
+        (_p, d, _stretch), = axes(shape)      # the fork also returns the stretch of axis the face covers
         assert np.allclose(np.abs(d), (0, 0, 1))
     assert axes(BRepPrimAPI_MakeBox(1, 2, 3).Shape()) == [] and axes(BRepPrimAPI_MakeSphere(3).Shape()) == []
 
@@ -110,11 +110,10 @@ def test_new_circular_pattern_asks_for_an_axis_and_a_round_face_click_gives_it()
     d.activate(d.fields["axis_sel"])
     assert "face" in vp.select_filter
     i, _ref = _round_face(w.doc, post)
-    # a flat face with straight edges has no axis (the post's own flat ends are discs: the fork gives those the
-    # axis through their centre, features.round_face_axis)
-    box = next(p for p in w.doc.state.parts if p != post)
-    flat = next(k for k, f in enumerate(K.faces(vp.part_shapes[box])) if F.round_face_axis(f) is None)
-    d.handle_pick(Pick("face", (box, flat)))
+    # a flat face that is no disc: in the fork the post's flat end is round too (F.round_face_axis)
+    other, flat = next((pid, k) for pid, shp in vp.part_shapes.items() for k, f in enumerate(K.faces(shp))
+                       if F.round_face_axis(f) is None)
+    d.handle_pick(Pick("face", (other, flat)))
     assert d.fields["axis_sel"].items == [] and d.feature["params"]["axis"] == {}
     d._set("axis_std", "Y")
     assert d.feature["params"]["axis"] == {"kind": "std", "name": "Y"}

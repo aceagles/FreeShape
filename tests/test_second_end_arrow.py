@@ -87,7 +87,8 @@ def test_no_second_arrow_without_a_blind_second_end():
     w.cancel_dialog()
     app, w, d = _open(True, flip=True)                         # flipped first end: the second still goes opposite
     first, second = d.manipulators()
-    assert first["value"] > 0                  # (this fork's arrow points the way the end went: the flip is in "dir")
+    # the arrow points the way the extrude went, its length positive (card 4: the fork's recorded direction)
+    assert first["value"] > 0
     tip1 = np.asarray(first["dir"]) * first["value"]
     tip2 = np.asarray(second["dir"]) * second["value"]
     assert float(tip1 @ tip2) < 0

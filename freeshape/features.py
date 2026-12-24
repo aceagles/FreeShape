@@ -2196,10 +2196,8 @@ def run_mate_connector(state, f):
     The element is found by name (`resolve`); the frame comes from assembly.connector_frame (or snap_frame for a
     snap point) and X is rebuilt from the stored `x_ref` (I1.14), so an edit that changes which face edge is
     longest does not turn X round. `flip` reverses Z and keeps X. A missing element or owner part is an error."""
-    p = f["params"]
-    upstream_only = ("align_z", "align_x", "rotate", "dx", "dy", "dz", "point")     # (no `on`: the studio origin)
-    if not p.get("ref") and ("on" in p or any(p.get(k) for k in upstream_only)):    # card 8: 'on' = upstream's form,
-        return _run_mate_connector_on(state, f)                                     # 'ref' = the fork's
+    if "on" in f["params"] and not f["params"].get("ref"):       # card 8: 'on' = upstream's form, 'ref' = the fork's
+        return _run_mate_connector_on(state, f)
     return _run_mate_connector_ref(state, f)
 
 
@@ -5957,9 +5955,7 @@ def split_tool_shape(state, tool, around, size, trim=False):
         if part is None:
             raise K.KernelError("The surface to split with is gone - pick it again")
         if not K.is_surface(part.shape):
-            # a solid picked as the tool (upstream #102; the dialog saves every part pick as "surface"): it cuts
-            # with its faces, as a "part" tool does
-            return split_tool_shape(state, dict(tool, kind="part"), around, size, trim)
+            raise K.KernelError(f"{part.name} is a solid - pick a surface part, or one of its faces")
         return part.shape
     if kind == "path":
         if ref.get("kind") != "sketch_chain":
@@ -5989,6 +5985,10 @@ def run_split(state, f):
     tools = split_tools(p)
     if not tools:
         raise K.KernelError("Pick planes, faces, surfaces or sketch curves to split with")
+    # the dialog saves any part pick as the fork's "surface" tool; one that names a solid is upstream's whole-part
+    # tool (#102): it cuts with its faces and is never removed
+    tools = [dict(t, kind="part") if t["kind"] == "surface" and t["ref"] in state.parts
+             and K.solids(state.parts[t["ref"]].shape) else t for t in tools]
     tool_parts = {t["ref"] for t in tools if t["kind"] == "surface"}
     ids = [i for i in _selected_parts(state, p) if i not in tool_parts]
     if not ids:
@@ -6004,7 +6004,7 @@ def run_split(state, f):
     trim = bool(p.get("trim"))
     shapes = [split_tool_shape(state, t, around, size, trim) for t in tools]
     all_both = all(t.get("both", True) for t in tools)
-    bounded = trim or any(t["kind"] in ("surface", "part") or (t["kind"] == "face" and t.get("trim")) for t in tools)
+    bounded = any(t["kind"] == "surface" or (t["kind"] == "face" and t.get("trim")) for t in tools)
     done = []
     for pid in ids:
         part = state.parts[pid]
@@ -6022,10 +6022,18 @@ def run_split(state, f):
     if not done:
         if bounded:
             raise K.KernelError("The surface must pass completely through the part - make it larger, or pick "
-                                "one of its faces to use the extended face (untick Trim to face boundaries)")
-        raise K.KernelError("The splitting surfaces don't cut through the part")
+                                "one of its faces to use the extended face")
+        raise K.KernelError("The splitting surfaces don't cut through the part" +
+                            (" — untick Trim to face boundaries, or pick a bigger face" if trim else ""))
     for pid, part, pieces, hist in done:
         whole = K.compound(pieces) if len(pieces) > 1 else pieces[0]
+        if len(pieces) > 1 and K.is_surface(part.shape):
+            # a surface that is split stays one surface part, its faces divided (upstream); the faces are the
+            # splitter's own, so the history still names them
+            whole = K.TopoDS_Shell()
+            K.BRep_Builder().MakeShell(whole)
+            for fc in (x for pc in pieces for x in K.faces(pc)):
+                K.BRep_Builder().Add(whole, fc)
         # the splitter's pieces are named together; set_part_shape gives each piece the names of its own
         # elements. The first tool keeps the label "cut" a one-plane split always had; the rest are numbered.
         # A surface part brings its own names, so the cut faces keep them when the surface is edited.
@@ -6631,7 +6639,8 @@ def default_params(ftype: str, state: ModelState | None = None) -> dict:
                  "ruled": False, "path": [], "start_cond": "none", "start_mag": 1.0, "end_cond": "none",
                  "end_mag": 1.0, "op": op},
         "draft": {"faces": [], "neutral": {"kind": "std", "name": "Top"}, "angle": 3.0, "flip": False},
-        "split": {"type": "part", "parts": [], "faces": [], "tools": [], "trim": False, "keep_tools": True},
+        "split": {"type": "part", "parts": [], "faces": [], "tools": []},     # (no trim / keep_tools: absent, each
+        # form keeps its own default: a surface-part tool goes, a surface whose face was the tool stays; run_split)
         "move": {"type": "xyz", "parts": [], "dx": 0.0, "dy": 0.0, "dz": 0.0, "axis": {"kind": "std", "name": "Z"},
                  "axis_std": "Z", "rotate": 0.0, "distance": 10.0, "flip": False, "from_point": None,
                  "to_point": None, "from_mc": "", "to_mc": "", "scale": 1.0, "about": None, "copy": False},

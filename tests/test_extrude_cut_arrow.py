@@ -86,7 +86,7 @@ def test_the_dialog_arrow_and_ghost_point_into_the_part(tmp_path):
     zs = np.asarray(mesh.verts)[:, 2]
     assert zs.max() <= 1e-6 and zs.min() >= -DEPTH - 1e-3
 
-    # the cut was turned round to go into the part, and upstream's #143 says so by ticking Opposite direction
+    # the new cut was turned into the part by setting Opposite direction (upstream's auto-direction, card 4)
     assert d.feature["params"]["flip"] is True
     arrow["on_drag"](-4.0)                     # dragged back past the start: the other way from the arrow
     assert d.feature["params"]["flip"] is False and d.feature["params"]["depth"] == 4.0

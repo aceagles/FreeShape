@@ -149,6 +149,13 @@ def adopt_document(data):
         strip_upstream_names(feats)
         if isinstance(out.get("simulation"), dict):
             strip_upstream_names(out["simulation"])
+        for f in feats:
+            # upstream says Add or New for a surface with `surface_op`, and a surface saved before it had that key
+            # is New whatever its `op`; here a surface without the key goes by `op` (features._fork_curves)
+            p = f.get("params") if isinstance(f, dict) else None
+            if (isinstance(p, dict) and f.get("type") in ("extrude", "revolve", "sweep")
+                    and p.get("creation") == "surface" and "surface_op" not in p):
+                p["surface_op"] = "new"
         connectors = [f for f in feats if _upstream_connector(f)]
         if connectors:
             from .features import adopt_upstream_connector

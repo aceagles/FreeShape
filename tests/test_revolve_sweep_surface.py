@@ -195,7 +195,7 @@ def test_a_solid_sweep_along_a_tangent_arc_line_arc_path_has_volume_profile_area
     length = 5 * math.pi + 20 + 5 * math.pi
     ref = [{"kind": "sketch_chain", "sketch": path, "entity": ents(doc, path, "line")[0]}]
     f = add(doc, "sweep", regions=region_refs(doc, prof), path=ref, op="new")
-    assert "creation" not in f["params"]
+    assert f["params"]["creation"] == "solid"        # (in every new Sweep: upstream's defaults, decision R60)
     p = only(doc)
     assert K.solids(p.shape)
     assert K.volume(p.shape) == pytest.approx(16 * length, rel=0.02)
@@ -311,10 +311,10 @@ def test_dialog_surface_swaps_the_profile_field_and_limits_the_operation(make_wi
     assert list(_segment_buttons(dlg, "op")) == ["New", "Add"]
     assert not dlg.fields["profiles"].isVisibleTo(dlg) and dlg.fields["curves"].isVisibleTo(dlg)
     _segment_buttons(dlg, "creation")["Solid"].click()
-    assert "curves" not in dlg.feature["params"] and dlg.fields["profiles"].isVisibleTo(dlg)
+    assert not dlg.feature["params"]["curves"] and dlg.fields["profiles"].isVisibleTo(dlg)
 
 
-def test_dialog_solid_revolve_saves_no_creation_or_curves_key(make_win):
+def test_dialog_solid_revolve_has_no_curves_picked(make_win):
     doc = PartStudioDoc()
     sid = sketch_feature(doc, lambda s: rect_lines(s, 10, 0, 4, 4), TOP)
     w = make_win(doc)
@@ -322,7 +322,8 @@ def test_dialog_solid_revolve_saves_no_creation_or_curves_key(make_win):
     dlg = w.dialog
     dlg.fields["profiles"].toggle(("region", region_refs(doc, sid)[0]))
     p = dlg.feature["params"]
-    assert "curves" not in p and "creation" not in p
+    # the keys are in every new Revolve (upstream's defaults, merge decision R60): solid, no curves picked
+    assert p["curves"] == [] and p["creation"] == "solid"
 
 
 # ---------------------------------------------------------------------------- the engine wire

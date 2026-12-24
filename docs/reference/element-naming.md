@@ -423,10 +423,24 @@ fillet `FLT` (`/opt/freecad-src/src/Mod/Part/App/TopoShapeExpansion.cpp:3962`), 
   re-encoded with the blend's op code and tag, as in section 2.
 * A full round is the exception to "the history of one maker". When two rounds of a fillet use up the
   whole face between them (radius r on both long edges of a face 2r wide), OpenCascade's fillet does
-  not build, so `kernel._fillet_full_round` cuts the rounds from the solid instead. Its history is the
-  cut's for every element except the two edges, and each edge is recorded as generating its own round.
-  The rounds are therefore named `<edge name>;:G;FLT…` like any fillet face, the faces they trim are
-  `;:M`, and the face between them is removed and has no name (section 6).
+  not build, so `kernel._fillet_full_round` cuts the rounds from the solid instead. `fillet` tries it
+  only after OpenCascade's fillet has failed.
+  * Its elements are named as the ordinary fillet names its result at a radius just below, not from the
+    cut's history, so a reference held by a later feature survives the radius crossing half the width
+    in either direction. The kernel also builds that ordinary fillet 1e-5 mm smaller (the twin), where
+    the strip between the rounds still exists, and pairs every face, edge and vertex of the full round
+    with the twin's element of the same type at the same place. `features._name_full_round` names the
+    twin like any fillet and copies each name across. A round is therefore named from its edges
+    (`;:L`), and those from the faces beside it (`;:U`), exactly as below half width.
+  * Three kinds of name cannot carry over, because the element is not there at half width: the strip
+    face, its two end edges, and one of its two long edges. The two long edges become the one edge
+    where the rounds meet, which takes whichever of their two names sorts first; the vertices at its
+    ends are chosen the same way. A reference to the strip, to an end edge or to the other long edge
+    reports "gone" when the radius reaches half the width.
+  * If the twin does not build, or an element has no match, the full round is named from its own
+    history instead: the cut's for every element except the two edges, each recorded as generating
+    its round. The rounds are then `<edge name>;:G;FLT…` and their edges `…;:U`, which differ from
+    the names below half width, so references to them do not survive the crossing.
 * A shell's faces are modified copies of the source faces (outer) or generated from them (inner,
   offset). A face the shell removes has no image in the history, so it has no name (section 6).
 * A draft modifies the drafted faces; their names keep the source face name plus the `DFT` fragment.

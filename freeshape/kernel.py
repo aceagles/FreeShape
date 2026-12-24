@@ -1532,6 +1532,7 @@ def _nice_down(x):
 # strip of that face left between the rounds reaches zero width, so this case is built here instead.
 
 _FULL_ROUND_TOL = 1e-6      # mm: a strip narrower than this between two rounds counts as gone
+_FULL_ROUND_TWIN = 1e-5     # mm: how far below the full round's radius its twin is built (see _full_round_twin)
 
 
 def _outward_normal(face):
@@ -1555,7 +1556,7 @@ def _line_ends(edge):
     return _vertex_xyz(v0), _vertex_xyz(v1)
 
 
-def _full_round_pair(shape, faces_of, edges_at, e1, e2, radius):
+def _full_round_pair(shape, faces_of, edges_at, e1, e2, radius, ends_of=_line_ends):
     """The geometry of the full round that rounds of `radius` on `e1` and `e2` make, or None when they do not
     make one. They do when all of this holds:
 
@@ -1569,8 +1570,9 @@ def _full_round_pair(shape, faces_of, edges_at, e1, e2, radius):
         corner of the strip, so the rounds simply stop on those two faces.
 
     The radius is fitted to the width (it differs from `radius` by less than _FULL_ROUND_TOL), so the rounds are
-    exactly tangent to the neighbours and to each other."""
-    l1, l2 = _line_ends(e1), _line_ends(e2)
+    exactly tangent to the neighbours and to each other. radius=None accepts any width: the answer's "radius"
+    is then the one radius at which this pair is a full round. `ends_of` is _line_ends, or a cache of it."""
+    l1, l2 = ends_of(e1), ends_of(e2)
     if l1 is None or l2 is None:
         return None
     a = l1[1] - l1[0]
@@ -1608,7 +1610,7 @@ def _full_round_pair(shape, faces_of, edges_at, e1, e2, radius):
         if sin < 1e-6:
             return None
         reach.append(((1 + cos) / sin, t))
-    if abs(float(radius) * (reach[0][0] + reach[1][0]) - width) > _FULL_ROUND_TOL:
+    if radius is not None and abs(float(radius) * (reach[0][0] + reach[1][0]) - width) > _FULL_ROUND_TOL:
         return None                             # the strip does not vanish: the ordinary fillet's job
     fit = width / (reach[0][0] + reach[1][0])
     for (p0, p1), m in ((l1, m1), (l2, m2)):    # convex: just outside the strip's plane, over the side face, is empty
@@ -1678,9 +1680,10 @@ def _full_round_tools(g):
     return tools
 
 
-def _fillet_full_round(shape, edge_list, radius, with_history=False):
+def _fillet_full_round(shape, edge_list, radius, with_history=False, info=None):
     """The fillet of `edge_list` when two of its rounds use up the whole face between them, or None when that is
-    not the case or is a case this does not build (the caller then runs the ordinary fillet, whose error stands).
+    not the case or is a case this does not build (the ordinary fillet's error then stands). `fillet` calls this
+    only after OpenCascade's fillet has failed.
 
     Handled: any number of pairs that `_full_round_pair` accepts, each edge in one pair at most, plus other
     selected edges that share no vertex with a pair's edges (they are filleted afterwards, on the result). The
@@ -1692,18 +1695,36 @@ def _fillet_full_round(shape, edge_list, radius, with_history=False):
     too large for the side faces (the round would run off them).
 
     with_history=True returns (shape, history). The history is the cut's for every element of `shape` except
-    the paired edges, each of which generates its round, as OpenCascade's fillet reports it; the rounds are
-    then named from their edges like any other fillet face (docs/reference/element-naming.md, I1.8)."""
+    the paired edges, each of which generates its round. Names made from this history differ from the ordinary
+    fillet's, so `info` (a dict) also gets "full_round": what `features.run_fillet` needs to name the result as
+    the ordinary fillet names its own (`_full_round_twin`; docs/reference/element-naming.md, section 4)."""
     try:
-        return _full_round(shape, edge_list, radius, with_history)
+        return _full_round(shape, edge_list, radius, with_history, info)
     except Exception:
+        import logging                          # a bug here must not turn into a quiet "radius too large"
+        logging.getLogger(__name__).warning("full round fillet: the attempt raised", exc_info=True)
         return None
 
 
-def _full_round(shape, edge_list, radius, with_history):
-    lines = [e for e in edge_list if _line_ends(e) is not None]
-    if len(lines) < 2 or len(solids(shape)) != 1:
-        return None
+def _full_round_pairs(shape, edge_list, radius):
+    """Every pair of `edge_list` that `_full_round_pair` accepts at `radius` (None: at any radius).
+
+    The work is linear in the selection. A strip has exactly four edges, and exactly two of them are selected
+    (a third would touch the pair, which is refused anyway), so each face gives one candidate pair at most and
+    only those are evaluated. Line ends are read once per edge."""
+    if len(edge_list) < 2 or len(solids(shape)) != 1:
+        return []
+    seen, cache = TopTools_IndexedMapOfShape(), {}
+
+    def ends_of(e):
+        i = seen.Add(e)                         # the index of this edge, whichever handle to it is asked about
+        if i not in cache:
+            cache[i] = _line_ends(e)
+        return cache[i]
+
+    lines = [e for e in edge_list if ends_of(e) is not None]
+    if len(lines) < 2:
+        return []
     ef = TopTools_IndexedDataMapOfShapeListOfShape()
     TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, ef)
     ve = TopTools_IndexedDataMapOfShapeListOfShape()
@@ -1723,15 +1744,24 @@ def _full_round(shape, edge_list, radius, with_history):
                 out.append(e)
         return len(out)
 
-    own = [faces_of(e) for e in lines]
+    fmap = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_FACE, fmap)
+    on = {}                                     # face index -> the selected straight edges on that face
+    for e in lines:
+        for f in faces_of(e):
+            on.setdefault(fmap.FindIndex(f), []).append(e)
     pairs = []
-    for i in range(len(lines)):
-        for j in range(i + 1, len(lines)):
-            if not any(f.IsSame(g) for f in own[i] for g in own[j]):
-                continue
-            g = _full_round_pair(shape, faces_of, edges_at, lines[i], lines[j], radius)
-            if g is not None:
-                pairs.append(g)
+    for fi in sorted(on):
+        if len(on[fi]) != 2 or len(_sub_shapes(fmap.FindKey(fi), TopAbs_EDGE)) != 4:
+            continue
+        g = _full_round_pair(shape, faces_of, edges_at, on[fi][0], on[fi][1], radius, ends_of)
+        if g is not None:
+            pairs.append(g)
+    return pairs
+
+
+def _full_round(shape, edge_list, radius, with_history, naming=None):
+    pairs = _full_round_pairs(shape, edge_list, radius)
     if not pairs:
         return None
     paired = [e for g in pairs for e in g["edges"]]
@@ -1821,23 +1851,86 @@ def _full_round(shape, edge_list, radius, with_history):
         if more is None:
             return None
         out, hist = more[0], _chain(hist, more[1])
+    if naming is not None:
+        twin = _full_round_twin(shape, edge_list, min([float(radius)] + [g["radius"] for g in pairs]), out)
+        if twin is not None:
+            naming["full_round"] = twin
     return (out, hist) if with_history else out
 
 
-def fillet(shape, edge_list, radius: float, with_history=False):
-    """with_history=True returns (shape, history of the maker whose result is used)."""
+def _full_round_twin(shape, edge_list, radius, out):
+    """What lets a full round be named as the ordinary fillet names its result: {"twin": (shape, history),
+    "match": [(element of `out`, [elements of the twin])]}, or None.
+
+    The twin is OpenCascade's fillet of the same edges at a radius _FULL_ROUND_TWIN smaller, where the strip
+    between the rounds still exists and the fillet builds. Every face, edge and vertex of `out` is matched to
+    the twin's element of the same type at the same place. Two twin elements answer where the strip closed up
+    (its two long edges are the one edge where the rounds meet; its corners likewise), and both are listed.
+    None when the twin does not build or an element of `out` has no match."""
+    twin = _try_blend(BRepFilletAPI_MakeFillet, shape, edge_list, radius - _FULL_ROUND_TWIN, True)
+    if twin is None:
+        return None
+    reach, tie = 100 * _FULL_ROUND_TWIN, 20 * _FULL_ROUND_TWIN
+
+    def described(s, kind):
+        out_ = []
+        for x in _sub_shapes(s, kind):
+            if kind == TopAbs_VERTEX:
+                out_.append((x, 0, _vertex_xyz(x)))
+            else:
+                i = face_info(_as_face(x)) if kind == TopAbs_FACE else edge_info(_as_edge(x))
+                out_.append((x, i["type"], i["c"]))
+        return out_
+
+    match = []
+    for kind in (TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX):
+        theirs = described(twin[0], kind)
+        if not theirs:
+            return None
+        types = np.array([t for _, t, _ in theirs])
+        at = np.array([c for _, _, c in theirs], float)
+        for x, t, c in described(out, kind):
+            d = np.where(types == t, np.linalg.norm(at - np.asarray(c, float), axis=1), np.inf)
+            near = float(d.min())
+            if near > reach:
+                return None
+            match.append((x, [theirs[i][0] for i in np.flatnonzero(d <= near + tie)]))
+    return {"twin": twin, "match": match}
+
+
+def _largest_full_round(shape, edge_list, radius):
+    """The radius below `radius` at which these edges make a full round that builds, or None: the largest
+    radius that works when the ordinary fillet stops just short of it."""
+    try:
+        fits = sorted({round(g["radius"], 9) for g in _full_round_pairs(shape, edge_list, None)})
+        if len(fits) != 1 or not fits[0] < float(radius):
+            return None
+        return fits[0] if _full_round(shape, edge_list, fits[0], False) is not None else None
+    except Exception:
+        return None
+
+
+def fillet(shape, edge_list, radius: float, with_history=False, info=None):
+    """with_history=True returns (shape, history of the maker whose result is used).
+
+    OpenCascade's fillet is tried first; `_fillet_full_round` only when that fails, so every radius the
+    ordinary fillet builds is built by it. `info`, a dict, gets "full_round" (see `_full_round_twin`) when the
+    result is a full round and can be named as the ordinary fillet names its own."""
     if not edge_list:
         raise KernelError("Select edges to fillet")
     if radius <= 0:
         raise KernelError("Radius must be positive")
-    full = _fillet_full_round(shape, edge_list, radius, with_history)      # FS-78: a face the rounds use up
-    if full is not None:
-        return full
     why = {}
     out = _try_blend(BRepFilletAPI_MakeFillet, shape, edge_list, radius, with_history, why=why)
     if out is None:
+        full = _fillet_full_round(shape, edge_list, radius, with_history, info)     # FS-78: a face the rounds use up
+        if full is not None:
+            return full
         best = _largest_blend(BRepFilletAPI_MakeFillet, shape, edge_list, radius)
         hint = f" — the largest that works here is about {_nice_down(best):g} mm" if best else ""
+        round_at = _largest_full_round(shape, edge_list, radius)
+        if round_at is not None and (not best or round_at > best):
+            best, hint = round_at, f" — the largest that works here is about {round_at:g} mm"
         raise _fillet_failure(shape, edge_list, why, best is not None, hint)
     return out
 

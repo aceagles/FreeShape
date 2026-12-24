@@ -2515,6 +2515,35 @@ def _attach_failure_refs(err, state, pid, part):
         pass
 
 
+def _name_full_round(state, fid, pid, res, full_round):
+    """The names of a full round (`kernel._fillet_full_round`), or None to name it from its own history.
+
+    A full round is named as the ordinary fillet names its result at a radius just below, so a reference a later
+    feature holds survives the radius crossing half the face's width in either direction. `full_round` is what
+    `kernel._full_round_twin` returns: the ordinary fillet a hair smaller (the twin) and, for each element of
+    `res`, the twin's element at the same place. The twin is named like any fillet and each name is copied
+    across. Where the strip between the rounds closed up, two twin elements answer for one element of `res`
+    and the name that sorts first is used; the strip itself and its two end edges have no element in `res`.
+    None when there is no twin, or when the copy would leave an element unnamed or give two the same name."""
+    if not full_round:
+        return None
+    twin_shape, twin_hist = full_round["twin"]
+    twin = name_feature(state, fid, [pid], twin_shape, twin_hist, "fillet")
+    named = N.NamedShape(res, {})
+    used = set()
+    for sub, candidates in full_round["match"]:
+        key = named.el.key(sub)
+        names = sorted(n for n in (twin.name_of(c) for c in candidates) if n)
+        if key is None or not names or names[0] in used:
+            return None
+        used.add(names[0])
+        named.names[key] = names[0]
+    if named.unnamed():
+        return None
+    named.stamped_from = (fid, None)
+    return named
+
+
 def run_fillet(state, f):
     p = f["params"]
     groups = _group_by_part(state, p.get("edges", []), "edge")
@@ -2544,6 +2573,7 @@ def run_fillet(state, f):
             vradii.append((pos, float(r)))
     for pid, es in groups.items():
         part = state.parts[pid]
+        info = {}
         try:
             es, warns = K.fillet_prechecks(part.shape, es)      # a seam or smooth edge is left out, with a warning
             for w in warns:
@@ -2552,11 +2582,13 @@ def run_fillet(state, f):
             if variable:
                 res, hist = K.fillet_variable(part.shape, es, float(p.get("radius", 1)), vradii, with_history=True)
             else:
-                res, hist = K.fillet(part.shape, es, float(p.get("radius", 1)), with_history=True)
+                res, hist = K.fillet(part.shape, es, float(p.get("radius", 1)), with_history=True, info=info)
         except K.KernelError as err:
             _attach_failure_refs(err, state, pid, part)
             raise
-        named = name_feature(state, f["id"], [pid], res, hist, "fillet")
+        named = _name_full_round(state, f["id"], pid, res, info.get("full_round"))
+        if named is None:
+            named = name_feature(state, f["id"], [pid], res, hist, "fillet")
         state.parts[pid] = Part(pid, part.name, res, part.color)
         state.set_named(pid, named)
 

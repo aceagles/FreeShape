@@ -130,14 +130,25 @@ def test_two_rounds_on_a_face_twice_the_radius_wide_make_a_half_cylinder_end():
         assert abs(info["area"] - math.pi * 7.5 / 2 * 10) < 1e-6
 
 
-@pytest.mark.parametrize("off", [1e-9, -1e-9, 5e-7, -5e-7])
+@pytest.mark.parametrize("off", [0.0, 1e-9, 5e-7])
 def test_a_width_that_is_twice_the_radius_within_tolerance_is_a_full_round(off):
-    # 15 +- float noise must not flip between a degenerate sliver face and "too large"
+    # float noise above 15 / 2 must not turn the full round into "too large"
     s = slab()
     out = K.fillet(s, slab_top_edges(s), 7.5 + off)
     assert kinds(out) == {PLANE: 5, CYLINDER: 2}
     assert abs(K.volume(out) - (4500 - 2 * corner_sliver(7.5) * 10)) < 1e-6
     assert_full_round(out, 7.5)
+
+
+@pytest.mark.parametrize("off", [-1e-7, -4e-7, -1e-5])
+def test_a_radius_the_ordinary_fillet_builds_is_still_built_by_it(off, monkeypatch):
+    # OpenCascade builds these with a hairline strip between the rounds, as it did before the full round existed
+    def never(*a, **k):
+        raise AssertionError("the full round was tried although the ordinary fillet builds")
+    monkeypatch.setattr(K, "_fillet_full_round", never)
+    s = slab()
+    out = K.fillet(s, slab_top_edges(s), 7.5 + off)
+    assert K.is_valid(out) and kinds(out) == {PLANE: 6, CYLINDER: 2}
 
 
 @pytest.mark.parametrize("r", [7.0, 7.4, 7.49])
@@ -156,7 +167,56 @@ def test_a_radius_over_half_the_width_still_fails_with_the_same_message(r):
     s = slab()
     with pytest.raises(K.KernelError) as err:
         K.fillet(s, slab_top_edges(s), r)
-    assert str(err.value).startswith(TOO_LARGE + " — the largest that works here is about "), str(err.value)
+    # 7.5 is the largest that works: the full round, which OpenCascade's own search stops short of
+    assert str(err.value).startswith(TOO_LARGE + " — the largest that works here is about 7.5 mm"), str(err.value)
+
+
+# ------------------------------------------------------------------------------------------ cost
+
+def pocket_plate():
+    """A plate with 16 square pockets and the 68 edges of its top face: an ordinary fillet with many edges on
+    one face, none of them a full round."""
+    plate = box((0, 0, 0), 100, 100, 10)
+    for i in range(4):
+        for j in range(4):
+            plate = K.cut(plate, box((10 + i * 22, 10 + j * 22, 5), 12, 12, 10))
+    top = [e for e in K.edges(plate) if abs(ends(e)[0][2] - 10) < 1e-9 and abs(ends(e)[1][2] - 10) < 1e-9]
+    assert len(top) == 68
+    return plate, top
+
+
+def counting_pairs(monkeypatch):
+    calls = []
+    real = K._full_round_pair
+
+    def counted(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+    monkeypatch.setattr(K, "_full_round_pair", counted)
+    return calls
+
+
+def test_an_ordinary_fillet_that_builds_never_tries_the_full_round(monkeypatch):
+    plate, top = pocket_plate()
+    calls = counting_pairs(monkeypatch)
+    out = K.fillet(plate, top, 1.0)
+    assert K.is_valid(out) and not calls
+
+
+def test_the_attempt_looks_at_one_pair_per_candidate_face_not_at_every_pair_of_edges(monkeypatch):
+    plate, top = pocket_plate()
+    calls = counting_pairs(monkeypatch)
+    assert K._fillet_full_round(plate, top, 1.0) is None        # 68 edges, 2278 pairs of them, no strip
+    assert not calls
+    s = slab()
+    assert K._fillet_full_round(s, slab_top_edges(s), 7.5) is not None
+    assert len(calls) == 1
+    del calls[:]
+    assert K._fillet_full_round(s, slab_top_edges(s), 3.0) is None       # the one candidate, refused on its width
+    assert len(calls) == 1
+    del calls[:]
+    every = [e for e in K.edges(s)]                             # all 12 edges of a box: no face has just two
+    assert K._fillet_full_round(s, every, 7.5) is None and not calls
 
 
 def test_with_history_each_round_is_generated_from_its_edge_and_the_flat_face_is_removed():
@@ -322,18 +382,74 @@ def test_the_reported_part_builds_and_every_face_and_edge_has_a_name():
     fs, es = name_maps(doc)
     assert len(fs) == 12 and len(es) == 27
     assert all(N.OP_FOR["fillet"] in n for n in fs)                 # the blend stamps every face (spec § 2)
-    rounds = {n for n, f in fs.items() if K.face_info(f)["type"] == CYLINDER}
+    assert len({n for n, f in fs.items() if K.face_info(f)["type"] == CYLINDER}) == 2
+
+
+def where(shape):
+    info = K.face_info(shape) if shape.ShapeType() == K.TopAbs_FACE else K.edge_info(shape)
+    return info["type"], np.round(info["c"], 1).tolist()
+
+
+@pytest.mark.parametrize("under", [7.4, 7.0])
+def test_every_face_and_edge_has_the_name_the_ordinary_fillet_gives_it_just_below(under):
+    below_f, below_e = name_maps(post_doc(under)[0])
+    full_f, full_e = name_maps(post_doc(7.5)[0])
+    assert set(full_f) <= set(below_f) and set(full_e) <= set(below_e)
+    for name, f in full_f.items():                                  # and the name is on the same element
+        assert K.face_info(f)["type"] == K.face_info(below_f[name])["type"]
+        assert np.linalg.norm(np.array(K.face_info(f)["c"]) - K.face_info(below_f[name])["c"]) < 1.0, name
+    for name, e in full_e.items():
+        assert K.edge_info(e)["type"] == K.edge_info(below_e[name])["type"]
+        assert np.linalg.norm(np.array(K.edge_info(e)["c"]) - K.edge_info(below_e[name])["c"]) < 1.0, name
+    # what the full round has no element for: the strip, its two end edges, and one of the strip's two long
+    # edges (they are the one edge where the rounds meet, which carries the name that sorts first)
+    gone_f = [below_f[n] for n in set(below_f) - set(full_f)]
+    gone_e = [below_e[n] for n in set(below_e) - set(full_e)]
+    assert [where(f) for f in gone_f] == [(PLANE, [45.0, 57.5, 30.0])]
+    assert sorted(round(K.edge_info(e)["len"], 6) for e in gone_e) == [round(15 - 2 * under, 6)] * 2 + [10.0]
+    assert all(abs(K.edge_info(e)["c"][2] - 30) < 1e-9 for e in gone_e)
+
+
+def arc_of_a_round(doc, x=40.0):
+    part = only_part(doc)
+    return next(e for e in K.edges(part.shape) if K.edge_info(e)["type"] == int(K.GeomAbs_Circle)
+                and abs(K.edge_info(e)["c"][0] - x) < 1e-6 and K.edge_info(e)["c"][1] < 57.5)
+
+
+@pytest.mark.parametrize("radii", [(7.4, 7.5, 7.4), (7.5, 7.4, 7.5), (7.5, 3.0, 7.5)])
+def test_a_later_feature_on_a_round_survives_the_radius_crossing_half_the_width(radii):
+    doc, _, fillet, err, _ = post_doc(radii[0])
+    assert err is None, err
+    part = only_part(doc)
+    ref = F.make_ref(part.id, arc_of_a_round(doc), "edge", part.shape, doc.state.named(part.id))
+    add(doc, "chamfer", edges=[ref], distance=0.5)
+    assert not doc.errors, doc.errors
+    faces0, volume0 = len(K.faces(only_part(doc).shape)), K.volume(only_part(doc).shape)
+    for r in radii[1:]:
+        g = dict(fillet)
+        g["params"] = dict(fillet["params"], radius=r)
+        doc.replace_feature(g)
+        assert not doc.errors, (r, doc.errors)
+        shape = only_part(doc).shape
+        assert K.is_valid(shape)
+        chamfers = [f for f in K.faces(shape) if K.face_info(f)["type"] not in (PLANE, CYLINDER)]
+        # the chamfer is on the picked arc at any radius (and, as a chamfer follows tangent edges, on the arc of
+        # the other round at the same end of the post)
+        assert sorted(K.face_info(f)["c"][1] < 57.5 for f in chamfers) == [False, True]
+        assert all(abs(K.face_info(f)["c"][0] - 40) < 0.5 for f in chamfers)
+    assert len(K.faces(only_part(doc).shape)) == faces0 and abs(K.volume(only_part(doc).shape) - volume0) < 1e-6
+
+
+def test_without_a_twin_the_full_round_is_still_named(monkeypatch):
+    # the fallback: names from the full round's own history when the twin cannot be built or matched
+    monkeypatch.setattr(K, "_full_round_twin", lambda *a, **k: None)
+    doc, _, fillet, err, picked = post_doc(7.5)
+    assert err is None, err
+    fs, es = name_maps(doc)
+    assert len(fs) == 12 and len(es) == 27
     tag = f";:G;{N.OP_FOR['fillet']};:H{fillet['id']}:"
+    rounds = {n for n, f in fs.items() if K.face_info(f)["type"] == CYLINDER}
     assert rounds == {n for n in fs if any(n.startswith(p + tag) for p in picked)}, sorted(rounds)
-    assert len(rounds) == 2                                         # each round is generated from its own edge (I1.8)
-
-
-def test_the_other_faces_keep_the_names_the_ordinary_fillet_gives_them():
-    under, _ = name_maps(post_doc(7.4)[0])
-    full, _ = name_maps(post_doc(7.5)[0])
-    flat = lambda fs: {n for n, f in fs.items() if K.face_info(f)["type"] == PLANE}  # noqa: E731
-    assert len(flat(under) - flat(full)) == 1                       # only the strip between the rounds is gone
-    assert flat(full) <= flat(under)
 
 
 def test_names_survive_an_upstream_change_and_a_later_feature_follows_a_round():

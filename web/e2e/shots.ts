@@ -12,7 +12,7 @@ import type { PointerStep } from './support/pointer.ts'
 import { chooseWithRing, place, regionSpot, screenFor } from './support/draw.ts'
 import { openNewSketch, openSketchFeature, screenOf, settledSketch, uvAt } from './support/sketch.ts'
 import { settled } from './support/viewport.ts'
-import { CONFIG_FIXTURE, dropConfigFixture, makeConfigFixture } from './support/configs.ts'
+import { CONFIG_FIXTURE, CONFIG_TABLE_FIXTURE, dropConfigFixture, dropConfigTableFixture, makeConfigFixture, makeConfigTableFixture } from './support/configs.ts'
 import { gizmoOf, openAssemblyTab, readAssembly, settledAssembly } from './support/assembly.ts'
 
 /**
@@ -3678,3 +3678,59 @@ async function studioAfter(page: Page): Promise<void> {
   await closeAll(page.request)
   ;(await import('./support/docs.ts')).removeDocument(STUDIO_SHOT)
 }
+
+
+/** I1.7: the Configurations table over the config-table fixture: rows A (w = 10) and B (w = 30, Fillet 1 suppressed). */
+async function configurationsTable(page: Page, pad: boolean, tablet = false): Promise<void> {
+  await makeConfigTableFixture(page.request)
+  await openApp(page, { document: CONFIG_TABLE_FIXTURE })
+  if (tablet) {
+    await page.locator('.tool-strip').getByRole('button', { name: /^Create/ }).click()
+    await page.getByRole('menuitem', { name: /^Configurations/ }).click()
+  } else await page.locator('[data-tool="configs"]').click()
+  await page.getByTestId('config-table').waitFor()
+  await page.getByTestId('config-add-column').click()
+  for (const [i, [name, w]] of [['A', '10'], ['B', '30']].entries()) {
+    await page.getByTestId('config-add-row').click()
+    await page.getByTestId(`config-name-${i}`).fill(name!)
+    await page.getByTestId(`config-cell-${i}-w`).click()
+    await page.keyboard.type(w!)
+    await page.keyboard.press('Enter')
+    await page.getByTestId('config-pad').waitFor({ state: 'detached' })
+  }
+  await page.getByRole('checkbox', { name: 'Suppress Fillet 1 in B' }).check()
+  if (pad) {
+    await page.getByTestId('config-cell-1-w').click()
+    await page.getByTestId('config-pad').waitFor()
+  }
+}
+
+shots.push(
+  // the Tablet-mode states: the dialog is opened from the Create group of the strip
+  {
+    name: 'configs-table-tablet',
+    mock: null,
+    steps: (page) => configurationsTable(page, false, true),
+    after: (page) => dropConfigTableFixture(page.request),
+  },
+  {
+    name: 'configs-cell-pad-tablet',
+    mock: null,
+    steps: (page) => configurationsTable(page, true, true),
+    after: (page) => dropConfigTableFixture(page.request),
+  },
+  {
+    name: 'configs-table',
+    mock: null,
+    mode: 'desktop',
+    steps: (page) => configurationsTable(page, false),
+    after: (page) => dropConfigTableFixture(page.request),
+  },
+  {
+    name: 'configs-cell-pad',
+    mock: null,
+    mode: 'desktop',
+    steps: (page) => configurationsTable(page, true),
+    after: (page) => dropConfigTableFixture(page.request),
+  },
+)

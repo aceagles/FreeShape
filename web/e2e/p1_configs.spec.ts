@@ -1,9 +1,10 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import { openApp } from './support/app.ts'
+import { CONFIG_FIXTURE, CONFIG_TABLE_FIXTURE, dropConfigFixture, dropConfigTableFixture, makeConfigFixture, makeConfigTableFixture } from './support/configs.ts'
 import { measureTab } from './support/docs.ts'
+import { desktopMode } from './support/mode.ts'
 import { settledAssembly } from './support/assembly.ts'
-import { CONFIG_FIXTURE, dropConfigFixture, makeConfigFixture } from './support/configs.ts'
 import { settled } from './support/viewport.ts'
 
 // Browser Parity P1, card I1.6: the active-configuration picker in the top bar. The spec builds its own Document with a
@@ -89,4 +90,91 @@ test('a Derived with configuration B in another Part Studio builds B\'s shape', 
       return tabs[0]?.volume ?? 0
     })
     .toBeCloseTo(40 * 25 * 30, 1)
+})
+
+// Card I1.7: the Configurations table dialog (Desktop toolbar). From a Part Studio with Variable w and a Fillet, the dialog makes
+// A (w = 10) and B (w = 30, Fillet 1 suppressed); after Accept the picker lists both, A's part has the fillet face and B's does not.
+test.describe('the Configurations table', () => {
+  test.use({ ...desktopMode, viewport: { width: 1440, height: 900 } })
+  test.beforeEach(async ({ request }) => makeConfigTableFixture(request))
+  test.afterEach(async ({ request }) => dropConfigTableFixture(request))
+
+  const faces = async (request: Parameters<typeof measureTab>[0]) => (await measureTab(request, CONFIG_TABLE_FIXTURE))[0]!.faces
+
+  test('A (w = 10) and B (w = 30, Fillet 1 suppressed) from the table; B has no fillet face', async ({ page, request }) => {
+    await openApp(page, { document: CONFIG_TABLE_FIXTURE })
+    await expect(page.getByTestId('config-picker')).toHaveCount(0)
+    await page.locator('[data-tool="configs"]').click()
+    const table = page.getByTestId('config-table')
+    await expect(table).toBeVisible()
+
+    await page.getByTestId('config-add-row').click()
+    await page.getByTestId('config-name-0').fill('A')
+    await page.getByTestId('config-add-column').click()
+    await expect(page.getByTestId('config-column-0')).toHaveValue('w')
+    await page.getByTestId('config-cell-0-w').click()
+    await page.getByTestId('config-pad').waitFor()
+    await page.keyboard.type('10')
+    await page.keyboard.press('Enter')
+    await expect(page.getByTestId('config-cell-0-w')).toHaveText('10')
+
+    await page.getByTestId('config-add-row').click()
+    await page.getByTestId('config-name-1').fill('B')
+    await page.getByTestId('config-cell-1-w').click()
+    await page.keyboard.type('30')
+    await page.keyboard.press('Enter')
+    await expect(page.getByTestId('config-cell-1-w')).toHaveText('30')
+    await page.getByRole('checkbox', { name: 'Suppress Fillet 1 in B' }).check()
+    await page.getByRole('button', { name: 'Accept' }).click()
+    await expect(table).toHaveCount(0)
+
+    const picker = page.getByTestId('config-picker')
+    await expect(picker).toHaveAttribute('aria-label', 'Configuration: A')
+    await picker.click()
+    await expect(page.getByRole('menuitemradio')).toHaveText(['A', 'B'])
+    await expect.poll(() => faces(request)).toBe(7)
+
+    await page.getByRole('menuitemradio', { name: 'B' }).click()
+    await expect(picker).toHaveAttribute('aria-label', 'Configuration: B')
+    await expect.poll(() => faces(request), 'B suppresses the Fillet: a plain box, 6 faces').toBe(6)
+    await expect.poll(() => height(page)).toBeCloseTo(30, 3)
+  })
+
+  test('Cancel sends nothing', async ({ page }) => {
+    await openApp(page, { document: CONFIG_TABLE_FIXTURE })
+    await page.locator('[data-tool="configs"]').click()
+    await page.getByTestId('config-add-row').click()
+    await page.getByRole('button', { name: 'Cancel' }).click()
+    await expect(page.getByTestId('config-table')).toHaveCount(0)
+    await expect(page.getByTestId('config-picker')).toHaveCount(0)
+  })
+})
+
+// The same dialog through the Tablet strip (1024 x 768, touch): Create group > Configurations; the pad keys are clicked (a key takes its press on pointer down), and the
+// pad and the Accept / Cancel buttons stay on screen with the pad open.
+test.describe('the Configurations table in Tablet mode', () => {
+  test.beforeEach(async ({ request }) => makeConfigTableFixture(request))
+  test.afterEach(async ({ request }) => dropConfigTableFixture(request))
+
+  test('the Create group opens it; a cell is typed on the pad keys; Accept saves one configuration', async ({ page }) => {
+    await openApp(page, { document: CONFIG_TABLE_FIXTURE })
+    await page.locator('.tool-strip').getByRole('button', { name: /^Create/ }).click()
+    await page.getByRole('menuitem', { name: /^Configurations/ }).click()
+    await expect(page.getByTestId('config-table')).toBeVisible()
+    await page.getByTestId('config-add-row').tap()
+    await page.getByTestId('config-add-column').tap()
+    await page.getByTestId('config-cell-0-w').tap()
+    const pad = page.getByTestId('config-pad')
+    await expect(pad).toBeVisible()
+    await pad.getByRole('button', { name: '2', exact: true }).click()
+    await pad.getByRole('button', { name: '5', exact: true }).click()
+    // with the pad open, the Accept and Cancel buttons are still on screen
+    await expect(page.getByRole('button', { name: 'Accept' })).toBeInViewport()
+    await expect(page.getByRole('button', { name: 'Cancel', exact: true }).last()).toBeInViewport()
+    await pad.getByRole('button', { name: 'Enter' }).click()
+    await expect(page.getByTestId('config-cell-0-w')).toHaveText('25')
+    await page.getByRole('button', { name: 'Accept' }).tap()
+    await expect(page.getByTestId('config-table')).toHaveCount(0)
+    await expect(page.getByTestId('config-picker')).toHaveAttribute('aria-label', 'Configuration: Config 1')
+  })
 })

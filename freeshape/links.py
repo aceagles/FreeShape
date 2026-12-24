@@ -27,6 +27,7 @@ import numpy as np
 
 from . import kernel as K
 from .document import PartStudioDoc
+from .sources import FolderRegistryResolver, as_resolver
 
 
 def _no_open_doc(uid, path):
@@ -144,9 +145,9 @@ class LinkResolver:
                  load_assembly=None, folder=None, registry=None):
         self.folder = folder       # the open FolderDocument whose manifest resolves tab ids, if any
         self.own_id = None         # the id of the Document the tabs belong to, when there is no `folder` (the engine)
-        self._registry = registry  # finds another Document by id; default: the open folder's registry
-        self._others = {}          # Document id -> (folder path, trusted FolderDocument opened in place)
-        self._views = {}           # (Document id, folder path, version name) -> read-only version view
+        self._sources = as_resolver(registry)  # a SourceResolver (sources.py); default: the open folder's registry
+        self._folder_sources = None  # the FolderRegistryResolver made over the open folder's registry
+        self._views = {}           # (Document id, source key, version name) -> read-only version view
         self.find_open_studio = find_open_studio or _no_open_doc
         self.find_open_assembly = find_open_assembly or _no_open_doc
         self.flat_pattern_of = flat_pattern_of or _default_flat_pattern_of
@@ -191,55 +192,47 @@ class LinkResolver:
 
     # ------------------------------------------------------------------ another Document, pinned to a Version
     @property
-    def registry(self):
-        return self._registry or getattr(self.folder, "registry", None)
+    def sources(self):
+        """The SourceResolver another Document is found through: the one given, else a FolderRegistryResolver over
+        the open folder's registry. Told which Document holds the links (`SourceResolver.bind`)."""
+        res = self._sources
+        if res is None:
+            reg = getattr(self.folder, "registry", None)
+            res = self._folder_sources
+            if res is None or res.registry is not reg:
+                res = self._folder_sources = FolderRegistryResolver(reg)
+        res.bind(getattr(self.folder, "id", None) or self.own_id, self.folder)
+        return res
 
-    def _other_document(self, doc_id):
-        """The trusted folder Document registered under `doc_id`. Found through the registry only: the link holds
-        no path, and a registry record the app did not make trusted (or whose folder is gone) is not opened.
-        Raises KernelError naming the id."""
-        own = self.folder
-        own_id = getattr(own, "id", None) or self.own_id
-        doc_id = doc_id or own_id          # no Document named: a Version of the Document itself (I1.11)
-        if own is not None and own.trusted and own.path and doc_id == own.id:
-            return own.path, own
-        reg = self.registry
-        if not isinstance(doc_id, str) or reg is None:
-            raise K.KernelError(f"Document “{doc_id}” is not in the Document registry")
-        path = reg.trusted_path(doc_id)
-        if path is None:
-            raise K.KernelError(f"Document “{doc_id}” is not in the Document registry (or is not one the app "
-                                f"created or imported); import it to link to it")
-        hit = self._others.get(doc_id)
-        if hit is None or hit[0] != path:
-            from .doc_folder import FolderDocument
-            if doc_id == own_id:
-                # The Document itself, read only for its Versions: not opened as a Document, which would load its tabs
-                # and resolve this very pin again without end (a view and a Document still opening are not trusted).
-                other = FolderDocument()
-                other.id, other.path, other.trusted, other.registry = doc_id, path, True, reg
-                other.name = getattr(own, "name", None) or other.name
-            else:
-                other = FolderDocument.open_document(path, registry=reg)     # trusted: opens in place, no clone
-            if other.id != doc_id:
-                raise K.KernelError(f"The folder registered for Document “{doc_id}” holds a different Document")
-            hit = self._others[doc_id] = (path, other)
-        return hit
+    @property
+    def registry(self):
+        """The Document registry behind `sources`, when it is a folder one."""
+        return getattr(self.sources, "registry", None)
+
+    @property
+    def _others(self):
+        """The folder Documents `sources` opened (a FolderRegistryResolver's cache; empty for any other)."""
+        return getattr(self.sources, "_others", {})
+
+    def _doc_id(self, doc_id):
+        """No Document named: a Version of the Document itself (I1.11)."""
+        return doc_id or getattr(self.folder, "id", None) or self.own_id
 
     def link_versions(self, src):
-        """The Versions of the Document a cross-Document source names, oldest first (read live from git in the
-        registry's trusted folder)."""
-        return self._other_document(src.get("document"))[1].versions()
+        """The Versions of the Document a cross-Document source names, oldest first (read live, e.g. from git in
+        the registry's trusted folder)."""
+        return self.sources.versions(self._doc_id(src.get("document")))
 
     def _cross_view(self, src):
         doc_id, version = src.get("document"), src.get("version")
         if not version:
             raise K.KernelError(f"The link to Document “{doc_id}” has no Version pinned")
-        path, other = self._other_document(doc_id)
-        key = (doc_id, path, version)
+        doc_id = self._doc_id(doc_id)
+        res = self.sources
+        key = (doc_id, res.source_key(doc_id), version)
         view = self._views.get(key)
         if view is None:
-            view = self._views[key] = other.open_version(version)
+            view = self._views[key] = res.open_version(doc_id, version)
         return view
 
     def _cross_doc(self, src, kind):
@@ -630,7 +623,8 @@ def _tab_uses(folder, tab):
             st = folder.resolver.link_status(src)
             e.update(document=src.get("document"), pinned=st["pinned"], latest=st["latest"])
             try:
-                e["document_name"] = folder.resolver._other_document(src.get("document"))[1].name
+                res = folder.resolver
+                e["document_name"] = res.sources.document(res._doc_id(src.get("document")))
             except (K.KernelError, AttributeError):
                 pass
             e["state"] = "error" if st["error"] else "update available" if st["update_available"] else "pinned"

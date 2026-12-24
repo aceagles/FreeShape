@@ -39,6 +39,7 @@ from .. import kernel as K
 from .. import links
 from .. import naming as N
 from ..memtrim import release_memory
+from ..sources import FolderRegistryResolver
 from .. import plugins
 from .. import tabkinds as TK
 from .. import timing
@@ -864,7 +865,8 @@ class LiveTabs:
     def bind_document(self, eng):
         """Tell the engine which Document its tabs belong to, so a source naming another one is a pinned input."""
         folder = self.engine.window.folder
-        eng.use_document(getattr(folder, "id", None), getattr(folder, "registry", None))
+        reg = getattr(folder, "registry", None)
+        eng.use_document(getattr(folder, "id", None), FolderRegistryResolver(reg) if reg is not None else None)
 
     def open_new(self, eng, kind, rec, name, sources=(), blobs=None):
         self.bind_document(eng)

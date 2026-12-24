@@ -502,9 +502,10 @@ class FeatureDialog:
 class DocumentSession:
     """See the module docstring. `store` is a DocumentStore or the path of a Document folder; `spares` and
     `meshes` go to the ProcessEngine; `edit_timeout` (seconds, None for none) bounds how long `submit_edit` waits
-    for a worker."""
+    for a worker. `sources` (a sources.SourceResolver, or None) resolves links to other Documents; with None they
+    are unresolved."""
 
-    def __init__(self, store, spares=1, meshes=True, edit_timeout=300.0):
+    def __init__(self, store, spares=1, meshes=True, edit_timeout=300.0, sources=None):
         if isinstance(store, (str, os.PathLike)):
             store = DS.FolderStore(os.fspath(store))
         self.store = store
@@ -536,7 +537,7 @@ class DocumentSession:
         self._fd = self._manifest_folder(manifest)
         self._eng = ProcessEngine(meshes=meshes, spares=spares)
         try:
-            self._eng.use_document(self.id)
+            self._eng.use_document(self.id, sources)
             self._open_all()
         except BaseException:
             self.close()

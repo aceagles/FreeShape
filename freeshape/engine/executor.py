@@ -40,6 +40,7 @@ from .. import sketch_ops as OPS
 from ..sketch import Sketch
 from .. import links
 from .. import mate_session as MS
+from ..sources import as_resolver
 from .. import tabkinds as TK
 
 KINDS = TK.KINDS            # the registered tab kinds (freeshape/tabkinds.py), a live view
@@ -1432,7 +1433,9 @@ class InProcessEngine(Engine):
 
     def use_document(self, document_id, registry=None):
         """Say which Document the tabs belong to: a source naming another Document is then never matched to a
-        tab, and is read at its pinned Version through `registry` (the rule of ProcessEngine.use_document)."""
+        tab, and is read at its pinned Version through `registry`, a sources.SourceResolver (the rule of
+        ProcessEngine.use_document)."""
+        registry = as_resolver(registry)
         self.document_id = document_id
         self.links.own_id = document_id
         self.cross = links.LinkResolver(registry=registry) if registry is not None else None

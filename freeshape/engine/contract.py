@@ -113,6 +113,16 @@ ASSEMBLY_OPS = {
                             "(AssemblyDoc.add_instance_origin_connector), one undo step. An instance that already "
                             "has one gets nothing new (the desktop's rule: no undo step either). Refused, changing "
                             "nothing, for an unknown instance",
+    # I2.6 (one block): Standard parts (freeshape/standard_insert.py)
+    "insert_standard": "type (a Standard part type id, \"sp:<plugin>/<part>\"), params (optional: the type's params; with "
+                       "no hole picked they must name a size, and a length when the type has lengths), quantity "
+                       "(optional, default 1: free instances only), picks (optional: [{instance, kind: face | edge, "
+                       "index (1-based), point (optional world [x, y, z])}], hole edges or faces), lengths (optional "
+                       "{size: mm}; default: params' length for params' size, else the plan's default length). With "
+                       "picks that find a hole the type fits: one instance per hole, each with one fastened Mate to it "
+                       "(standard_insert.plan_insert, apply_insert); otherwise `quantity` free instances beside what is "
+                       "there (standard_insert.insert_free). One undo step. Refused, changing nothing, for a type that "
+                       "is not installed, bad params, length or quantity, or a malformed pick",
     "rename": "id (instance or mate), name",
     "delete_instances": "ids",
     "delete_mates": "ids",
@@ -620,6 +630,19 @@ class Engine(abc.ABC):
     @abc.abstractmethod
     def mate_dialog_close(self, tab, dialog) -> None:
         """Forget the mate dialog (nothing changes; a dialog that is not open is no error)."""
+
+    # ------------------------------------------------------------------ Standard parts (I2.6, freeshape/standard_insert.py)
+    @abc.abstractmethod
+    def plan_standard(self, tab, type, picks, params=None) -> dict:
+        """What `insert_standard` would do with these picks (standard_insert.plan_insert), for the pane's summary. A
+        QUERY: nothing changes. `type` and `picks` as the edit takes them; `params` the type's extra params (e.g.
+        standard, point), which select the lengths. Returns
+            {"type": type, "groups": [{"size", "targets": [target, ...], "lengths": [mm, ...], "default_length": mm or
+             None}, ...], "unmatched": [target, ...]},
+        a target being {"instance", "edge" (1-based), "diameter" (mm), "centre" (world [x, y, z])}. Both lists are
+        empty when no pick finds a hole: the edit then inserts free instances. BadPick for a malformed pick or one
+        naming an instance the tab does not have; EngineError for a type that is not installed or a tab that is not
+        an Assembly."""
 
     # ------------------------------------------------------------------ the Link graph
     def rebuild_dependents(self, tab) -> list:

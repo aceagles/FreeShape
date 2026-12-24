@@ -221,6 +221,9 @@ class _Tab:
     def mate_dialog(self, verb, dialog, arg=None):
         raise EngineError(f"only an Assembly has mates (this tab is a {self.kind})")
 
+    def plan_standard(self, type_id, picks, params=None):
+        raise EngineError(f"only an Assembly holds Standard parts (this tab is a {self.kind})")
+
     def export(self, fmt, parts, options):
         raise EngineError(f"a {self.kind} tab cannot be exported to STEP or STL")
 
@@ -1143,6 +1146,109 @@ class AssemblyTab(_ConsumerTab):
             raise EngineError("name must be text of 1 to 200 characters")
         self.doc.add_instance_origin_connector(self._instance(_need(edit, "instance")), name.strip() if name else None)
 
+    # -- I2.6 (one block): Standard parts, freeshape/standard_insert.py
+    def _standard_picks(self, picks):
+        """The edit's hole picks ([{instance, kind, index (1-based), point?}]) as standard_insert takes them
+        ({inst, kind, index (0-based), click}). BadPick naming the pick for a malformed one, or one naming an instance
+        without a part or an element past the end."""
+        if picks is None:
+            return []
+        if not isinstance(picks, list) or len(picks) > PK.MAX_PICKS:
+            raise BadPick(f"picks: must be a list of at most {PK.MAX_PICKS} face or edge picks")
+        out = []
+        for n, p in enumerate(picks):
+            where = f"picks[{n}]"
+            if not isinstance(p, dict):
+                raise BadPick(f"{where}: must be an object")
+            iid, kind, index, point = p.get("instance"), p.get("kind"), p.get("index"), p.get("point")
+            part = self.doc.parts.get(iid) if isinstance(iid, str) else None
+            if part is None or self.doc.instance(iid) is None:
+                raise BadPick(f"{where}.instance: no instance {iid!r} with a part in this tab")
+            if kind not in ("face", "edge"):
+                raise BadPick(f"{where}.kind: must be \"face\" or \"edge\"")
+            count = len(K.faces(part.shape) if kind == "face" else K.edges(part.shape))
+            if isinstance(index, bool) or not isinstance(index, int) or not 1 <= index <= count:
+                raise BadPick(f"{where}.index: must be a whole number from 1 to {count} (the instance's {kind}s)")
+            if point is not None:
+                if (not isinstance(point, (list, tuple)) or len(point) != 3
+                        or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and np.isfinite(v)
+                                   for v in point)):
+                    raise BadPick(f"{where}.point: must be [x, y, z], three numbers")
+                point = [float(v) for v in point]
+            out.append({"inst": iid, "kind": kind, "index": index - 1, "click": point})
+        return out
+
+    @staticmethod
+    def _standard_cls(type_id):
+        from ..pyfeature import registry
+        cls = registry.standard_part(type_id)
+        if cls is None:
+            raise EngineError(f"no Standard part {type_id!r} is installed")
+        return cls
+
+    @staticmethod
+    def _standard_params(params):
+        if params is None:
+            return {}
+        if not isinstance(params, dict):
+            raise EngineError("params must be an object")
+        return copy.deepcopy(params)
+
+    def _plan(self, type_id, picks, base):
+        from .. import standard_insert as SI
+        try:
+            return SI.plan_insert(self.doc, type_id, picks, base)
+        except K.KernelError as e:
+            raise EngineError(str(e)) from e
+
+    def _insert_standard(self, edit):
+        """Standard parts (the desktop's Standard parts pane runs the same code): with picks that find holes the type
+        fits, one instance and one fastened Mate per hole (standard_insert.plan_insert, apply_insert); otherwise
+        `quantity` free instances (standard_insert.insert_free). One undo step; a refusal changes nothing."""
+        from .. import standard_insert as SI
+        type_id = _need(edit, "type")
+        self._standard_cls(type_id)
+        params = self._standard_params(edit.get("params"))
+        picks = self._standard_picks(edit.get("picks"))
+        lengths = edit.get("lengths")
+        if lengths is not None and not isinstance(lengths, dict):
+            raise EngineError("lengths must be an object {size: length}")
+        try:
+            if picks:
+                base = {k: v for k, v in params.items() if k not in ("size", "length")}
+                plan = self._plan(type_id, picks, base)
+                if plan["groups"]:
+                    by_size = dict(lengths or {})
+                    if not by_size and params.get("size") is not None and params.get("length") is not None:
+                        by_size = {params["size"]: params["length"]}
+                    SI.apply_insert(self.doc, plan, by_size, base)
+                    return
+            quantity = edit.get("quantity", 1)
+            if isinstance(quantity, bool):
+                raise EngineError(f"Quantity must be a whole number of at least 1, not {quantity!r}")
+            SI.insert_free(self.doc, type_id, params, quantity)
+        except K.KernelError as e:
+            raise EngineError(str(e)) from e
+
+    def plan_standard(self, type_id, picks, params=None):
+        """`Engine.plan_standard`: standard_insert.plan_insert on the tab as it is, its targets in the edit's terms
+        (instance ids, 1-based edge indices). Changes nothing."""
+        self._standard_cls(type_id)
+        params = self._standard_params(params)
+        picks = self._standard_picks(picks)
+        self.sync()
+        base = {k: v for k, v in params.items() if k not in ("size", "length")}
+        plan = self._plan(type_id, picks, base) if picks else {"type": type_id, "groups": [], "unmatched": []}
+
+        def target(t):
+            return {"instance": str(t["inst"]), "edge": int(t["edge"]) + 1, "diameter": float(t["diameter"]),
+                    "centre": [float(v) for v in t["centre"]]}
+        return {"type": type_id,
+                "groups": [{"size": str(g["size"]), "targets": [target(t) for t in g["targets"]],
+                            "lengths": plain(list(g["lengths"])), "default_length": plain(g["default_length"])}
+                           for g in plan["groups"]],
+                "unmatched": [target(t) for t in plan["unmatched"]]}
+
     def _rename(self, edit):
         oid = _need(edit, "id")
         if self.doc.instance(oid) is None and self.doc.mate(oid) is None:
@@ -1585,6 +1691,9 @@ class InProcessEngine(Engine):
 
     def mate_dialog_close(self, tab, dialog):
         return self._get(tab).mate_dialog("close", dialog)
+
+    def plan_standard(self, tab, type, picks, params=None):
+        return self._get(tab).plan_standard(type, picks, params)
 
     def start_feature(self, tab, type, picks):
         return self._get(tab).start_feature(type, picks)

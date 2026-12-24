@@ -798,6 +798,15 @@ class ProcessEngine(Engine):
         """Forget a mate dialog in the tab's worker (contract.Engine.mate_dialog_close)."""
         return self._mate_dialog(tab, "close", dialog)
 
+    def plan_standard(self, tab, type, picks, params=None):
+        """What insert_standard would do with these picks, planned by the tab's worker (contract.Engine.plan_standard).
+        A query: no edit is logged, no revision moves and nothing is rebuilt."""
+        t = self._get(tab)
+        if t.kind != "assembly":
+            raise EngineError(f"only an Assembly holds Standard parts (this tab is a {t.kind})")
+        return self._call(t, "plan_standard", {"type": type, "picks": copy.deepcopy(picks),
+                                               "params": copy.deepcopy(params)})
+
     def start_feature(self, tab, type, picks):
         """A new feature seeded from picks (contract.Engine.start_feature). A query."""
         return self._call(self._get(tab), "start_feature", {"type": type, "picks": picks})

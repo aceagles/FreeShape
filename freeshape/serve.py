@@ -65,6 +65,8 @@ Routes (an exact table; no part of a request is ever joined to a file path):
                                 (I11.13; see "Export roots" below); reply 201 {"root", "name", "bytes", "replaced",
                                 "skipped"}; 404 unknown root, 409 name taken, 413, 507
     GET  /documents/<id>/tabs/<tab>/assembly/types   mate and relation types of an Assembly tab (I9.5; see "Assembly types")
+    GET  /documents/<id>/tabs/<tab>/assembly/standard-parts   the Standard part types installed Plugins offer (I2.6;
+                                see "Standard parts")
     POST /documents/<id>/tabs/<tab>/features/<fid>/dialog        open a feature dialog (I5.3; see "Dialogs" below)
     POST /documents/<id>/tabs/<tab>/features/dialog              open a dialog for a NEW feature (I6.1; "Dialogs")
     GET  /documents/<id>/tabs/<tab>/features/types[?picks=<JSON>]  feature types, label, standard, can_start (I6.1)
@@ -153,6 +155,15 @@ freeshape/assembly.py: 200 {"document", "tab", "mates": [{"id", "label", "help",
 names of the Mate values the type has, translations tx, ty, tz in mm and rotations rz in degrees, [] for fastened
 and ball); the relations are RELATION_TYPES in its order. A query: no X-Client-Id, allowed read-only. A tab that is
 not an Assembly is a 400 naming its kind.
+
+Standard parts (I2.6). GET .../tabs/<tab>/assembly/standard-parts answers what the Standard parts pane lists, read
+from the Plugin registry (freeshape/pyfeature): 200 {"document", "tab", "types": [{"type": "sp:<plugin>/<part>",
+"label", "category", "plugin", "defaults": the type's default params, "sizes": [{"size", "lengths": [mm, ...] ([] for
+a type without a length), "default_length": mm or None}]}]}, sorted by category then label. Sizes are the type's
+`sizes()` in its order; lengths are `lengths(size)` with the type's default params (standard_insert's rule, so the
+tapping screw lists its default standard's lengths). The engine's `insert_standard` edit inserts them and
+`plan_standard` plans a hole insert. A query: no X-Client-Id, allowed read-only. A tab that is not an Assembly is a
+400 naming its kind.
 
 Refs (I4.3, freeshape/picking.py). A pick in the Browser client's viewport is turned into the stored reference a
 feature's params hold (an Element name plus a geometric signature), by the same code the desktop uses. It is a
@@ -611,7 +622,8 @@ _DOC_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _TAB_PATH = re.compile(r"^/tabs/([A-Za-z0-9_-]{1,64})/(outputs|mesh\.json|edit)$")
 _DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})"
                        r"(?:/(open|close|take-over|save|tabs|recover|discard-autosave|archive)"
-                       r"|/tabs/([A-Za-z0-9_-]{1,64})(?:/(outputs|mesh\.json|edit|rename|refs|measure|assembly/types))?)$")
+                       r"|/tabs/([A-Za-z0-9_-]{1,64})(?:/(outputs|mesh\.json|edit|rename|refs|measure|assembly/types"
+                       r"|assembly/standard-parts))?)$")
 _DOC_VERBS = {"open": "POST", "close": "POST", "take-over": "POST", "save": "POST", "tabs": "GET", "recover": "POST",
               "discard-autosave": "POST", "archive": "GET"}
 _DIALOG_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/tabs/([A-Za-z0-9_-]{1,64})"
@@ -626,7 +638,7 @@ MAX_DIALOGS_TOTAL = 256         # and all clients together
 _FIXED = {"/health": ("GET",), "/tabs": ("GET",), "/save": ("POST",)}
 _EDGE_METHODS = {"outputs": "GET", "mesh.json": "GET", "edit": "POST", "rename": "POST", "refs": "POST",
                  "measure": "POST",
-                 "assembly/types": "GET"}
+                 "assembly/types": "GET", "assembly/standard-parts": "GET"}
 MAX_TABS = 200                  # tabs one Document may hold through POST /documents/<id>/tabs
 _CLIENT_CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; "
                "manifest-src 'self'; img-src 'self' data: blob:; font-src 'self'; worker-src 'self' blob:; "
@@ -784,6 +796,33 @@ def mesh_document(out):
 
 
 _ORIGIN_RE = re.compile(r"https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?::([0-9]{1,5}))?")
+
+
+def standard_catalogue():
+    """The Standard part types of the installed Plugins, as GET .../assembly/standard-parts lists them (see "Standard
+    parts" in the module docstring): read from the Plugin registry, sorted by category then label."""
+    from . import pyfeature
+    from . import standard_insert as SI
+    out = []
+    for type_id, cls, info in pyfeature.standard_parts():
+        part = cls()
+        try:
+            defaults = dict(part.default_params())
+        except Exception:                               # noqa: BLE001 -- a Plugin's fault lists the type without them
+            defaults = {}
+        try:
+            sizes = [str(s) for s in part.sizes()]
+        except Exception:                               # noqa: BLE001
+            sizes = []
+        rows = []
+        for size in sizes:
+            lengths = SI._lengths(part, size, defaults)
+            rows.append({"size": size, "lengths": lengths,
+                         "default_length": SI._default_length(lengths, SI._nominal_diameter(part, size))})
+        out.append({"type": type_id, "label": cls.label, "category": cls.category or "Other",
+                    "plugin": info.id if info else "", "defaults": defaults, "sizes": rows})
+    out.sort(key=lambda t: (t["category"], t["label"]))
+    return out
 
 
 def parse_allow_origin(value):
@@ -1790,6 +1829,8 @@ class _Server:
             return await self._export_save(d, tab, body)
         if route == "assembly/types":
             return await self._assembly_types(d, tab)
+        if route == "assembly/standard-parts":
+            return await self._standard_parts(d, tab)
         if route.startswith("dialog."):
             return await self._dialog(d, tab, route[7:], body, request)
         if route.startswith("mates."):
@@ -2944,6 +2985,14 @@ class _Server:
                  for t, (label, tip) in ASM.MATE_TYPES.items()]
         relations = [{"id": t, "label": spec["label"], "help": spec["help"]} for t, spec in ASM.RELATION_TYPES.items()]
         return self._json(200, {"document": d.id, "tab": tab, "mates": mates, "relations": relations})
+
+    async def _standard_parts(self, d, tab):
+        """GET .../tabs/<tab>/assembly/standard-parts: the Standard part types of the installed Plugins (see "Standard
+        parts" in the module docstring). 400 for a tab that is not an Assembly."""
+        kind = await self._in_session(d, lambda: next((t["kind"] for t in d.session.tabs() if t["id"] == tab), None))
+        if kind != "assembly":
+            return self._fail(400, f"tab {tab!r} is a {kind}, not an assembly")
+        return self._json(200, {"document": d.id, "tab": tab, "types": standard_catalogue()})
 
     async def _rename_tab(self, d, tab, body):
         """POST /documents/<id>/tabs/<tab>/rename {"name": ...}: 200 {"tab": <tab>, "tabs": [...]}."""

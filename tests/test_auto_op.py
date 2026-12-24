@@ -46,12 +46,12 @@ def test_far_region_is_new_touching_region_adds_to_that_part():
     far = max(sr.regions, key=lambda r: np.mean(F.K.bbox(r)[0][0]))
     near = min(sr.regions, key=lambda r: np.mean(F.K.bbox(r)[0][0]))
     d = _dialog_with(w, app, fid, far)
-    assert d.feature["params"]["op"] == "new" and not d.fields["scope_sel"].items
+    assert d.feature["params"]["op"] == "new" and not d.fields["scope"].items
     w.cancel_dialog()
     d = _dialog_with(w, app, fid, near)
     p = d.feature["params"]
     box = [pid for pid in d.base_state.parts]
-    assert p["op"] == "add" and [r for _k, r in d.fields["scope_sel"].items] == box and p["scope"] == box
+    assert p["op"] == "add" and [r for _k, r in d.fields["scope"].items] == box and p["scope"] == box
     # once you pick an op yourself it stays
     d._set("op", "new")
     fld = d.fields["profiles"]

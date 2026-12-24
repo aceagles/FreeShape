@@ -203,7 +203,7 @@ def test_sketch_lists_sketch_tools_and_no_feature_and_runs_them(w):
     assert not FEATURES & set(got) - {"Sketch"} and "Extrude" not in got and "Revolute" not in got
     w.open_command_search()
     assert not w._palette.isHidden() and w._palette.list.count() > 10
-    for label, tool in (("Polygon", "polygon"), ("Extend", "extend"), ("Normal", "normal")):
+    for label, tool in (("Polygon", "polygon"), ("Extend", "sk_extend"), ("Normal", "normal")):    # (upstream's Extend)
         run(w, label)
         assert w.sketcher.tool == tool
     run(w, "Finish sketch")

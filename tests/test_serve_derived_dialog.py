@@ -228,7 +228,7 @@ def test_types_reports_derived_standard_and_every_other_type_as_before(srv):
               if any(DSC._row_kind(r) not in plain for r in spec if not DSC._desktop_row(r))}
     assert "derived" in before
     for t, row in rows.items():
-        if t not in ("derived", "mate_connector"):           # mate_connector is served since I10.4
+        if t not in ("derived", "mate_connector", "variable_studio_ref"):    # served since I10.4, I1.4
             assert row["standard"] is (t not in before), t
 
 

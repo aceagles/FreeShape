@@ -97,10 +97,13 @@ ASSEMBLY_OPS = {
     "set_fixed": "instance, value",
     "set_suppressed": "mate, value",
     "insert": "tab (a Part Studio tab of this Document), part (a part id; None or absent: every part the tab shows, "
-              "keeping their places relative to each other), T (optional 4x4 placement): one undo step. The first "
+              "keeping their places relative to each other), T (optional 4x4 placement), config (optional: a "
+              "configuration name of the Part Studio, written into each instance's source; absent: the active one): "
+              "one undo step. The first "
               "instance of an empty Assembly is fixed at the origin; others go beside what is there. Refused, "
               "changing nothing, for a tab that is not a Part Studio of this Document, a part it does not have "
-              "(or a reference body or surface), and a Part Studio with no parts to insert",
+              "(or a reference body or surface), a configuration it does not have, and a Part Studio with no parts "
+              "to insert",
     "insert_step": "data (the STEP file's bytes, base64), filename (shown only; a path is cut to its last part): one "
                    "instance per solid of the file in one undo step, placed as a whole Part Studio is (at the origin in "
                    "an empty Assembly, else beside what is there); the file is kept as a blob that the next save writes. "
@@ -332,10 +335,16 @@ class StudioOutputs(TabOutputs):
     # from_wire then gives [].
     canvases: list = field(default_factory=list)
     # The material the previewed feature takes away (FS-78), as one display mesh in the studio's coordinates:
-    # dialog_schema.removed_shape, for a Hole, a Boolean Subtract / Intersect, or a feature set to Remove /
-    # Intersect, and only when it took something away. The client draws it as the desktop's red cut ghost (#57).
+    # dialog_schema.removed_shape, for a Hole, a Boolean Subtract / Intersect, a feature set to Remove /
+    # Intersect, a Chamfer or a Fillet, and only when it took something away. The client draws it as the desktop's red cut ghost (#57).
     # Only a preview carries it; committed outputs, and an older payload, give None.
     removed: MeshOut | None = None
+    # The configuration table (I1.5), as the document stores it: `configs` is the rows ({"name", "vars": {name:
+    # expression}, "suppress": [feature id]}), `config_names` their names in order, `active_config` the index of
+    # the active row (0 with no rows). Absent in an older payload: from_wire then gives [], [] and 0.
+    configs: list = field(default_factory=list)
+    config_names: list = field(default_factory=list)
+    active_config: int = 0
 
 
 @dataclass

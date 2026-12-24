@@ -2159,10 +2159,14 @@ class _Server:
         return out, tabs
 
     async def _add_tab(self, d, body):
-        """POST /documents/<id>/tabs {"kind": "studio" | "assembly", "name": optional}: 201 {"tab": <tab>, "tabs": [...]}."""
+        """POST /documents/<id>/tabs {"kind": "studio" | "assembly" | "variables" | "drawing", "name": optional}: 201
+        {"tab": <tab>, "tabs": [...]}. A new drawing tab has no source until a source is set, so its outputs carry
+        source None and no error."""
+        from .session import NEW_KINDS
         kind, name = body.get("kind"), body.get("name")
-        if kind not in ("studio", "assembly"):
-            return self._fail(400, "kind must be \"studio\" or \"assembly\"")
+        if kind not in NEW_KINDS:
+            return self._fail(400, "kind must be " + ", ".join(f'"{k}"' for k in NEW_KINDS[:-1])
+                              + f' or "{NEW_KINDS[-1]}"')
         if name is not None:
             check = self._check_name(name)
             if check is not None:

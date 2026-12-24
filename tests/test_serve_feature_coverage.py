@@ -573,6 +573,15 @@ def case_measure_value(s):
     assert s.outputs().variables["tall"] == pytest.approx(20)                   # top face to bottom face
 
 
+def case_variable_studio_ref(s):
+    vtab = s.call("POST", f"/documents/{s.doc}/tabs", {"kind": "variables", "name": "V"}, expect=201)["tab"]["id"]
+    for name, expr in (("h", "12 mm"), ("g", "5 mm")):
+        s.call("POST", f"/documents/{s.doc}/tabs/{vtab}/edit", {"op": "add_row", "name": name, "expression": expr})
+    s.drive("variable_studio_ref", None, {"source": vtab, "names": ["h"]})
+    variables = s.outputs().variables
+    assert variables["h"] == pytest.approx(12) and "g" not in variables      # only the ticked name is read in
+
+
 def case_sm_base(s):
     s.rect("S1", -30, -20, 60, 40)
     s.drive("sm_base", [region("S1")], {"thickness": 2})

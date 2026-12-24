@@ -255,10 +255,23 @@ export interface StudioOutputs {
   readonly manipulators: readonly Manipulator[]
   /**
    * The material the previewed feature takes away (FS-78; dialog_schema.removed_shape): a Hole, a Boolean Subtract or
-   * Intersect, or a feature set to Remove or Intersect, when it took something. Drawn as the desktop's red cut ghost.
+   * Intersect, a feature set to Remove or Intersect, a Chamfer or a Fillet, when it took something. Drawn as the desktop's red cut ghost.
    * Only a preview has one; committed outputs, and an older payload, give null.
    */
   readonly removed: PartMesh | null
+  /** The configuration table as stored (I1.5); [] for an older payload or a studio with none. */
+  readonly configs: readonly ConfigRow[]
+  /** The row names, in order. */
+  readonly configNames: readonly string[]
+  /** Index into `configs` of the active row; 0 when there are none or the payload is older. */
+  readonly activeConfig: number
+}
+
+/** One configuration row: variable expressions by name, and the ids of the features it suppresses. */
+export interface ConfigRow {
+  readonly name: string
+  readonly vars: Readonly<Record<string, string>>
+  readonly suppress: readonly string[]
 }
 
 /**
@@ -340,10 +353,33 @@ export interface AssemblyOutputs {
   readonly dof: number
 }
 
-export type TabOutputs = StudioOutputs | AssemblyOutputs | OtherOutputs
+/** One row of a Variable Studio, in evaluation order. */
+export interface VariableRow {
+  readonly name: string
+  readonly expression: string
+}
+
+/** A Variable Studio's outputs. `errors` maps a row index (as a string) to its message. */
+export interface VariablesOutputs {
+  readonly kind: 'variables'
+  readonly tab: string
+  readonly name: string
+  readonly revision: number
+  readonly errors: Readonly<Record<string, string>>
+  readonly consumes: readonly string[]
+  /** Name -> value of every row that evaluated. */
+  readonly variables: Readonly<Record<string, number>>
+  readonly rows: readonly VariableRow[]
+}
+
+export type TabOutputs = StudioOutputs | AssemblyOutputs | VariablesOutputs | OtherOutputs
 
 export function isStudio(o: TabOutputs): o is StudioOutputs {
   return o.kind === 'studio'
+}
+
+export function isVariables(o: TabOutputs): o is VariablesOutputs {
+  return o.kind === 'variables' && 'rows' in o
 }
 
 export function isAssembly(o: TabOutputs): o is AssemblyOutputs {

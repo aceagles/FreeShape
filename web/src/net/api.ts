@@ -1,4 +1,4 @@
-import type { TabInfo } from './connection'
+import type { NewTabKind, TabInfo } from './connection'
 
 /** Who holds a Document's lock, as the server's routes and socket messages report it. */
 export interface Holder {
@@ -146,7 +146,7 @@ export const discardAutosave = (doc: string) => json<{ discarded: number }>('POS
 export const takeOver = (doc: string) => json<{ read_only: boolean; holder: Holder | null }>('POST', `${docPath(doc)}/take-over`, { body: {} })
 export const fetchDocumentTabs = (doc: string) => json<DocumentReply>('GET', `${docPath(doc)}/tabs`)
 
-export const addTab = (doc: string, kind: 'studio' | 'assembly', name?: string) =>
+export const addTab = (doc: string, kind: NewTabKind, name?: string) =>
   json<{ tab: TabInfo; tabs: TabInfo[] }>('POST', `${docPath(doc)}/tabs`, { body: name === undefined ? { kind } : { kind, name } })
 export const renameTab = (doc: string, tab: string, name: string) =>
   json<{ tab: TabInfo; tabs: TabInfo[] }>('POST', `${tabPath(doc, tab)}/rename`, { body: { name } })

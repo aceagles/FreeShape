@@ -127,7 +127,9 @@ ASSEMBLY_OPS = {
     "save": "path (optional)",
 }
 DRAWING_OPS = {
-    "set_source": "source (a drawing source dict: kind, uid, path, part ...)",
+    "set_source": "source (a drawing source dict: kind, uid, path, part ...; of this Document, never another)",
+    "set_sheet": "size (A4 .. A0), orientation (landscape | portrait), scale (> 0), projection (first | third); "
+                 "any of them, one undo step",
     "auto_layout": "",
     "refresh": "",
     "undo": "", "redo": "",

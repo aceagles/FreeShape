@@ -3734,3 +3734,18 @@ shots.push(
     after: (page) => dropConfigTableFixture(page.request),
   },
 )
+
+shots.push(
+  // I4.1: adding a Drawing opens the new-drawing dialog (nothing is made until Create)
+  {
+    name: 'new-drawing',
+    mock: null,
+    steps: async (page) => {
+      await openApp(page)
+      await page.getByRole('button', { name: 'Add tab' }).click()
+      await page.getByRole('menuitem', { name: 'Drawing' }).click()
+      await page.getByRole('dialog', { name: 'New drawing' }).waitFor()
+      await page.getByTestId('new-drawing-part').selectOption({ index: 0 })
+    },
+  },
+)

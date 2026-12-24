@@ -1333,9 +1333,40 @@ class DrawingTab(_ConsumerTab):
         self.doc.refresh(notify=False)
 
     def _set_source(self, edit):
+        source = _need(edit, "source")
+        if not isinstance(source, dict):
+            raise EngineError("set_source: source is a dict")
+        if links.is_cross_link(source, self.engine.document_id):
+            raise EngineError("set_source: a drawing shows a part of this Document, not another Document's")
         self.doc.checkpoint()
-        self.doc.source = copy.deepcopy(_need(edit, "source"))
+        self.doc.source = copy.deepcopy(source)
         self.sync(force=True)
+
+    def _set_sheet(self, edit):
+        sheet = self.doc.sheet
+        new = {}
+        if "size" in edit:
+            if edit["size"] not in D.SHEETS:
+                raise EngineError(f"set_sheet: no sheet size {edit['size']!r} (it is one of {', '.join(D.SHEETS)})")
+            new["size"] = edit["size"]
+        if "orientation" in edit:
+            if edit["orientation"] not in ("landscape", "portrait"):
+                raise EngineError("set_sheet: orientation is landscape or portrait")
+            new["portrait"] = edit["orientation"] == "portrait"
+        if "scale" in edit:
+            s = edit["scale"]
+            if isinstance(s, bool) or not isinstance(s, (int, float)) or not 0 < s < float("inf"):
+                raise EngineError("set_sheet: scale is a number above 0")
+            new["scale"] = float(s)
+        if "projection" in edit:
+            if edit["projection"] not in ("first", "third"):
+                raise EngineError("set_sheet: projection is first or third")
+            new["projection"] = edit["projection"]
+        if not new:
+            raise EngineError("set_sheet needs a size, orientation, scale or projection")
+        self.doc.checkpoint()
+        sheet.update(new)
+        self.doc.changed()
 
     def _auto_layout(self, edit):
         self.doc.auto_layout()

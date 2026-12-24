@@ -82,6 +82,8 @@ import { ReadOnlyBanner } from './ReadOnlyBanner'
 import { LoadErrorBanner } from './LoadErrorBanner'
 import { holderPlace } from './holder'
 import { TextPrompt } from './TextPrompt'
+import { createDrawing } from '../drawing/drawingApi'
+import { NewDrawing } from '../drawing/NewDrawing'
 import { ShellContext } from './ShellContext'
 import type { ShellApi } from './ShellContext'
 import { TabBar } from './TabBar'
@@ -134,6 +136,7 @@ type Modal =
   | { kind: 'leave'; next?: { id: string; name: string } }
   | { kind: 'takeover' }
   | { kind: 'plane' }
+  | { kind: 'newDrawing' }
   | { kind: 'shortcuts' }
   | { kind: 'discard' }
   | { kind: 'message'; title: string; text: string }
@@ -560,6 +563,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   }
 
   const add = async (kind: NewTabKind) => {
+    if (kind === 'drawing') return setModal({ kind: 'newDrawing' })
     try {
       const r = await addTab(documentId, kind)
       store.setTabs(r.tabs)
@@ -1319,6 +1323,24 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
         {context.node}
         {desktop && paletteOpen && <Palette entries={paletteEntries(paletteEnv)} anchor={viewportEl} onClose={() => setPaletteOpen(false)} />}
         {modal?.kind === 'shortcuts' && <Shortcuts onClose={closeModal} />}
+        {modal?.kind === 'newDrawing' && (
+          <NewDrawing
+            store={store}
+            documentId={documentId}
+            tabs={tabs}
+            onCancel={closeModal}
+            onCreate={async (req) => {
+              try {
+                const r = await createDrawing(documentId, client, req)
+                store.setTabs(r.tabs)
+                setSelected(r.tab.id)
+                setModal(null)
+              } catch (e) {
+                return explainError(e, name)
+              }
+            }}
+          />
+        )}
         {modal?.kind === 'rename' && (
           <TextPrompt
             title="Rename tab"

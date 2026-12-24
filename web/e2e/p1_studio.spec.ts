@@ -39,6 +39,8 @@ test('a Variable Studio is added from the tab menu and shows an empty table; a D
 
   await page.getByRole('button', { name: 'Add tab' }).click()
   await page.getByRole('menuitem', { name: 'Drawing' }).click()
+  // I4.1: a Drawing asks what to draw first
+  await page.getByRole('dialog', { name: 'New drawing' }).getByRole('button', { name: 'Create', exact: true }).click()
   await expect(tabs).toHaveCount(before + 2)
   await expect(tabs.last()).toHaveAttribute('aria-current', 'page')
   await expectAddWhole(page)

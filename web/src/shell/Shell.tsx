@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import type { ConnectionStore } from '../net/connection'
-import { addTab, ApiError, closeDocument, deleteTab, fetchDocumentTabs, renameTab, saveDocument, takeOver } from '../net/api'
+import { addTab, ApiError, closeDocument, deleteTab, fetchDocumentTabs, postThumbnail, renameTab, saveDocument, takeOver } from '../net/api'
+import { snapshot } from '../viewport/snapshot'
 import type { TabInfo } from '../net/connection'
 import { useConnection } from '../net/react'
 import { PadDemo, padResult } from '../pad/PadDemo'
@@ -101,6 +102,8 @@ import './shell.css'
 
 /** Below this window width the desktop's Home and Search tools show their icons only. */
 const NARROW_BELOW = 1180
+/** How long leaving a Document waits for its picture to reach the server before going home anyway (FS-78). */
+const PICTURE_WAIT_MS = 3000
 
 function useWindowSize(): { width: number; height: number } {
   const [box, setBox] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }))
@@ -577,11 +580,21 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
       fail(`Could not delete "${tab.name}"`, e)
     }
   }
+  /**
+   * Send the server a picture of the 3D view for the Document's card on the home page (FS-78). Only when the view shows
+   * the saved model: a picture of unsaved work would show what is not there if the work is then lost. The picture is
+   * copied from the view at once; sending it may fail without anyone being told (the card keeps its last picture).
+   */
+  const sendPicture = (): Promise<void> =>
+    snapshot()
+      .then((png) => (png ? postThumbnail(documentId, png) : undefined))
+      .catch(() => {})
   /** Save, then take in the new dirty marks at once (the socket tells everyone else). */
   const save = async (): Promise<boolean> => {
     setSaving(true)
     try {
       await saveDocument(documentId, client)
+      void sendPicture()
       store.setTabs((await fetchDocumentTabs(documentId)).tabs)
       return true
     } catch (e) {
@@ -594,6 +607,9 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   /** Close the Document on the server and go home. A server over one Document keeps it open (409): leave anyway. */
   const leave = async (discard = false, next?: { id: string; name: string }) => {
     setModal(null)
+    // with nothing unsaved the view shows the saved model: its picture goes to the home page (a Document made before
+    // pictures were kept gets its first one here). Taken now, while the view is still up; home waits a moment for it to arrive.
+    const pictured = dirty ? null : sendPicture()
     try {
       await closeDocument(documentId, discard)
     } catch (e) {
@@ -602,6 +618,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
         return
       }
     }
+    if (pictured) await Promise.race([pictured, new Promise((r) => setTimeout(r, PICTURE_WAIT_MS))])
     onLeave(next)
   }
   const back = (next?: { id: string; name: string }) => (dirty ? setModal({ kind: 'leave', next }) : void leave(false, next))

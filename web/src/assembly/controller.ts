@@ -25,6 +25,7 @@ import type { SelectionItem } from '../selection/store'
 import { GizmoController, livePose } from './gizmo'
 import type { DragSender, GizmoShape, LiveDrag } from './gizmo'
 import { MeasureLine } from '../viewport/measureLine'
+import { setSnapshotSource } from '../viewport/snapshot'
 import type { MeasureEnds } from '../viewport/measureLine'
 
 /** What `window.__freeshapeAssembly` reports, for tests that look at the page from outside. */
@@ -106,6 +107,8 @@ export class AssemblyController implements NavHost {
   private contextHandler: ((e: ViewContextEvent) => void) | null = null
   /** The line of the measured distance (card F38), drawn over the model while the readout shows it. */
   private readonly measure = new MeasureLine()
+  /** Takes this view away as the source of pictures (viewport/snapshot.ts). Set once the view is whole: a constructor that throws names nothing. */
+  private dropSnapshot: () => void = () => {}
 
   constructor(
     readonly canvas: HTMLCanvasElement,
@@ -155,6 +158,7 @@ export class AssemblyController implements NavHost {
       this.syncConnectors()
       this.drawLook()
     })
+    this.dropSnapshot = setSnapshotSource(() => this.frameNow())
     this.report()
   }
 
@@ -443,6 +447,13 @@ export class AssemblyController implements NavHost {
     return { left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) }
   }
 
+  /** Draw a frame now and give the canvas: what a picture of the view is copied from (viewport/snapshot.ts). */
+  private frameNow(): HTMLCanvasElement | null {
+    if (this.disposed) return null
+    this.render()
+    return this.canvas
+  }
+
   requestRender(): void {
     if (this.pending || this.disposed) return
     this.pending = requestAnimationFrame(() => {
@@ -480,6 +491,7 @@ export class AssemblyController implements NavHost {
 
   dispose(): void {
     this.disposed = true
+    this.dropSnapshot()
     this.sender?.listen(null)
     this.unsubscribe()
     this.pointer.setHandleHandler(null)

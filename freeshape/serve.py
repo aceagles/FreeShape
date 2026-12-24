@@ -699,6 +699,13 @@ def _clean(text, limit=200):
 
 _JSON_LOG = False                                        # I7.3: `serve --hosted` sets it; log lines are then JSON
 _CTX = contextvars.ContextVar("freeshape_request_ctx", default=None)   # the request's {person, document, route} (hosted)
+_PERSON = contextvars.ContextVar("freeshape_request_person", default=None)   # I2.2: the hosted people.Person of the request
+
+
+def _person_field():
+    """{"person": {id, name, email}} for the hello of a hosted request, else {} (I2.2)."""
+    me = _PERSON.get()
+    return {} if me is None else {"person": me.public()}
 
 
 def _log(line, level="info", **fields):
@@ -986,6 +993,12 @@ class _HostedBackend:
         self.metrics_token = metrics_token or None               # I7.3: the bearer token for /metrics, or None
         self._connect = functools.partial(db.connect, dsn)
         self._blobs = ObjectBlobStore(blobs.url, blobs.bucket, blobs.access_key, blobs.secret_key)
+        from .hosted.people import PeopleCache
+        self._people = PeopleCache(self._connect)
+
+    def person(self, identity):
+        """The people.Person of a request's identity: a row made on first sight, its name kept current (I2.2)."""
+        return self._people.person(identity)
 
     def migrate(self):
         """Apply the pending migrations; the new version. Raises db.SchemaTooNew."""
@@ -1001,19 +1014,19 @@ class _HostedBackend:
         from .hosted import documents
         return documents.list_documents(self._connect)
 
-    def create(self, name):
+    def create(self, name, person):
         from .hosted import documents
-        return documents.create_document(self._connect, self._blobs, name)
+        return documents.create_document(self._connect, self._blobs, name, person)
 
-    def rename(self, doc_id, name, store=None):
+    def rename(self, doc_id, name, person, store=None):
         """Rename on `store` (the open session's) or on a store made here."""
         from .hosted import documents
         from .hosted.store_pg import PostgresStore
         if store is not None:
-            return documents.rename_document(self._connect, store, doc_id, name)
+            return documents.rename_document(self._connect, store, doc_id, name, person)
         own = PostgresStore(self._connect, self._blobs, doc_id)
         try:
-            return documents.rename_document(self._connect, own, doc_id, name)
+            return documents.rename_document(self._connect, own, doc_id, name, person)
         finally:
             own.close()
 
@@ -1745,6 +1758,8 @@ class _Server:
             person = request.get(self._identity_key)             # None on /health, which is open
             if ctx is not None and person is not None:
                 ctx["person"] = person.email
+            if self.hosted is not None and person is not None:   # I2.2: the person row, on the request and its socket
+                _PERSON.set(await self._off_loop(self.hosted.person, person))
         if method not in ("GET", "POST", "DELETE"):               # PUT, HEAD, OPTIONS, ... are refused
             return self._fail(405, "method not allowed", [("Allow", "GET, POST")])
         # the route comes from the raw request target, never from a decoded or normalised path
@@ -1759,6 +1774,8 @@ class _Server:
             return await self._socket(request)
         if path == "/health":
             route, want = path, "GET"
+        elif path == "/me" and self.hosted is not None:
+            route, want = "me", "GET"
         elif path == "/diagnostics/drag":
             route, want = "diagnostics.drag", "POST"
         elif (hit := self._match(path)) is not None:
@@ -1925,6 +1942,10 @@ class _Server:
             from . import __version__
             qt = _qt_modules()
             return self._json(200, {"ok": True, "version": __version__, "qt_imported": bool(qt), "qt_modules": qt})
+        if route == "me":                                        # I2.2
+            me = _PERSON.get()
+            return self._json(200, {"id": str(me.id), "email": me.email, "name": me.name,
+                                    "admin": me.email.strip().lower() in self.hosted.admins})
         if route == "diagnostics.drag":
             return await self._drag_samples(body)
         if route == "documents.list":
@@ -2050,7 +2071,7 @@ class _Server:
     async def _hosted_create(self, body):
         from .session import SessionError
         try:
-            doc_id, name = await self._off_loop(self.hosted.create, body.get("name"))
+            doc_id, name = await self._off_loop(self.hosted.create, body.get("name"), _PERSON.get())
         except SessionError as e:
             return self._fail(400, str(e))
         return self._json(201, {"id": doc_id, "name": name})
@@ -2063,12 +2084,13 @@ class _Server:
             if not await self._off_loop(self.hosted.exists, doc_id):
                 return self._fail(404, "not found")
             d = self.docs.get(doc_id)
+            me = _PERSON.get()
             try:
                 if d is None:
-                    name = await self._off_loop(self.hosted.rename, doc_id, body.get("name"))
+                    name = await self._off_loop(self.hosted.rename, doc_id, body.get("name"), me)
                 else:                                            # through the open session's store, then its name
                     def renamed():
-                        name = self.hosted.rename(doc_id, body.get("name"), d.session.store)
+                        name = self.hosted.rename(doc_id, body.get("name"), me, d.session.store)
                         d.session.name = name
                         d.session._fd.name = name
                         return name
@@ -2302,11 +2324,12 @@ class _Server:
         Hosted (I7.5): submit_edit returns only after the Microversion's transaction has committed, and nothing below
         (`changed`, the HTTP reply, the socket's `edited`) is sent before that, so an acknowledged edit is durable."""
         moving = reply is not None and isinstance(edit, dict) and edit.get("op") == "move_to"
+        me = _PERSON.get()                                       # I2.2: the Microversion's person (hosted only)
 
         def work():
             d.check_writable()
             before = _placements(d.session.outputs(tab)) if moving else None
-            rebuilt = d.session.submit_edit(tab, edit)
+            rebuilt = d.session.submit_edit(tab, edit) if me is None else d.session.submit_edit(tab, edit, me.id)
             d.seq += 1
             if moving:
                 after = _placements(d.session.outputs(tab))
@@ -3274,13 +3297,13 @@ class _Server:
     async def _hello(self, client, d):
         """The hello for Document `d`, or (no Document subscribed yet) one with `document` null."""
         if d is None:
-            return {"type": "hello", "client": client, "document": None, "tabs": []}
+            return {"type": "hello", "client": client, "document": None, "tabs": [], **_person_field()}
         tabs = await self._in_session(d, lambda: self._tab_view(d))
         if d.tabs_sig is None:
             d.tabs_sig = json.dumps([{k: v for k, v in t.items() if k != "revision"} for t in tabs], sort_keys=True)
         state = await self._off_loop(d.lock_state)
         return {"type": "hello", "client": client, "document": {"id": d.session.id, "name": d.session.name},
-                "tabs": tabs, **state}
+                "tabs": tabs, **state, **_person_field()}
 
     async def _socket(self, request):
         """GET /ws: upgrade, then serve one socket until it closes. The Host and Origin rules apply before the

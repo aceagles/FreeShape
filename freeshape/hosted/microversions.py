@@ -27,24 +27,25 @@ from .inverse import inverse_ops
 
 INVERSE_KINDS = ("studio", "assembly", "variables")     # the tab kinds inverse_ops covers
 OP_FORMAT_VERSION = 1           # microversion.op_format: the shape of the edit dicts in `ops`
-PLACEHOLDER_PERSON = None       # microversion.person until sign-in names one (I2.2)
 
 
 class HostedSession(DocumentSession):
     """A DocumentSession over `store` (a PostgresStore) whose edits are committed as Microversions. `person` is the
-    default author of each Microversion; the other arguments go to DocumentSession. Workers mint ids with the
+    default author of each Microversion (None: no person); an edit names its own through `person` (the id of a
+    people.Person, I2.2); the other arguments go to DocumentSession. Workers mint ids with the
     "hosted" policy (I1.6)."""
 
     hosted = True
 
-    def __init__(self, store, person=PLACEHOLDER_PERSON, **kw):
+    def __init__(self, store, person=None, **kw):
         kw.setdefault("id_policy", "hosted")
         self.person = person
         super().__init__(store, **kw)
 
     # ------------------------------------------------------------------ edits
     def submit_edit(self, tab, edit, person=None):
-        """DocumentSession.submit_edit, then one Microversion holding `edit`. Returns the rebuilt tab ids."""
+        """DocumentSession.submit_edit, then one Microversion holding `edit`, authored by `person`. Returns the rebuilt tab
+        ids."""
         return self.submit_edits(tab, [edit], person)
 
     def submit_edits(self, tab, edits, person=None):

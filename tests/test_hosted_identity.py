@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from types import SimpleNamespace
 
 import aiohttp
@@ -26,6 +27,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from freeshape import serve as SV
 from freeshape.hosted import config as HC
 from freeshape.hosted import identity as ID
+from freeshape.hosted.people import Person
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AUD = "test-audience-0123"
@@ -289,6 +291,9 @@ class _Backend:
 
     def list(self):
         return []
+
+    def person(self, identity):                              # I2.2: the person row, none here
+        return Person(uuid.uuid4(), identity.email, identity.name)
 
 
 @pytest.fixture

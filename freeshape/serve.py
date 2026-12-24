@@ -305,7 +305,11 @@ revision, undo step or dirty flag; a read-only Document may open and update one)
            "values": [{"dof": "rz" | "tz" | "tx" | "ty", "label", "value", "unit": "°" | "mm"}], the mate's Mate
                      values as previewed (empty for fastened and ball),
            "error": null, or the message of a pick the update refused, else the previewed mate's solver error,
-           "dof": the previewed Assembly's degrees of freedom}
+           "dof": the previewed Assembly's degrees of freedom,
+           "limits": [{"dof", "label", "unit", "min", "max"}] one per free degree of freedom of the type (same order
+                     as "values"; min / max null for no bound, degrees or mm),
+           "limit_failed": bool (the limits could not be met with the other mates), "limits_active": bool (the preview
+                     ended with a limit held), "limit_holds": {dof: the bound it is held at}}
           side = {"instance", "kind": "face" | "edge" | "connector" | "named" | ..., "index": the 1-based element
                   index (null for a connector), "connector": the connector's id (null for a face or edge),
                   "what": "circular edge", "flat face", ..., "world": {"o", "z", "x"} the connector frame placed by
@@ -316,16 +320,21 @@ revision, undo step or dirty flag; a read-only Document may open and update one)
           (a Part Studio's published mate connector or a Standard part's named one, I10.3), through named_connector.
   update  POST .../mates/dialog/<did>/update  body any of {"type", "name": text, "a": side pick or null (clears it),
           "b": the same, "flip": bool, "offset": number (mm), "angle": number (degrees), "turn90": true (the angle
-          goes up 90 degrees, modulo 360, after any "angle")}, applied in that order. 200 {"dialog", "document",
+          goes up 90 degrees, modulo 360, after any "angle"), and, for each free degree of freedom <dof> of the type
+          ("rz", "tz", "tx", "ty"), "limit.<dof>.min" and "limit.<dof>.max": a number (degrees or mm, as set_limits
+          stores it) or null for no bound; both null removes the limit; an end not named keeps its stored value; they
+          are applied last, against the type the update leaves}, applied in that order. 200 {"dialog", "document",
           "tab", "revision", ...the view}. A pick that cannot be used, or a side on the instance the other side is
           on ("Pick the second connector on a different part."), leaves that side as it was and its message is the
           reply's "error"; a new mate whose name is still a default one is renamed with its type. An unknown key or
-          a value of the wrong type is a 400 naming it and nothing is applied.
+          a value of the wrong type is a 400 naming it and nothing is applied; so is a limit key for a freedom the
+          type does not have, or a minimum above its maximum. Changing the type drops the limits of freedoms the new
+          type lacks.
   accept  POST .../mates/dialog/<did>/accept  body {}; sends add_mate (new) or replace_mate (edited; it keeps its
           id), one undo step, closes the dialog, 200 {"rebuilt", "revision", "mate": its id}, and the `changed` push.
           A side still empty is a 400 "Pick a mate connector on each of the two parts first." and the dialog stays
-          open; 423 on a read-only Document. Limits are not edited here: an edited mate keeps the limits its type
-          still has. Rename, suppress and delete of mates are the edit route's rename, set_suppressed, delete_mates.
+          open; 423 on a read-only Document. The mate is stored with the limits the dialog holds (those of freedoms
+          its type has). Rename, suppress and delete of mates are the edit route's rename, set_suppressed, delete_mates.
   cancel  POST .../mates/dialog/<did>/cancel  body {}; closes it, changes nothing, 200 {"cancelled": true}.
 
 The live channel (I1.5). `GET /ws?client=<id>` (the id is 8..64 of letters, digits, `_`, `-`; the server makes one

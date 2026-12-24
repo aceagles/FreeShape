@@ -61,6 +61,8 @@ Routes (an exact table; no part of a request is ever joined to a file path):
                                 413, 404 on a single-Document server
     GET  /documents/<id>/tabs/<tab>/export?format=step|stl[&parts=<ids>&preset=&defl=&angle=&ascii=]  the tab as a
                                 STEP or STL download (I11.3; see "Export" below)
+    GET  /documents/<id>/tabs/<tab>/drawing.svg|drawing.dxf  a Drawing tab's sheet as an SVG (mm) or DXF download
+                                (I4.10); writes nothing on the server; 400 for a tab that is not a Drawing
     POST /documents/<id>/tabs/<tab>/export  body: {"root", "format", ...}; saves the same export into an export root
                                 (I11.13; see "Export roots" below); reply 201 {"root", "name", "bytes", "replaced",
                                 "skipped"}; 404 unknown root, 409 name taken, 413, 507
@@ -1023,6 +1025,7 @@ _IMAGE_TYPES = {"png": "image/png", "jpeg": "image/jpeg"}
 CALIBRATE_KEYS = ("p0", "p1", "distance", "centre", "snap")
 _FILES_PATH = re.compile(r"^/files(?:/([a-z0-9-]{1,32})(/rescan)?)?\Z")       # I11.2
 _EXPORT_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/tabs/([A-Za-z0-9_-]{1,64})/export$")      # I11.3
+_DRAWING_EXPORT_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/tabs/([A-Za-z0-9_-]{1,64})/drawing\.(svg|dxf)$")  # I4.10
 MAX_EXPORT_PARTS = 1000         # part ids one export may name
 
 
@@ -1584,6 +1587,9 @@ class _Server:
         m = _EXPORT_PATH.match(path)
         if m is not None:
             return "export", m.group(1), m.group(2), "GET"
+        m = _DRAWING_EXPORT_PATH.match(path)
+        if m is not None:
+            return "drawing." + m.group(3), m.group(1), m.group(2), "GET"
         m = _FILES_PATH.match(path)
         if m is not None:
             return "files." + ("rescan" if m.group(2) else "root" if m.group(1) else "list"), None, None, \
@@ -1773,6 +1779,8 @@ class _Server:
             return await self._export(d, tab, request)
         if route == "export.save":
             return await self._export_save(d, tab, body)
+        if route in ("drawing.svg", "drawing.dxf"):
+            return await self._drawing_export(d, tab, route[8:])
         if route == "assembly/types":
             return await self._assembly_types(d, tab)
         if route.startswith("dialog."):
@@ -2611,6 +2619,24 @@ class _Server:
         return self._send(200, data, "model/stl" if name.endswith(".stl") else "model/step", [
             ("Content-Disposition", f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name, safe='')}"),
             ("X-FreeShape-Skipped", ", ".join(quote(n, safe=" ") for n in skipped))])
+
+    async def _drawing_export(self, d, tab, fmt):
+        """GET /documents/<id>/tabs/<tab>/drawing.svg|.dxf (I4.10): the Drawing tab's sheet as it is now, as a
+        download. Nothing is written to a server folder, so hosted mode (no export roots) serves it too."""
+        from urllib.parse import quote
+        from . import export_options as EO
+
+        def work():
+            row = next((t for t in d.session.tabs() if t["id"] == tab), None)
+            if row is None:
+                raise self.session_error(f"no tab {tab!r} in this Document")
+            if row["kind"] != "drawing":
+                raise self.session_error(f"a {row['kind']} tab has no drawing to export as {fmt.upper()}")
+            return d.session.export(tab, fmt, None, {})["data"], EO.export_file_name(row["name"], fmt)
+        data, name = await self._in_session(d, work)
+        ascii_name = "".join(c if c.isascii() and (c.isalnum() or c in " ._-") else "_" for c in name)
+        return self._send(200, data, "image/svg+xml" if fmt == "svg" else "application/dxf", [
+            ("Content-Disposition", f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name, safe='')}")])
 
     # ------------------------------------------------------------------ export roots (I11.13)
     _SAVE_KEYS = ("root", "name", "replace") + _EXPORT_KEYS

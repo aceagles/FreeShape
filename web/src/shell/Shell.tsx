@@ -85,6 +85,7 @@ import { LoadErrorBanner } from './LoadErrorBanner'
 import { holderPlace } from './holder'
 import { TextPrompt } from './TextPrompt'
 import { createDrawing } from '../drawing/drawingApi'
+import { DrawingMenu } from '../drawing/DrawingMenu'
 import { NewDrawing } from '../drawing/NewDrawing'
 import { ShellContext } from './ShellContext'
 import type { ShellApi } from './ShellContext'
@@ -1309,6 +1310,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
               </div>
             )}
             {tabKind === 'studio' && !phone && <VariablesPanel outputs={studio} lifted={sketchHere} />}
+            {tabKind === 'drawing' && currentTab !== null && <DrawingMenu documentId={documentId} tab={currentTab} tabName={tabs.find((t) => t.id === currentTab)?.name ?? ''} onError={failText} />}
             {measured.measure !== null && <MeasureReadout measure={measured.measure} pending={measured.pending} />}
           </div>
         </div>

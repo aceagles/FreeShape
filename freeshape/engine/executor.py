@@ -1499,6 +1499,14 @@ class DrawingTab(_ConsumerTab):
     def _auto_layout(self, edit):
         self.doc.auto_layout()
 
+    def export(self, fmt, parts, options):
+        """The sheet as it is now as SVG or DXF bytes (I4.10, freeshape/drawing_export.py)."""
+        from .. import drawing_export
+        if fmt not in ("svg", "dxf"):
+            raise EngineError("a drawing tab exports to svg or dxf")
+        self.sync()
+        return drawing_export.export_bytes(self.doc, fmt)
+
     def outputs(self):
         self.sync()
         doc = self.doc

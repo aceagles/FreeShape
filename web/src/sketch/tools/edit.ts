@@ -85,7 +85,7 @@ export interface EditDeps {
 /**
  * Trim, corner Fillet and Use edge (I7.12), the sketch tools that change geometry that is already there. Aim shows what a
  * Commit would do: Trim marks the piece of the line it would remove, Use edge the model edge, seen through the see-through
- * solid. Commit sends it: sketch.trim {entity, at}, sketch.use_edge {pick}; a Commit on a corner point opens the radius on
+ * solid. Commit sends it: sketch.trim {entity, at}, sketch.use_edge {pick, revision}; a Commit on a corner point opens the radius on
  * the pad and Enter sends sketch.fillet {point, radius}. The tool is on while it is the sketch's tool. A refused radius
  * stays on the pad in the server's words.
  */
@@ -169,7 +169,8 @@ export class EditTools implements SketchPointerTool {
     if (tool === 'use_edge') {
       const edge = uv ? edgeAt(view.edges, uv, pointer, mmPerPx) : null
       if (!edge) return this.say('No model edge there. Tap on one of the model\'s edges.')
-      this.deps.transport.send({ type: 'sketch.use_edge', pick: edge.pick })
+      // the revision of the list the pick is from: the server refuses the pick if the model has moved on since (FS-78)
+      this.deps.transport.send({ type: 'sketch.use_edge', pick: edge.pick, ...(view.revision !== null ? { revision: view.revision } : {}) })
       return true
     }
     const shorter = hit?.kind === 'point' ? cornerOf(view.sketch, hit.id) : null

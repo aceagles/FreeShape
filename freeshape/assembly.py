@@ -3166,7 +3166,8 @@ class AssemblyDoc:
     def export(self, path, ids=None, options=None, stl=None):
         """Write the visible instances (all, or those in `ids`) to STEP, STL, 3MF, OBJ or BREP by extension.
         `options`: keyword arguments for the mesh writer (STL: defl, angle in degrees, ascii). `stl`: upstream's
-        (deviation mm, angle degrees) tuple, e.g. K.STL_RESOLUTIONS["fine"]; used when `options` is not given."""
+        (deviation mm, angle degrees) tuple, e.g. K.STL_RESOLUTIONS["fine"]; used when `options` is not given:
+        options win, as in PartStudioDoc.export."""
         if options is None and stl is not None:
             options = {"defl": float(stl[0]), "angle": float(stl[1])}
         insts = [i for i in self.instances if i["id"] in self.parts and (ids is None or i["id"] in ids)

@@ -54,6 +54,9 @@
 .viewport-manipulators {
   position: absolute;
   inset: 0;
+  /* ManipulatorLayer.update() sets width/height attributes from the camera, one frame behind a resize; CSS size wins over them. */
+  width: 100%;
+  height: 100%;
   z-index: 1;
   pointer-events: none;
   overflow: hidden;

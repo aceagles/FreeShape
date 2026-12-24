@@ -48,6 +48,8 @@ export function InsertPanel({ store, documentId, tabs, tab, onLibrary, onInserte
   const desktop = useMode() === 'desktop'
   const studios = useStudioParts(store, documentId, tabs)
   const [choice, setChoice] = useState<PickerChoice | null>(null)
+  // the configuration chosen for the selected Part Studio; null = its active one (nothing is sent)
+  const [config, setConfig] = useState<string | null>(null)
   const [said, setSaid] = useState<string | null>(note)
   // From file… (I11.11): the picker's input is made when the button is pressed and removed when the file is chosen, the picker is
   // cancelled or the panel closes, so no input stays on the page (Tablet mode's number pad needs none to be there)
@@ -108,7 +110,8 @@ export function InsertPanel({ store, documentId, tabs, tab, onLibrary, onInserte
     if (c === null || s === undefined || edits.disabled || edits.busy) return
     setSaid(null)
     setError(null)
-    if (await edits.insert(c.tab, c.part)) setSaid(`Inserted ${insertedName(s, c)}`)
+    const cfg = config !== null && s.configs?.includes(config) ? config : undefined
+    if (await edits.insert(c.tab, c.part, cfg)) setSaid(`Inserted ${insertedName(s, c)}${cfg === undefined ? '' : ` (${cfg})`}`)
   }
   return (
     <DialogArea title="Insert parts" onClose={onClose}>
@@ -117,8 +120,25 @@ export function InsertPanel({ store, documentId, tabs, tab, onLibrary, onInserte
           {desktop ? 'Double-click a part to insert it.' : 'Tap a part, then Insert.'} Pick a Part Studio to insert all its parts as they sit there. Inserted parts stay linked: edit them in their tab and the Assembly updates.
         </p>
         <div className="insert-list">
-          <PartPicker studios={studios} choice={choice} onChoose={(c) => (setChoice(c), setSaid(null))} onActivate={(c) => void insert(c)} />
+          <PartPicker studios={studios} choice={choice} onChoose={(c) => {
+              if (choice?.tab !== c.tab) setConfig(null)
+              setChoice(c)
+              setSaid(null)
+            }} onActivate={(c) => void insert(c)} />
         </div>
+        {chosen?.configs !== undefined && chosen.configs.length > 0 && (
+          <div className="insert-config" role="radiogroup" aria-label="Configuration" data-testid="insert-config">
+            <span className="insert-config-label">Configuration</span>
+            <button type="button" role="radio" aria-checked={config === null} className="insert-chip" data-insert-config="" onClick={() => setConfig(null)}>
+              Active ({chosen.configs[chosen.activeConfig ?? 0] ?? chosen.configs[0]})
+            </button>
+            {chosen.configs.map((n) => (
+              <button key={n} type="button" role="radio" aria-checked={config === n} className="insert-chip" data-insert-config={n} onClick={() => setConfig(n)}>
+                {n}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="insert-actions">
           <button type="button" className="insert-button insert-primary" data-insert-go="" disabled={!insertable} onClick={() => void insert(choice)}>
             Insert

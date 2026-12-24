@@ -101,8 +101,9 @@ def test_a_preview_with_manipulators_round_trips_exactly():
     assert got["ok"] and [m["field"] for m in out.manipulators] == ["depth"]
     back = round_trip(out)
     assert back.manipulators == out.manipulators and type(back.manipulators[0]["origin"][0]) is float
-    # appended, nothing renumbered; I12.1 appended `canvases` after it, FS-78 `removed`
-    assert [f.name for f in dataclasses.fields(out)][-3:] == ["manipulators", "canvases", "removed"]
+    # appended, nothing renumbered; I12.1 appended `canvases` after it, FS-78 `removed`, I1.5 the configs
+    tail = ["manipulators", "canvases", "removed", "configs", "config_names", "active_config"]
+    assert [f.name for f in dataclasses.fields(out)][-6:] == tail
 
 
 def test_the_outputs_are_not_trivial(outputs):

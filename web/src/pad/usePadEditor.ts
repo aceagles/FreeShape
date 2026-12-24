@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { suspendKeys } from '../input/keys'
 import { actionForKey, openText, reduce } from './editor'
+import { registerPadSink } from './padSink'
 import type { PadAction, PadText } from './editor'
 
 /** What opens the pad on one number field; the shape the dialogs of I5.6, dimensions and later number entry share. */
@@ -101,8 +102,10 @@ export function usePadEditor(opts: PadOptions): PadEditor {
       e.preventDefault()
     }
     window.addEventListener('keydown', onKey)
+    const unregister = registerPadSink((name) => apply({ kind: 'variable', name }))
     return () => {
       window.removeEventListener('keydown', onKey)
+      unregister()
       resume()
     }
   }, [active, apply, commit, cancel])

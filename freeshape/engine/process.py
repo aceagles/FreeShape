@@ -697,13 +697,15 @@ class ProcessEngine(Engine):
         return out
 
     def _insert_source(self, t, edit):
-        """The source an Assembly's `insert` edit reads: the whole Part Studio tab it names, so the Studio's package
-        goes to the worker with the edit. None for any other edit, or a tab that is no Part Studio of this Document
-        (the worker refuses it)."""
+        """The source an Assembly's `insert` edit reads: the whole Part Studio tab it names, in the configuration it
+        names (I1.8), so the Studio's package goes to the worker with the edit, carrying that configuration. None for
+        any other edit, or a tab that is no Part Studio of this Document (the worker refuses it)."""
         if t.kind != "assembly" or not isinstance(edit, dict) or edit.get("op") != "insert":
             return None
         tab = edit.get("tab")
         src = {"kind": "studio", "tab": tab, "part": None}
+        if edit.get("config") and isinstance(edit["config"], str):
+            src["config"] = edit["config"]
         hit = self._match(src) if isinstance(tab, str) else None
         return None if hit is None else dict(src, studio_name=str(hit.name))
 
@@ -727,14 +729,21 @@ class ProcessEngine(Engine):
         logged, no revision moves and nothing is rebuilt."""
         return self._call(self._get(tab), "measure", picks)
 
-    def published(self, tab):
+    def published(self, tab, config=None):
         """What the Part Studio tab `tab` publishes to the tabs that link it, as the worker's `upstream` call gives it
         (the package a Derived of it is built from): {"parts": [lean parts, Context bodies and surfaces left out],
-        "sketches": [SketchOut dicts], "connectors": [MateConnectorOut dicts], "aliases", "error", ...}; None while
-        the tab is errored. A query, cached as the tab's input of other tabs is (card I10.2: the browser's Derived
-        dialog lists a source's contents from it)."""
-        hit = self._lean(self._get(tab), ())
-        return None if hit is None else hit[1]
+        "sketches": [SketchOut dicts], "connectors": [MateConnectorOut dicts], "aliases", "error", "config_names",
+        ...}; None while the tab is errored. With `config` (one of its configuration names, I1.8) the parts, sketches
+        and connectors are those of that configuration. A query, cached as the tab's input of other tabs is (card
+        I10.2: the browser's Derived dialog lists a source's contents from it)."""
+        hit = self._lean(self._get(tab), (), (config,) if config else ())
+        if hit is None:
+            return None
+        pkg = hit[1]
+        sub = (pkg.get("configs") or {}).get(config) if config else None
+        if sub is None:
+            return pkg
+        return {**{k: v for k, v in pkg.items() if k != "configs"}, **sub}
 
     def base_outputs(self, tab, feature):
         """The model a feature dialog picks against, from the tab's worker (contract.Engine.base_outputs). A query."""

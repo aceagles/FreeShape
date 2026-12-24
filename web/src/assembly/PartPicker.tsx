@@ -21,6 +21,10 @@ export interface PickerStudio {
   tab: string
   name: string
   parts: readonly PickerPart[] | null
+  /** The names of its configurations (I1.9); empty when it has none or its outputs have not arrived. */
+  configs?: readonly string[]
+  /** Index into `configs` of the active one. */
+  activeConfig?: number
 }
 
 /** What a row stands for: one part of a Part Studio tab, or (`part` null) the whole Part Studio. */
@@ -89,6 +93,12 @@ export function PartPicker({ studios, choice, onChoose, onActivate, label = 'Par
   )
 }
 
+interface Loaded {
+  parts: readonly PickerPart[]
+  configs: readonly string[]
+  active: number
+}
+
 /**
  * The parts of each Part Studio tab in `tabs` (a tab of another kind is skipped), read from the tab's outputs and read again when
  * its revision rises. A tab whose outputs have not arrived has `parts` null; one that cannot be read has none. The list follows
@@ -97,7 +107,7 @@ export function PartPicker({ studios, choice, onChoose, onActivate, label = 'Par
 export function useStudioParts(store: ConnectionStore, documentId: string, tabs: readonly { id: string; kind: string; name: string }[]): PickerStudio[] {
   const studios = useMemo(() => tabs.filter((t) => t.kind === 'studio').map((t) => ({ id: t.id, name: t.name })), [tabs])
   const key = studios.map((t) => t.id).join('\n')
-  const [loaded, setLoaded] = useState<Record<string, readonly PickerPart[]>>({})
+  const [loaded, setLoaded] = useState<Record<string, Loaded>>({})
   const latest = useRef(0)
   useEffect(() => {
     const ids = key === '' ? [] : key.split('\n')
@@ -109,10 +119,10 @@ export function useStudioParts(store: ConnectionStore, documentId: string, tabs:
           const out = decodeOutputs(bytes)
           if (ctl.signal.aborted || !isStudio(out) || turn < (seen.get(tab) ?? 0)) return
           seen.set(tab, turn)
-          setLoaded((l) => ({ ...l, [tab]: out.parts.map((p) => ({ id: p.id, name: p.name, color: p.color })) }))
+          setLoaded((l) => ({ ...l, [tab]: { parts: out.parts.map((p) => ({ id: p.id, name: p.name, color: p.color })), configs: out.configNames, active: out.activeConfig } }))
         },
         () => {
-          if (!ctl.signal.aborted) setLoaded((l) => (tab in l ? l : { ...l, [tab]: [] }))
+          if (!ctl.signal.aborted) setLoaded((l) => (tab in l ? l : { ...l, [tab]: { parts: [], configs: [], active: 0 } }))
         },
       )
     }
@@ -124,5 +134,5 @@ export function useStudioParts(store: ConnectionStore, documentId: string, tabs:
       offs.forEach((off) => off())
     }
   }, [store, documentId, key])
-  return studios.map((t) => ({ tab: t.id, name: t.name, parts: loaded[t.id] ?? null }))
+  return studios.map((t) => ({ tab: t.id, name: t.name, parts: loaded[t.id]?.parts ?? null, configs: loaded[t.id]?.configs ?? [], activeConfig: loaded[t.id]?.active ?? 0 }))
 }

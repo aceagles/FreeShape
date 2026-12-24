@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { ReactNode } from 'react'
 import type { ConnectionStore } from '../net/connection'
 import { addTab, ApiError, closeDocument, deleteTab, fetchDocumentTabs, renameTab, saveDocument, takeOver } from '../net/api'
-import type { TabInfo } from '../net/connection'
+import type { NewTabKind, TabInfo } from '../net/connection'
 import { useConnection } from '../net/react'
 import { PadDemo, padResult } from '../pad/PadDemo'
 import type { PadDemoOptions, PadResult } from '../pad/PadDemo'
+import { ConfigTable } from '../dialog/ConfigTable'
 import { FeatureDialog } from '../dialog/FeatureDialog'
 import { useArchiveOpen, useDocumentDownload } from '../files/ArchiveFlow'
 import { ExportDialog } from '../files/ExportDialog'
@@ -25,6 +26,8 @@ import { AssemblyViewport } from '../assembly/AssemblyViewport'
 import { connectorItem, instanceItem, selectedInstance } from '../assembly/select'
 import type { ViewContextEvent } from '../selection/aimCommit'
 import { useAssembly } from '../assembly/useAssembly'
+import { StudioTable } from '../variables/StudioTable'
+import { useVariablesOutputs } from '../variables/useVariables'
 import { InsertPanel } from '../assembly/InsertPanel'
 import { MateDialog, mateDialogKeys } from '../assembly/MateDialog'
 import type { MateDone, MateStart } from '../assembly/MateDialog'
@@ -32,6 +35,7 @@ import { NEED_TWO_PARTS, preselection, previewOutputs } from '../assembly/mates'
 import type { MateView } from '../assembly/mates'
 import { assemblyCommands, assemblyStrip, assemblyToolState, instancesOf, useAssemblyTypes } from '../assembly/strip'
 import { FeaturePanel } from '../features/FeaturePanel'
+import { VariablesPanel } from '../features/VariablesPanel'
 import { useFeatureEdits } from '../features/useFeatureEdits'
 import { useStudioOutputs } from '../features/studioOutputs'
 import { MeasureReadout } from '../measure/MeasureReadout'
@@ -192,6 +196,8 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const [viewportEl, setViewportEl] = useState<HTMLElement | null>(null)
   const [dialog, setDialog] = useState<DialogState | null>(null)
   // the Export dialog (card I11.9): over the panel like a feature dialog; `format` is the one a menu item names
+  // the Part Studio tab whose Configurations table is open (card I1.7)
+  const [configuring, setConfiguring] = useState<string | null>(null)
   const [exporting, setExporting] = useState<{ tab: string; format?: ExportFormat } | null>(null)
   // the tab whose Insert panel is open (card I10.1)
   const [inserting, setInserting] = useState<string | null>(null)
@@ -286,6 +292,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const desktop = mode === 'desktop'
   const column = desktop ? desktopColumnWidth(width, collapsed, leftWidth) : columnWidth(width, collapsed)
   const tabKind = tabs.find((t) => t.id === currentTab)?.kind ?? null
+  const variableStudio = useVariablesOutputs(store, currentTab, tabKind === 'variables')
   const { outputs, error: studioError, retry: retryStudio } = useStudioOutputs(store, currentTab)
   // the outputs of the tab on screen (the loader keeps the last Part Studio's while an Assembly is open)
   const studio = outputs !== null && outputs.tab === currentTab && tabKind === 'studio' ? outputs : null
@@ -552,7 +559,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     remove: (m: { id: string }) => void sendEach([{ op: 'delete_mates', ids: [m.id] }], 'Could not delete the mate'),
   }
 
-  const add = async (kind: 'studio' | 'assembly') => {
+  const add = async (kind: NewTabKind) => {
     try {
       const r = await addTab(documentId, kind)
       store.setTabs(r.tabs)
@@ -744,6 +751,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     setSavedNote(r !== null && r.root !== undefined ? `Saved ${r.name} to ${r.root}` : null)
     if (r !== null && r.skipped.length > 0) failText('Surface bodies left out', `${r.name} was saved without ${r.skipped.join(', ')}: an STL holds solid bodies only, and ${r.skipped.length === 1 ? 'this one is a surface' : 'these are surfaces'}.`)
   }
+  const configurable = tabKind === 'studio' && studio !== null && !readOnly && !edits.busy && dialog === null && editingHere === null && !sketchHere && !sketch.opening
   // the Desktop feature toolbar's buttons that are not features: the ones the client has; the rest are disabled there
   const toolbarCommands = {
     undo: { run: undoCmd.run, enabled: !readOnly && undoCmd.enabled },
@@ -752,6 +760,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     iso: { run: () => void runViewCommand('iso') },
     export: { run: () => openExport(), enabled: exportable },
     import: { run: () => openExplorer('new') },
+    configs: { run: () => currentTab !== null && setConfiguring(currentTab), enabled: configurable },
   }
   // the Desktop sketch toolbar: what a tool button does is what the tablet strip's does (a Constrain tool is tool-first)
   const askCancelSketch = () => (sketch.view?.canUndo ? setModal({ kind: 'discard' }) : sketchStore.cancel())
@@ -1039,6 +1048,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
           onDownload={downloadDocument}
           canExport={exportable}
           onToggleDebug={debug.toggle}
+          configs={studio !== null && studio.configNames.length > 0 ? { names: studio.configNames, active: studio.activeConfig, disabled: readOnly || edits.busy || editingHere !== null || sketch.open, pick: edits.setActiveConfig } : undefined}
           menu={{ commands, state: menuState }}
           palette={{ open: paletteOpen, toggle: () => setPaletteOpen((o) => !o), shortcuts: () => setModal({ kind: 'shortcuts' }) }}
           narrow={width < NARROW_BELOW}
@@ -1108,10 +1118,10 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
           <ToolStrip
             strip="feature"
             defs={FEATURE_STRIP}
-            stateOf={(id) => (id === 'import' && tabKind === 'studio' ? 'ok' : studioToolState(id))}
+            stateOf={(id) => (id === 'import' && tabKind === 'studio' ? 'ok' : id === 'configs' ? (configurable ? 'ok' : 'off') : studioToolState(id))}
             disabled={tabKind !== 'studio' || editing !== null || dialog !== null || sketch.open || sketch.opening}
             width={width}
-            onStart={(id) => (id === 'import' ? openExplorer('add') : runTool(id))}
+            onStart={(id) => (id === 'import' ? openExplorer('add') : id === 'configs' ? toolbarCommands.configs.run() : runTool(id))}
           />
         )}
         <div className="shell-main">
@@ -1178,6 +1188,20 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
                 onPreview={(p) => setPreview(p === null ? null : { ...p, feature: editingHere.id, tab: editingHere.tab })}
                 onBase={setDialogBase}
                 onDone={endEdit}
+              />
+            )}
+            {configuring !== null && configuring === currentTab && studio !== null && (
+              <ConfigTable
+                key={configuring}
+                configs={studio.configs}
+                active={studio.activeConfig}
+                features={studio.features}
+                variables={variables}
+                onAccept={(edit) => {
+                  setConfiguring(null)
+                  void edits.setConfigs(edit)
+                }}
+                onCancel={() => setConfiguring(null)}
               />
             )}
             {exporting !== null && exporting.tab === currentTab && doc && (tabKind === 'studio' || tabKind === 'assembly') && (
@@ -1247,7 +1271,9 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
           {desktop && !collapsed && <Splitter width={column} onResize={resizeLeft} />}
           {/* data-dialog-base: the view draws an open dialog's base model, the one its picks resolve against (a test hook) */}
           <div className="shell-viewport" ref={setViewportEl} data-region="viewport" data-testid="shell-viewport" data-dialog-base={base !== null ? '' : undefined}>
-            {tabKind === 'assembly' ? (
+            {tabKind === 'variables' ? (
+              <StudioTable outputs={variableStudio} store={store} tab={currentTab} />
+            ) : tabKind === 'assembly' ? (
               <AssemblyViewport outputs={drawnAssembly} selection={selection} drag={mating ? undefined : assembly.edits.drag} visibility={viewState} measureLine={measureLine} onContext={onAssemblyContext} />
             ) : (
               <StudioViewport
@@ -1263,14 +1289,17 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
               />
             )}
             {sketchHere && <SketchViewOptions store={sketchStore} />}
-            <div className="chip-slot" data-testid="chip-slot" data-region="selection-chip">
-              {sketchHere ? <SketchChip store={sketchStore} /> : <SelectionChip store={selection} />}
-              {sketchHere && <ConstraintNote store={constraints} />}
-              {sketchHere && <ConstraintHint store={constraints} sketch={sketchStore} />}
-              {sketchHere && <DimensionHint tool={dimension} />}
-              {sketchHere && <EditHint tool={edit} />}
-              {sketchHere && <CopyHint tool={copy} />}
-            </div>
+            {tabKind !== 'variables' && (
+              <div className="chip-slot" data-testid="chip-slot" data-region="selection-chip">
+                {sketchHere ? <SketchChip store={sketchStore} /> : <SelectionChip store={selection} />}
+                {sketchHere && <ConstraintNote store={constraints} />}
+                {sketchHere && <ConstraintHint store={constraints} sketch={sketchStore} />}
+                {sketchHere && <DimensionHint tool={dimension} />}
+                {sketchHere && <EditHint tool={edit} />}
+                {sketchHere && <CopyHint tool={copy} />}
+              </div>
+            )}
+            {tabKind === 'studio' && !phone && <VariablesPanel outputs={studio} lifted={sketchHere} />}
             {measured.measure !== null && <MeasureReadout measure={measured.measure} pending={measured.pending} />}
           </div>
         </div>

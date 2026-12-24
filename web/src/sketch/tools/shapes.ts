@@ -1,9 +1,25 @@
 import type { Snap } from './snap'
 import type { Uv } from '../wire'
 
-/** The tools that place points: the strip's Line, Rectangle, Circle, Arc and Point; 'center_rectangle' is the Rectangle's other form. */
-export type DrawTool = 'line' | 'rectangle' | 'center_rectangle' | 'circle' | 'arc' | 'point'
-export const DRAW_TOOLS: readonly string[] = ['line', 'rectangle', 'center_rectangle', 'circle', 'arc', 'point']
+/** The tools that place points: the strip's Line, Rectangle, Circle, Arc, Center arc, Polygon and Point; 'center_rectangle' is the Rectangle's other form. */
+export type DrawTool = 'line' | 'rectangle' | 'center_rectangle' | 'circle' | 'arc' | 'arc_center' | 'polygon' | 'point'
+export const DRAW_TOOLS: readonly string[] = ['line', 'rectangle', 'center_rectangle', 'circle', 'arc', 'arc_center', 'polygon', 'point']
+
+/** The polygon's panel: how many sides (3 to 30, the server's bounds) and whether the pen's point is a corner or the middle of a side. */
+export type PolygonMode = 'inscribed' | 'circumscribed'
+export interface PolygonSettings {
+  sides: number
+  mode: PolygonMode
+}
+export const POLYGON_MIN_SIDES = 3
+export const POLYGON_MAX_SIDES = 30
+export const POLYGON_DEFAULT: PolygonSettings = { sides: 6, mode: 'inscribed' }
+
+/** What a tool needs beyond its picks: the polygon's settings, and the arc's turn (radians, the pen's signed travel round the centre; below 0 is clockwise). */
+export interface ShapeExtra {
+  polygon?: PolygonSettings
+  turn?: number
+}
 export const isDrawTool = (id: string): id is DrawTool => DRAW_TOOLS.includes(id)
 
 /** A committed point of a shape: where, what it snapped to, and (a line's chain) the id of the existing point it is. */
@@ -16,9 +32,9 @@ export interface Pick {
 }
 
 /** How many committed points make the shape: a circle's second is its rim, an arc's third is a point it passes through. */
-export const PICKS: Record<DrawTool, number> = { line: 2, rectangle: 2, center_rectangle: 2, circle: 2, arc: 3, point: 1 }
+export const PICKS: Record<DrawTool, number> = { line: 2, rectangle: 2, center_rectangle: 2, circle: 2, arc: 3, arc_center: 3, polygon: 2, point: 1 }
 
-const SHAPE: Record<DrawTool, string> = { line: 'line', rectangle: 'rect', center_rectangle: 'center_rect', circle: 'circle', arc: 'arc3', point: 'point' }
+const SHAPE: Record<DrawTool, string> = { line: 'line', rectangle: 'rect', center_rectangle: 'center_rect', circle: 'circle', arc: 'arc3', arc_center: 'arc_center', polygon: 'polygon', point: 'point' }
 
 export interface Constraint {
   type: string
@@ -33,7 +49,8 @@ export interface Constraint {
 export function snapConstraints(tool: DrawTool, picks: readonly Pick[]): Constraint[] {
   const out: Constraint[] = []
   // the picks that become the sketch's own points: a circle's rim and an arc's through point are not constrained
-  const placed = tool === 'circle' ? 1 : tool === 'arc' ? 2 : picks.length
+  // (an arc's end only gives a direction, and a polygon's corner is where its first corner or side goes)
+  const placed = tool === 'circle' || tool === 'polygon' ? 1 : tool === 'arc' || tool === 'arc_center' ? 2 : picks.length
   for (let i = 0; i < Math.min(placed, picks.length); i++) {
     const p = picks[i]!
     if (p.point) continue
@@ -48,16 +65,30 @@ export function snapConstraints(tool: DrawTool, picks: readonly Pick[]): Constra
 const pickBody = (p: Pick): Uv | { at: Uv; point: string } => (p.point ? { at: p.uv, point: p.point } : p.uv)
 
 /** The sketch.add message (without its type) for a finished shape. */
-export function addBody(tool: DrawTool, picks: readonly Pick[], construction = false): Record<string, unknown> {
+export function addBody(tool: DrawTool, picks: readonly Pick[], construction = false, extra: ShapeExtra = {}): Record<string, unknown> {
   const constraints = snapConstraints(tool, picks)
   const body: Record<string, unknown> = { shape: SHAPE[tool], picks: (tool === 'circle' ? picks.slice(0, 1) : picks).map(pickBody) }
   if (tool === 'circle') {
     const [c, r] = [picks[0]!.uv, picks[1]!.uv]
     body['radius'] = Math.hypot(r[0] - c[0], r[1] - c[1])
   }
+  if (tool === 'arc_center') body['sweep'] = arcTurn(picks, extra.turn)
+  if (tool === 'polygon') {
+    const { sides, mode } = extra.polygon ?? POLYGON_DEFAULT
+    body['sides'] = sides
+    body['mode'] = mode
+  }
   if (construction) body['construction'] = true
   if (constraints.length > 0) body['constraints'] = constraints
   return body
+}
+
+/** The sign and size of a centre arc's sweep as the server reads it (below 0 is clockwise): the pen's travel, or without it the side of the start the end is on. */
+export function arcTurn(picks: readonly Pick[], turn?: number): number {
+  if (turn !== undefined && turn !== 0) return turn
+  const [c, a, b] = [picks[0]!.uv, picks[1]!.uv, picks[2]!.uv]
+  const x = (a[0] - c[0]) * (b[1] - c[1]) - (a[1] - c[1]) * (b[0] - c[0])
+  return x < 0 ? -1 : 1
 }
 
 const dist = (a: Uv, b: Uv): number => Math.hypot(a[0] - b[0], a[1] - b[1])
@@ -68,6 +99,11 @@ export function degenerate(tool: DrawTool, picks: readonly Pick[], next: Uv): bo
   const eps = 1e-6
   if (picks.some((p) => dist(p.uv, next) < eps)) return true
   if (tool === 'arc' && picks.length === 2) return Math.abs(cross(picks[0]!.uv, picks[1]!.uv, next)) < eps
+  if (tool === 'arc_center' && picks.length === 2) {
+    // the end only gives a direction: the same direction as the start makes no arc
+    const [c, a] = [picks[0]!.uv, picks[1]!.uv]
+    return Math.abs(cross(c, a, next)) < eps * Math.max(1, dist(c, a), dist(c, next)) && (a[0] - c[0]) * (next[0] - c[0]) + (a[1] - c[1]) * (next[1] - c[1]) > 0
+  }
   if (tool.endsWith('rectangle') && picks.length === 1) return Math.abs(next[0] - picks[0]!.uv[0]) < eps || Math.abs(next[1] - picks[0]!.uv[1]) < eps
   return false
 }
@@ -89,7 +125,7 @@ export function circleThrough(a: Uv, b: Uv, c: Uv): { c: Uv; r: number } | null 
 }
 
 /** The rubber band: the shape so far as polylines in sketch coordinates, with the pen at `cur`. */
-export function rubberBand(tool: DrawTool, picks: readonly Pick[], cur: Uv): Uv[][] {
+export function rubberBand(tool: DrawTool, picks: readonly Pick[], cur: Uv, extra: ShapeExtra = {}): Uv[][] {
   const p0 = picks[0]?.uv
   if (!p0) return []
   switch (tool) {
@@ -118,7 +154,35 @@ export function rubberBand(tool: DrawTool, picks: readonly Pick[], cur: Uv): Uv[
       const sweep = ccw(sa, ma) <= ccw(sa, ea) ? ccw(sa, ea) : -ccw(ea, sa)
       return [Array.from({ length: SEGMENTS + 1 }, (_, i) => [o.c[0] + o.r * Math.cos(sa + (sweep * i) / SEGMENTS), o.c[1] + o.r * Math.sin(sa + (sweep * i) / SEGMENTS)] as Uv)]
     }
+    case 'arc_center': {
+      if (picks.length === 1) return [[p0, cur]]
+      const [c, a] = [p0, picks[1]!.uv]
+      const r = dist(c, a)
+      const sa = Math.atan2(a[1] - c[1], a[0] - c[0])
+      const ea = Math.atan2(cur[1] - c[1], cur[0] - c[0])
+      const ccw = (((ea - sa) % TAU) + TAU) % TAU
+      const sweep = (extra.turn !== undefined && extra.turn !== 0 ? extra.turn : cross(c, a, cur)) < 0 ? ccw - TAU : ccw
+      // the spokes of the arc, so the centre it turns about shows
+      return [[c, a], [c, cur], Array.from({ length: SEGMENTS + 1 }, (_, i) => [c[0] + r * Math.cos(sa + (sweep * i) / SEGMENTS), c[1] + r * Math.sin(sa + (sweep * i) / SEGMENTS)] as Uv)]
+    }
+    case 'polygon': {
+      const { sides, mode } = extra.polygon ?? POLYGON_DEFAULT
+      return [polygonCorners(p0, cur, sides, mode)]
+    }
     default:
       return []
   }
+}
+
+const TAU = 2 * Math.PI
+
+/** The closed outline of the polygon the server makes (sketch_ops.polygon): `corner` is a vertex when inscribed, the middle of the first side when circumscribed. */
+export function polygonCorners(c: Uv, corner: Uv, sides: number, mode: PolygonMode): Uv[] {
+  const r = dist(c, corner)
+  if (r === 0) return [c]
+  const a0 = Math.atan2(corner[1] - c[1], corner[0] - c[0])
+  const step = TAU / sides
+  const [from, R] = mode === 'inscribed' ? [a0, r] : [a0 - step / 2, r / Math.cos(step / 2)]
+  const out = Array.from({ length: sides }, (_, k) => [c[0] + R * Math.cos(from + k * step), c[1] + R * Math.sin(from + k * step)] as Uv)
+  return [...out, out[0]!]
 }

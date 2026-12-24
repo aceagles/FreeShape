@@ -3757,3 +3757,58 @@ shots.push(
   { name: 'standard-pane', mock: null, mode: 'desktop', steps: (page) => standardPane(page, true, false), after: (page) => closeAll(page.request) },
   { name: 'standard-sizes', mock: null, mode: 'desktop', steps: (page) => standardPane(page, true, true), after: (page) => closeAll(page.request) },
 )
+
+/** I3.3: a new sketch on Top with `tool` chosen from the Draw group of the tablet strip. */
+async function drawingWith(page: Page, tool: RegExp): Promise<void> {
+  await openApp(page)
+  await openNewSketch(page, 'Top')
+  await page.locator('.tool-strip').getByRole('button', { name: /^Draw/ }).click()
+  await page.getByRole('menu', { name: 'Draw' }).getByRole('menuitem', { name: tool }).click()
+  await page.getByTestId('aim-hint').waitFor()
+}
+
+shots.push(
+  {
+    name: 'sketch-polygon-panel',
+    mock: 'dialog', // the Polygon tool on a new sketch, its centre placed and the pen down for the corner: the Sides and Mode panel in the dialog area, the six sided outline as the band
+    steps: async (page) => {
+      await drawingWith(page, /^Polygon/)
+      await place(page, await screenFor(page, -18, -8))
+      const corner = await screenFor(page, -11, -8)
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 10, x: corner.x - 12, y: corner.y },
+        { phase: 'move', kind: 'pen', id: 10, ...corner }, // a move after the press, so a held pen does not open the radial menu
+      ])
+      await page.locator('[data-kind="band"]').waitFor({ state: 'attached' })
+      await page.getByTestId('polygon-panel').waitFor()
+    },
+    after: closeAllDiscard,
+  },
+  {
+    name: 'sketch-polygon-pad',
+    mock: 'dialog', // the same, with Sides tapped: the number on the pad, the polygon's panel above it
+    steps: async (page) => {
+      await drawingWith(page, /^Polygon/)
+      await page.getByTestId('polygon-panel').getByRole('button', { name: /^Sides/ }).click()
+      await page.getByTestId('pad').waitFor()
+    },
+    after: closeAllDiscard,
+  },
+  {
+    name: 'sketch-arc-center-aim',
+    mock: 'sketch', // the Center arc tool with its centre and start placed and the pen down a third of the way round: the spokes and the arc the pen has swept
+    steps: async (page) => {
+      await drawingWith(page, /^Center arc/)
+      await place(page, await screenFor(page, -30, 10))
+      await place(page, await screenFor(page, -24, 10))
+      const at = (a: number) => screenFor(page, -30 + 6 * Math.cos((a * Math.PI) / 180), 10 + 6 * Math.sin((a * Math.PI) / 180))
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 10, ...(await at(40)) },
+        { phase: 'move', kind: 'pen', id: 10, ...(await at(80)) },
+        { phase: 'move', kind: 'pen', id: 10, ...(await at(120)) },
+      ])
+      await page.locator('[data-kind="band"]').first().waitFor({ state: 'attached' })
+    },
+    after: closeAllDiscard,
+  },
+)

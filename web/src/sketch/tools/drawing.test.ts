@@ -213,6 +213,66 @@ describe('the other drawing tools', () => {
   })
 })
 
+describe('the centre arc and polygon tools', () => {
+  const C: [number, number] = [10, 30]
+  const S: [number, number] = [15, 30]
+  /** The pen goes down at the first angle and moves round the centre through the others, lifting at the last. */
+  const turnThrough = (degrees: number[]) => {
+    const at = (a: number) => r.at([C[0] + 8 * Math.cos((a * Math.PI) / 180), C[1] + 8 * Math.sin((a * Math.PI) / 180)])
+    r.pen('pointerdown', at(degrees[0]!))
+    for (const a of degrees.slice(1)) r.pen('pointermove', at(a))
+    r.pen('pointerup', at(degrees[degrees.length - 1]!))
+  }
+
+  it('the Center arc tool sends the centre, the start and the end with the pen\'s counterclockwise turn as the sweep', async () => {
+    r.store.chooseTool('arc_center')
+    r.stroke(r.at(C))
+    r.stroke(r.at(S))
+    expect(r.mode.report()!.draw.picks).toHaveLength(2)
+    // 300 degrees round, past half way: the arc is the long way
+    turnThrough([60, 120, 180, 240, 300])
+    await r.flush()
+    expect(r.adds()).toHaveLength(1)
+    const m = r.adds()[0]!
+    expect(m['shape']).toBe('arc_center')
+    const picks = m['picks'] as number[][]
+    close(picks[0]!, C)
+    close(picks[1]!, S)
+    expect(m['sweep'] as number).toBeCloseTo((300 * Math.PI) / 180, 1)
+  })
+
+  it('a pen that turns clockwise sends a sweep below zero', async () => {
+    r.store.chooseTool('arc_center')
+    r.stroke(r.at(C))
+    r.stroke(r.at(S))
+    turnThrough([-60, -120, -170])
+    await r.flush()
+    expect(r.adds()[0]!['sweep'] as number).toBeLessThan(-2.5)
+  })
+
+  it('the Polygon tool sends its centre and corner with the sides and mode of the panel', async () => {
+    r.store.chooseTool('polygon')
+    r.stroke(r.at(C))
+    r.stroke(r.at(S))
+    await r.flush()
+    expect(r.adds()[0]).toMatchObject({ shape: 'polygon', sides: 6, mode: 'inscribed' })
+    r.store.setPolygon({ sides: 5, mode: 'circumscribed' })
+    r.stroke(r.at(C))
+    r.stroke(r.at(S))
+    await r.flush()
+    expect(r.adds()[1]).toMatchObject({ shape: 'polygon', sides: 5, mode: 'circumscribed' })
+    expect((r.adds()[1]!['picks'] as number[][]).length).toBe(2)
+  })
+
+  it('shows the polygon\'s outline as the band once the centre is placed', () => {
+    r.store.chooseTool('polygon')
+    r.stroke(r.at(C))
+    r.pen('pointerdown', r.at(S))
+    r.mode.update()
+    expect(r.parent.querySelectorAll('[data-kind="band"]').length).toBe(1)
+  })
+})
+
 // F13: a line chain ends the way the desktop sketcher ends it (freeshape/ui/sketcher.py: escape, double_click, _draw_click)
 describe('ending a shape without adding it', () => {
   const mouse = (type: 'pointerdown' | 'pointermove' | 'pointerup', p: { x: number; y: number }, button = 0) =>

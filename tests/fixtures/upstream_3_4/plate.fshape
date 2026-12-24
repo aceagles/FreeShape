@@ -1,0 +1,491 @@
+{
+ "format": "freeshape",
+ "version": 2,
+ "name": "Plate",
+ "uid": "575d425ca72643c2b085810b7a5753a9",
+ "derived_copies": {},
+ "plugin_copies": {},
+ "features": [
+  {
+   "id": "F1",
+   "type": "sketch",
+   "name": "Sketch 1",
+   "suppressed": false,
+   "params": {
+    "plane": {
+     "kind": "std",
+     "name": "Top"
+    },
+    "sketch": {
+     "points": {
+      "origin": [
+       0.0,
+       0.0
+      ],
+      "p1": [
+       0.0,
+       0.0
+      ],
+      "p2": [
+       40.0,
+       0.0
+      ],
+      "p3": [
+       40.0,
+       30.0
+      ],
+      "p4": [
+       0.0,
+       30.0
+      ]
+     },
+     "entities": {
+      "l5": {
+       "type": "line",
+       "p1": "p1",
+       "p2": "p2",
+       "construction": false
+      },
+      "l6": {
+       "type": "line",
+       "p1": "p2",
+       "p2": "p3",
+       "construction": false
+      },
+      "l7": {
+       "type": "line",
+       "p1": "p3",
+       "p2": "p4",
+       "construction": false
+      },
+      "l8": {
+       "type": "line",
+       "p1": "p4",
+       "p2": "p1",
+       "construction": false
+      }
+     },
+     "constraints": []
+    }
+   }
+  },
+  {
+   "id": "F2",
+   "type": "extrude",
+   "name": "Extrude 1",
+   "suppressed": false,
+   "params": {
+    "creation": "solid",
+    "regions": [
+     {
+      "sketch": "F1",
+      "c": [
+       20.0,
+       14.999999999999996,
+       0.0
+      ],
+      "area": 1199.9999999999998,
+      "loops": 1,
+      "edges": 4,
+      "outer": [
+       "l5",
+       "l6",
+       "l7",
+       "l8"
+      ],
+      "box": [
+       [
+        -1e-07,
+        -1e-07,
+        -1e-07
+       ],
+       [
+        40.0000001,
+        30.0000001,
+        1e-07
+       ]
+      ],
+      "bb": [
+       [
+        -1e-07,
+        -1e-07,
+        -1e-07
+       ],
+       [
+        40.0000001,
+        30.0000001,
+        1e-07
+       ]
+      ]
+     }
+    ],
+    "faces": [],
+    "curves": [],
+    "thickness": 2.0,
+    "thickness2": 1.0,
+    "thin_side": "mid",
+    "end": "blind",
+    "depth": 10,
+    "depth2": 10.0,
+    "second": false,
+    "end2": "blind",
+    "flip": false,
+    "draft": false,
+    "draft_angle": 3.0,
+    "draft2": false,
+    "draft_angle2": 3.0,
+    "own_direction": false,
+    "direction": null,
+    "start_offset": false,
+    "start_dist": 5.0,
+    "start_flip": false,
+    "flip2": false,
+    "op": "new"
+   }
+  },
+  {
+   "id": "F3",
+   "type": "sketch",
+   "name": "Sketch 2",
+   "suppressed": false,
+   "params": {
+    "plane": {
+     "kind": "std",
+     "name": "Top"
+    },
+    "sketch": {
+     "points": {
+      "origin": [
+       0.0,
+       0.0
+      ],
+      "p1": [
+       10.0,
+       15.0
+      ]
+     },
+     "entities": {
+      "c2": {
+       "type": "circle",
+       "c": "p1",
+       "r": 4.0,
+       "construction": false
+      }
+     },
+     "constraints": []
+    }
+   }
+  },
+  {
+   "id": "F4",
+   "type": "extrude",
+   "name": "Extrude 2",
+   "suppressed": false,
+   "params": {
+    "creation": "solid",
+    "regions": [
+     {
+      "sketch": "F3",
+      "c": [
+       10.0,
+       15.0,
+       0.0
+      ],
+      "area": 50.26548245743667,
+      "loops": 1,
+      "edges": 1,
+      "outer": [
+       "c2"
+      ],
+      "box": [
+       [
+        5.9999999,
+        10.9999999,
+        -1e-07
+       ],
+       [
+        14.0000001,
+        19.0000001,
+        1e-07
+       ]
+      ],
+      "bb": [
+       [
+        5.9999999,
+        10.9999999,
+        -1e-07
+       ],
+       [
+        14.0000001,
+        19.0000001,
+        1e-07
+       ]
+      ]
+     }
+    ],
+    "faces": [],
+    "curves": [],
+    "thickness": 2.0,
+    "thickness2": 1.0,
+    "thin_side": "mid",
+    "end": "blind",
+    "depth": 10,
+    "depth2": 10.0,
+    "second": false,
+    "end2": "blind",
+    "flip": false,
+    "draft": false,
+    "draft_angle": 3.0,
+    "draft2": false,
+    "draft_angle2": 3.0,
+    "own_direction": false,
+    "direction": null,
+    "start_offset": false,
+    "start_dist": 5.0,
+    "start_flip": false,
+    "flip2": false,
+    "op": "remove"
+   }
+  },
+  {
+   "id": "F5",
+   "type": "fillet",
+   "name": "Fillet 1",
+   "suppressed": false,
+   "params": {
+    "edges": [
+     {
+      "part": "F2:p1",
+      "kind": "edge",
+      "len": 10.0,
+      "c": [
+       40.0,
+       30.0,
+       5.0
+      ],
+      "type": 0,
+      "d": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "p0": [
+       40.0,
+       30.0,
+       0.0
+      ],
+      "p1": [
+       40.0,
+       30.0,
+       10.0
+      ],
+      "bb": [
+       [
+        -1e-07,
+        -1e-07,
+        -1e-07
+       ],
+       [
+        40.0000001,
+        30.0000001,
+        10.0000001
+       ]
+      ],
+      "ctx": {
+       "convex": true,
+       "adj": [
+        [
+         -0.0,
+         1.0,
+         -0.0
+        ],
+        [
+         1.0,
+         -0.0,
+         -0.0
+        ]
+       ]
+      },
+      "name": "F2|F1.l6&F2|F1.l7"
+     }
+    ],
+    "radius": 3.0,
+    "variable": false,
+    "radius2": 1.0,
+    "tangent": true
+   }
+  },
+  {
+   "id": "F6",
+   "type": "sketch",
+   "name": "Sketch 3",
+   "suppressed": false,
+   "params": {
+    "plane": {
+     "kind": "std",
+     "name": "Top"
+    },
+    "sketch": {
+     "points": {
+      "origin": [
+       0.0,
+       0.0
+      ],
+      "p1": [
+       60.0,
+       15.0
+      ]
+     },
+     "entities": {
+      "c2": {
+       "type": "circle",
+       "c": "p1",
+       "r": 4.0,
+       "construction": false
+      }
+     },
+     "constraints": []
+    }
+   }
+  },
+  {
+   "id": "F7",
+   "type": "extrude",
+   "name": "Extrude 3",
+   "suppressed": false,
+   "params": {
+    "creation": "solid",
+    "regions": [
+     {
+      "sketch": "F6",
+      "c": [
+       60.0,
+       15.0,
+       0.0
+      ],
+      "area": 50.265482457436676,
+      "loops": 1,
+      "edges": 1,
+      "outer": [
+       "c2"
+      ],
+      "box": [
+       [
+        55.9999999,
+        10.9999999,
+        -1e-07
+       ],
+       [
+        64.0000001,
+        19.0000001,
+        1e-07
+       ]
+      ],
+      "bb": [
+       [
+        55.9999999,
+        10.9999999,
+        -1e-07
+       ],
+       [
+        64.0000001,
+        19.0000001,
+        1e-07
+       ]
+      ]
+     }
+    ],
+    "faces": [],
+    "curves": [],
+    "thickness": 2.0,
+    "thickness2": 1.0,
+    "thin_side": "mid",
+    "end": "blind",
+    "depth": 30,
+    "depth2": 10.0,
+    "second": false,
+    "end2": "blind",
+    "flip": false,
+    "draft": false,
+    "draft_angle": 3.0,
+    "draft2": false,
+    "draft_angle2": 3.0,
+    "own_direction": false,
+    "direction": null,
+    "start_offset": false,
+    "start_dist": 5.0,
+    "start_flip": false,
+    "flip2": false,
+    "op": "new"
+   }
+  },
+  {
+   "id": "F8",
+   "type": "mate_connector",
+   "name": "Mate connector 1",
+   "suppressed": false,
+   "params": {
+    "on": {
+     "kind": "face",
+     "ref": {
+      "part": "F2:p1",
+      "kind": "face",
+      "area": 1147.8031010131401,
+      "c": [
+       20.40540119046851,
+       14.975886980677569,
+       10.0
+      ],
+      "type": 0,
+      "n": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "out": true,
+      "bb": [
+       [
+        -1e-07,
+        -1e-07,
+        -1e-07
+       ],
+       [
+        40.0000001,
+        30.0000001,
+        10.0000001
+       ]
+      ],
+      "ctx": {
+       "outline": "convex"
+      },
+      "name": "F2|end"
+     }
+    },
+    "point": 0,
+    "flip": false,
+    "rotate": 0.0,
+    "dx": 0.0,
+    "dy": 0.0,
+    "dz": 0.0,
+    "align_z": null,
+    "align_x": null
+   }
+  }
+ ],
+ "rollback": null,
+ "overrides": {},
+ "hidden": [],
+ "hidden_features": [],
+ "folders": {},
+ "configs": {
+  "rows": [],
+  "active": 0
+ },
+ "versions": [],
+ "plane_sizes": {},
+ "named_views": {},
+ "units": "mm",
+ "version_blobs": {},
+ "part_aliases": {},
+ "simulation": {}
+}

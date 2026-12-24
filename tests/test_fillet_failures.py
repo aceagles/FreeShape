@@ -343,3 +343,84 @@ def test_search_apart_gives_the_last_value_reported_and_whether_the_search_finis
         report(0.5)
         raise RuntimeError("a trial broke")
     assert K._search_apart(broke, 30.0) == (0.5, False)             # what it had found is kept; it did not finish
+
+
+# The search's child is ended only by the process that forked it, a tab's worker. The engine SIGKILLs that worker when
+# the tab closes or restarts or its build is cancelled, so the child must go with it and must not hold its pipes open.
+def _fds_held(report):
+    report(len(os.listdir("/proc/self/fd")))
+
+
+@linux_only
+def test_the_search_child_holds_only_stdio_and_its_result_pipe():
+    r, w = os.pipe()                                                # something the child would otherwise inherit
+    try:
+        held, finished = K._search_apart(_fds_held, 30.0)
+    finally:
+        os.close(r)
+        os.close(w)
+    assert finished and held <= 5, held                             # 0, 1, 2, the result pipe, and the listing's own
+
+
+def _never_returns(report):
+    import time
+    report(1.0)
+    time.sleep(600)
+
+
+def _search_that_never_returns():
+    return K._search_apart(_never_returns, 300.0)
+
+
+def _children_of(pid):
+    """pids whose parent is `pid` and that are still running (not zombies)."""
+    out = []
+    for d in os.listdir("/proc"):
+        if d.isdigit():
+            try:
+                state, ppid = open(f"/proc/{d}/stat").read().rsplit(")", 1)[1].split()[:2]
+            except OSError:
+                continue
+            if int(ppid) == pid and state != "Z":
+                out.append(int(d))
+    return out
+
+
+def _running(pid):
+    try:
+        return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+@linux_only
+def test_killing_the_worker_mid_search_ends_the_search_child_and_the_worker_is_seen_dead():
+    import multiprocessing
+    import time
+    from concurrent.futures import ProcessPoolExecutor
+    from freeshape.engine import process as P
+    pool = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"))
+    try:
+        fut = pool.submit(_search_that_never_returns)
+        (proc,) = pool._processes.values()
+        end = time.monotonic() + 120
+        while not (kids := _children_of(proc.pid)) and time.monotonic() < end:
+            time.sleep(0.2)
+        assert len(kids) == 1, f"the worker never forked its search: {kids}"
+        proc.kill()                                                 # what ProcessEngine._stop does to a busy worker
+        t0 = time.monotonic()
+        assert P._wait_exit(proc, 10), "the killed worker does not look dead: its sentinel is still held open"
+        with pytest.raises(Exception):                              # BrokenProcessPool: the call waiting on it ends
+            fut.result(timeout=10)
+        while _running(kids[0]) and time.monotonic() - t0 < 10:
+            time.sleep(0.1)
+        assert not _running(kids[0]), "the search's child outlived the worker that forked it"
+        assert time.monotonic() - t0 < 15
+    finally:
+        import signal
+        for pid in kids if "kids" in dir() else []:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        pool.shutdown(wait=False, cancel_futures=True)

@@ -1507,12 +1507,54 @@ def _try_blend(make, shape, edge_list, size, with_history=False, two=None, why=N
 SEARCH_LIMIT_S = 15.0        # how long the search for the size an error message names may take before it is ended
 
 
+def _libc():
+    try:
+        import ctypes
+        return ctypes.CDLL(None, use_errno=True)
+    except Exception:   # noqa: BLE001 -- without it the child still has its CPU limit
+        return None
+
+
+def _search_child_guard(libc, parent, keep, limit):
+    """Run first in _search_apart's child, so that it cannot outlive or stand in for the process that forked it.
+    That process is a tab's worker, and the engine SIGKILLs it when the tab closes or restarts, or its build is
+    cancelled; only that process ever ends the child. So: the kernel kills the child when its parent dies; a CPU
+    limit ends it whatever happens; and every descriptor it inherited is closed apart from stdio and `keep`, since
+    the worker's sentinel and queue pipes held open here would make a killed worker look alive to the engine."""
+    import os
+    import resource
+    import signal
+    if libc is not None:
+        libc.prctl(1, int(signal.SIGKILL), 0, 0, 0)                 # PR_SET_PDEATHSIG
+    if os.getppid() != parent:                                      # the parent died before the line above
+        os._exit(1)
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_CPU)
+        want = int(limit) + 10
+        if hard != resource.RLIM_INFINITY:
+            want = min(want, hard)
+        resource.setrlimit(resource.RLIMIT_CPU, (want, hard))       # SIGXCPU ends the child at `want` s of CPU
+    except (ValueError, OSError):
+        pass
+    try:
+        fds = [int(n) for n in os.listdir("/proc/self/fd")]
+    except OSError:
+        fds = range(3, 4096)
+    for fd in fds:
+        if fd > 2 and fd != keep:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 def _search_apart(search, limit=None):
     """(the last value `search(report)` reported or None, whether the search finished). `search` calls
     `report(value)` each time it has a better answer. OpenCascade's blend builder does not return for some sizes
     (FS-78: a round on a flange edge whose trial radii ran for minutes), and nothing can stop it from inside the
     process, so on Linux the search runs in a forked child that is ended after `limit` seconds (SEARCH_LIMIT_S);
-    what it reported by then is kept. Elsewhere, and where the fork fails, it runs here and is not bounded."""
+    what it reported by then is kept. Elsewhere, and where the fork fails, it runs here and is not bounded.
+    The child does not outlive this process (_search_child_guard)."""
     import os
     import sys
     last = [None]
@@ -1524,6 +1566,8 @@ def _search_apart(search, limit=None):
     import time
     import warnings
     limit = SEARCH_LIMIT_S if limit is None else limit
+    libc = _libc()                                                   # loaded here: the child must not import
+    parent = os.getpid()
     r, w = os.pipe()
     try:
         with warnings.catch_warnings():
@@ -1537,7 +1581,7 @@ def _search_apart(search, limit=None):
     if pid == 0:
         code = 1
         try:
-            os.close(r)
+            _search_child_guard(libc, parent, w, limit)
             search(lambda v: os.write(w, f"{float(v)!r}\n".encode()))
             os.write(w, b"done\n")
             code = 0

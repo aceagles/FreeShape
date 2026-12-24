@@ -289,6 +289,7 @@ SLOW_TESTS = {
     "test_loft_guides.py::test_holes_are_lofted_unguided",
     "test_loft_guides.py::test_guides_through_profile_corners_and_circle_profiles",
     "test_fillet_failures.py::test_a_search_trial_that_never_returns_does_not_hold_up_the_fillet_error",
+    "test_fillet_failures.py::test_killing_the_worker_mid_search_ends_the_search_child_and_the_worker_is_seen_dead",
 }
 
 

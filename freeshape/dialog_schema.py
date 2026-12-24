@@ -1582,11 +1582,17 @@ def removes_material(ftype, params):
     return op in ("remove", "intersect")
 
 
+# Features that trim the parts they change without an op to say so: a Chamfer always takes material off, a Fillet
+# does on a convex edge (on a concave one it adds, and nothing is taken away).
+TRIMS_PARTS = frozenset({"chamfer", "fillet"})
+
+
 def removed_shape(ftype, params, base_state, built):
     """The material a previewed feature takes away, as one shape (`features.removed_material` between the model
     before it and `built`, the previewed model), or None: a feature not set to remove material, or one that took
-    nothing away."""
-    if built is None or not removes_material(ftype, params):
+    nothing away. A Chamfer and a Fillet count too (TRIMS_PARTS): what they cut lies inside the part they change,
+    so the Browser client, which draws the preview over that part, shows nothing of it without this."""
+    if built is None or not (removes_material(ftype, params) or ftype in TRIMS_PARTS):
         return None
     return F.removed_material(base_state, built)
 

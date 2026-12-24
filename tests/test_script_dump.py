@@ -157,6 +157,33 @@ def test_saved_project_keeps_live_links_after_moving_folder(tmp_path):
     assert opened_drawing.error is None and opened_drawing.shape is not None
 
 
+def test_groups_connectors_and_mate_limits_survive(tmp_path):
+    """What this fork's Assemblies hold beyond upstream's: Groups, connectors made in the Assembly, and a mate's
+    limits and stored Mate values."""
+    studio, asm, _dwg = _hinge()
+    revolute = next(m for m in asm.mates if m["type"] == "revolute")
+    asm.set_limits(revolute["id"], "rz", -30.0, 45.0)
+    import itertools
+    mated = {frozenset((m["a"]["inst"], m["b"]["inst"])) for m in asm.mates}
+    pair = next(list(c) for c in itertools.combinations([i["id"] for i in asm.instances], 2)
+                if frozenset(c) not in mated)                # (a mate inside a Group is an error)
+    gid = asm.add_group(pair)
+    asm.add_instance_origin_connector(pair[0], name="Leaf origin")
+    assert asm.groups and asm.connectors and not asm.errors
+    text, ws = _roundtrip([studio, asm], tmp_path)
+    assert "groups=" in text and "connectors=" in text
+    _s2, a2 = ws.documents()
+    assert not ws.errors() and not a2.errors
+    assert a2.groups == asm.groups and a2.group_of(pair[0])["id"] == gid
+    assert a2.connectors == asm.connectors
+    again = a2.mate(revolute["id"])
+    assert again["limits"] == {"rz": [-30.0, 45.0]}
+    assert again["values"] == pytest.approx(revolute["values"])
+    for inst in asm.instances:
+        assert np.allclose(a2.T(inst["id"]), asm.T(inst["id"]), atol=1e-6)
+    assert [(m["id"], m["type"]) for m in a2.mates] == [(m["id"], m["type"]) for m in asm.mates]
+
+
 def test_a_part_studio_not_in_the_script_keeps_a_copy(tmp_path):
     studio, asm, _dwg = _hinge()
     text, ws = _roundtrip([asm], tmp_path)                    # the assembly alone

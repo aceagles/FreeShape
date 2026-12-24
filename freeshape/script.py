@@ -158,6 +158,7 @@ class Assembly(_Builder):
                 "instances": self.instances, "mates": self.mates,
                 "explode": s.get("explode", {"steps": [], "amount": 1.0}), "relations": s.get("relations", []),
                 "patterns": s.get("patterns", []), "subs": s.get("subs", []),
+                "groups": s.get("groups", []), "connectors": s.get("connectors", []),
                 "named_views": s.get("named_views", {}), "units": s.get("units", "mm"), "blobs": s.get("blobs", {})}
 
     def _make(self, refresh=True):
@@ -166,6 +167,9 @@ class Assembly(_Builder):
         a.asm_resolver = self.ws.resolve_assembly
         if refresh:
             a.refresh(solve=True, notify=False)
+            for r in a.relations:                    # a relation written in upstream's form was converted with no
+                if r.get("phase") is None:           # phase (inert): hold it where the parts are now
+                    a._capture_phase(r)
         a.dirty = True
         return a
 
@@ -580,6 +584,30 @@ def _sketch_lines(w, var, sk, ind):
     return out
 
 
+def _copies(doc, method):
+    """Upstream's in-file copies of Derived parts and plugin features, when the document keeps any. This fork's
+    Part Studio keeps neither (a Derived part reads its source through links.py, a plugin feature's last build is
+    a blob of the Document), so a script holds none and builds those features again."""
+    fn = getattr(doc, method, None)
+    return fn() if callable(fn) else {}
+
+
+def _inline_blob(doc, f, params):
+    """The params of an "import" or "canvas" feature with its file inline (base64 `data`), as a script holds it.
+    This fork's Part Studio names the file by blob key once it has been saved (`blob`, document.BLOB_FILE_TYPES);
+    the bytes are in the Document, not in the script. Loading moves an import's back to a blob (the 2 -> 3 step
+    in document.py). A blob that can't be read is left named: the feature then says its file is missing."""
+    from .document import BLOB_FILE_TYPES
+    if f.get("type") not in BLOB_FILE_TYPES or not params.get("blob") or params.get("data"):
+        return params
+    import base64
+    try:
+        text = base64.b64encode(doc._blob_get(params["blob"])).decode()
+    except Exception:
+        return params
+    return {("data" if k == "blob" else k): (text if k == "blob" else v) for k, v in params.items()}
+
+
 def _studio_lines(w, doc, var, top, taken):
     """The lines that build one Part Studio; fixed variables go to `top` as name = value."""
     ind = 4
@@ -608,6 +636,7 @@ def _studio_lines(w, doc, var, top, taken):
             head += ", suppressed=True"
         if f["id"] in hoisted:
             params["expr"] = _Raw(f"str({hoisted[f['id']]})")      # the value from the top of the script
+        params = _inline_blob(doc, f, params)
         if f["type"] == "sketch" and isinstance(params.get("sketch"), dict):
             sv = "sk_" + re.sub(r"\W", "_", f["id"])
             lines += _sketch_lines(w, sv, params["sketch"], ind)
@@ -623,8 +652,8 @@ def _studio_lines(w, doc, var, top, taken):
                               ("configs", doc.configs, {"rows": [], "active": 0}),
                               ("plane_sizes", getattr(doc, "plane_sizes", {}), {}),
                               ("named_views", doc.named_views, {}),
-                              ("derived_copies", doc._derived_copies(), {}),
-                              ("plugin_copies", doc._plugin_copies(), {}),
+                              ("derived_copies", _copies(doc, "_derived_copies"), {}),
+                              ("plugin_copies", _copies(doc, "_plugin_copies"), {}),
                               ("part_aliases", getattr(doc, "part_aliases", {}), {})):
         if val != default:
             s[key] = val
@@ -661,12 +690,21 @@ def _assembly_lines(w, asm, var, names):
     s = {}
     for key, val, default in (("explode", asm.explode, {"steps": [], "amount": 1.0}), ("relations", asm.relations, []),
                               ("patterns", asm.patterns, []), ("subs", asm.subs, []),
+                              ("groups", getattr(asm, "groups", []), []),
+                              ("connectors", getattr(asm, "connectors", []), []),
                               ("named_views", asm.named_views, {})):
         if val != default:
             s[key] = val
-    used = {i["source"]["blob"] for i in asm.instances if i["source"].get("kind") == "step"}
-    if used:
-        s["blobs"] = {k: v for k, v in asm.blobs.items() if k in used}
+    # the STEP files of imported instances, as base64 text (the Assembly holds them as bytes, in memory or in its
+    # blob store; loading moves them back there under the same keys, see assembly._move_geometry_to_blobs)
+    blobs = {}
+    for key in sorted({i["source"]["blob"] for i in asm.instances if i["source"].get("kind") == "step"}):
+        try:
+            blobs[key] = base64.b64encode(asm._blob_get(key)).decode()
+        except Exception:
+            pass                                     # a missing blob stays missing: its instance says so
+    if blobs:
+        s["blobs"] = blobs
     if s:
         lines.append(f"{pad}{var}.settings({w.kwargs(s, 4)})")
     lines.append("")

@@ -23,7 +23,8 @@ interface Props {
   onEdit?: (feature: FeatureEntry) => void
   onSelect: (id: string) => void
   /**
-   * Desktop mode: the Origin rows (Top, Front, Right) with their eyes, as the desktop's list has them; absent in Tablet mode.
+   * The Origin rows (Top, Front, Right) with their eyes, as the desktop's list has them, in both modes: the eyes are the
+   * only way to hide a default plane by touch.
    * `pick` is a click on a row (it selects the plane as a click in the view does); `selected` names the planes selected now.
    */
   origin?: { hidden: ReadonlySet<string>; toggle: (name: string) => void; pick?: (name: string) => void; selected?: ReadonlySet<string> }
@@ -117,12 +118,17 @@ function FeatureButton({ feature, index, indent, selected, rolledBack, slot, can
 
 const ORIGIN_PLANES = ['Top', 'Front', 'Right'] as const
 
-/** One of the default planes: a row with an eye. Their state is the tab's view state (viewport/visibility.ts), not the server's. */
+/**
+ * One of the default planes: a row with an eye. Their state is the tab's view state (viewport/visibility.ts), not the server's.
+ * The row has no menu in either mode (a plane of the Origin is not renamed, suppressed, deleted or rolled to): a long press
+ * ends as a tap and selects the plane, and the eye, always drawn in Tablet mode, hides and shows it.
+ */
 function OriginRow({ name, hidden, selected, onEye, onPick }: { name: string; hidden: boolean; selected: boolean; onEye: () => void; onPick?: () => void }) {
   const { eye, bind } = useRowEye(hidden)
   return (
     <li {...bind} className="feature-eyed" data-origin-row={name} data-hidden={hidden ? '' : undefined}>
-      <button type="button" className="panel-row" data-origin={name} aria-current={selected ? 'true' : undefined} onClick={onPick}>
+      {/* named "Front plane", not "Front": the Sketch tool's plane prompt has buttons named Top, Front and Right */}
+      <button type="button" className="panel-row" data-origin={name} aria-label={`${name} plane`} aria-current={selected ? 'true' : undefined} onClick={onPick}>
         <Icon d={featureIcon('plane')} px={size.iconSmall} stroke="var(--c-inkSoft)" />
         <span className="row-text">
           <span className="row-name">{name}</span>

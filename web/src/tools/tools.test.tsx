@@ -92,10 +92,10 @@ it('a standard tool is enabled and a custom-field tool is disabled with the desk
 })
 
 it('a tool the selection cannot start is dimmed, and a tap on it starts nothing', () => {
-  const { onStart } = harness({ states: { revolve: 'dimmed', plane: 'dimmed' } })
-  const plane = screen.getByRole('button', { name: /^Plane/ })
-  expect(plane.getAttribute('data-state')).toBe('dimmed')
-  fireEvent.click(plane)
+  const { onStart } = harness({ states: { revolve: 'dimmed', mate_connector: 'dimmed' } })
+  const connector = screen.getByRole('button', { name: /^Connector/ })
+  expect(connector.getAttribute('data-state')).toBe('dimmed')
+  fireEvent.click(connector)
   expect(onStart).not.toHaveBeenCalled()
 })
 
@@ -177,7 +177,7 @@ it('pinning Fillet adds a Fillet button after the groups, the pin survives a rel
   expect(screen.getByRole('toolbar').querySelectorAll('.strip-button').length).toBe(7)
   // pinning again removes it
   pinFillet()
-  expect(strip()).toEqual(['sketch', 'Create', 'Modify', 'plane', 'Copy', 'mate_connector'])
+  expect(strip()).toEqual(['sketch', 'Create', 'Modify', 'Plane', 'Copy', 'mate_connector'])
   cleanup()
   harness({ pins: new PinStore(storage) })
   expect(document.querySelectorAll('[data-pinned]').length).toBe(0)
@@ -202,6 +202,46 @@ it('with the cap reached, a pin button on an unpinned tool does nothing and the 
   fireEvent.pointerUp(screen.getByRole('button', { name: 'Unpin Fillet' }))
   expect(document.querySelectorAll('.tool-strip > .strip-button').length).toBe(6 + 5)
   expect(screen.queryByText(STRIP_FULL_TEXT)).toBeNull()
+})
+
+it('the Plane group is Plane then Axis under the plane icon, each row starts its tool, and Axis is not in Copy (FS-78)', () => {
+  const def = FEATURE_STRIP.find((d) => d.kind === 'group' && d.key === 'plane')
+  expect(def?.kind === 'group' && { name: def.name, tools: def.tools }).toEqual({ name: 'Plane', tools: [{ id: 'plane', label: 'Plane', icon: 'plane' }, { id: 'axis', label: 'Axis', icon: 'axis' }] })
+  expect(FEATURE_STRIP[FEATURE_STRIP.indexOf(def!) + 1]).toMatchObject({ kind: 'group', key: 'copy' })
+  // no button of the strip is Plane's or Axis's own, and each is in the strip once
+  expect(FEATURE_STRIP.some((d) => d.kind === 'tool' && (d.tool.id === 'plane' || d.tool.id === 'axis'))).toBe(false)
+  expect(ALL.filter((id) => id === 'plane' || id === 'axis')).toEqual(['plane', 'axis'])
+  const { onStart } = harness()
+  const rows = () => [...list()!.querySelectorAll('.group-row')].map((e) => e.getAttribute('data-tool'))
+  expect(document.querySelector('.tool-strip > .strip-button[data-tool="plane"], .tool-strip > .strip-button[data-tool="axis"]')).toBeNull()
+  for (const [name, id] of [['Plane', 'plane'], ['Axis', 'axis']] as const) {
+    fireEvent.pointerDown(group('Plane'), { pointerId: 1, pointerType: 'touch' })
+    fireEvent.pointerUp(group('Plane'), { pointerId: 1, pointerType: 'touch' })
+    expect(list()!.getAttribute('aria-label')).toBe('Plane')
+    expect(rows()).toEqual(['plane', 'axis'])
+    fireEvent.pointerUp(rowButton(name), { pointerId: 2, pointerType: 'touch' })
+    expect(onStart).toHaveBeenLastCalledWith(id)
+    expect(list()).toBeNull()
+  }
+  expect(onStart).toHaveBeenCalledTimes(2)
+  fireEvent.pointerDown(group('Copy'))
+  fireEvent.pointerUp(group('Copy'))
+  expect(rows()).toEqual(['mirror', 'linear_pattern', 'circular_pattern', 'boolean', 'split', 'move'])
+})
+
+it('a pin kept for Axis from when it was in Copy is still one pinned Axis button, and Plane can be pinned beside it', () => {
+  const storage = new MemoryStorage()
+  storage.setItem('freeshape.toolPins', JSON.stringify({ feature: ['axis'], sketch: [] }))
+  const { onStart } = harness({ pins: new PinStore(storage) })
+  const strip = () => [...document.querySelectorAll('.tool-strip > .strip-button')].map((e) => e.getAttribute('data-tool') ?? e.querySelector('.strip-label')!.textContent)
+  expect(strip()).toEqual(['sketch', 'Create', 'Modify', 'Plane', 'Copy', 'mate_connector', 'axis'])
+  fireEvent.click(document.querySelector('.tool-strip > .strip-button[data-tool="axis"]')!)
+  expect(onStart).toHaveBeenCalledExactlyOnceWith('axis')
+  fireEvent.pointerDown(group('Plane'))
+  fireEvent.pointerUp(group('Plane'))
+  expect(screen.getByRole('button', { name: 'Unpin Axis' }).getAttribute('aria-pressed')).toBe('true')
+  fireEvent.pointerUp(screen.getByRole('button', { name: 'Pin Plane' }))
+  expect(strip()).toEqual(['sketch', 'Create', 'Modify', 'Plane', 'Copy', 'mate_connector', 'plane', 'axis'])
 })
 
 it('the cap is 6 and 10 on the feature strip, 2 and 6 on the sketch strip', () => {
@@ -260,7 +300,10 @@ it('tapping Extrude with a face selected opens the create dialog with the select
   const part = 'F2/1'
   act(() => window.__freeshape!.shell.selection.set([{ id: 'face|F2/1|Face4', kind: 'face', part, index: 3, name: 'Face4', key: null }]))
   // the types route is asked again with the selection; a tool the selection cannot start is dimmed
-  await waitFor(() => expect(document.querySelector('[data-tool="plane"]')?.getAttribute('data-state')).toBe('dimmed'))
+  fireEvent.pointerDown(group('Plane'))
+  fireEvent.pointerUp(group('Plane'))
+  await waitFor(() => expect(row('Plane').dataset.state).toBe('dimmed'))
+  fireEvent.pointerDown(screen.getByTestId('strip-scrim'))
   expect(calls.some((c) => c.url.includes('?picks=') && JSON.parse(decodeURIComponent(c.url.split('?picks=')[1]!))[0].index === 4)).toBe(true)
   fireEvent.pointerDown(group('Create'))
   fireEvent.pointerUp(rowButton('Extrude'))

@@ -3,6 +3,7 @@ import { useDialogDock } from '../shell/DialogArea'
 import type { PadEditor } from './usePadEditor'
 import { UNITS } from './editor'
 import type { PadAction } from './editor'
+import { pressProps } from './press'
 import './pad.css'
 
 type Key =
@@ -52,7 +53,8 @@ export function PadField({ editor, label, testId = 'pad-field' }: { editor: PadE
 /**
  * The pad: a five-column grid of keys, with the list of variables in scope above it while the # key is on. In a dialog it
  * docks at the foot of the dialog column (through a portal into the dialog area's dock); anywhere else it renders in place.
- * It adds no pointer handler of its own beyond the keys' taps, and sits outside the viewport, so a tap never reaches it.
+ * It adds no pointer handler of its own beyond the keys' presses (press.ts: a key fires on the pointer's lift, since iPadOS
+ * does not send a click for every tap), and sits outside the viewport, so a tap never reaches it.
  */
 export function NumberPad({ editor }: { editor: PadEditor }) {
   const dock = useDialogDock()
@@ -74,8 +76,7 @@ export function NumberPad({ editor }: { editor: PadEditor }) {
               role="option"
               aria-selected="false"
               className="pad-var"
-              onPointerDown={(e) => e.preventDefault()}
-              onClick={() => editor.pickVariable(name)}
+              {...pressProps(() => editor.pickVariable(name))}
             >
               #{name}
             </button>
@@ -91,9 +92,7 @@ export function NumberPad({ editor }: { editor: PadEditor }) {
             data-word={k.label.length > 1 ? (k.label.length > 3 ? 'long' : 'short') : undefined}
             aria-label={k.name}
             aria-pressed={k.kind === 'variables' ? editor.variablesOpen : undefined}
-            // keep focus where it is (no focus ring or scroll on a tap) and let nothing else take the touch
-            onPointerDown={(e) => e.preventDefault()}
-            onClick={() => press(k)}
+            {...pressProps(() => press(k))}
           >
             {k.label}
           </button>

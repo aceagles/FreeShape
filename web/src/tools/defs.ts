@@ -20,9 +20,12 @@ const t = (id: string, label: string, icon: string = id): ToolDef => ({ id, labe
  *   Sketch | Extrude Revolve Sweep Rib Loft Boundary-surface | Fillet Chamfer Draft Shell Hole Thread Delete-face Move-face
  *   Offset-surface Thicken Enclose Fill Delete-part | the sheet metal tools | Plane Axis | Mirror Linear-pattern
  *   Circular-pattern Boolean Split Move
- * so Create takes what the desktop has up to Fillet, Modify takes everything from Fillet to the sheet metal tools, Axis
- * (next to Plane) goes in Copy after the patterns (Mirror leads, so the group's icon is a copy), with Boolean, Split and Move. The labels are the
+ * so Create takes what the desktop has up to Fillet, Modify takes everything from Fillet to the sheet metal tools, Plane
+ * is a group of the desktop's Plane and Axis (Plane leads, so the button keeps its name and icon), and Copy takes the
+ * last cluster (Mirror leads, so the group's icon is a copy), with Boolean, Split and Move. The labels are the
  * feature labels the server has, except the two patterns, shortened to fit a strip button (freeshape/features.py FEATURE_LABELS).
+ * Axis was in Copy after the patterns: it copies nothing, and a touch user who looked for it with Plane did not find it
+ * there (FS-78). A pin kept for it from then is still its pin.
  * Mate connector is the desktop's last button of that cluster. It has its own button after Copy, labelled "Connector" to
  * fit: it copies nothing, and a touch user did not find it at the foot of the Copy list (FS-78).
  */
@@ -61,12 +64,12 @@ export const FEATURE_STRIP: readonly StripDef[] = [
       t('sm_convert', 'Convert'),
     ],
   },
-  { kind: 'tool', tool: t('plane', 'Plane'), gap: space.s10 },
+  { kind: 'group', key: 'plane', name: 'Plane', gap: space.s10, tools: [t('plane', 'Plane'), t('axis', 'Axis')] },
   {
     kind: 'group',
     key: 'copy',
     name: 'Copy',
-    tools: [t('mirror', 'Mirror'), t('linear_pattern', 'Linear'), t('circular_pattern', 'Circular'), t('axis', 'Axis'), t('boolean', 'Boolean'), t('split', 'Split'), t('move', 'Move')],
+    tools: [t('mirror', 'Mirror'), t('linear_pattern', 'Linear'), t('circular_pattern', 'Circular'), t('boolean', 'Boolean'), t('split', 'Split'), t('move', 'Move')],
   },
   { kind: 'tool', tool: t('mate_connector', 'Connector') },
 ]

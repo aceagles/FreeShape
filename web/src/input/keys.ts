@@ -1,4 +1,5 @@
 import { BINDINGS, desktopKeymap, TABLET_CHORDS } from './bindings'
+import { isForeignKey, keyOrigin } from './foreign'
 import type { Mode } from '../shell/mode'
 
 /**
@@ -75,7 +76,8 @@ export const keysSuspended = (): boolean => held > 0
 /**
  * Listen to the keyboard and run the command the keymap names for each chord. A command that returns false did not take the
  * key, so the browser's own action stays. Nothing runs while a field has the key, the number pad is editing (`suspendKeys`),
- * or an earlier listener already took the event. Returns the way to stop listening.
+ * an earlier listener already took the event, or the key was typed in something that is not the app's (`isForeignKey`).
+ * Returns the way to stop listening.
  */
 export function attachKeys(
   commands: Record<string, KeyCommand> | (() => Record<string, KeyCommand>),
@@ -93,7 +95,7 @@ export function attachKeys(
     })
   }
   const onKey = (e: KeyboardEvent): void => {
-    if (e.defaultPrevented || e.isComposing || keysSuspended() || isTyping(e.target)) return
+    if (e.defaultPrevented || e.isComposing || keysSuspended() || isForeignKey(e) || isTyping(keyOrigin(e))) return
     if (run(e)) e.preventDefault()
   }
   window.addEventListener('keydown', onKey)

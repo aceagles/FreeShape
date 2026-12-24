@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { isForeignKey } from '../input/foreign'
 import { suspendKeys } from '../input/keys'
 import { actionForKey, openText, reduce } from './editor'
 import { registerPadSink } from './padSink'
@@ -38,7 +39,8 @@ export interface PadEditor {
 
 /**
  * State and behaviour of one pad session. The hardware keyboard types into the same field through a window key listener
- * (there is no input element to type into). Render the field with <PadField editor> and the keys with <NumberPad editor>.
+ * (there is no input element to type into), except a key typed in a field that is not the app's (input/foreign.ts).
+ * Render the field with <PadField editor> and the keys with <NumberPad editor>.
  */
 export function usePadEditor(opts: PadOptions): PadEditor {
   const [state, setState] = useState<PadText>(() => openText(opts.value))
@@ -89,7 +91,8 @@ export function usePadEditor(opts: PadOptions): PadEditor {
     if (!active) return
     const resume = suspendKeys() // the pad reads the keys itself while it is on
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return
+      // a key typed in someone else's field (a widget added to the page) is not for the pad
+      if (e.defaultPrevented || isForeignKey(e)) return
       if (e.key === 'Enter') commit()
       else if (e.key === 'Escape') cancel()
       else if (latest.current.state.fresh && latest.current.opts.onUntouchedKey?.(e) === true) {

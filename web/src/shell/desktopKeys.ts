@@ -77,6 +77,7 @@ const onButton = (): boolean => {
 let mouseFocus = false
 if (typeof window !== 'undefined') {
   window.addEventListener('pointerdown', (e) => (mouseFocus = e.pointerType === 'mouse'), true)
+  // not asked whose key it is (input/foreign.ts): Tab in someone else's field can bring the focus into the app
   window.addEventListener('keydown', (e) => e.key === 'Tab' && (mouseFocus = false), true)
 }
 

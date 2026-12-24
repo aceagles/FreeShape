@@ -1,0 +1,172 @@
+#!/bin/sh
+# Hosted browser smoke: builds the client, starts Postgres and SeaweedFS (scripts/hosted/services.sh), runs
+# `freeshape serve --hosted` over them in dev identity mode (FREESHAPE_TEST=1: X-Dev-Person names the person), runs
+# web/e2e/h<n>_*.spec.ts under WebKit (1024 x 768, touch), and prints "WEB SMOKE H<n> OK" for each slice that passes.
+#
+#   sh scripts/web/e2e-hosted.sh        every slice that has an h<n>_ spec
+#   sh scripts/web/e2e-hosted.sh 0      only slice 0 (also H0 or h0)
+#
+# A spec makes one browser context per person with asPerson (web/e2e/hosted.ts). scripts/web/e2e.sh runs only s<n>_
+# specs and does not know this script. The database is empty and the server is the only one: a spec makes the Documents
+# and people it needs. Exit 0 only if every slice run passed. Runs in the gate image with no network (the repo
+# mounted, web/node_modules installed on the runner). On exit, failure or interrupt it stops the browser, serve,
+# Postgres and weed and deletes their data; none is left behind.
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+
+only=""
+for arg in "$@"; do
+  case "$arg" in
+    -*) echo "unknown option $arg" >&2; exit 2 ;;
+    *) only=$(printf '%s' "$arg" | tr -d 'Hh') ;;
+  esac
+done
+
+slices=""
+for f in "$ROOT"/web/e2e/h[0-9]*_*.spec.ts; do
+  [ -e "$f" ] || continue
+  n=$(basename "$f" | sed -n 's/^h\([0-9][0-9]*\)_.*/\1/p')
+  [ -n "$n" ] || continue
+  [ -z "$only" ] || [ "$n" = "$only" ] || continue
+  case " $slices " in *" $n "*) ;; *) slices="$slices $n" ;; esac
+done
+slices=$(printf '%s\n' $slices | sort -n | tr '\n' ' ')
+if [ -z "$slices" ]; then
+  echo "no spec web/e2e/h${only:-<n>}_*.spec.ts" >&2
+  exit 2
+fi
+
+WORK=""
+SERVE_PID=""
+PW_PID=""
+STARTED_SERVICES=""
+# Services live in their own folder, so a run beside another one (or a dev's own services) does not stop theirs.
+FS_HOSTED_DIR=""
+
+# kill_tree <pid> <signal>: signal a process and every descendant, children first
+kill_tree() {
+  for child in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$child" "$2"; done
+  kill "-$2" "$1" 2>/dev/null
+}
+
+# stop_tree <pid>: ask, wait two seconds, then kill, and reap
+stop_tree() {
+  [ -n "$1" ] || return 0
+  kill_tree "$1" TERM
+  n=0
+  while kill -0 "$1" 2>/dev/null && [ "$n" -lt 20 ]; do sleep 0.1; n=$((n + 1)); done
+  kill_tree "$1" KILL
+  wait "$1" 2>/dev/null
+}
+
+cleanup() {
+  status=$?
+  trap - EXIT INT TERM
+  stop_tree "$PW_PID"
+  stop_tree "$SERVE_PID"
+  if [ -n "$STARTED_SERVICES" ]; then
+    FS_HOSTED_DIR="$FS_HOSTED_DIR" sh "$ROOT/scripts/hosted/services.sh" stop >/dev/null 2>&1
+  fi
+  [ -z "$WORK" ] || rm -rf "$WORK"
+  [ -z "$FS_HOSTED_DIR" ] || rm -rf "$FS_HOSTED_DIR"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if [ ! -d "$ROOT/web/node_modules" ]; then
+  echo "web/node_modules is missing: run 'npm --prefix web ci' first" >&2
+  exit 2
+fi
+echo "== building the client"
+log=$(mktemp) || exit 2
+if ! npm --prefix "$ROOT/web" run build >"$log" 2>&1; then
+  cat "$log" >&2
+  rm -f "$log"
+  echo "client build failed" >&2
+  exit 1
+fi
+rm -f "$log"
+
+# Python: $FS_PYTHON if set; else the gate image's fs_py (OCP defaults to the 8.x venv); else python3.
+if [ -n "${FS_PYTHON:-}" ]; then
+  py="$FS_PYTHON"
+elif command -v fs_py >/dev/null 2>&1; then
+  OCP=${OCP:-ocp8.0.1.1.0}
+  export OCP
+  py=fs_py
+else
+  py=python3
+fi
+
+WORK=$(mktemp -d) || exit 2
+FS_HOSTED_DIR="$WORK/services"
+export FS_HOSTED_DIR
+echo "== starting Postgres and SeaweedFS"
+STARTED_SERVICES=1
+if ! env=$(sh "$ROOT/scripts/hosted/services.sh" start); then
+  echo "the hosted services did not start" >&2
+  exit 1
+fi
+eval "$env"
+
+# The bucket is ours to make (services.sh says so); the server needs it before it opens a Document.
+bucket=fs-e2e
+if ! (cd "$ROOT" && PYTHONDONTWRITEBYTECODE=1 $py -c '
+import sys, boto3
+from botocore.config import Config
+url, key, secret, bucket = sys.argv[1:]
+boto3.client("s3", endpoint_url=url, aws_access_key_id=key, aws_secret_access_key=secret, region_name="us-east-1",
+             config=Config(s3={"addressing_style": "path"})).create_bucket(Bucket=bucket)
+' "$FS_S3_URL" "$FS_S3_ACCESS_KEY" "$FS_S3_SECRET_KEY" "$bucket"); then
+  echo "could not make the bucket" >&2
+  exit 1
+fi
+
+mkdir -p "$WORK/data" || exit 2
+printf '[identity]\nmode = "dev"\n' >"$WORK/hosted.toml"
+echo "== starting freeshape serve --hosted (dev identity)"
+(cd "$ROOT" && FS_S3_KEY="$FS_S3_ACCESS_KEY" FS_S3_SECRET="$FS_S3_SECRET_KEY" FREESHAPE_TEST=1 PYTHONDONTWRITEBYTECODE=1 \
+  exec $py -m freeshape serve --hosted --db "$FS_PG_DSN" --blobs "$FS_S3_URL/$bucket" \
+  --hosted-config "$WORK/hosted.toml" --data-dir "$WORK/data" --port 0) >"$WORK/serve.log" 2>&1 &
+SERVE_PID=$!
+n=0
+port=""
+while [ "$n" -lt 600 ]; do
+  port=$(sed -n 's/^FREESHAPE_SERVE_READY port=\([0-9][0-9]*\).*/\1/p' "$WORK/serve.log" | head -n 1)
+  [ -n "$port" ] && break
+  kill -0 "$SERVE_PID" 2>/dev/null || break
+  sleep 0.1
+  n=$((n + 1))
+done
+if [ -z "$port" ]; then
+  echo "freeshape serve --hosted did not become ready; its output:" >&2
+  cat "$WORK/serve.log" >&2
+  exit 1
+fi
+FS_BASE_URL="http://127.0.0.1:$port"
+export FS_BASE_URL
+echo "== serving at $FS_BASE_URL"
+
+# The browser needs its own fonts (see web_browser_fonts in scripts/web/common.sh).
+if [ -f /opt/browser-fonts.conf ]; then
+  FONTCONFIG_FILE=/opt/browser-fonts.conf
+  export FONTCONFIG_FILE
+fi
+
+failed=0
+cd "$ROOT/web" || exit 2
+for n in $slices; do
+  echo "== slice H$n under WebKit"
+  # In the background and waited for, so an interrupt reaches the trap at once and cleanup can stop the browser.
+  npx playwright test --config playwright.hosted.config.ts --project=webkit "e2e/h${n}_" &
+  PW_PID=$!
+  if wait "$PW_PID"; then
+    echo "WEB SMOKE H$n OK"
+  else
+    echo "WEB SMOKE H$n FAILED" >&2
+    failed=1
+  fi
+  PW_PID=""
+done
+exit "$failed"

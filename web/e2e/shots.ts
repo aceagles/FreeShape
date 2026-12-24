@@ -3414,6 +3414,23 @@ export const shots: ShotState[] = [
     },
     after: studioAfter,
   },
+  {
+    // I1.9: the Insert panel on a Part Studio with configurations: the choice under the list, B picked
+    name: 'insert-config',
+    mock: null, // the layout has no configuration choice
+    steps: async (page) => {
+      await makeConfigFixture(page.request)
+      await openApp(page, { document: CONFIG_FIXTURE, model: false })
+      await page.getByRole('button', { name: 'Add tab' }).click()
+      await page.getByRole('menuitem', { name: /^Assembly$/ }).click()
+      await page.getByTestId('assembly-panel').waitFor()
+      await page.locator('[data-strip="assembly"] [data-tool="insert"]').click()
+      await page.locator('[data-picker-studio]').first().click()
+      await page.getByTestId('insert-config').getByRole('radio', { name: 'B', exact: true }).click()
+      await settledAssembly(page)
+    },
+    after: async (page) => dropConfigFixture(page.request),
+  },
 ]
 
 /** I1.1: the Bracket open at the rollback bar above its first feature, and the Variable dialog open from the Create group. */

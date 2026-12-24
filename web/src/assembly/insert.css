@@ -78,3 +78,33 @@
 .shell[data-mode='desktop'] .picker-note {
   padding-left: calc(var(--d-row-pad-x) + var(--d-indent));
 }
+
+/* The configuration choice of a Part Studio that has configurations (I1.9) */
+.insert-config {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+}
+.insert-config-label {
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+  flex-basis: 100%;
+}
+.insert-chip {
+  box-sizing: border-box;
+  min-height: var(--touch);
+  min-width: var(--touch);
+  padding: 0 var(--sp-10, 10px);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: var(--c-white);
+  color: var(--c-ink);
+  font: inherit;
+  cursor: pointer;
+}
+.insert-chip[aria-checked='true'] {
+  border-color: var(--c-accentDark);
+  background: var(--c-accent);
+  color: var(--c-white);
+}

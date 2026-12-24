@@ -42,6 +42,8 @@ export interface AssemblyReport extends AssemblyStats {
   screenOf(instance: string): { x: number; y: number } | null
   /** Where the instance's bounding box lies on screen (CSS pixels from the view's top left), or null when it is not drawn. */
   screenBoxOf(instance: string): { left: number; top: number; right: number; bottom: number } | null
+  /** The instance's bounding box in world coordinates, mm (I1.9), or null when it is not drawn. */
+  boundsOf(instance: string): { lo: number[]; hi: number[] } | null
   /** The move gizmo as drawn (positions in CSS pixels from the view's top left), or null when nothing movable is selected. */
   gizmo: GizmoShape | null
   /** Each instance's placement (4 x 4, row-major) as drawn: the outputs on screen, or where a drag has put it (F17). */
@@ -443,6 +445,15 @@ export class AssemblyController implements NavHost {
     return { left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) }
   }
 
+  private boundsOf(instance: string): { lo: number[]; hi: number[] } | null {
+    const o = this.built?.objects.get(instance)
+    const g = o?.geometry
+    if (!o || !g) return null
+    g.computeBoundingBox()
+    const box = g.boundingBox!.clone().applyMatrix4(o.matrix)
+    return { lo: box.min.toArray(), hi: box.max.toArray() }
+  }
+
   requestRender(): void {
     if (this.pending || this.disposed) return
     this.pending = requestAnimationFrame(() => {
@@ -471,6 +482,7 @@ export class AssemblyController implements NavHost {
       pickAt: (x, y, pointer, filter) => this.pickAt(x, y, pointer, filter),
       screenOf: (id) => this.screenOf(id),
       screenBoxOf: (id) => this.screenBoxOf(id),
+      boundsOf: (id) => this.boundsOf(id),
       connectorScreens: () => (this.built?.triads ?? []).filter((t) => t.kind === 'connector').map((t) => ({ id: t.id, instance: t.instance, ...this.view.project(t.o) })),
       gizmo: this.gizmo.current(),
       measureLine: this.measure.ends,

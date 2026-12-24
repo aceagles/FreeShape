@@ -1564,6 +1564,8 @@ class MainWindow(QMainWindow):
         self._sk_group(h, [("offset", "Offset (O)"), ("slot", "Slot — two end centres, then the width")])
         b = QToolButton()
         b.setText(tr("Both sides"))
+        b.setProperty("command_id", "offset_both")      # a stable id for saved toolbar layouts (not its position),
+        b.setProperty("icon_name", "offset")            # and an icon for its row in Customize toolbar
         b.setToolTip(tr("Offset to both sides of the line, arc or chain at once"))
         b.setCheckable(True)
         b.setAutoRaise(True)

@@ -1,8 +1,8 @@
 import type { PickPointer } from '../../viewport/pick'
 import { formatValue } from '../draw'
 import type { SketchHit } from '../pick'
-import { SKETCH_TOLERANCE } from '../pick'
-import type { SketchPointerTool, SketchStore, SketchTransport } from '../store'
+import { segmentDistance, SKETCH_TOLERANCE } from '../pick'
+import type { SketchPointerTool, SketchStore, SketchTransport, ViewAim } from '../store'
 import type { FrameEdge, Uv } from '../wire'
 import { padText, valueOf } from '../dimension'
 import { outlinesOf } from './copy'
@@ -74,7 +74,7 @@ function edgeDistance(edge: FrameEdge, uv: Uv): number {
   return best
 }
 
-/** The model edge nearest to `uv` within the reach of the pointer, or null. `mmPerPx` turns the screen reach into mm. */
+/** The model edge whose outline on the plane is nearest to `uv` within the reach of the pointer, or null. `mmPerPx` turns the screen reach into mm. */
 export function edgeAt(edges: readonly FrameEdge[], uv: Uv, pointer: PickPointer, mmPerPx: number): FrameEdge | null {
   const reach = SKETCH_TOLERANCE[pointer].entity * mmPerPx
   let best: FrameEdge | null = null
@@ -87,6 +87,52 @@ export function edgeAt(edges: readonly FrameEdge[], uv: Uv, pointer: PickPointer
     }
   }
   return best
+}
+
+/**
+ * The model edge nearest to the pointer where the view draws it, within the reach of the pointer in CSS pixels, or null (FS-78).
+ * An edge off the sketch plane is drawn at its height, so in a tipped view it is not where it lands on the plane: measured
+ * on the plane (`edgeAt`), a tap on the round end of a boss seen at an angle found no edge. An edge without `heights` is
+ * taken to lie in the plane.
+ */
+export function modelEdgeAt(edges: readonly FrameEdge[], at: ViewAim, pointer: PickPointer): FrameEdge | null {
+  // the view is a parallel projection: a point lands at o + u * du + v * dv + height * dn
+  const o = at.toView([0, 0])
+  const step = (uv: Uv, height: number) => {
+    const p = at.toView(uv, height)
+    return { x: p.x - o.x, y: p.y - o.y }
+  }
+  const du = step([1, 0], 0)
+  const dv = step([0, 1], 0)
+  const dn = step([0, 0], 1)
+  const drawn = (e: FrameEdge, i: number) => {
+    const [u, v] = e.points[i]!
+    const h = e.heights?.[i] ?? 0
+    return { x: o.x + u * du.x + v * dv.x + h * dn.x, y: o.y + u * du.y + v * dv.y + h * dn.y }
+  }
+  let best: FrameEdge | null = null
+  let bestD: number = SKETCH_TOLERANCE[pointer].entity
+  for (const e of edges) {
+    if (e.points.length === 0) continue
+    let a = drawn(e, 0)
+    let d = Math.hypot(a.x - at.x, a.y - at.y)
+    for (let i = 1; i < e.points.length; i++) {
+      const b = drawn(e, i)
+      d = Math.min(d, segmentDistance(at.x, at.y, a, b))
+      a = b
+    }
+    if (d <= bestD) {
+      bestD = d
+      best = e
+    }
+  }
+  return best
+}
+
+/** Use edge's edge: where the view draws it when the view position is known, else by its outline on the plane. */
+function useEdgeAt(edges: readonly FrameEdge[], uv: Uv | null, pointer: PickPointer, mmPerPx: number, at: ViewAim | undefined): FrameEdge | null {
+  if (at) return modelEdgeAt(edges, at, pointer)
+  return uv ? edgeAt(edges, uv, pointer, mmPerPx) : null
 }
 
 export interface EditDeps {
@@ -167,7 +213,7 @@ export class EditTools implements SketchPointerTool {
   }
 
   /** Aim: show what a Commit here would do. */
-  aim(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx = 1): void {
+  aim(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx = 1, at?: ViewAim): void {
     const tool = this.active
     const view = this.deps.sketch.getState().view
     if (tool === null || !view) return
@@ -176,15 +222,15 @@ export class EditTools implements SketchPointerTool {
     if (tool === 'trim' && hit?.kind === 'entity' && uv) {
       const piece = trimPiece(view.sketch, hit.id, uv)
       if (piece && !piece.whole) return this.deps.sketch.setPreview({ kind: 'trim', from: piece.from, to: piece.to })
-    } else if (tool === 'use_edge' && uv) {
-      const edge = edgeAt(view.edges, uv, pointer, mmPerPx)
+    } else if (tool === 'use_edge') {
+      const edge = useEdgeAt(view.edges, uv, pointer, mmPerPx, at)
       if (edge) return this.deps.sketch.setPreview({ kind: 'edge', points: edge.points })
     }
     this.deps.sketch.setPreview(null)
   }
 
   /** The pointer's Commit: true when a tool of this class is on and took it. */
-  commit(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx = 1): boolean {
+  commit(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx = 1, at?: ViewAim): boolean {
     const tool = this.active
     if (tool === null) return false
     const view = this.deps.sketch.getState().view
@@ -196,7 +242,7 @@ export class EditTools implements SketchPointerTool {
       return true
     }
     if (tool === 'use_edge') {
-      const edge = uv ? edgeAt(view.edges, uv, pointer, mmPerPx) : null
+      const edge = useEdgeAt(view.edges, uv, pointer, mmPerPx, at)
       if (!edge) return this.say('No model edge there. Tap on one of the model\'s edges.')
       // the revision of the list the pick is from: the server refuses the pick if the model has moved on since (FS-78)
       this.deps.transport.send({ type: 'sketch.use_edge', pick: edge.pick, ...(view.revision !== null ? { revision: view.revision } : {}) })

@@ -24,7 +24,13 @@ Routes (an exact table; no part of a request is ever joined to a file path):
     GET  <file of the client>   a file of the built client, looked up in a table of the files found under
                                 freeshape/static/app/ (see `_client_files`); a path not in the table is 404
     GET  /health                {"ok", "version", "qt_imported", "qt_modules"}
-    GET  /documents             {"documents": [{id, name, modified, holder, open, missing}]}  (ids from the registry)
+    GET  /documents             {"documents": [{id, name, modified, holder, open, missing, thumbnail}]}  (ids from
+                                the registry; `thumbnail` is the stamp of the Document's picture, or null)
+    GET  /documents/<id>/thumbnail[?v=<stamp>]   the Document's home-page picture (image/png), 404 when there is none
+    POST /documents/<id>/thumbnail   body: a PNG (image/png, Content-Length required, at most doc_thumbs.MAX_BYTES and
+                                MAX_SIDE pixels a side); kept in `<data dir>/thumbnails-server/` (freeshape/doc_thumbs.py),
+                                never in the Document folder; the Document need not be open; reply 200 {"thumbnail":
+                                stamp}; 404 unknown id, 409 a server with no data dir, 411, 413, 415 not a PNG
     POST /documents             body {"name"}; makes a Document folder under the root, reply 201 {id, name}
     POST /documents/<id>/open   opens the session and takes the lock as holder "browser"; 409 naming the open one
                                 when another Document is open; read-only (reply read_only true, holder) when the
@@ -574,6 +580,7 @@ from pathlib import Path
 from . import autosave as AS
 from . import blobstore
 from . import doc_lock
+from . import doc_thumbs
 from . import export_roots as ER
 from . import file_roots as FR
 
@@ -597,6 +604,7 @@ _TAB_PATH = re.compile(r"^/tabs/([A-Za-z0-9_-]{1,64})/(outputs|mesh\.json|edit)$
 _DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})"
                        r"(?:/(open|close|take-over|save|tabs|recover|discard-autosave|archive)"
                        r"|/tabs/([A-Za-z0-9_-]{1,64})(?:/(outputs|mesh\.json|edit|rename|refs|measure|assembly/types))?)$")
+_THUMB_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/thumbnail$")
 _DOC_VERBS = {"open": "POST", "close": "POST", "take-over": "POST", "save": "POST", "tabs": "GET", "recover": "POST",
               "discard-autosave": "POST", "archive": "GET"}
 _DIALOG_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/tabs/([A-Za-z0-9_-]{1,64})"
@@ -1571,6 +1579,9 @@ class _Server:
             return "documents", None, None, None             # GET lists, POST creates
         if path == "/documents/archive":
             return "archive.upload", None, None, "POST"      # I11.5: the body is the archive's bytes, not JSON
+        m = _THUMB_PATH.match(path)
+        if m is not None:
+            return "thumbnail", m.group(1), None, None       # GET reads, POST replaces; the body is a PNG, not JSON
         m = _MATE_PATH.match(path)
         if m is not None:
             return "mates." + (m.group(4) or "open"), m.group(1), m.group(2), "POST"
@@ -1630,6 +1641,9 @@ class _Server:
             if route == "documents":
                 want = method if method in ("GET", "POST") else "GET"
                 route = "documents.list" if method == "GET" else "documents.create"
+            if route == "thumbnail":
+                want = method if method in ("GET", "POST") else "GET"
+                route = "thumbnail.get" if method == "GET" else "thumbnail.put"
             if route == "tabs" and method == "POST":               # POST adds a tab, GET lists them
                 route, want = "tabs.add", "POST"
             if route == "export" and method == "POST":             # I11.13: POST saves it into an export root
@@ -1646,7 +1660,7 @@ class _Server:
         if method != want:
             return self._fail(405, "method not allowed", [("Allow", want)])
         body = None
-        if method == "POST" and route not in ("import", "archive.upload", "images.upload"):
+        if method == "POST" and route not in ("import", "archive.upload", "images.upload", "thumbnail.put"):
             body = await self._body(request)
             if not isinstance(body, dict):
                 return body                                        # the refusal response
@@ -1732,6 +1746,8 @@ class _Server:
             return await self._archive_upload(request)
         if route == "archive":
             return await self._archive(doc_id, request)
+        if route in ("thumbnail.get", "thumbnail.put"):
+            return await self._thumbnail(doc_id, request, put=route == "thumbnail.put")
         d = None
         if doc_id is None:                                       # an old route: it means the single Document
             d = self._single
@@ -1828,8 +1844,52 @@ class _Server:
             out.append({"id": r["id"], "name": r["name"], "modified": _modified(r["folder"]) if r["folder"] else None,
                         "holder": _holder_json(h), "open": r["id"] in self.docs or r["id"] in self._closing,
                         "missing": r["missing"],
+                        "thumbnail": doc_thumbs.stamp(self.data_dir, r["id"]) if self.data_dir is not None else None,
                         "autosave": {"time": found[-1].time, "count": len(found)} if found else None})
         return out
+
+    def _has_document(self, doc_id):
+        """Pool thread. Whether `doc_id` is a Document of this server: an open one (the single Document is one), or
+        one the registry lists."""
+        return doc_id in self.docs or self._known(doc_id)
+
+    async def _thumbnail(self, doc_id, request, put):
+        """GET and POST /documents/<id>/thumbnail: the home-page picture of a Document (freeshape/doc_thumbs.py). The
+        id is checked against the Documents this server has and is never part of a path."""
+        if not await self._off_loop(self._has_document, doc_id):
+            return self._fail(404, "not found")
+        if not put:
+            data = await self._off_loop(doc_thumbs.read, self.data_dir, doc_id) if self.data_dir is not None else None
+            if data is None:
+                return self._fail(404, "not found")
+            # a URL that names the stamp never changes what it answers; one that does not is asked for again each time
+            cache = "private, max-age=31536000, immutable" if request.query.get("v") else "no-store"
+            return self._send(200, data, "image/png", [("Cache-Control", cache)])
+        if self.data_dir is None:
+            return self._fail(409, "this server has no data folder to keep pictures in")
+        ctype = (request.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype != "image/png":
+            return self._fail(415, "Content-Type must be image/png")
+        raw = request.headers.get("Content-Length")
+        if request.headers.get("Transfer-Encoding") is not None or raw is None:
+            return self._fail(411, "Content-Length is required")
+        raw = raw.strip()
+        if not raw.isascii() or not raw.isdigit():
+            return self._fail(400, "Content-Length is not a number")
+        n = int(raw)
+        if n > doc_thumbs.MAX_BYTES:                             # refused before the body is read
+            return self._fail(413, f"body over {doc_thumbs.MAX_BYTES} bytes")
+        try:
+            data = await asyncio.wait_for(request.content.readexactly(n), BODY_DEADLINE) if n else b""
+        except asyncio.TimeoutError:
+            return self._fail(408, "request body too slow")
+        except asyncio.IncompleteReadError:
+            return self._fail(400, "body shorter than Content-Length")
+        try:
+            stamp = await self._off_loop(doc_thumbs.write, self.data_dir, doc_id, data)
+        except doc_thumbs.NotAPicture as e:
+            return self._fail(415, str(e))
+        return self._json(200, {"thumbnail": stamp})
 
     async def _create_document(self, body):
         if self.registry is None:

@@ -15,6 +15,8 @@ interface Props {
   tabKind: string | null
   /** The current Part Studio's outputs, or null while they load (or for a tab that is not a Part Studio). */
   outputs: StudioOutputs | null
+  /** The load of this Part Studio failed (the shell's banner says why): with no outputs, the body says so, not "Loading". */
+  failed?: boolean
   selected: string | null
   /** The part selected in the Parts list (a part id), or null. */
   selectedPart: string | null
@@ -49,10 +51,10 @@ function RailButton({ feature, selected, rolledBack, onSelect }: { feature: Feat
 }
 
 /** What the body says when there is no feature list to draw. */
-function emptyText(tabKind: string | null, outputs: StudioOutputs | null): string | null {
+function emptyText(tabKind: string | null, outputs: StudioOutputs | null, failed: boolean): string | null {
   if (tabKind === null) return ''
   if (tabKind !== 'studio') return 'This tab has no feature list.'
-  if (outputs === null) return 'Loading the features'
+  if (outputs === null) return failed ? 'The features could not be loaded.' : 'Loading the features'
   if (!outputs.hasTree) return 'No feature list. This server is older than the client.'
   return null
 }
@@ -61,8 +63,8 @@ function emptyText(tabKind: string | null, outputs: StudioOutputs | null): strin
  * The feature panel and its 56 px rail. The body is the open Part Studio's feature list and, under it in the same
  * scrolling body, its Parts list.
  */
-export function FeaturePanel({ collapsed, locked, tabKind, outputs, selected, selectedPart, edits, onEdit, onSelect, onSelectPart, onCollapsedChange, origin, partActions }: Props) {
-  const empty = emptyText(tabKind, outputs)
+export function FeaturePanel({ collapsed, locked, tabKind, outputs, failed = false, selected, selectedPart, edits, onEdit, onSelect, onSelectPart, onCollapsedChange, origin, partActions }: Props) {
+  const empty = emptyText(tabKind, outputs, failed)
   const list = empty === null ? outputs : null
   if (collapsed) {
     return (

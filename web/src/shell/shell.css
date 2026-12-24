@@ -385,6 +385,10 @@ textarea,
   border-bottom: 1px solid var(--c-selection);
   font-size: var(--fs-body);
 }
+.load-error-banner {
+  background: var(--c-dangerSoft);
+  border-bottom-color: var(--c-danger);
+}
 .banner-text {
   flex: 1;
   min-width: 0;

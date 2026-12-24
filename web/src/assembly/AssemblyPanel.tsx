@@ -28,6 +28,8 @@ interface Props {
   locked: boolean
   /** The Assembly's outputs, or null while they load. */
   outputs: AssemblyOutputs | null
+  /** The load of this Assembly failed (the shell's banner says why): with no outputs, the body says so, not "Loading". */
+  failed?: boolean
   /** The instance selected (alone) in the view or the list, or null. */
   selected: string | null
   edits: AssemblyEdits
@@ -149,7 +151,7 @@ function MateRow({ mate, names, error, canEdit, onEdit, onMenu, onContext }: { m
  * Desktop mode (card F18), as the desktop's panel: "Instances (n)" is the title row itself, Delete is a small icon in it
  * (and the Delete key), and a mate row shows its name only.
  */
-export function AssemblyPanel({ collapsed, locked, outputs, selected, edits, mates, onSelect, onConnector, onContext, onCollapsedChange }: Props) {
+export function AssemblyPanel({ collapsed, locked, outputs, failed = false, selected, edits, mates, onSelect, onConnector, onContext, onCollapsedChange }: Props) {
   const [deleting, setDeleting] = useState<InstanceEntry | null>(null)
   // the instances whose mate connectors are listed under them (FS-78); all shut at first, as on the desktop
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set())
@@ -202,7 +204,7 @@ export function AssemblyPanel({ collapsed, locked, outputs, selected, edits, mat
       </div>
       <div className="panel-body" data-testid="panel-body">
         {outputs === null ? (
-          <p className="panel-empty">Loading the Assembly</p>
+          <p className="panel-empty">{failed ? 'The Assembly could not be loaded.' : 'Loading the Assembly'}</p>
         ) : (
           <>
             {errors[''] !== undefined && <p className="panel-empty assembly-error">{errors['']}</p>}

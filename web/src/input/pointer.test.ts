@@ -87,12 +87,15 @@ describe('one finger', () => {
     expect(Math.hypot(after.x - before.x, after.y - before.y)).toBeLessThan(1)
   })
 
-  it('never turns the view past straight up or down', () => {
+  it('carries on over the top when the drag keeps going down, the pivot still where it was', () => {
+    const before = r.view.project([PIVOT.x, PIVOT.y, PIVOT.z])
     r.fire('pointerdown', touch(1, 400, 300))
-    r.fire('pointermove', touch(1, 400, 3000))
-    expect(r.view.back.z).toBeLessThan(1)
-    expect(Math.abs(r.view.back.z)).toBeGreaterThan(0.99)
-    expect(r.view.axes().up.z).toBeGreaterThan(0)
+    // 200 px is 1.6 rad: from the isometric view (0.62 rad up) that is past straight above
+    for (let i = 1; i <= 20; i++) r.fire('pointermove', touch(1, 400, 300 + i * 10))
+    expect(r.view.axes().up.z).toBeLessThan(0)
+    expect(r.view.back.y).toBeGreaterThan(0)
+    const after = r.view.project([PIVOT.x, PIVOT.y, PIVOT.z])
+    expect(Math.hypot(after.x - before.x, after.y - before.y)).toBeLessThan(1)
   })
 
   it('fits on a double tap, and not on two slow or distant taps', () => {

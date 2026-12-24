@@ -344,12 +344,26 @@ test('one finger pans an open sketch without tipping it; after the 3D toggle it 
 
   // a line drawn with the pen in the tipped view: each end is where the pointer's ray meets the sketch plane
   await chooseWithRing(page, 'line')
-  const a = { x: c.x - 120, y: c.y + 60 }
-  const b = { x: c.x + 20, y: c.y + 110 }
+  // Each end goes on the first spot by its place where the Aim is free. A fixed spot is not safe in a tipped view: a part
+  // edge can lie under it, and a pen within reach of an edge lands on the edge, not where its ray meets the plane.
+  const placeFree = async (near: Point): Promise<Point> => {
+    // the press and the first move go together, 20 px apart: a pen that rests where it pressed opens the quick menu
+    await sendPointer(page, [{ phase: 'down', kind: 'pen', id: PEN, x: near.x - 20, y: near.y }, { phase: 'move', kind: 'pen', id: PEN, ...near }])
+    for (const dy of [0, 30, -30, 60, -60, 90, -90]) {
+      const p = { x: near.x, y: near.y + dy }
+      if (dy !== 0) await sendPointer(page, [{ phase: 'move', kind: 'pen', id: PEN, ...p }])
+      const aim = (await settledSketch(page)).draw.aim
+      if (aim && aim.snap === null && aim.infer === null) {
+        await sendPointer(page, [{ phase: 'up', kind: 'pen', id: PEN, ...p, pressure: 0 }])
+        return p
+      }
+    }
+    throw new Error(`no free spot for the pen by ${near.x}, ${near.y}: every one snapped`)
+  }
+  const a = await placeFree({ x: c.x - 120, y: c.y + 60 })
+  const b = await placeFree({ x: c.x + 20, y: c.y + 110 })
   const uvA = (await uvAt(page, a.x, a.y))!
   const uvB = (await uvAt(page, b.x, b.y))!
-  await place(page, a)
-  await place(page, b)
   await expect.poll(async () => (await settledSketch(page)).stats.lines).toBe(1)
   const add = sock.sent.find((m) => m['type'] === 'sketch.add' && m['shape'] === 'line')!
   expect(add).toBeDefined()

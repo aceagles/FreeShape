@@ -130,7 +130,7 @@ def test_typing_in_the_popup_size_box_resizes_it():
 
     vp = _VP()
     s = Sketcher(K.std_plane("Top"), Sketch(), "f1", lambda *a: None)
-    s._make_editor = lambda _vp, x, y, text: QLineEdit(text)
+    s._make_editor = lambda _vp, x, y, text, cls=None: QLineEdit(text)
     s.set_tool("hexagon")
     for px, py in ((400, 300), (500, 300)):
         s.mouse_move(vp, px, py, _Ev())

@@ -85,6 +85,10 @@ Routes (an exact table; no part of a request is ever joined to a file path):
   On a server over one Document folder the old un-prefixed routes stay as aliases for that Document:
     GET /tabs, GET /tabs/<id>/outputs, GET /tabs/<id>/mesh.json, POST /tabs/<id>/edit, POST /save
   An edit or save on a Document this server does not hold the lock of answers 423 {"error", "document", "holder"}.
+  Under --hosted (I1.10) every Document-scoped route takes ?workspace=<name> (default main), and /ws takes
+  &workspace=<name> beside &document=<id>; an open session is one (Document, Workspace). Workspaces of one Document
+  open as separate sessions and count as one open Document. No route makes a Workspace yet. In folder mode the
+  Workspace is always main and any other name is a 404.
   A Document id is a key into the open table and the registry; it is never joined to a path. A new Document's
   folder name is made from its name by `folder_name_for`.
 
@@ -340,6 +344,9 @@ that open Document (a single-Document server subscribes to its one Document when
 send {"type": "subscribe", "document": id} and {"type": "unsubscribe", "document": id}. A message that acts on a
 Document names it in "document" (an edit; the single-Document server defaults it). The server sends
     {"type": "hello", "client", "document": {"id", "name"}, "tabs": [tab entries + "revision"], "read_only", "holder"}
+A subscribe, unsubscribe or edit message may carry "workspace": <name> (default main). Under --hosted the hello, the
+open reply and every push carry "workspace" beside "document"; a socket gets only the pushes of the (Document,
+Workspace) it subscribed to.
 and then pushes, to every socket subscribed to that Document, each message carrying "document": <id>,
     {"type": "lock", "document", "read_only", "holder"}   when the lock is lost or taken over
     {"type": "closed", "document"}                        when the Document is closed
@@ -609,6 +616,20 @@ MAX_OPEN_DOCUMENTS = 1          # the open-Document limit; see `_Server._open_re
 MAX_NAME = 100                  # longest Document name POST /documents accepts
 MAX_FOLDER = 80                 # longest folder name made from it
 _DOC_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_WORKSPACE = re.compile(r"[A-Za-z0-9_.-]{1,64}")           # I1.10: a Workspace name (hosted); folder mode has only main
+MAIN = "main"
+
+
+def session_key(doc_id, workspace=MAIN):
+    """The key of an open session in `_Server.docs`: the Document id for its main Workspace (so folder mode keys are
+    unchanged), `<id>@<workspace>` for any other. A Document id has no '@', so the two never collide (I1.10)."""
+    return doc_id if workspace in (None, MAIN) else f"{doc_id}@{workspace}"
+
+
+def split_key(key):
+    """(Document id, Workspace name) of a `session_key`."""
+    doc_id, _, workspace = key.partition("@")
+    return doc_id, workspace or MAIN
 _TAB_PATH = re.compile(r"^/tabs/([A-Za-z0-9_-]{1,64})/(outputs|mesh\.json|edit)$")
 _DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})"
                        r"(?:/(open|close|take-over|save|tabs|recover|discard-autosave|archive|rename)"
@@ -716,7 +737,7 @@ def _log(line, level="info", **fields):
         if _JSON_LOG:
             from .hosted.metrics import log_line
             ctx = _CTX.get() or {}
-            for k in ("person", "document", "route"):
+            for k in ("person", "document", "workspace", "route"):
                 if fields.get(k) is None and ctx.get(k) is not None:
                     fields[k] = ctx[k]
             sys.stderr.write(log_line(level, line, **fields) + "\n")
@@ -1036,10 +1057,17 @@ class _HostedBackend:
         from .hosted import documents
         return documents.delete_document(self._connect, doc_id)
 
-    def session(self, doc_id, folder=None):
+    def workspace_exists(self, doc_id, workspace):
+        """True when the Document has a Workspace called `workspace` (I1.10)."""
+        with self._connect() as conn:
+            return conn.execute("SELECT 1 FROM workspace WHERE document = %s AND name = %s",
+                                (doc_id, workspace)).fetchone() is not None
+
+    def session(self, doc_id, folder=None, workspace="main"):
+        """A HostedSession on the head of one (Document, Workspace)."""
         from .hosted.microversions import HostedSession
         from .hosted.store_pg import PostgresStore
-        store = PostgresStore(self._connect, self._blobs, doc_id)
+        store = PostgresStore(self._connect, self._blobs, doc_id, workspace)
         try:
             return HostedSession(store)
         except BaseException:
@@ -1052,10 +1080,13 @@ class _Open:
     pool, never on the event loop), the Document-lock file this server holds (`file_lock`, a doc_lock.Lock, or None
     when it has none) and what the live channel needs (tab revisions, the last pushed tab states, the refresh task).
 
-    Every Document-scoped route and message goes through one of these, found by Document id in `_Server.docs`."""
+    Every Document-scoped route and message goes through one of these, found by its key (`session_key`: Document id
+    and Workspace) in `_Server.docs`."""
 
-    def __init__(self, doc_id, folder, session, file_lock=None, holder=None, single=False):
+    def __init__(self, doc_id, folder, session, file_lock=None, holder=None, single=False, workspace=MAIN):
         self.id = doc_id
+        self.workspace = workspace           # I1.10: the Workspace this session is on (always main in folder mode)
+        self.key = session_key(doc_id, workspace)    # its key in `_Server.docs`, subscriptions and client state
         self.folder = folder
         self.session = session
         self.lock = threading.Lock()
@@ -1257,10 +1288,14 @@ class _Server:
     @staticmethod
     def _open_refusal(docs, doc_id):
         """The open Document that stops `doc_id` being opened, or None. THE place for the limit: for now one
-        Document is open at a time. Opening one that is already open is not refused."""
+        Document is open at a time. Opening one that is already open is not refused, nor is opening another of its
+        Workspaces (`doc_id` is a session key; the limit counts Documents, not sessions, I1.10)."""
         if doc_id in docs:
             return None
-        if len(docs) >= MAX_OPEN_DOCUMENTS:
+        mine = split_key(doc_id)[0]
+        if any(d.id == mine for d in docs.values()):
+            return None
+        if len({d.id for d in docs.values()}) >= MAX_OPEN_DOCUMENTS:
             return next(iter(docs.values()))
         return None
 
@@ -1323,7 +1358,7 @@ class _Server:
         """After `shutdown` and `server_close`: release every lock this server holds and close every open
         Document's session (waiting up to `wait` seconds for a call in flight)."""
         for d in list(self.docs.values()):
-            self.docs.pop(d.id, None)
+            self.docs.pop(d.key, None)
             got = d.lock.acquire(timeout=wait)
             try:
                 if got and d.file_lock is not None:
@@ -1408,7 +1443,7 @@ class _Server:
         """Run one refresh of every open Document now, from any thread; {id: still ours}. For tests and for a
         caller that must not wait for the interval."""
         async def go():
-            return {d.id: await self._refresh_one(d) for d in list(self.docs.values())}
+            return {d.key: await self._refresh_one(d) for d in list(self.docs.values())}
         return asyncio.run_coroutine_threadsafe(go(), self._loop).result(timeout)
 
     async def _lost(self, d):
@@ -1446,7 +1481,7 @@ class _Server:
 
     async def _autosave_one(self, d, final=False):
         """Autosave `d` now if something changed (off the loop); True when a file was written."""
-        if self.data_dir is None or d.file_lock is None or (not final and self.docs.get(d.id) is not d):
+        if self.data_dir is None or d.file_lock is None or (not final and self.docs.get(d.key) is not d):
             return False
         try:
             return await self._in_session(d, lambda: self._autosave_write(d, final))
@@ -1457,7 +1492,7 @@ class _Server:
     async def _autosave_loop(self, d):
         while True:
             await asyncio.sleep(self.autosave_interval)
-            if self.docs.get(d.id) is not d:
+            if self.docs.get(d.key) is not d:
                 return
             await self._autosave_one(d)
 
@@ -1579,7 +1614,7 @@ class _Server:
     # ------------------------------------------------------------------ idle close
     def _watched(self, d):
         """Whether any socket is subscribed to Document `d`."""
-        return any(d.id in subs for subs in self._subs.values())
+        return any(d.key in subs for subs in self._subs.values())
 
     def _disarm_idle(self, d):
         handle, d.idle = d.idle, None
@@ -1590,7 +1625,7 @@ class _Server:
         """Event loop. Start the idle timer of `d` unless a client is connected to it (or it is the single Document of
         a server that stays open): when it runs out the Document is autosaved and closed."""
         self._disarm_idle(d)
-        if d.single or self._watched(d) or self.docs.get(d.id) is not d:
+        if d.single or self._watched(d) or self.docs.get(d.key) is not d:
             return
         d.idle = asyncio.get_running_loop().call_later(self.clients.ttl, lambda: self._spawn(self._idle_fire(d)))
 
@@ -1601,9 +1636,9 @@ class _Server:
     async def _idle_close(self, d):
         """Autosave `d`, close its session and release its lock, when no client is connected to it; True when closed."""
         async with self._open_lock:
-            if self.docs.get(d.id) is not d or d.single or self._watched(d):
+            if self.docs.get(d.key) is not d or d.single or self._watched(d):
                 return False
-            self.closed_reasons[d.id] = "idle"
+            self.closed_reasons[d.key] = "idle"
             await self._release_document(d, reason="idle")
         return True
 
@@ -1611,7 +1646,7 @@ class _Server:
         """Close every open Document that no client is connected to, as the idle timer would; the ids closed. From any
         thread, for tests and for a caller that must not wait for the client expiry time."""
         async def go():
-            return [d.id for d in list(self.docs.values()) if not d.single and await self._idle_close(d)]
+            return [d.key for d in list(self.docs.values()) if not d.single and await self._idle_close(d)]
         return asyncio.run_coroutine_threadsafe(go(), self._loop).result(timeout)
 
     # ------------------------------------------------------------------ responses
@@ -1798,7 +1833,16 @@ class _Server:
             tab = _client_files().get(path)                        # (file, content type); None: client not built
         else:
             return self._fail(404, "not found")
-        if ctx is not None:
+        if doc_id is not None and not (self.hosted is not None and route in ("document.delete", "rename")):
+            workspace = self._query_workspace(request)           # I1.10: ?workspace=<name>, default main
+            if not isinstance(workspace, str):
+                return workspace                                 # the refusal response
+            if ctx is not None and self.hosted is not None:
+                ctx["workspace"] = workspace
+            if ctx is not None:
+                ctx["route"], ctx["document"] = route, doc_id
+            doc_id = session_key(doc_id, workspace)              # from here on `doc_id` is the session's key
+        elif ctx is not None:
             ctx["route"], ctx["document"] = route, doc_id
         if method != want:
             return self._fail(405, "method not allowed", [("Allow", want)])
@@ -1811,6 +1855,18 @@ class _Server:
                                      or request.headers.get("Transfer-Encoding") is not None):
             return self._fail(400, "DELETE takes no body")
         return await self._route(route, doc_id, tab, body, request)
+
+    def _query_workspace(self, request):
+        """The Workspace a request names with ?workspace=<name> (main when it names none), or a refusal response: a 400
+        for a bad or repeated name, a 404 for any but main in folder mode, which has no other (I1.10)."""
+        names = request.query.getall("workspace", [])
+        if not names:
+            return MAIN
+        if len(names) != 1 or _WORKSPACE.fullmatch(names[0]) is None:
+            return self._fail(400, "workspace: one name of 1..64 letters, digits, '.', '_' or '-'")
+        if self.hosted is None and names[0] != MAIN:
+            return self._fail(404, "not found")
+        return names[0]
 
     async def _body(self, request, limit=MAX_BODY):
         """The JSON object of a POST body, or the refusal response. A body over `limit` is a 413 (a 400 for the
@@ -1920,12 +1976,14 @@ class _Server:
         if d is not None:
             return d
         if await self._off_loop(self._known, doc_id):
-            return self._fail(409, "the Document is not open", document=doc_id)
+            return self._fail(409, "the Document is not open", document=split_key(doc_id)[0])
         return self._fail(404, "not found")
 
     def _known(self, doc_id):
+        """Is `doc_id` (a session key) a Document, and for a hosted one its Workspace, the server has?"""
         if self.hosted is not None:
-            return self.hosted.exists(doc_id)
+            doc_id, workspace = split_key(doc_id)
+            return self.hosted.exists(doc_id) and (workspace == MAIN or self.hosted.workspace_exists(doc_id, workspace))
         return self.registry is not None and self.registry.trusted_path(doc_id) is not None
 
     async def _route(self, route, doc_id, tab, body, request=None):
@@ -2067,8 +2125,9 @@ class _Server:
 
     def _list_hosted(self):
         """Pool thread. The hosted Documents not deleted: the folder-mode row shape, with no lock holder."""
-        return [{**r, "holder": None, "open": r["id"] in self.docs or r["id"] in self._closing, "missing": False,
-                 "autosave": None} for r in self.hosted.list()]
+        live = {split_key(k)[0] for k in (*self.docs, *self._closing)}     # a Document is open on any Workspace
+        return [{**r, "holder": None, "open": r["id"] in live, "missing": False, "autosave": None}
+                for r in self.hosted.list()]
 
     async def _hosted_create(self, body):
         from .session import SessionError
@@ -2109,8 +2168,7 @@ class _Server:
         async with self._open_lock:
             if not await self._off_loop(self.hosted.delete, doc_id):
                 return self._fail(404, "not found")
-            d = self.docs.get(doc_id)
-            if d is not None:
+            for d in [d for d in self.docs.values() if d.id == doc_id]:      # every Workspace of it (I1.10)
                 await self._release_document(d, reason="deleted")
         return self._json(200, {"deleted": doc_id})
 
@@ -2168,7 +2226,7 @@ class _Server:
                 if self.registry is None and self.hosted is None:
                     return self._fail(404, "not found")
                 if self.hosted is not None:                      # a row of the database, no folder
-                    folder, found = None, await self._off_loop(self.hosted.exists, doc_id)
+                    folder, found = None, await self._off_loop(self._known, doc_id)
                 else:
                     folder = await self._off_loop(self.registry.trusted_path, doc_id)
                     found = folder is not None
@@ -2187,13 +2245,15 @@ class _Server:
             stages = stages + [("tabs", time.perf_counter() - t1)]
             _log(f"open {_clean(doc_id)} {_ms(time.perf_counter() - t0)} ms: "
                  + " ".join(f"{name}={_ms(s)}" for name, s in stages) + f" (ms; {len(tabs)} tabs)")
-        return self._json(200, {"document": {"id": d.id, "name": d.name}, "tabs": tabs, "autosave": offer, **state},
+        return self._json(200, {"document": {"id": d.id, "name": d.name}, **self._ws_field(d), "tabs": tabs,
+                                "autosave": offer, **state},
                           [("Server-Timing", _server_timing(stages))] if stages else ())
 
     def _start_document(self, doc_id, folder):
         """Pool thread. Take the lock, then start the session (so it reads what the last holder saved)."""
         file_lock, holder = None, None
         t0 = time.perf_counter()
+        doc_id, workspace = split_key(doc_id)                    # the key of the session (I1.10)
         if self.hosted is None:                                  # hosted: no lock file, the database is the authority
             try:
                 file_lock = doc_lock.acquire(folder, LOCK_PROGRAM, self.lock_timeout)
@@ -2201,12 +2261,13 @@ class _Server:
                 holder = e.holder
         lock_s = time.perf_counter() - t0
         try:
-            session = self.session_factory(doc_id, folder)
+            session = (self.hosted.session(doc_id, folder, workspace) if self.hosted is not None
+                       else self.session_factory(doc_id, folder))
         except BaseException:
             if file_lock is not None:
                 file_lock.release()
             raise
-        d = _Open(doc_id, folder, session, file_lock, holder)
+        d = _Open(doc_id, folder, session, file_lock, holder, workspace=workspace)
         d.opened = open_stages(lock_s, getattr(session, "open_timing", None) or {})
         return d
 
@@ -2230,16 +2291,16 @@ class _Server:
         the lock file and close the session. The autosave is written before the lock goes."""
         self._stop_refresh(d)
         self._disarm_idle(d)
-        self.docs.pop(d.id, None)
-        self.drop_dialogs(d.id)
+        self.docs.pop(d.key, None)
+        self.drop_dialogs(d.key)
         await self._keep_sketches(d)                             # I7.3: unfinished sketches go to the autosave
-        self._closing.add(d.id)
+        self._closing.add(d.key)
         message = {"type": "closed", "document": d.id}
         if reason is not None:
             message["reason"] = reason
         await self._broadcast(message, d)
         for ws, subs in list(self._subs.items()):
-            subs.discard(d.id)
+            subs.discard(d.key)
 
         def shut():
             with d.lock:
@@ -2256,7 +2317,7 @@ class _Server:
         try:
             await self._off_loop(shut)
         finally:
-            self._closing.discard(d.id)
+            self._closing.discard(d.key)
 
     async def _take_over(self, d):
         """POST /documents/<id>/take-over: take the lock whoever holds it, then reload the session from the folder
@@ -2350,7 +2411,7 @@ class _Server:
         if self.edit_seconds is not None:                        # I7.3: hosted only
             took = time.perf_counter() - t0
             self.edit_seconds.observe(took)
-            _log("edit", document=d.id, workspace=getattr(getattr(d.session, "store", None), "workspace", None),
+            _log("edit", document=d.id, workspace=d.workspace,
                  status=200, ms=round(took * 1000, 1))
         self._arm_burst(d)
         revisions = {t["id"]: t["revision"] for t in tabs if t["id"] in rebuilt}
@@ -2577,7 +2638,7 @@ class _Server:
         if not isinstance(params, dict) or set(params) != {"blob", "filename"} or not all(
                 isinstance(v, str) for v in params.values()):
             return self._fail(400, "params: must be {\"blob\": the key an upload gave, \"filename\": text}")
-        have = ((self._client_images(client) or {}).get((d.id, tab)) or {}).get(params["blob"])
+        have = ((self._client_images(client) or {}).get((d.key, tab)) or {}).get(params["blob"])
         if have is None:
             return self._fail(404, "not found")                  # not this client's upload, or not on this tab
         return {"blob": params["blob"], "filename": have["filename"], "width": have["width"],
@@ -3028,7 +3089,7 @@ class _Server:
                 did, got = d.session.open_mate_dialog(tab, body.get("type"), body.get("mate"), body.get("picks", []))
                 return did, got, d.revisions.get(tab)
             did, got, revision = await self._in_session(d, work)
-            table[did] = (d.id, tab)
+            table[did] = (d.key, tab)
             return self._json(201, {"dialog": did, "document": d.id, "tab": tab, "revision": revision, **got})
         did = _MATE_PATH.match(request.raw_path.split("?", 1)[0]).group(3)
         table = self._client_mate_dialogs(client)
@@ -3137,12 +3198,12 @@ class _Server:
             return                                               # an older answer after a newer one: not shown
         error = got.get("error")
         dialog.preview = {"n": n, "data": data, "error": error}
-        message = {"type": "preview", "document": d.id, "tab": tab, "dialog": did, "feature": dialog.fid,
+        message = {"type": "preview", "document": d.id, **self._ws_field(d), "tab": tab, "dialog": did, "feature": dialog.fid,
                    "preview": n, "revision": d.revisions.get(tab), "ok": bool(got.get("ok")),
                    "outputs": data is not None, "error": error}
         text = json.dumps(message)
         for ws, owner in list(self._sockets.items()):
-            if owner == client and d.id in self._subs.get(ws, ()):
+            if owner == client and d.key in self._subs.get(ws, ()):
                 try:
                     await asyncio.wait_for(ws.send_str(text), WS_SEND_TIMEOUT)
                 except Exception:                                # noqa: BLE001
@@ -3152,7 +3213,7 @@ class _Server:
         """Is `dialog` still open as `did` of `client` on the open Document `d`?"""
         table = self._client_dialogs(client)
         hit = None if table is None else table.get(did)
-        return hit is not None and hit[1] is dialog and self.docs.get(d.id) is d
+        return hit is not None and hit[1] is dialog and self.docs.get(d.key) is d
 
     @staticmethod
     def _dialog_view(dialog):
@@ -3192,7 +3253,7 @@ class _Server:
             from .hosted.diff import opened_feature
             dialog.opened = opened_feature(dialog)
         did = secrets.token_hex(8)
-        table[did] = (d.id, dialog)
+        table[did] = (d.key, dialog)
         return self._json(201, {"dialog": did, "document": d.id, "tab": tab, "feature": fid, "type": dialog.type,
                                 "name": dialog.feature.get("name"), "revision": revision, **view, "active": None})
 
@@ -3295,9 +3356,15 @@ class _Server:
         if changed.get("rebuilt"):
             await self._refresh_sketch_frames(d, changed["rebuilt"])
 
+    def _ws_field(self, d):
+        """{"workspace": name} for the replies and pushes of a hosted session, {} in folder mode (always main there; I1.10)."""
+        return {"workspace": d.workspace} if self.hosted is not None else {}
+
     async def _broadcast(self, message, d):
-        """`message` as JSON text to every socket subscribed to Document `d`; one that is slow or dead is dropped."""
-        sockets = [ws for ws in self._sockets if d.id in self._subs.get(ws, ())]
+        """`message` as JSON text to every socket subscribed to the session `d` (its Document and Workspace); one that
+        is slow or dead is dropped. Under --hosted the message names its Workspace."""
+        message = {**message, **self._ws_field(d)}
+        sockets = [ws for ws in self._sockets if d.key in self._subs.get(ws, ())]
         if not sockets:
             return
         text = json.dumps(message)
@@ -3319,7 +3386,7 @@ class _Server:
             d.tabs_sig = json.dumps([{k: v for k, v in t.items() if k != "revision"} for t in tabs], sort_keys=True)
         state = await self._off_loop(d.lock_state)
         return {"type": "hello", "client": client, "document": {"id": d.session.id, "name": d.session.name},
-                "tabs": tabs, **state, **_person_field()}
+                **self._ws_field(d), "tabs": tabs, **state, **_person_field()}
 
     async def _socket(self, request):
         """GET /ws: upgrade, then serve one socket until it closes. The Host and Origin rules apply before the
@@ -3337,6 +3404,11 @@ class _Server:
         want = request.query.get("document")
         if want is not None and _DOC_ID.fullmatch(want) is None:
             return self._fail(400, "the Document id must be 1..64 letters, digits, '_' or '-'")
+        workspace = self._query_workspace(request)               # I1.10: &workspace=<name> goes with &document=<id>
+        if not isinstance(workspace, str):
+            return workspace
+        if want is not None:
+            want = session_key(want, workspace)
         ws = web.WebSocketResponse(heartbeat=WS_HEARTBEAT, max_msg_size=MAX_BODY)
         if not ws.can_prepare(request).ok:
             return self._fail(400, "a WebSocket upgrade is required")
@@ -3346,7 +3418,7 @@ class _Server:
         self._subs[ws] = set()
         try:
             if want is None and self._single is not None:
-                want = self._single.id
+                want = self._single.key
             if want is None:
                 await self._push(ws, await self._hello(client, None))
             else:
@@ -3371,15 +3443,16 @@ class _Server:
 
     async def _subscribe(self, ws, client, doc_id):
         """Subscribe `ws` to open Document `doc_id` and send its hello, or send an error when it is not open."""
-        d = self.docs.get(doc_id) if isinstance(doc_id, str) and _DOC_ID.fullmatch(doc_id) else None
+        d = self.docs.get(doc_id) if isinstance(doc_id, str) and _DOC_ID.fullmatch(split_key(doc_id)[0]) else None
         if d is None:
+            named = {"document": split_key(doc_id)[0], **({"workspace": split_key(doc_id)[1]} if self.hosted is not None
+                                                          else {})} if isinstance(doc_id, str) else {"document": None}
             if isinstance(doc_id, str) and doc_id in self.closed_reasons:       # a client that comes back after the idle close
-                await self._push(ws, {"type": "closed", "document": doc_id, "reason": self.closed_reasons[doc_id]})
+                await self._push(ws, {"type": "closed", **named, "reason": self.closed_reasons[doc_id]})
                 return
-            await self._push(ws, {"type": "error", "document": doc_id if isinstance(doc_id, str) else None,
-                                  "message": "the Document is not open"})
+            await self._push(ws, {"type": "error", **named, "message": "the Document is not open"})
             return
-        self._subs[ws].add(d.id)
+        self._subs[ws].add(d.key)
         self._disarm_idle(d)
         await self._push(ws, await self._hello(client, d))
 
@@ -3398,7 +3471,15 @@ class _Server:
         kind = msg.get("type") if isinstance(msg, dict) else None
         doc_id = msg.get("document") if isinstance(msg, dict) else None
         if doc_id is None and self._single is not None:
-            doc_id = self._single.id                              # the old client names no Document
+            doc_id = self._single.key                             # the old client names no Document
+        elif isinstance(doc_id, str):                             # I1.10: with "workspace" (default main) the session's key
+            workspace = msg.get("workspace", MAIN)
+            if not isinstance(workspace, str) or _WORKSPACE.fullmatch(workspace) is None or "@" in doc_id \
+                    or (self.hosted is None and workspace != MAIN):
+                await self._push(ws, {"type": "error", "id": msg.get("id"), "document": doc_id,
+                                      "message": "workspace: one name of 1..64 letters, digits, '.', '_' or '-'"})
+                return
+            doc_id = session_key(doc_id, workspace)
         if kind == "ping":
             await self._push(ws, {"type": "pong", "t": msg.get("t")})
         elif kind in ("hello", "subscribe"):
@@ -3429,7 +3510,8 @@ class _Server:
             except self.session_error as e:
                 await self._push(ws, {"type": "error", "id": ident, "message": str(e)})
             else:
-                await self._push(ws, {"type": "edited", "id": ident, "document": d.id, "rebuilt": rebuilt})
+                await self._push(ws, {"type": "edited", "id": ident, "document": d.id, **self._ws_field(d),
+                                      "rebuilt": rebuilt})
         elif isinstance(kind, str) and kind.startswith("sketch."):
             await self._sketch_message(ws, client, msg, doc_id)          # I7.3, see "Sketch sessions"
         else:
@@ -3451,7 +3533,7 @@ class _Server:
         return expired
 
     async def _keep_expired(self, sk):
-        d = self.docs.get(sk.document)
+        d = self.docs.get(sk.key)
         if d is None:
             return                                               # its Document closed, and kept it then
         kept = [self._kept_of(sk)]
@@ -3477,7 +3559,7 @@ class _Server:
         for client in self.clients.ids():
             data = self.clients.get(client).data
             sk = data.get("sketch")
-            if sk is not None and sk.document == d.id:
+            if sk is not None and sk.key == d.key:
                 del data["sketch"]
                 kept.append(self._kept_of(sk))
         return kept
@@ -3565,7 +3647,8 @@ class _Server:
         sk = entry.data.get("sketch")
         if sk is None:
             raise SketchError("no sketch is open for this client")
-        if "document" in msg and msg["document"] != sk.document:
+        if "document" in msg and isinstance(msg["document"], str) \
+                and session_key(msg["document"], msg.get("workspace")) != sk.key:
             raise SketchError("document: the open sketch is on another Document")
         body = {k: v for k, v in msg.items() if k in fields}
         if kind == "sketch.state":
@@ -3583,7 +3666,7 @@ class _Server:
 
         got = None
         if kind == "sketch.use_edge":                            # the engine answers which entity the edge gives
-            d = self.docs.get(sk.document)
+            d = self.docs.get(sk.key)
             if d is None:
                 raise SketchError("the sketch's Document is not open")
 
@@ -3729,7 +3812,7 @@ class _Server:
         for c in self.clients.ids():
             entry = self.clients.get(c)
             sk = entry.data.get("sketch") if entry is not None else None
-            if sk is None or sk.document != d.id or sk.tab not in rebuilt:
+            if sk is None or sk.key != d.key or sk.tab not in rebuilt:
                 continue
             if (sk is not only) if only is not None else sk.committing:
                 continue
@@ -3746,10 +3829,10 @@ class _Server:
                 continue
             if entry.data.get("sketch") is not sk:
                 continue                                         # cancelled or committed meanwhile
-            message = {"type": "sketch.frame", "document": d.id, "tab": sk.tab, "feature": sk.feature,
+            message = {"type": "sketch.frame", "document": d.id, **self._ws_field(d), "tab": sk.tab, "feature": sk.feature,
                        "frame": sk.frame, "edges": sk.edges, "revision": revision}
             for ws, owner in list(self._sockets.items()):
-                if owner == c and d.id in self._subs.get(ws, ()):
+                if owner == c and d.key in self._subs.get(ws, ()):
                     await self._push(ws, message)
 
     @classmethod
@@ -3818,6 +3901,7 @@ class _Server:
                 while f"Sketch {n}" in names:
                     n += 1
                 sk = SketchSession(d.id, tab, None, plane, None, name=f"Sketch {n}")
+            sk.key = d.key                                       # I1.10: its session's key (Document and Workspace)
             self._take_frame(sk, frame, d.revisions.get(tab))
             return sk, d.revisions.get(tab)
         sk, _ = await self._in_session(d, work)
@@ -3828,7 +3912,7 @@ class _Server:
 
     async def _sketch_commit(self, entry, sk, client):
         from .sketch_session import SketchError
-        d = self.docs.get(sk.document)
+        d = self.docs.get(sk.key)
         if d is None:
             raise SketchError("the sketch's Document is not open")
         with sk.lock:
@@ -3877,7 +3961,7 @@ class _Server:
         for c in self.clients.ids():
             entry = self.clients.get(c)
             sk = entry.data.get("sketch") if entry is not None else None
-            if sk is None or sk.document != d.id:
+            if sk is None or sk.key != d.key:
                 continue
             feature = self._kept_of(sk)["feature"]
             if sk.stored is None and not (feature["params"].get("sketch") or {}).get("entities"):

@@ -472,8 +472,7 @@ def _split_edge_pieces(state, ref, fid):
     tol = 1e-6 * (1.0 + float(np.linalg.norm(np.subtract(*K.bbox(state.parts[pid].shape)))))
     if not all(_same_curve(infos[0], b, tol) for b in infos[1:]):
         return []
-    if fid is not None:
-        state.recovered.add(fid)
+    _mark_recovered(state, fid)
     return [(pid, e) for e in edges]
 
 
@@ -482,14 +481,12 @@ def resolve_pieces(state, ref, kind, fid=None):
     later boolean: the element map names the pieces `<name>` and `<name>;D<n>` (naming.DUP), and the pieces kept
     are those on the same part running along the same line or circle. A split by a sketch edit (the exact name is
     gone): naming.split_pieces, the feature marked recovered. [(part id, edge)]."""
-    try:
-        best = resolve(state, ref, kind, fid)
-    except K.KernelError:
-        if kind == "edge" and isinstance(ref, dict) and ref.get("name"):
-            got = _split_edge_pieces(state, ref, fid)
-            if got:
-                return got
-        raise
+    if (kind == "edge" and isinstance(ref, dict) and ref.get("name") and ref.get("kind") != "sketch_curve"
+            and _named_lookup(state, ref, N.EDGE) is None):
+        got = _split_edge_pieces(state, ref, fid)
+        if got:
+            return got
+    best = resolve(state, ref, kind, fid)
     if kind != "edge" or not ref.get("name") or best[0] is None:
         return [best]
     nm = state.named(best[0])
@@ -610,7 +607,8 @@ def resolve(state: ModelState, ref, kind, fid=None):
 
     Policy (ADR 0003, docs/reference/element-naming.md, section 6): a reference that carries a name
     resolves to the element of that name and to nothing else; a name missing from the rebuilt maps is
-    an error naming the lost element, never a nearest match. Only a legacy reference with no name uses
+    an error naming the lost element, never a nearest match. One exception, from upstream: an edge whose
+    sketch curve was cut in pieces resolves to a piece of it (naming.split_pieces), the feature flagged recovered. Only a legacy reference with no name uses
     the geometric `_score` matcher, and then feature `fid` (default: the feature running) is flagged
     recovered."""
     if kind == "edge" and ref.get("kind") == "sketch_curve":
@@ -623,7 +621,15 @@ def resolve(state: ModelState, ref, kind, fid=None):
     if ref.get("name"):
         hit = _named_lookup(state, ref, N.FACE if kind == "face" else N.EDGE)
         if hit is None:
-            raise _lost_element(kind, ref, state)
+            # an edge a sketch edit cut in pieces (upstream #111): every piece is on the picked line or circle, so
+            # a caller that wants one edge gets the piece nearest where the picked one was (resolve_pieces: all)
+            got = _split_edge_pieces(state, ref, fid) if kind == "edge" else []
+            if not got:
+                raise _lost_element(kind, ref, state)
+            if "c" not in ref:
+                return got[0]
+            at = np.asarray(ref["c"], float)
+            return min(got, key=lambda pe: float(np.linalg.norm(np.asarray(K.edge_info(pe[1])["c"], float) - at)))
         pid, sub = hit
         return pid, (K._as_face(sub) if kind == "face" else K._as_edge(sub))
     parts = [state.parts[ref["part"]]] if ref.get("part") in state.parts else list(state.parts.values())
@@ -5748,12 +5754,17 @@ def _loft_names(state, p):
 
 def _loft_upstream(p) -> bool:
     """Does a Loft use one of upstream's options (a curve or path profile, a path, start / end conditions by
-    `start_cond` / `end_cond`, a body_options thin wall, a surface lofted from picked profiles rather than the
-    fork's `curves`)? Those are built by `_run_loft_ends`; the rest by the fork's loft, which names its faces."""
+    `start_cond` / `end_cond` alone, a body_options thin wall, a surface lofted from picked profiles rather than
+    the fork's `curves`)? Those are built by `_run_loft_ends`; the rest by the fork's loft, which names its faces."""
     c = p.get("creation", "solid")
+    # the fork dialog holds its `start` / `end` dicts as flat start_cond, start_mag, start_faces while a loft is
+    # edited (dialog_schema._loft_unfold): with those markers there, the flat conditions are the fork's own
+    fork_ends = any(k in p for k in ("start_faces", "end_faces")) or any(isinstance(p.get(k), dict)
+                                                                         for k in ("start", "end"))
     return bool(any(it.get("kind") == "path" for it in p.get("profiles", []))
                 or p.get("path")
-                or any(p.get(k, "none") not in (None, "", "none") for k in ("start_cond", "end_cond"))
+                or (not fork_ends
+                    and any(p.get(k, "none") not in (None, "", "none") for k in ("start_cond", "end_cond")))
                 or (c == "thin" and not _fork_thin(p))
                 or (c == "surface" and not p.get("curves") and p.get("profiles")))
 

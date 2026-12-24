@@ -83,6 +83,10 @@ def relation_ratio(r):
 
 
 FILE_FORMAT = "freeshape-assembly"
+# Upstream FreeShape's Assembly format number, which it still writes: the format both projects shared before they
+# parted. Only script.py stamps it (an Assembly a script builds goes through the whole chain below, and through
+# _adopt_upstream_assembly); saves write M.latest_version("assembly").
+FILE_VERSION = 1
 
 
 def _upgrade_part_id_syntax(data):
@@ -2137,8 +2141,24 @@ class AssemblyDoc:
         sign = -1.0 if r.get("reverse") else 1.0
         r["phase"] = float(vb) - sign * relation_ratio(r) * float(va)
 
-    def add_relation(self, r, checkpoint=True):
-        """Add a relation, capturing its phase from the current values; no instance moves."""
+    def add_relation(self, r, a=None, b=None, ratio=1.0, reverse=True, radius=10.0, pitch=1.0, checkpoint=True):
+        """Add a relation, capturing its phase from the current values; no instance moves. Returns it.
+
+        `r` is a relation (make_relation, with "a" and "b" filled in). Upstream FreeShape's call is taken too, for
+        scripts and plugins written for it: add_relation("gear" | "rack" | "screw", mate id a, mate id b,
+        ratio=, reverse=, radius=, pitch=), converted as its saved relations are (_from_upstream_relation); a
+        mate that is missing or of the wrong type raises KernelError, as upstream did."""
+        if isinstance(a, bool) and b is None:            # add_relation(r, False): checkpoint, positionally
+            a, checkpoint = None, a
+        if isinstance(r, str):
+            if r not in ("gear", "rack", "screw"):
+                raise K.KernelError(f"Unknown relation type {r!r}")
+            r = self._from_upstream_relation({"type": r, "a": a, "b": b, "ratio": ratio, "reverse": reverse,
+                                              "radius": radius, "pitch": pitch})
+            try:
+                self._check_relation(r)
+            except ValueError as e:
+                raise K.KernelError(str(e)) from None
         self._check_relation(r)
         if checkpoint:
             self.checkpoint()
@@ -2146,6 +2166,7 @@ class AssemblyDoc:
         self._capture_phase(r)
         self.relations.append(r)
         self.notify()
+        return r
 
     def replace_relation(self, r):
         """Replace the relation with r's id (an edit), recapturing the phase; no instance moves."""
@@ -3347,34 +3368,46 @@ class AssemblyDoc:
                 a._capture_phase(r)                          # held where the parts are now: nothing moves
         return a
 
-    def _adopt_upstream_relations(self):
-        """Relations saved in upstream's form (and the form both projects shared before they parted): "a" and "b"
-        are mate ids, the type is gear, rack or screw, with ratio, radius (mm per radian) or pitch (mm per turn).
-        Each becomes this fork's relation on the mates' freedoms (RELATION_TYPES), phase not yet captured (inert);
-        returns the converted ones. A mate missing or of the wrong type leaves its side without a freedom, and the
-        relation stays inert and listed."""
+    def _from_upstream_relation(self, r):
+        """A relation in upstream's form ("a" and "b" are mate ids; type gear, rack or screw; ratio, radius in mm
+        per radian, or pitch in mm per turn) as this fork's relation on the mates' freedoms (RELATION_TYPES),
+        phase not yet captured (inert). A mate missing or of the wrong type leaves its side without a freedom."""
         def dof(mid, kind):
             m = self.mate(mid) if mid else None
             return next((x for x in MATE_VALUE_DOFS.get(m["type"], ()) if dof_kind(x) == kind), None) if m else None
 
+        t, a, b = r.get("type"), r["a"], r.get("b")
+        if t == "rack":
+            new = {"type": "rack_pinion", "a": {"mate": a, "dof": dof(a, "rotation")},
+                   "b": {"mate": b, "dof": dof(b, "translation")},
+                   "ratio": float(r.get("radius", 10.0)) * 2 * np.pi}           # mm per radian -> mm per turn
+        elif t == "screw":
+            new = {"type": "screw", "a": {"mate": a, "dof": dof(a, "rotation")},
+                   "b": {"mate": a, "dof": dof(a, "translation")}, "ratio": float(r.get("pitch", 1.0))}
+        else:
+            new = {"type": "gear", "a": {"mate": a, "dof": dof(a, "rotation")},
+                   "b": {"mate": b, "dof": dof(b, "rotation")}, "ratio": float(r.get("ratio", 1.0))}
+        label = RELATION_TYPES[new["type"]]["label"]
+        name = r.get("name")
+        if not name:
+            names, n = {x.get("name") for x in self.relations}, 1
+            while f"{label} {n}" in names:
+                n += 1
+            name = f"{label} {n}"
+        new.update(id=r.get("id") or self.new_id("R"), name=name,
+                   reverse=bool(r.get("reverse")), phase=None, suppressed=bool(r.get("suppressed")))
+        return new
+
+    def _adopt_upstream_relations(self):
+        """Relations saved in upstream's form (and the form both projects shared before they parted) become this
+        fork's (_from_upstream_relation), phase not yet captured (inert); returns the converted ones. A relation
+        whose mate is missing or of the wrong type stays inert and listed."""
         out, adopted = [], []
         for r in self.relations:
             if not isinstance(r.get("a"), str):
                 out.append(r)
                 continue
-            t, a, b = r.get("type"), r["a"], r.get("b")
-            if t == "rack":
-                new = {"type": "rack_pinion", "a": {"mate": a, "dof": dof(a, "rotation")},
-                       "b": {"mate": b, "dof": dof(b, "translation")},
-                       "ratio": float(r.get("radius", 10.0)) * 2 * np.pi}           # mm per radian -> mm per turn
-            elif t == "screw":
-                new = {"type": "screw", "a": {"mate": a, "dof": dof(a, "rotation")},
-                       "b": {"mate": a, "dof": dof(a, "translation")}, "ratio": float(r.get("pitch", 1.0))}
-            else:
-                new = {"type": "gear", "a": {"mate": a, "dof": dof(a, "rotation")},
-                       "b": {"mate": b, "dof": dof(b, "rotation")}, "ratio": float(r.get("ratio", 1.0))}
-            new.update(id=r.get("id") or self.new_id("R"), name=r.get("name") or RELATION_TYPES[new["type"]]["label"],
-                       reverse=bool(r.get("reverse")), phase=None, suppressed=bool(r.get("suppressed")))
+            new = self._from_upstream_relation(r)
             out.append(new)
             adopted.append(new)
         self.relations = out

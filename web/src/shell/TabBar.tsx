@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { TabInfo } from '../net/connection'
+import type { NewTabKind, TabInfo } from '../net/connection'
 import { Icon, paths } from './icons'
 import { MenuButton, useContextMenu } from './Menu'
 import { tabMenu } from './contextMenus'
@@ -15,7 +15,7 @@ interface Props {
   /** The Document is open read-only: adding, renaming and deleting are off. */
   readOnly: boolean
   onSelect: (id: string) => void
-  onAdd: (kind: 'studio' | 'assembly') => void
+  onAdd: (kind: NewTabKind) => void
   onRename: (tab: TabInfo) => void
   onDelete: (tab: TabInfo) => void
   /**
@@ -135,6 +135,22 @@ export function TabBar({ tabs, currentTab, readOnly, onSelect, onAdd, onRename, 
             onClick={() => {
               close()
               onAdd('assembly')
+            }}
+          />
+          <PopoverItem
+            label="Variable Studio"
+            icon={<Icon d={paths.tab} />}
+            onClick={() => {
+              close()
+              onAdd('variables')
+            }}
+          />
+          <PopoverItem
+            label="Drawing"
+            icon={<Icon d={paths.tab} />}
+            onClick={() => {
+              close()
+              onAdd('drawing')
             }}
           />
         </Popover>

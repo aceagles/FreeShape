@@ -341,8 +341,8 @@ def test_hostile_names_are_refused_or_never_become_a_file_name(root, tmp_path):
         assert status == 400, (name, status)
         assert r.request("POST", f"/documents/{doc_id}/tabs/T1/rename", {"name": name})[0] == 400, name
     assert r.request("POST", f"/documents/{doc_id}/tabs/T1/rename", {})[0] == 400
-    assert r.request("POST", f"/documents/{doc_id}/tabs", {"kind": "drawing"})[0] == 400
-    assert r.request("POST", f"/documents/{doc_id}/tabs", {"kind": "variables", "name": "x"})[0] == 400
+    assert r.request("POST", f"/documents/{doc_id}/tabs", {"kind": "sketch"})[0] == 400
+    assert r.request("POST", f"/documents/{doc_id}/tabs", {"kind": "folder", "name": "x"})[0] == 400
     assert r.request("POST", f"/documents/{doc_id}/tabs", {"kind": ["studio"]})[0] == 400
     assert r.request("POST", f"/documents/{doc_id}/tabs", {})[0] == 400
     assert _tree(folder) == before

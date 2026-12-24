@@ -1,21 +1,25 @@
 #!/bin/sh
-# Browser smoke: builds the client, serves a copy of the example Documents, runs web/e2e/s<n>_*.spec.ts under WebKit
-# (1024 x 768, touch), stops the server, and prints "WEB SMOKE S<n> OK" for each slice that passes.
+# Browser smoke: builds the client, serves a copy of the example Documents, runs web/e2e/<key>_*.spec.ts under WebKit
+# (1024 x 768, touch), stops the server, and prints "WEB SMOKE <KEY> OK" for each slice that passes.
 #
-#   sh scripts/web/e2e.sh        every slice that has a spec
-#   sh scripts/web/e2e.sh 2      only slice 2 (also S2 or s2)
+# A slice is a prefix and a number: s<n> (the browser slices), p<n> (Browser Parity), h<n> and v<n> (later plans). The
+# key is the spec file's start: web/e2e/p1_*.spec.ts is slice p1.
+#
+#   sh scripts/web/e2e.sh        every slice that has a spec, of every prefix (s first, then p, h, v)
+#   sh scripts/web/e2e.sh 2      only slice s2 (also S2 or s2: a bare number means an s slice)
+#   sh scripts/web/e2e.sh p1     only slice p1 (also P1); prints WEB SMOKE P1 OK
 #   sh scripts/web/e2e.sh --shard=2/3   only the slices of shard 2 of 3 (the CI gate runs one shard per runner)
 #   sh scripts/web/e2e.sh --list        print the spec files that would run, one per line, and stop (with or
 #                                       without --shard or a slice; builds and serves nothing)
 #
-# Shards: every slice goes to exactly one shard, whole, because a slice's specs share the server's Documents. Slices
+# Shards: every slice (of every prefix) goes to exactly one shard, whole, because a slice's specs share the server's Documents. Slices
 # are dealt heaviest first, each to the shard that is lightest so far (weight: the bytes of the slice's spec files,
 # which tracks its run time closely enough); ties go to the lower slice and the lower shard. Every shard works the
 # deal out from the same files, so a new spec or slice is picked up with no list to edit. With --shard each slice
-# writes its traces to web/test-results/serve/s<n> (Playwright empties its output folder at the start of a run, so
+# writes its traces to web/test-results/serve/<key> (Playwright empties its output folder at the start of a run, so
 # one shared folder would keep only the last slice's); without --shard nothing changes.
 #
-# PW_CHROMIUM=1 adds a second pass under Chromium that is reported ("CHROMIUM S<n> ...") and never gates.
+# PW_CHROMIUM=1 adds a second pass under Chromium that is reported ("CHROMIUM <KEY> ...") and never gates.
 # Exit 0 only if every slice run passed. Runs in the gate image with no network (the repo mounted, web/node_modules
 # installed on the runner); the server and any browser are stopped on exit, failure or interrupt.
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -29,7 +33,14 @@ for arg in "$@"; do
     --shard=*) shard=${arg#--shard=} ;;
     --list) list=1 ;;
     -*) echo "unknown option $arg" >&2; exit 2 ;;
-    *) only=$(printf '%s' "$arg" | tr -d 'Ss') ;;
+    *)
+      only=$(printf '%s' "$arg" | tr 'SPHV' 'sphv')
+      case "$only" in [0-9]*) only="s$only" ;; esac
+      case "$only" in
+        [sphv][0-9]*) case "${only#?}" in *[!0-9]*) echo "unknown slice $arg" >&2; exit 2 ;; esac ;;
+        *) echo "unknown slice $arg" >&2; exit 2 ;;
+      esac
+      ;;
   esac
 done
 shard_i=""
@@ -50,31 +61,36 @@ if [ -n "$shard" ]; then
 fi
 
 slices=""
-for f in "$ROOT"/web/e2e/s[0-9]*_*.spec.ts; do
-  [ -e "$f" ] || continue
-  n=$(basename "$f" | sed -n 's/^s\([0-9][0-9]*\)_.*/\1/p')
-  [ -n "$n" ] || continue
-  [ -z "$only" ] || [ "$n" = "$only" ] || continue
-  case " $slices " in *" $n "*) ;; *) slices="$slices $n" ;; esac
+for prefix in s p h v; do
+  found=""
+  for f in "$ROOT"/web/e2e/${prefix}[0-9]*_*.spec.ts; do
+    [ -e "$f" ] || continue
+    n=$(basename "$f" | sed -n "s/^$prefix\\([0-9][0-9]*\\)_.*/\\1/p")
+    [ -n "$n" ] || continue
+    [ -z "$only" ] || [ "$prefix$n" = "$only" ] || continue
+    case " $found " in *" $n "*) ;; *) found="$found $n" ;; esac
+  done
+  [ -z "$found" ] || slices="$slices $(printf '%s\n' $found | sort -n | sed "s/^/$prefix/" | tr '\n' ' ')"
 done
-slices=$(printf '%s\n' $slices | sort -n | tr '\n' ' ')
 if [ -z "$slices" ]; then
-  echo "no spec web/e2e/s${only:-<n>}_*.spec.ts" >&2
+  echo "no spec web/e2e/${only:-s<n>}_*.spec.ts" >&2
   exit 2
 fi
 
 if [ -n "$shard" ]; then
-  slices=$(for n in $slices; do
-    echo "$(cat "$ROOT"/web/e2e/s"${n}"_*.spec.ts | wc -c) $n"
-  done | sort -k1,1nr -k2,2n | awk -v k="$shard_n" -v s="$shard_i" '
+  slices=$(for k in $slices; do
+    echo "$(cat "$ROOT"/web/e2e/"${k}"_*.spec.ts | wc -c) $k"
+  done | awk '{ p = substr($2, 1, 1); n = substr($2, 2); print index("sphv", p) * 100000 + n, $0 }' |
+    sort -k2,2nr -k1,1n | awk -v k="$shard_n" -v s="$shard_i" '
     { best = 1; for (i = 2; i <= k; i++) if (load[i] + 0 < load[best] + 0) best = i
-      load[best] += $1; if (best == s) print $2 }' | sort -n | tr '\n' ' ')
-  echo "== shard $shard_i of $shard_n: slices ${slices:-(none)}" >&2
+      load[best] += $2; if (best == s) print $1, $3 }' | sort -n | awk '{ print $2 }' | tr '\n' ' ')
+  shown=$(printf '%s\n' $slices | sed 's/^s\([0-9]\)/\1/' | tr '\n' ' ')   # an s slice is shown by its number, as ever
+  echo "== shard $shard_i of $shard_n: slices ${shown:-(none)}" >&2
 fi
 
 if [ -n "$list" ]; then
-  for n in $slices; do
-    for f in "$ROOT"/web/e2e/s"${n}"_*.spec.ts; do echo "web/e2e/$(basename "$f")"; done
+  for k in $slices; do
+    for f in "$ROOT"/web/e2e/"${k}"_*.spec.ts; do echo "web/e2e/$(basename "$f")"; done
   done
   exit 0
 fi
@@ -89,23 +105,24 @@ web_browser_fonts
 
 failed=0
 cd "$ROOT/web" || exit 2
-for n in $slices; do
-  echo "== slice S$n under WebKit"
+for k in $slices; do
+  K=$(printf '%s' "$k" | tr 'sphv' 'SPHV')
+  echo "== slice $K under WebKit"
   out=""
-  [ -z "$shard" ] || out="--output=test-results/serve/s$n"
+  [ -z "$shard" ] || out="--output=test-results/serve/$k"
   # shellcheck disable=SC2086  # $out is empty or one word
-  if npx playwright test --config playwright.serve.config.ts --project=webkit $out "e2e/s${n}_"; then
-    echo "WEB SMOKE S$n OK"
+  if npx playwright test --config playwright.serve.config.ts --project=webkit $out "e2e/${k}_"; then
+    echo "WEB SMOKE $K OK"
   else
-    echo "WEB SMOKE S$n FAILED" >&2
+    echo "WEB SMOKE $K FAILED" >&2
     failed=1
   fi
   if [ -n "${PW_CHROMIUM:-}" ]; then
     # shellcheck disable=SC2086
-    if PW_CHROMIUM=1 npx playwright test --config playwright.serve.config.ts --project=chromium ${out:+$out-chromium} "e2e/s${n}_"; then
-      echo "CHROMIUM S$n OK (optional, not gating)"
+    if PW_CHROMIUM=1 npx playwright test --config playwright.serve.config.ts --project=chromium ${out:+$out-chromium} "e2e/${k}_"; then
+      echo "CHROMIUM $K OK (optional, not gating)"
     else
-      echo "CHROMIUM S$n FAILED (optional, not gating)"
+      echo "CHROMIUM $K FAILED (optional, not gating)"
     fi
   fi
 done

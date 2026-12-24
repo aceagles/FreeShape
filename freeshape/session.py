@@ -78,7 +78,7 @@ from . import tabkinds as TK
 from .docstore import ChainedBlobs, HeldBlobs
 
 STATES = ("ok", "error", "crashed", "failed")
-NEW_KINDS = ("studio", "assembly")      # what `add_tab` makes
+NEW_KINDS = ("studio", "assembly", "variables", "drawing")      # what `add_tab` makes
 MAX_TAB_NAME = 100                      # longest tab name `check_tab_name` accepts
 
 
@@ -1068,7 +1068,7 @@ class DocumentSession:
 
     # ------------------------------------------------------------------ the tab list
     def add_tab(self, kind, name=None):
-        """A new, empty tab of `kind` ("studio" or "assembly"), opened in its own worker; returns its tab id. `name`
+        """A new, empty tab of `kind` (one of `NEW_KINDS`), opened in its own worker; returns its tab id. `name`
         is checked by `check_tab_name`; None gives "Part Studio 2", "Assembly 1", ... The tab id and file name come
         from the manifest folder (`new_tab_id`, `_unique_filename`), the file name from the name through
         `tab_file_stem`, and no file name is one that is already in the folder. Nothing is written until `save()`."""

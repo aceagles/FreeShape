@@ -1,4 +1,4 @@
-import type { ConnectionStore, TabInfo } from '../net/connection'
+import type { ConnectionStore, NewTabKind, TabInfo } from '../net/connection'
 import { useState } from 'react'
 import { useConnection } from '../net/react'
 import { Icon, paths } from './icons'
@@ -82,7 +82,7 @@ interface Props {
   onRedo: () => void
   debugOpen: boolean
   onSelectTab: (id: string) => void
-  onAddTab: (kind: 'studio' | 'assembly') => void
+  onAddTab: (kind: NewTabKind) => void
   onRenameTab: (tab: TabInfo) => void
   onDeleteTab: (tab: TabInfo) => void
   onBack: () => void

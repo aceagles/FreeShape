@@ -353,10 +353,33 @@ export interface AssemblyOutputs {
   readonly dof: number
 }
 
-export type TabOutputs = StudioOutputs | AssemblyOutputs | OtherOutputs
+/** One row of a Variable Studio, in evaluation order. */
+export interface VariableRow {
+  readonly name: string
+  readonly expression: string
+}
+
+/** A Variable Studio's outputs. `errors` maps a row index (as a string) to its message. */
+export interface VariablesOutputs {
+  readonly kind: 'variables'
+  readonly tab: string
+  readonly name: string
+  readonly revision: number
+  readonly errors: Readonly<Record<string, string>>
+  readonly consumes: readonly string[]
+  /** Name -> value of every row that evaluated. */
+  readonly variables: Readonly<Record<string, number>>
+  readonly rows: readonly VariableRow[]
+}
+
+export type TabOutputs = StudioOutputs | AssemblyOutputs | VariablesOutputs | OtherOutputs
 
 export function isStudio(o: TabOutputs): o is StudioOutputs {
   return o.kind === 'studio'
+}
+
+export function isVariables(o: TabOutputs): o is VariablesOutputs {
+  return o.kind === 'variables' && 'rows' in o
 }
 
 export function isAssembly(o: TabOutputs): o is AssemblyOutputs {

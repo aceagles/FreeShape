@@ -24,6 +24,7 @@ import type {
   StudioOutputs,
   TabOutputs,
   Vec3,
+  VariablesOutputs,
 } from './types'
 
 type Fields = Readonly<Record<string, unknown>>
@@ -408,6 +409,20 @@ function recordOfLists(x: unknown): Record<string, readonly unknown[]> {
   return out
 }
 
+function variables(f: Fields, common: Common): VariablesOutputs {
+  const values: Record<string, number> = {}
+  for (const [k, v] of Object.entries(record(f['variables'] ?? {}, 'variables'))) values[k] = num(v, `variables.${k}`)
+  return {
+    kind: 'variables',
+    ...common,
+    variables: values,
+    rows: list(f['rows'] ?? [], 'rows').map((r, i) => {
+      const row = record(r, `rows[${i}]`)
+      return { name: str(row['name'], `rows[${i}].name`), expression: str(row['expression'], `rows[${i}].expression`) }
+    }),
+  }
+}
+
 /** Decode a GET /tabs/<id>/outputs payload. A Part Studio is fully typed; other tab kinds give the common fields. */
 export function decodeOutputs(input: WireInput): TabOutputs {
   const root = decodeWire(input)
@@ -415,7 +430,7 @@ export function decodeOutputs(input: WireInput): TabOutputs {
   const { cls, fields: f } = root as DataclassNode
   if (!cls.endsWith('Outputs')) fail(`root: ${cls} is not an outputs class`)
   const errors: Record<string, string> = {}
-  for (const [k, v] of Object.entries(record(f['errors'], 'errors'))) errors[k] = str(v, `errors.${k}`)
+  for (const [k, v] of Object.entries(record(f['errors'] ?? {}, 'errors'))) errors[k] = str(v, `errors.${k}`)
   const common: Common = {
     tab: str(f['tab'], 'tab'),
     name: str(f['name'], 'name'),
@@ -425,6 +440,7 @@ export function decodeOutputs(input: WireInput): TabOutputs {
   }
   if (cls === 'StudioOutputs') return studio(f, common)
   if (cls === 'AssemblyOutputs') return assembly(f, common)
+  if (cls === 'VariablesOutputs') return variables(f, common)
   return { kind: str(f['kind'], 'kind'), ...common }
 }
 

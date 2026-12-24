@@ -1,0 +1,33 @@
+/* The Variable Studio's read-only table, filling the view (card I1.2). */
+.variables {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  padding: var(--sp-14);
+  background: var(--c-viewport);
+  color: var(--c-ink);
+}
+.variables table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-small);
+}
+.variables th,
+.variables td {
+  text-align: left;
+  padding: var(--sp-8) var(--sp-12);
+  border-bottom: 1px solid var(--c-line);
+  vertical-align: top;
+}
+.variables th {
+  font-weight: 600;
+  color: var(--c-muted);
+}
+.variables-expression,
+.variables-value {
+  font-family: ui-monospace, monospace;
+}
+.variables-error {
+  color: var(--c-danger);
+  overflow-wrap: anywhere;
+}

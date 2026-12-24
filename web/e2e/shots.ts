@@ -447,6 +447,18 @@ export const shots: ShotState[] = [
     },
   },
   {
+    // I1.2: a new Variable Studio draws its read-only table (no rows yet) in place of the 3D view; the layout has no such tab
+    name: 'variable-studio-empty',
+    mock: 'browsing',
+    steps: async (page) => {
+      await openApp(page)
+      await page.getByRole('button', { name: 'Add tab' }).click()
+      await page.getByRole('menuitem', { name: 'Variable Studio' }).click()
+      await page.getByTestId('variables-table').waitFor() // no 3D view on this tab, so nothing for `settled` to wait on
+    },
+    after: closeAllDiscard,
+  },
+  {
     name: 'rename-tab',
     mock: 'browsing',
     steps: async (page) => {

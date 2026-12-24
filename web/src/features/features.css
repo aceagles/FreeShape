@@ -472,10 +472,20 @@
   min-height: 0;
   overflow-y: auto;
 }
+/* The card's own header, styled as .panel-header is (that class stays unique to the feature panel). */
 .variables-header {
+  flex: none;
+  height: var(--panel-header);
   display: flex;
   align-items: center;
   justify-content: space-between;
+  padding: 0 var(--sp-4) 0 var(--sp-14);
+  border-bottom: 1px solid var(--c-lineSoft);
+}
+.shell[data-mode='desktop'] .variables-header {
+  height: var(--d-head-height);
+  padding: 0 4px 0 0;
+  border-bottom: none;
 }
 .variables-collapse {
   min-width: 44px;

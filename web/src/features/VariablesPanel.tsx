@@ -17,16 +17,16 @@ export function VariablesPanel({ outputs, lifted = false }: { outputs: StudioOut
   const entries = outputs === null ? [] : Object.entries(outputs.variables)
   if (!open) {
     return (
-      <button type="button" className="variables-toggle" data-testid="variables-open" data-lifted={lifted ? '' : undefined} onClick={() => setOpen(true)}>
+      <button type="button" className="variables-toggle" data-testid="variables-open" aria-label="Show defined names" data-lifted={lifted ? '' : undefined} onClick={() => setOpen(true)}>
         Variables
       </button>
     )
   }
   return (
     <section className="variables-panel" data-testid="variables-panel" data-lifted={lifted ? '' : undefined} aria-label="Defined variables">
-      <div className="panel-header variables-header">
+      <div className="variables-header">
         <div className="panel-title">Variables</div>
-        <button type="button" className="variables-collapse" data-testid="variables-collapse" aria-label="Collapse variables" onClick={() => setOpen(false)}>
+        <button type="button" className="variables-collapse" data-testid="variables-collapse" aria-label="Hide the list of defined names" onClick={() => setOpen(false)}>
           ×
         </button>
       </div>

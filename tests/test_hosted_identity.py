@@ -289,8 +289,12 @@ class _Backend:
     def exists(self, doc_id):
         return False
 
-    def list(self):
+    def list(self, person):                                  # I2.3: the Documents the person may view
         return []
+
+    def check(self, person, action, doc_id):                 # I2.3: there are none, so none may be seen
+        from freeshape.hosted.access import NotFound
+        raise NotFound()
 
     def person(self, identity):                              # I2.2: the person row, none here
         return Person(uuid.uuid4(), identity.email, identity.name)

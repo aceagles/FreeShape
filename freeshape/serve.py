@@ -26,7 +26,8 @@ Routes (an exact table; no part of a request is ever joined to a file path):
     GET  /health                {"ok", "version", "qt_imported", "qt_modules"}
     GET  /documents             {"documents": [{id, name, modified, holder, open, missing}]}  (ids from the registry)
     POST /documents             body {"name"}; makes a Document folder under the root, reply 201 {id, name}
-                                With --hosted (I1.9) these are database rows: GET lists the Documents not deleted, POST {"name"}
+                                With --hosted (I1.9) these are database rows: GET lists the Documents not deleted that the
+                                person may view, each with their "role" (owner, admin, edit or view; I2.3), POST {"name"}
                                 makes one (400 for a bad name, checked as a tab name), POST /documents/<id>/rename {"name"}
                                 renames it as a Microversion, DELETE /documents/<id> soft-deletes it (its session closes, its
                                 sockets get `closed` with reason "deleted", 404 afterwards)
@@ -89,6 +90,12 @@ Routes (an exact table; no part of a request is ever joined to a file path):
   &workspace=<name> beside &document=<id>; an open session is one (Document, Workspace). Workspaces of one Document
   open as separate sessions and count as one open Document. No route makes a Workspace yet. In folder mode the
   Workspace is always main and any other name is a 404.
+  Under --hosted (I2.3, freeshape/hosted/access.py) every route with a Document id, and every socket subscribe, edit
+  and sketch.* message, runs access.check first: an action (`_DOC_ACTIONS`: view, edit or delete) against the
+  person's role. The owner and admins (the config's `admins`) may do everything, an edit grant gives view and edit, a
+  view grant gives view. Without view the answer is 404 (a socket gets the error of a Document that is not open), so
+  the Document's existence is not revealed; with view but not the action it is 403. GET /files, /files/<root>, POST
+  /files/<root>/rescan and the export-to-root POST answer 404 "not available in hosted mode" (ADR 0020).
   A Document id is a key into the open table and the registry; it is never joined to a path. A new Document's
   folder name is made from its name by `folder_name_for`.
 
@@ -651,6 +658,23 @@ _FIXED = {"/health": ("GET",), "/tabs": ("GET",), "/save": ("POST",)}
 _EDGE_METHODS = {"outputs": "GET", "mesh.json": "GET", "edit": "POST", "rename": "POST", "refs": "POST",
                  "measure": "POST",
                  "assembly/types": "GET"}
+# I2.3: under --hosted, the access.check action of every route `_respond` resolves with a Document id. A route that
+# carries a Document id and is not listed here is refused (fail closed); tests/test_hosted_access.py walks the route
+# tables and fails when one is missing.
+_DOC_ACTIONS = {
+    "open": "view", "close": "view", "tabs": "view", "archive": "view", "outputs": "view", "mesh.json": "view",
+    "refs": "view", "measure": "view", "assembly/types": "view", "export": "view", "images.get": "view",
+    "take-over": "edit", "save": "edit", "recover": "edit", "discard-autosave": "edit", "rename": "edit",
+    "tabs.add": "edit", "tab": "edit", "edit": "edit", "import": "edit", "images.upload": "edit",
+    "export.save": "edit",
+    "dialog.open": "edit", "dialog.new": "edit", "dialog.types": "edit", "dialog.update": "edit",
+    "dialog.accept": "edit", "dialog.cancel": "edit", "dialog.preview": "edit", "dialog.base": "edit",
+    "dialog.calibrate": "edit",
+    "mates.open": "edit", "mates.update": "edit", "mates.accept": "edit", "mates.cancel": "edit",
+    "document.delete": "delete",
+}
+# ADR 0020: the server-wide file routes (and saving an export into a root) have no place in hosted mode.
+_HOSTED_UNAVAILABLE = frozenset({"files.list", "files.root", "files.rescan", "export.save"})
 MAX_TABS = 200                  # tabs one Document may hold through POST /documents/<id>/tabs
 _CLIENT_CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; "
                "manifest-src 'self'; img-src 'self' data: blob:; font-src 'self'; worker-src 'self' blob:; "
@@ -1019,6 +1043,8 @@ class _HostedBackend:
         self._blobs = ObjectBlobStore(blobs.url, blobs.bucket, blobs.access_key, blobs.secret_key)
         from .hosted.people import PeopleCache
         self._people = PeopleCache(self._connect)
+        from .hosted.access import Access
+        self._access = Access(self._connect, self.admins)
 
     def person(self, identity):
         """The people.Person of a request's identity: a row made on first sight, its name kept current (I2.2)."""
@@ -1034,9 +1060,13 @@ class _HostedBackend:
         from .hosted import documents
         return documents.exists(self._connect, doc_id)
 
-    def list(self):
-        from .hosted import documents
-        return documents.list_documents(self._connect)
+    def list(self, person):
+        """The Documents `person` may view, each with their role (I2.3)."""
+        return self._access.list_documents(person)
+
+    def check(self, person, action, doc_id):
+        """access.Access.check: the role, or raises access.NotFound / access.Forbidden (I2.3)."""
+        return self._access.check(person, action, doc_id)
 
     def create(self, name, person):
         from .hosted import documents
@@ -1836,6 +1866,7 @@ class _Server:
             tab = _client_files().get(path)                        # (file, content type); None: client not built
         else:
             return self._fail(404, "not found")
+        document = doc_id                                        # I2.3: the Document id itself, never a session key
         if doc_id is not None and not (self.hosted is not None and route in ("document.delete", "rename")):
             workspace = self._query_workspace(request)           # I1.10: ?workspace=<name>, default main
             if not isinstance(workspace, str):
@@ -1847,8 +1878,14 @@ class _Server:
             doc_id = session_key(doc_id, workspace)              # from here on `doc_id` is the session's key
         elif ctx is not None:
             ctx["route"], ctx["document"] = route, doc_id
+        if self.hosted is not None and route in _HOSTED_UNAVAILABLE:
+            return self._fail(404, "not available in hosted mode")
         if method != want:
             return self._fail(405, "method not allowed", [("Allow", want)])
+        if self.hosted is not None and document is not None:     # I2.3: one check for every Document route
+            refused = await self._refused(document, self._doc_action(route, request))
+            if refused is not None:
+                return self._fail(*refused)
         body = None
         if method == "POST" and route not in ("import", "archive.upload", "images.upload"):
             body = await self._body(request, DRAG_BODY if route == "diagnostics.drag" else MAX_BODY)
@@ -1858,6 +1895,28 @@ class _Server:
                                      or request.headers.get("Transfer-Encoding") is not None):
             return self._fail(400, "DELETE takes no body")
         return await self._route(route, doc_id, tab, body, request)
+
+    @staticmethod
+    def _doc_action(route, request=None):
+        """The access action of a Document route (I2.3), or None for a route `_DOC_ACTIONS` does not list. An archive
+        that saves first (?save=1) is an edit."""
+        if route == "archive" and request is not None and request.query.get("save") == "1":
+            return "edit"
+        return _DOC_ACTIONS.get(route)
+
+    async def _refused(self, document, action):
+        """I2.3, hosted only: None when the request's person may do `action` on the Document `document` (its id, not
+        a session key), else the refusal (status, message): 404 without view, so the Document's existence is not
+        revealed, 403 with view but not `action`. An action of None (a route nobody listed) is refused."""
+        from .hosted.access import Denied
+        if action is None:
+            _log(f"refused: no access action for a Document route on {_clean(str(document), 64)}", "error")
+            return 404, "not found"
+        try:
+            await self._off_loop(self.hosted.check, _PERSON.get(), action, document)
+        except Denied as e:
+            return e.status, str(e)
+        return None
 
     def _query_workspace(self, request):
         """The Workspace a request names with ?workspace=<name> (main when it names none), or a refusal response: a 400
@@ -2022,7 +2081,7 @@ class _Server:
             return await self._drag_samples(body)
         if route == "documents.list":
             if self.hosted is not None:
-                return self._json(200, {"documents": await self._off_loop(self._list_hosted)})
+                return self._json(200, {"documents": await self._off_loop(self._list_hosted, _PERSON.get())})
             return self._json(200, {"documents": await self._off_loop(self._list_documents)})
         if route == "documents.create":
             return await self._create_document(body)
@@ -2135,11 +2194,12 @@ class _Server:
                         "autosave": {"time": found[-1].time, "count": len(found)} if found else None})
         return out
 
-    def _list_hosted(self):
-        """Pool thread. The hosted Documents not deleted: the folder-mode row shape, with no lock holder."""
+    def _list_hosted(self, person):
+        """Pool thread. The hosted Documents `person` may view, with their role (I2.3): the folder-mode row shape,
+        with no lock holder."""
         live = {split_key(k)[0] for k in (*self.docs, *self._closing)}     # a Document is open on any Workspace
         return [{**r, "holder": None, "open": r["id"] in live, "missing": False, "autosave": None}
-                for r in self.hosted.list()]
+                for r in self.hosted.list(person)]
 
     async def _hosted_create(self, body):
         from .session import SessionError
@@ -3454,11 +3514,16 @@ class _Server:
         return ws
 
     async def _subscribe(self, ws, client, doc_id):
-        """Subscribe `ws` to open Document `doc_id` and send its hello, or send an error when it is not open."""
+        """Subscribe `ws` to open Document `doc_id` and send its hello, or send an error when it is not open. Under
+        --hosted the person needs view (I2.3); without it they get the error of a Document that is not open."""
         d = self.docs.get(doc_id) if isinstance(doc_id, str) and _DOC_ID.fullmatch(split_key(doc_id)[0]) else None
+        named = {"document": split_key(doc_id)[0], **({"workspace": split_key(doc_id)[1]} if self.hosted is not None
+                                                      else {})} if isinstance(doc_id, str) else {"document": None}
+        if self.hosted is not None and isinstance(doc_id, str) \
+                and await self._refused(split_key(doc_id)[0], "view") is not None:
+            await self._push(ws, {"type": "error", **named, "message": "the Document is not open"})
+            return
         if d is None:
-            named = {"document": split_key(doc_id)[0], **({"workspace": split_key(doc_id)[1]} if self.hosted is not None
-                                                          else {})} if isinstance(doc_id, str) else {"document": None}
             if isinstance(doc_id, str) and doc_id in self.closed_reasons:       # a client that comes back after the idle close
                 await self._push(ws, {"type": "closed", **named, "reason": self.closed_reasons[doc_id]})
                 return
@@ -3506,6 +3571,11 @@ class _Server:
         elif kind == "edit":
             ident = msg.get("id")
             try:
+                if self.hosted is not None and isinstance(doc_id, str):      # I2.3
+                    refused = await self._refused(split_key(doc_id)[0], "edit")
+                    if refused is not None:
+                        raise self.session_error("the message must name an open Document" if refused[0] == 404
+                                                 else refused[1])
                 d = self.docs.get(doc_id) if isinstance(doc_id, str) else None
                 if d is None:
                     raise self.session_error("the message must name an open Document")
@@ -3655,10 +3725,14 @@ class _Server:
         if entry is None:                                        # the socket attached it; gone only after it closed
             raise SketchError("this client has no registry entry")
         if kind == "sketch.open":
+            if self.hosted is not None and isinstance(doc_id, str):
+                await self._sketch_may(split_key(doc_id)[0])
             return await self._sketch_open(entry, msg, doc_id)
         sk = entry.data.get("sketch")
         if sk is None:
             raise SketchError("no sketch is open for this client")
+        if self.hosted is not None and kind != "sketch.drag.move":   # a move belongs to a drag.begin that was checked
+            await self._sketch_may(split_key(sk.key)[0])
         if "document" in msg and isinstance(msg["document"], str) \
                 and session_key(msg["document"], msg.get("workspace")) != sk.key:
             raise SketchError("document: the open sketch is on another Document")
@@ -3877,6 +3951,14 @@ class _Server:
         else:
             raise SketchError("plane.kind: must be std, plane or face")
         return value
+
+    async def _sketch_may(self, document):
+        """I2.3, hosted only: raise SketchError unless the person may edit Document `document`. Without view the
+        error is the one a Document that is not open gets."""
+        from .sketch_session import SketchError
+        refused = await self._refused(document, "edit")
+        if refused is not None:
+            raise SketchError("document: the message must name an open Document" if refused[0] == 404 else refused[1])
 
     async def _sketch_open(self, entry, msg, doc_id):
         from .sketch_session import SketchError, SketchSession

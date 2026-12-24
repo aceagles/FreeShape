@@ -15,6 +15,7 @@ import aiohttp
 import pytest
 
 from freeshape import serve as SV
+from freeshape.hosted import config as HC
 from freeshape.hosted import db
 from freeshape.hosted.blobs import ObjectBlobStore
 from freeshape.hosted.microversions import OP_FORMAT_VERSION
@@ -50,8 +51,9 @@ class Hosted:
         with db.connect(pg_dsn) as conn:
             db.migrate(conn)
             self.person, self.document = uuid.uuid4(), uuid.uuid4()
+            # the owner is dev mode's default person, so a request without X-Dev-Person acts as the owner (I2.3)
             conn.execute("INSERT INTO person (id, email, name) VALUES (%s, %s, %s)",
-                         (self.person, f"{self.person}@example.test", "Tester"))
+                         (self.person, HC.DEV_EMAIL, "Dev"))
             conn.execute("INSERT INTO document (id, name, owner) VALUES (%s, %s, %s)",
                          (self.document, "Bracket", self.person))
             conn.execute("INSERT INTO workspace (id, document, name) VALUES (%s, %s, %s)",
@@ -100,6 +102,20 @@ class Hosted:
             return r.status, r.read()
         finally:
             c.close()
+
+    def grant(self, email, role, document=None):
+        """Give the person with `email` (made when new) `role` ("view" or "edit") on `document` (default the Bracket),
+        granted by the owner (I2.3). Returns the person's id."""
+        with db.connect(self.dsn) as conn:
+            who = conn.execute("INSERT INTO person (id, email, name) VALUES (%s, %s, %s) ON CONFLICT (email) "
+                               "DO UPDATE SET email = EXCLUDED.email RETURNING id",
+                               (uuid.uuid4(), email, email.split("@")[0])).fetchone()[0]
+            conn.execute('INSERT INTO "grant" (document, principal_kind, principal, role, granted_by) '
+                         "VALUES (%s, 'person', %s, %s, %s) ON CONFLICT (document, principal_kind, principal) "
+                         "DO UPDATE SET role = EXCLUDED.role",
+                         (uuid.UUID(str(document or self.document)), who, role, self.person))
+            conn.commit()
+        return who
 
     def microversions(self):
         with db.connect(self.dsn) as conn:

@@ -49,6 +49,7 @@ def test_me_returns_the_person_and_whether_they_are_an_admin(hosted):
 def test_the_hello_on_the_socket_names_the_person(hosted):
     hosted.start()
     doc = str(hosted.document)
+    hosted.grant(ALICE, "view")                                        # I2.3: the Bracket is the dev person's
     assert hosted.request("POST", f"/documents/{doc}/open", {"X-Dev-Person": ALICE})[0] == 200
     me = _me(hosted, ALICE)
 
@@ -66,6 +67,8 @@ def test_the_hello_on_the_socket_names_the_person(hosted):
 def test_an_edit_over_the_socket_records_a_microversion_with_that_persons_id(hosted):
     hosted.start()
     doc = str(hosted.document)
+    hosted.grant(ALICE, "edit")                                        # I2.3: the Bracket is the dev person's
+    hosted.grant(BOB, "edit")
     assert hosted.request("POST", f"/documents/{doc}/open", {"X-Dev-Person": ALICE})[0] == 200
     ids = {e: _me(hosted, e)["id"] for e in (ALICE, BOB)}
 
@@ -91,12 +94,14 @@ def test_a_new_document_is_owned_by_its_creator_and_its_first_microversion_names
     status, body = hosted.request("POST", "/documents", {"X-Dev-Person": ALICE}, {"name": "Widget"})
     assert status == 201, body
     doc, me = json.loads(body)["id"], _me(hosted, ALICE)["id"]
+    hosted.grant(BOB, "edit", doc)                                     # I2.3: Bob may rename it once Alice shares it
     assert hosted.request("POST", f"/documents/{doc}/rename", {"X-Dev-Person": BOB}, {"name": "Gadget"})[0] == 200
     with db.connect(hosted.dsn) as conn:
         owner = conn.execute("SELECT owner FROM document WHERE id = %s", (uuid.UUID(doc),)).fetchone()[0]
         who = [str(r[0]) for r in conn.execute("SELECT person FROM microversion WHERE document = %s ORDER BY created",
                                                (uuid.UUID(doc),)).fetchall()]
-        assert conn.execute("SELECT count(*) FROM person WHERE email LIKE '%%invalid'").fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM person WHERE email LIKE '%%invalid' AND id <> %s",   # but the fixture's
+                            (hosted.person,)).fetchone()[0] == 0
     assert str(owner) == me and who == [me, _me(hosted, BOB)["id"]]
 
 

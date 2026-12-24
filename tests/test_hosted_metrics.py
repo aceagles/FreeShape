@@ -80,6 +80,7 @@ def test_no_token_configured_means_no_bearer_access(hosted):
 def test_one_edit_logs_a_json_line_naming_the_person_document_and_workspace(hosted):
     proc = _start(hosted)
     doc = str(hosted.document)
+    hosted.grant("editor@example.test", "edit")                                 # I2.3: the Bracket is the dev person's
     assert hosted.request("POST", f"/documents/{doc}/open")[0] == 200
     async def go():
         async with aiohttp.ClientSession() as s, \

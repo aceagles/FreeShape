@@ -7,7 +7,8 @@ import pytest
 from freeshape.hosted import db
 
 TABLES = {"person", "document", "workspace", "microversion", "tab_content", "version", "sketch_draft",
-          "side_file", "blob_ref", "schema_version"}
+          "side_file", "blob_ref", "schema_version", "team", "team_member", "grant"}
+NEWEST = max(n for n, _ in db._migrations())                 # 2 since I2.3 (grants)
 
 
 @pytest.fixture
@@ -25,9 +26,10 @@ def _tables(conn):
 
 def test_migrate_empty_database(conn):
     assert db.schema_version(conn) == 0
-    assert db.migrate(conn) == 1
+    assert NEWEST >= 2
+    assert db.migrate(conn) == NEWEST
     assert TABLES <= _tables(conn)
-    assert db.schema_version(conn) == 1
+    assert db.schema_version(conn) == NEWEST
 
 
 def test_second_migrate_changes_nothing(conn):
@@ -35,7 +37,7 @@ def test_second_migrate_changes_nothing(conn):
     before = conn.execute("SELECT version, applied_at FROM schema_version").fetchall()
     db.migrate(conn)
     after = conn.execute("SELECT version, applied_at FROM schema_version").fetchall()
-    assert before == after and len(after) == 1
+    assert before == after and len(after) == NEWEST
 
 
 def test_schema_too_new_changes_nothing(conn):

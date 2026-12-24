@@ -71,10 +71,11 @@ import { planDrop, useFileDrop } from '../viewport/fileDrop'
 import type { PreviewLook } from '../viewport/controller'
 import type { InstanceEntry, MateEntry, StudioOutputs } from '../wire'
 import { DialogArea, DialogHost } from './DialogArea'
-import { explainError } from './errors'
+import { explainError, explainLoadError } from './errors'
 import { DebugPopover, useDebugPanel } from './LinkStatus'
 import { ConfirmDialog } from './Modal'
 import { ReadOnlyBanner } from './ReadOnlyBanner'
+import { LoadErrorBanner } from './LoadErrorBanner'
 import { holderPlace } from './holder'
 import { TextPrompt } from './TextPrompt'
 import { ShellContext } from './ShellContext'
@@ -281,7 +282,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const desktop = mode === 'desktop'
   const column = desktop ? desktopColumnWidth(width, collapsed, leftWidth) : columnWidth(width, collapsed)
   const tabKind = tabs.find((t) => t.id === currentTab)?.kind ?? null
-  const outputs = useStudioOutputs(store, currentTab)
+  const { outputs, error: studioError, retry: retryStudio } = useStudioOutputs(store, currentTab)
   // the outputs of the tab on screen (the loader keeps the last Part Studio's while an Assembly is open)
   const studio = outputs !== null && outputs.tab === currentTab && tabKind === 'studio' ? outputs : null
   // a feature stays selected until the selection of the view changes (the stamp), and the other way round: picking clears it
@@ -480,6 +481,13 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   useEffect(() => editDock.bind(api, variables))
   useEffect(() => copyDock.bind(api, variables))
   const assembly = useAssembly({ store, tab: currentTab, tabKind, readOnly, documentName: name, onError: failText })
+  // the model of the tab on screen did not load: said in a banner, and in the panel in place of its "Loading" line (FS-78)
+  const loadError =
+    tabKind === 'studio' && studioError !== null
+      ? { what: 'Part Studio', stale: studio !== null, text: explainLoadError(studioError), onRetry: retryStudio }
+      : tabKind === 'assembly' && assembly.loadError !== null
+        ? { what: 'Assembly', stale: assembly.outputs !== null, text: assembly.loadError, onRetry: assembly.retry }
+        : null
   // the visibility keys (card I9.8): the View settings kept per tab here, the parts' and sketches' eyes kept on the server
   const [visibility] = useState(() => new ViewVisibility())
   const tabView = visibility.tab(`${doc?.id ?? ''}:${currentTab ?? ''}`)
@@ -1022,6 +1030,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
           </div>
         )}
         {readOnly && <ReadOnlyBanner name={name} holder={holder} onTakeOver={() => setModal({ kind: 'takeover' })} />}
+        {loadError !== null && <LoadErrorBanner {...loadError} />}
         {sketchHere && desktop ? (
           <DesktopToolbar strip="sketch" layout={DESKTOP_SKETCH_TOOLBAR} stateOf={() => 'ok'} commands={sketchCommands} onStart={() => {}} />
         ) : sketchHere ? (
@@ -1090,6 +1099,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
                 collapsed={collapsed}
                 locked={dialog !== null || mating}
                 outputs={assembly.outputs}
+                failed={assembly.loadError !== null}
                 selected={selectedInstance(picked.items)}
                 edits={assembly.edits}
                 mates={mateActions}
@@ -1105,6 +1115,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
               locked={dialog !== null || editingHere !== null}
               tabKind={tabKind}
               outputs={studio}
+              failed={studioError !== null}
               selected={selectedFeature}
               selectedPart={selectedPart}
               edits={panelEdits}

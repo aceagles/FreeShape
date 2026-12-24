@@ -1,0 +1,85 @@
+{
+ "one_names_dict": true,
+ "parts": [
+  {
+   "id": "F1/1",
+   "name": "Part 1",
+   "names": {
+    "edge": {
+     "1": "e1;IMP;:HF1:4,E",
+     "10": "e10;IMP;:HF1:4,E",
+     "11": "e11;IMP;:HF1:4,E",
+     "12": "e12;IMP;:HF1:4,E",
+     "2": "e2;IMP;:HF1:4,E",
+     "3": "e3;IMP;:HF1:4,E",
+     "4": "e4;IMP;:HF1:4,E",
+     "5": "e5;IMP;:HF1:4,E",
+     "6": "e6;IMP;:HF1:4,E",
+     "7": "e7;IMP;:HF1:4,E",
+     "8": "e8;IMP;:HF1:4,E",
+     "9": "e9;IMP;:HF1:4,E"
+    },
+    "face": {
+     "1": "f1;IMP;:HF1:4,F",
+     "2": "f2;IMP;:HF1:4,F",
+     "3": "f3;IMP;:HF1:4,F",
+     "4": "f4;IMP;:HF1:4,F",
+     "5": "f5;IMP;:HF1:4,F",
+     "6": "f6;IMP;:HF1:4,F"
+    },
+    "vertex": {
+     "1": "v1;IMP;:HF1:4,V",
+     "2": "v2;IMP;:HF1:4,V",
+     "3": "v3;IMP;:HF1:4,V",
+     "4": "v4;IMP;:HF1:4,V",
+     "5": "v5;IMP;:HF1:4,V",
+     "6": "v6;IMP;:HF1:4,V",
+     "7": "v7;IMP;:HF1:4,V",
+     "8": "v8;IMP;:HF1:4,V"
+    }
+   },
+   "triangles": 12
+  },
+  {
+   "id": "F1/2",
+   "name": "Part 2",
+   "names": {
+    "edge": {
+     "1": "e1;IMP;:HF1:4,E",
+     "10": "e10;IMP;:HF1:4,E",
+     "11": "e11;IMP;:HF1:4,E",
+     "12": "e12;IMP;:HF1:4,E",
+     "2": "e2;IMP;:HF1:4,E",
+     "3": "e3;IMP;:HF1:4,E",
+     "4": "e4;IMP;:HF1:4,E",
+     "5": "e5;IMP;:HF1:4,E",
+     "6": "e6;IMP;:HF1:4,E",
+     "7": "e7;IMP;:HF1:4,E",
+     "8": "e8;IMP;:HF1:4,E",
+     "9": "e9;IMP;:HF1:4,E"
+    },
+    "face": {
+     "1": "f1;IMP;:HF1:4,F",
+     "2": "f2;IMP;:HF1:4,F",
+     "3": "f3;IMP;:HF1:4,F",
+     "4": "f4;IMP;:HF1:4,F",
+     "5": "f5;IMP;:HF1:4,F",
+     "6": "f6;IMP;:HF1:4,F"
+    },
+    "vertex": {
+     "1": "v1;IMP;:HF1:4,V",
+     "2": "v2;IMP;:HF1:4,V",
+     "3": "v3;IMP;:HF1:4,V",
+     "4": "v4;IMP;:HF1:4,V",
+     "5": "v5;IMP;:HF1:4,V",
+     "6": "v6;IMP;:HF1:4,V",
+     "7": "v7;IMP;:HF1:4,V",
+     "8": "v8;IMP;:HF1:4,V"
+    }
+   },
+   "triangles": 12
+  }
+ ],
+ "ref": 1,
+ "share": 1
+}

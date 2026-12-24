@@ -174,6 +174,7 @@ describe('AssemblyLoader', () => {
   function rig() {
     const asked: ReturnType<typeof deferred<AssemblyOutputs | null>>[] = []
     const shown: number[] = []
+    const failed: (string | null)[] = []
     const loader = new AssemblyLoader(
       () => {
         const d = deferred<AssemblyOutputs | null>()
@@ -181,10 +182,34 @@ describe('AssemblyLoader', () => {
         return d.promise
       },
       (o) => shown.push(o.revision),
+      (f) => failed.push(f === null ? null : (f.error as Error).message),
     )
     const at = (revision: number, tab = 'T2') => ({ ...hinge(), tab, revision })
-    return { loader, asked, shown, at }
+    return { loader, asked, shown, failed, at }
   }
+
+  it('hands a failed fetch to `failed`, and null once an answer arrives or another tab is asked for (FS-78)', async () => {
+    const r = rig()
+    r.loader.reset('D', 'T2')
+    r.asked[0]!.reject(new Error('unknown tag share'))
+    await flush()
+    expect(r.failed.at(-1)).toBe('unknown tag share')
+    expect(r.shown).toEqual([])
+    // the next revision loads: the failure is over
+    r.loader.load('D', 'T2')
+    r.asked[1]!.resolve(r.at(2))
+    await flush()
+    expect(r.failed.at(-1)).toBeNull()
+    expect(r.shown).toEqual([2])
+    // a failure of what was asked before a reset is not this tab's
+    r.loader.load('D', 'T2')
+    r.loader.reset('D', 'T3')
+    const before = r.failed.length
+    r.asked[2]!.reject(new Error('late'))
+    await flush()
+    expect(r.failed.slice(before)).toEqual([])
+    expect(r.failed.at(-1)).toBeNull()
+  })
 
   it('keeps one fetch in flight while revisions rise, shows its answer, then fetches once more', async () => {
     const r = rig()

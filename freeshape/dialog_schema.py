@@ -1079,7 +1079,7 @@ def startable_feature_types():
 # in the browser saves the bytes the desktop saves for the same choices. Only a source in this Document: another
 # Document and a Version pin stay on the desktop.
 
-SERVED_TYPES = ("derived", "mate_connector")         # hand-built on the desktop, all standard rows in the server's dialog
+SERVED_TYPES = ("derived", "mate_connector", "variable_studio_ref")         # hand-built on the desktop, all standard rows in the server's dialog
 
 DESKTOP_ONLY = "Desktop only for now"
 # the desktop's notes, word for word (freeshape/ui/dialogs.py)
@@ -1672,3 +1672,105 @@ def manipulators(ftype, params, base_state, built=None, fid=None):
                  "label": fmt(off) + " mm"}]
     except (K.KernelError, KeyError, IndexError, ValueError):
         return []
+
+
+# ---------------------------------------------------------------------- Variable Studio reference in the Browser client (I1.4)
+# The desktop draws SCHEMAS["variable_studio_ref"] with `_make_studio_choice` / `_make_studio_names`
+# (freeshape/ui/dialogs.py). The server's dialog describes the same rows with standard kinds and writes the desktop's
+# params: source {"kind": "variables", "tab", "name"} and `names` (a list; no key when every name is ticked).
+# Only a Studio in this Document: another Document and a Version pin stay on the desktop.
+
+VSREF_NO_STUDIO = "— no Variable Studio in this Document —"
+VSREF_SCOPED = ("⚠ This reference reads another Document or a Version of this one: change that on the desktop. "
+                "Choose a Variable Studio here to read this Document instead.")
+VSREF_GROUP = "vsref_names"
+
+
+class VsrefContext(NamedTuple):
+    studios: list           # [(tab id, name)]: the Variable Studio tabs of this Document, in manifest order
+    names: list             # the variable names the chosen Studio defines now, in table order (none: no Studio chosen)
+
+
+def vsref_source(tab_id, name):
+    """The source dict of a Variable Studio tab of this Document (the desktop's `_ref_source`)."""
+    return {"kind": "variables", "tab": tab_id, "name": name}
+
+
+def vsref_names_of(rows, values):
+    """The names a Variable Studio defines, in table order: each distinct row name that evaluated."""
+    return [n for n in dict.fromkeys(str(r.get("name") or "").strip() for r in rows) if n in values]
+
+
+def vsref_default(params, ctx):
+    """The desktop's start: a reference with no source takes the first Variable Studio tab of this Document."""
+    if not (params.get("source") or {}).get("tab") and ctx.studios:
+        params["source"] = vsref_source(*ctx.studios[0])
+
+
+def _vsref_name_options(params, ctx):
+    listed = params.get("names") or []
+    return [[n, n] for n in ctx.names] + [[n, f"{n}  (not in the Studio)"] for n in listed if n not in ctx.names]
+
+
+def vsref_describe(params, ctx):
+    """The Variable Studio reference dialog, every row a standard kind:
+        source  choice of this Document's Variable Studio tabs; a source in another Document is listed with
+                `disabled` {tab: "Desktop only for now"}
+        _note   info: the desktop's words when the source is in another Document or a Version
+        names   ticks: the chosen Studio's variable names, every one ticked when `names` is not stored"""
+    p = params or {}
+    src = p.get("source") or {}
+    tab = src.get("tab")
+    studios = [[t, n] for t, n in ctx.studios]
+    scoped = _scoped(src)
+    if tab and (scoped or tab not in dict(ctx.studios)):
+        studios.append([tab, f"{src.get('name') or tab} ({DESKTOP_ONLY if scoped else 'not in this Document'})"])
+    if not studios:
+        studios = [["", VSREF_NO_STUDIO]]
+    fields = [
+        {"key": "source", "kind": "choice", "standard": True, "visible": True, "label": "Variable Studio",
+         "options": studios, "disabled": {tab: DESKTOP_ONLY} if tab and scoped else {}},
+        {"key": "_note", "kind": "info", "standard": True, "visible": True, "text": VSREF_SCOPED if scoped else ""},
+        {"key": "names", "kind": "ticks", "standard": True, "visible": True, "label": "Variables",
+         "options": _vsref_name_options(p, ctx), "group": VSREF_GROUP},
+    ]
+    return {"type": "variable_studio_ref", "fields": fields, "custom": []}
+
+
+def vsref_values(params, ctx):
+    """{key: {"value"}} of the reference dialog's rows."""
+    p = params or {}
+    listed = p.get("names")
+    return {"source": {"value": (p.get("source") or {}).get("tab") or ""},
+            "names": {"value": [i for i, _l in _vsref_name_options(p, ctx)] if listed is None else list(listed)}}
+
+
+class VsrefSet(NamedTuple):
+    error: str              # why the change was refused ("" when it was not)
+    reread: bool            # the source changed: the session must read the Studio's names again
+
+
+def vsref_set(key, value, params, ctx):
+    """Apply one change of the reference dialog to `params` (in place) with the desktop's rules: another Studio
+    drops `names`; ticking every name drops `names` too, else it is the ticked names in table order (a name the
+    Studio no longer has keeps its place at the end). `value` must be one the description offers. Returns VsrefSet."""
+    p = params
+    src = p.get("source") or {}
+    if key == "source":
+        if value and value == src.get("tab") and not _scoped(src):
+            return VsrefSet("", False)
+        names = dict(ctx.studios)
+        if value not in names:
+            return VsrefSet(DESKTOP_ONLY if _scoped(src) else "That Variable Studio is not in this Document", False)
+        p.pop("names", None)
+        p["source"] = vsref_source(value, names[value])
+        return VsrefSet("", True)
+    if key == "names":
+        order = [i for i, _l in _vsref_name_options(p, ctx)]
+        ticked = [i for i in order if i in set(value)]
+        if len(ticked) == len(order):
+            p.pop("names", None)
+        else:
+            p["names"] = ticked
+        return VsrefSet("", False)
+    return VsrefSet("No such field", False)

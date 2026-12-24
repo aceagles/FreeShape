@@ -910,6 +910,14 @@ class SelectionField(QFrame):
             gone = set().union(*have)
             self.items = [it for i, it in enumerate(self.items) if i not in gone]
         else:
+            for r, h in zip(refs, have):
+                # an edge the box has at this place under another name (the face grew, so its edges were renamed):
+                # the click's own reference replaces the old one, which no longer finds the edge
+                for i in h:
+                    old = self.items[i][1]
+                    if isinstance(old, dict) and isinstance(r, dict) and r.get("name") \
+                            and old.get("name") != r.get("name"):
+                        self.items[i] = ("edge", r)
             self.items += [("edge", r) for r, h in zip(refs, have) if not h]
         self.changed.emit()
 
@@ -2657,9 +2665,9 @@ class FeatureDialog(_ResizableFrame):
             kinds.add("sketch_line")
         if "sketch_point" in want:
             kinds.add("sketch_point")
-        if "axis_feature" in want or "axis" in want:
-            kinds.add("axis")
-        if "connector" in want or "axis" in want or "axis_connector" in want:
+        if "axis_feature" in want or "axis" in want or "direction" in want:
+            kinds.add("axis")                            # (an Axis feature or a connector's Z gives a direction too)
+        if "connector" in want or "axis" in want or "axis_connector" in want or "direction" in want:
             kinds.add("connector")
         if "part" in want:
             kinds.add("part")
@@ -3636,7 +3644,7 @@ class FeatureDialog(_ResizableFrame):
         p.update(got.params)
         if key == "separate" and value and before.get("op", "new") != "new":
             # separate parts only makes sense for New: switch to it (and stop choosing the op automatically).
-            # on_field_set has switched params already, so the op from before the change is the one to ask
+            # (The shared rule above has already set the op: compare with what it was.)
             p["op"] = "new"
             p.pop("scope", None)
             self._op_chosen = True

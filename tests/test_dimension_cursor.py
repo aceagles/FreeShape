@@ -48,7 +48,7 @@ def test_the_cross_stays_while_drawing_on_past_an_offered_dimension():
     """After a line, a box offers its length; drawing carries on past it, so the pointer stays a cross (it used
     to turn into an arrow from the second line on)."""
     s = _sketcher()
-    s._make_editor = lambda vp, x, y, text: _box(text)
+    s._make_editor = lambda vp, x, y, text, cls=None: _box(text)
     s.set_tool("line")
     line = s.sk.add_line(s.sk.add_point(0, 0), s.sk.add_point(40, 0))
     from freeshape.ui.sketcher import Sketcher

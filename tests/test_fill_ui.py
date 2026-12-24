@@ -201,12 +201,13 @@ def test_fill_found_by_search_in_part_studio_not_in_assembly(win):
     assert "Fill" not in {c.name for c in win._palette_commands()}
 
 
-def test_fill_has_a_toolbar_button_with_an_icon_after_enclose(win):
+def test_fill_is_on_the_toolbar_with_an_icon_under_the_surfaces_button(win):
+    """Upstream's grouped toolbar (card 13): Fill is under the Offset surface ▾, with the other surface tools."""
     from PySide6.QtWidgets import QToolButton
-    names = [b.property("icon_name") for b in win.findChildren(QToolButton) if b.property("icon_name")]
-    assert names.count("fill") == 1 and names.index("fill") == names.index("enclose") + 1
-    btn = next(b for b in win.findChildren(QToolButton) if b.property("icon_name") == "fill")
-    assert not btn.icon().isNull()
+    btn = next(b for b in win.findChildren(QToolButton) if "fill" in (b.property("group") or []))
+    assert btn.property("group")[0] == "offset_surface"
+    acts = [a for a in btn.menu().actions() if a.property("icon_name") == "fill"]
+    assert len(acts) == 1 and not acts[0].icon().isNull()
 
 
 def test_no_label_promises_tangent_continuity():

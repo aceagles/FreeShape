@@ -77,12 +77,13 @@ def test_hidden_axis_is_gone_and_filter_off_skips_it(win):
 
 def test_feature_list_click_selects_and_highlights_axis(win):
     vp = win.viewport
-    win._tree_plane_clicked("feature:" + win.fid)
-    assert vp.selection == [Pick("axis", (win.fid,))]
-    # the eye: the list row carries one, toggling it hides the axis
     from freeshape.ui.panels import ROLE_EYE, ROLE_ID
     lst = win.left.features
     row = next(lst.item(i) for i in range(lst.count()) if lst.item(i).data(ROLE_ID) == win.fid)
+    row.setSelected(True)                 # (upstream's list click: a selected row adds its axis, a cleared one drops it)
+    win._tree_plane_clicked("feature:" + win.fid)
+    assert vp.selection == [Pick("axis", (win.fid,))]
+    # the eye: the list row carries one, toggling it hides the axis
     assert row.data(ROLE_EYE) == "shown"
     win._tree_eye("feature:" + win.fid)
     win._show_state(win.doc.state)

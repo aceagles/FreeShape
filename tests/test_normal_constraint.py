@@ -68,4 +68,6 @@ def test_perpendicular_tool_on_a_line_and_an_arc_makes_normal():
     s.sk.constraints.clear()
     s.selection = [circ, line]
     s.set_tool("normal")
-    assert [k["type"] for k in s.sk.constraints] == ["normal"]
+    # (the Normal tool on a circle makes this fork's form of it: the centre on the line, flagged "normal")
+    assert ["normal" if k["type"] == "point_on" and k.get("normal") else k["type"] for k in s.sk.constraints] \
+        == ["normal"]

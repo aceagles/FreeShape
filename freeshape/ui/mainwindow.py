@@ -639,7 +639,8 @@ class MainWindow(QMainWindow):
         menu_btn.setMenu(m)
         self._lock_actions = [a for a in m.actions() if a.text() in (
             "New Part Studio", "New Assembly", "New Drawing…", "Add files to Document…", "Save", "Save as…",
-            "Save Document archive…", "Import STEP / BREP (new tab)…", "Import STEP / BREP into this tab…",
+            "Save Document archive…", "Import STEP / BREP / STL (new tab)…",
+            "Import STEP / BREP / STL into this tab…",
             "Insert canvas…")]
         h.addWidget(menu_btn)
         view_btn = QToolButton()
@@ -1370,12 +1371,14 @@ class MainWindow(QMainWindow):
                             "change values and names in place", self.show_variables),
                            ("variable_studio_ref", "Variable Studio reference — use the variables of a Variable "
                             "Studio tab", F_("variable_studio_ref"))])
-        self._tb(h, "configs", "Configurations — sizes / versions of this part from a table of variable values",
-                 self.edit_configs)
-        self._tb(h, "derived", "Derived — parts and sketches from another Part Studio of this Document",
-                 self._start_derived)
-        self._tb(h, "history", "Compare Versions — what changed between two Versions of this Document",
-                 lambda: self.versions_ui.compare())
+        # one ▾ for the tools about this Part Studio as a whole (three buttons made the toolbar wider than a 1920
+        # screen): Configurations on the button, the fork's Derived and Compare Versions under it
+        self._tb_group(h, [("configs", "Configurations — sizes / versions of this part from a table of variable "
+                            "values", self.edit_configs),
+                           ("derived", "Derived — parts and sketches from another Part Studio of this Document",
+                            self._start_derived),
+                           ("history", "Compare Versions — what changed between two Versions of this Document",
+                            lambda: self.versions_ui.compare())])
         self.plugin_btn = self._tb(h, "plugin", "Plugins — features and commands added by Python plugins",
                                    lambda: None)
         self.plugin_btn.setPopupMode(QToolButton.InstantPopup)
@@ -2636,7 +2639,7 @@ class MainWindow(QMainWindow):
             part = base.parts.get(pid)
             if part is None:
                 return None
-            made = self.doc.feature(pid.split(":")[0]) if ":" in pid else None
+            made = self.doc.feature(pid.split("/")[0]) if "/" in pid else None     # (this fork's ids: "F2/1")
             return f"{part.name} ({made['name']})" if made else part.name
 
         def source_shape(ref, kind, base=base):
@@ -7806,6 +7809,16 @@ class MainWindow(QMainWindow):
     def _open_docs(self):
         return [d for d in (self.docs.get(self.tabs.tabData(i)) for i in range(self.tabs.count())) if d is not None]
 
+    def _show_error(self, text):
+        """An error box that does not stop the program while it is up: shown over the window (and said in the
+        status bar), but the call returns at once, so nothing waits on it — a script export that fails half way
+        can't leave the window stuck behind a box nobody can answer. Returns the box."""
+        box = QMessageBox(QMessageBox.Critical, APP_NAME, text, QMessageBox.Ok, self)
+        box.setAttribute(Qt.WA_DeleteOnClose)
+        self.status.showMessage(text.replace("\n", " "), 10000)
+        box.open()
+        return box
+
     def export_script(self):
         """Document → Export as Python script…: this tab and the tabs linked to it (the Part Studios its assembly
         uses, its drawings …) as one script that builds them all again, variables first."""
@@ -7832,7 +7845,7 @@ class MainWindow(QMainWindow):
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(text)
         except Exception as e:
-            QMessageBox.critical(self, APP_NAME, f"Couldn't write the script:\n{e}")
+            self._show_error(f"Couldn't write the script:\n{e}")
             return
         names = ", ".join(d.name for d in docs)
         self.status.showMessage(f"Script saved: {os.path.basename(path)} ({names})", 8000)

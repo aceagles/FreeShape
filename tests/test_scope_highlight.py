@@ -22,7 +22,7 @@ def test_merge_scope_part_highlighted_only_while_its_box_is_active():
     doc.add_feature(e)
     w.edit_feature(e["id"])
     app.processEvents()
-    d = w.dialog
+    d = w.dialog                                    # (the Merge scope box is keyed "scope": the fork's schema key)
     assert d.fields["scope"].items                                   # Part 1 is in the merge scope
     assert d.active_field is not d.fields["scope"]
     keys = {k for (k, _i), _g in d.overlays()}

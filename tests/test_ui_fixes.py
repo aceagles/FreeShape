@@ -99,8 +99,9 @@ def test_context_menu_hides_every_selected_part():
     assert w._menu_parts(ids[2]) == [ids[2]]
     # selected in the parts list
     w.viewport.clear_selection()
-    for i in range(w.left.parts.count()):
-        w.left.parts.item(i).setSelected(1 <= i < 3)
+    from freeshape.ui.panels import ROLE_ID
+    for i in range(w.left.parts.count()):               # (by part, not by row: this fork's list has other rows too)
+        w.left.parts.item(i).setSelected(w.left.parts.item(i).data(ROLE_ID) in ids[:2])
     assert w._menu_parts(ids[0], w.left.parts.selected_part_ids()) == ids[:2]
 
 

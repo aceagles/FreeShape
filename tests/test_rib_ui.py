@@ -75,7 +75,7 @@ def test_rib_thickness_edit_rebuilds(win):
 def test_rib_found_by_search_in_part_studio_not_in_assembly(win):
     got = {c.name for c in win._palette_commands()}
     assert "Rib" in got
-    for q in ("rib", "web", "stiffener"):
+    for q in ("rib", "web", "stiffener"):               # ("gusset" finds the Frame tools' Gusset, upstream's)
         assert search_commands(win._palette_commands(), q)[0].name == "Rib", q
     # the fork has a Gusset frame tool, which wins its own name; Rib is still found by it
     assert "Rib" in [c.name for c in search_commands(win._palette_commands(), "gusset")]

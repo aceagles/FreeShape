@@ -136,14 +136,26 @@ def test_a_connector_placed_in_the_dialog_shows_its_triad_and_is_offered_to_tran
     pid = next(iter(w.doc.state.parts))
     shape = w.doc.state.parts[pid].shape
     top = max(K.faces(shape), key=lambda f_: K.face_info(f_)["c"][2])
-    # the fork's Mate connector dialog (card 8): one click on the element places it. Upstream's box of
-    # candidate points stepped through with Shift is not in this dialog.
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtWidgets import QApplication
     from freeshape.ui.viewport import Pick
     w.start_feature("mate_connector")
     app.processEvents()
     d = w.dialog
-    d.handle_pick(Pick("face", (pid, next(i for i, f_ in enumerate(K.faces(shape)) if f_.IsSame(top)))))
-    assert d.feature["params"]["ref"] and "on" not in d.feature["params"]
+    # the fork's Mate connector dialog (card 8: its model is the base): the face goes in the "element" box and the
+    # place is one of the face's snap dots; Shift holds the dots while the mouse moves to one. Upstream's box of
+    # candidate points stepped through with Shift is not in this dialog.
+    index = next(i for i, f_ in enumerate(K.faces(shape)) if f_.IsSame(top))
+    pick = Pick("face", (pid, index))
+    vp._update_snaps(pick, 0.0, 0.0)
+    assert len(vp.snap_points) >= 5
+    QApplication.sendEvent(vp, QKeyEvent(QEvent.KeyPress, Qt.Key_Shift, Qt.ShiftModifier))
+    assert vp.snap_lock
+    vp.snap_hi = vp.snap_points[1]
+    d.handle_pick(pick)
+    QApplication.sendEvent(vp, QKeyEvent(QEvent.KeyRelease, Qt.Key_Shift, Qt.NoModifier))
+    assert d.fields["element"].items[0][0] == "face" and d.feature["params"]["snap"] is not None
     w.commit_dialog()
     app.processEvents()
     assert len(w.doc.state.connectors) == 1, list(w.doc.state.connectors)

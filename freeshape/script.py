@@ -123,8 +123,8 @@ class PartStudio(_Builder):
                 "part_aliases": s.get("part_aliases", {})}
 
     def _make(self):
-        from .document import Document
-        doc = Document.from_dict(self.to_dict())
+        from .document import PartStudioDoc
+        doc = PartStudioDoc.from_dict(self.to_dict())
         doc.dirty = True
         return doc
 
@@ -226,11 +226,11 @@ class Workspace:
 
     def _file(self, path, kind):
         from .assembly import AssemblyDoc
-        from .document import Document
+        from .document import PartStudioDoc
         ap = os.path.abspath(path)
         if ap not in self._files:
             self._files[ap] = AssemblyDoc.load(ap, resolver=self.resolve_part) if kind == "assembly" \
-                else Document.load(ap)
+                else PartStudioDoc.load(ap)
         return self._files[ap]
 
     def studio(self, src):
@@ -305,7 +305,8 @@ class Workspace:
     def save(self, folder):
         """Write every document as a file in `folder` (Name.fshape / .fasm / .fdwg); returns the paths."""
         os.makedirs(folder, exist_ok=True)
-        ext = {"studio": ".fshape", "assembly": ".fasm", "drawing": ".fdwg"}
+        from . import tabkinds
+        ext = {kind: tabkinds.get(kind).ext for kind in ("studio", "assembly", "drawing")}
         files = []
         for b in sorted(self.items, key=lambda b: {"studio": 0, "assembly": 1, "drawing": 2}[b.kind]):
             safe = re.sub(r'[\\/:*?"<>|]+', "_", b.name).strip() or b.kind

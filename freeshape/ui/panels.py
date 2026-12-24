@@ -455,14 +455,17 @@ class FeatureList(_EyeMixin, _SpaceMixin, QListWidget):
                 it.setForeground(QColor("#d93025"))
                 it.setIcon(icon("error"))
                 it.setToolTip(err)
+            elif warn:                                   # it worked, but left something out (#111): what it left
+                it.setForeground(QColor("#b45309"))      # out is said first, then that a reference was a best guess
+                recovered = f["id"] in getattr(doc.state, "recovered", ()) and not f.get("suppressed")
+                if recovered:
+                    it.setIcon(_warning_icon())
+                it.setToolTip("⚠ " + warn + ("\n" + tr(RECOVERED_TIP) if recovered else ""))
             elif f["id"] in getattr(doc.state, "recovered", ()) and not f.get("suppressed"):
                 # a reference found only by its geometric signature: the result is a best guess
                 it.setForeground(QColor("#b06000"))
                 it.setIcon(_warning_icon())
                 it.setToolTip(tr(RECOVERED_TIP))
-            elif warn:                                   # it worked, but left something out (#111)
-                it.setForeground(QColor("#b45309"))
-                it.setToolTip("⚠ " + warn)
             elif f.get("suppressed"):
                 it.setForeground(QColor("#9aa3ae"))
                 font = QFont()

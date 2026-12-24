@@ -324,6 +324,7 @@ class Viewport(QOpenGLWidget):
         self.snap_provider = None
         self.snap_base: Pick | None = None
         self.snap_points: list = []
+        self.snap_lock = False         # Shift is held over snap dots: they stay while the mouse moves to one
         self.snap_hi: dict | None = None
         self._press = None
         self._last = None
@@ -1699,10 +1700,10 @@ class Viewport(QOpenGLWidget):
             ref = self.reference_ids | self.transparent_ids   # Context and Shift+T bodies: their own pass, below
 
             def blend(alpha):                        # a translucent pass: constant alpha, no depth write
-                GL.glDepthMask(GL.GL_FALSE)
                 GL.glBlendColor(0.0, 0.0, 0.0, float(alpha))
                 GL.glBlendFuncSeparate(GL.GL_CONSTANT_ALPHA, GL.GL_ONE_MINUS_CONSTANT_ALPHA,
                                        GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
+                GL.glDepthMask(GL.GL_FALSE)
 
             def restore():                           # back to the sketch see-through policy's blend and depth
                 GL.glDepthMask(GL.GL_TRUE if face_depth else GL.GL_FALSE)
@@ -2573,15 +2574,19 @@ class Viewport(QOpenGLWidget):
                     continue
                 sk = sr.sketch
                 helpers = sk.helper_ids()
-                ids = []
+                ids, entity = [], {}
                 for eid, e in sk.entities.items():
                     if eid in helpers or e["type"] == "text":
                         continue
                     ids += [e[k] for k in ("p1", "p2", "c", "p") if k in e]
+                    if e["type"] == "point":
+                        entity.setdefault(e["p"], eid)
                 for ptid in dict.fromkeys(ids):
                     if ptid in sk.points:
                         P.append(sr.plane.to_world(*sk.points[ptid]))
-                        owner.append((fid, ptid))
+                        # a sketch point entity is named itself, as this fork's picks do (the connector dialog and
+                        # its snap dots key on it); a line end or a centre by its point (picking takes both)
+                        owner.append((fid, entity.get(ptid, ptid)))
             self._spts = (np.array(P, float).reshape(-1, 3), owner)
         return self._spts
 
@@ -3417,8 +3422,10 @@ class Viewport(QOpenGLWidget):
         xy = getattr(self, "_hover_xy", None)
         if xy is None or self._press is not None or self.sketcher or self.hover_through:
             return
-        if self.snap_provider is not None and self.snap_points and self._snap_near(*xy) is not None:
-            # a dot is under the cursor: keep the hovered face/edge so the dots do not vanish at its boundary
+        if self.snap_provider is not None and self.snap_points and (self.snap_lock
+                                                                   or self._snap_near(*xy) is not None):
+            # a dot is under the cursor: keep the hovered face/edge so the dots do not vanish at its boundary.
+            # Shift held (snap_lock, as Onshape and upstream #87): the dots stay wherever the mouse goes
             self._update_snap_hi(*xy)
             self.update()
             return
@@ -3471,6 +3478,7 @@ class Viewport(QOpenGLWidget):
 
     def clear_snaps(self):
         self.snap_base, self.snap_points, self.snap_hi = None, [], None
+        self.snap_lock = False
 
     def _draw_snaps(self, p: QPainter):
         if not self.snap_points:
@@ -3885,7 +3893,16 @@ class Viewport(QOpenGLWidget):
         tool = getattr(sk, "tool", "select") if sk else "select"
         self.setCursor(cursors.tool_cursor(tool))
 
+    def keyReleaseEvent(self, e):
+        if e.key() == Qt.Key_Shift and not e.isAutoRepeat() and self.snap_lock:
+            self.snap_lock = False
+            self._hover_pending = True
+            self._do_hover()                              # the dots follow the mouse again
+        super().keyReleaseEvent(e)
+
     def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Shift and self.snap_provider is not None and self.snap_points:
+            self.snap_lock = True                         # the face's snap dots are locked while Shift is down
         if self.calibrating is not None and e.key() == Qt.Key_Escape:
             self.calibrating.cancel()
             return

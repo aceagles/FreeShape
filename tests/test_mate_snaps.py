@@ -143,7 +143,7 @@ def test_old_connectors_without_snap_still_work(lib, tmp_path):
 
 def _dialog(a, vp):
     from freeshape.ui.assembly_ui import MateDialog
-    ctl = SimpleNamespace(w=SimpleNamespace(viewport=vp), doc=a, update_triads=lambda: None)
+    ctl = SimpleNamespace(w=SimpleNamespace(viewport=vp), doc=a, update_triads=lambda: None, show_scene=lambda: None)
     m = a.make_mate("fastened")
     return MateDialog(ctl, m, True, []), m
 

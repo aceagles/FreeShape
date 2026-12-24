@@ -245,7 +245,9 @@ def test_the_command_search_has_a_command_and_the_toolbar_a_button(win):
     w = win
     c = next(c for c in w._palette_commands() if c.key == "derived")
     assert c.name == "Derived" and c.disabled == ""
-    assert any(b.property("icon_name") == "derived" for b in w.findChildren(QToolButton))
+    # on the toolbar under the Configurations ▾ (with Compare Versions: the toolbar has to fit a 1920 screen)
+    btn = next(b for b in w.findChildren(QToolButton) if "derived" in (b.property("group") or []))
+    assert any(a.property("icon_name") == "derived" for a in btn.menu().actions())
 
 
 def test_a_loose_studio_has_the_command_disabled(win, monkeypatch):

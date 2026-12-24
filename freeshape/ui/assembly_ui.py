@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import kernel as K
+from .. import tabkinds as TK
 from .. import assembly as A
 from ..mate_session import NEED_TWO_PARTS, VALUE_LABELS, MateSession, MateSessionError, can_start, value_unit
 from . import filedlg
@@ -862,11 +863,11 @@ class InsertPanel(QFrame):
 
     def _from_file(self):
         path, _ = filedlg.getOpenFileName(self, "Insert from file", "",
-                                              "Parts and assemblies (*.fshape *.fcad *.fasm *.step *.stp);;"
-                                              "All files (*)")
+                                              f"Parts and assemblies ({TK.glob('studio')} *.fcad "
+                                              f"{TK.glob('assembly')} *.step *.stp);;All files (*)")
         if not path:
             return
-        if path.lower().endswith(".fasm"):
+        if TK.kind_for_path(path) == "assembly":
             try:
                 asm = self.ctl.w._resolve_assembly({"path": path})
             except Exception as e:

@@ -151,8 +151,10 @@ def test_enclose_found_by_search_in_part_studio_not_in_assembly(win):
 
 def test_enclose_has_a_toolbar_button_with_an_icon(win):
     from PySide6.QtWidgets import QToolButton
-    btns = [b for b in win.findChildren(QToolButton) if b.property("icon_name") == "enclose"]
-    assert len(btns) == 1 and not btns[0].icon().isNull()
+    # upstream's grouped toolbar (card 13): Enclose is under the Thicken ▾
+    btn = next(b for b in win.findChildren(QToolButton) if "enclose" in (b.property("group") or []))
+    acts = [a for a in btn.menu().actions() if a.property("icon_name") == "enclose"]
+    assert btn.property("group") == ["thicken", "enclose"] and len(acts) == 1 and not acts[0].icon().isNull()
 
 
 # ---------------------------------------------------------------------------- the engine wire

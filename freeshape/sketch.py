@@ -1287,7 +1287,9 @@ class Sketch:
                         continue
                     xn = x + step_y / w
                     rn, _ = evaluate(xn, False)
-                    if np.all(np.isfinite(rn)) and rn @ rn < err:
+                    # (it has to help by more than rounding: where the constraints conflict the error stops well
+                    # above zero, and a damped step that lowers it in the last digit only moves the points about)
+                    if np.all(np.isfinite(rn)) and rn @ rn < err * (1.0 - 1e-12):
                         improved = True
                         break
                     mu *= 10.0

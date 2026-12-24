@@ -38,12 +38,14 @@ the selection. Right-click a face for **tangent-connected faces**, **adjacent fa
 (every hole of one size, say) and **edges of this face**; right-click an edge for **tangent-connected edges**, its
 **loop** and **edges of the same size**. They add to what's selected.
 
-**Keys** — as Onshape's: `P` planes on / off — the default ones and yours (the same as their eyes in the feature list), `Shift+P` hide (or show) all planes and sketches, `Shift+H` sketches,
-`Y` hide the selected part (or the one under the mouse), `Shift+Y` show hidden parts, `Shift+I` isolate, `Shift+X`
+**Keys** — as Onshape's, in a Part Studio or an Assembly (not inside a sketch): `P` planes on / off — the default ones and yours (the same as their eyes in the feature list), `Shift+P` planes, axes and mate connectors together (in an Assembly: mate connectors and mates), `K` mate connectors, `J` mates (Assembly), `Shift+H` sketches,
+`Y` hide the selected part (or the one under the mouse), `Shift+Y` show hidden parts, `Shift+I` isolate, `Shift+T`
+make the selected parts transparent (again to undo; with nothing selected or under the mouse, every part goes solid), `Shift+X`
 section view, `Shift+V` named views, `Shift+R` high quality, `Shift+N` rename, `Shift+Enter` accept and start another
 of the same. In a sketch the letters pick sketch tools (as in Onshape: `M` trim, `X` extend, `B` parallel, `Shift+L`
 perpendicular … — see the table below; `Shift+X` is the polygon, a hexagon to start). **Help → Keyboard shortcuts** (or `?`)
-lists every key in a table you can search.
+lists every key in a table you can search. To hide every plane and sketch at once, search for *Hide planes and
+sketches* in Search tools.
 
 **Planes** come last when you click, as in Onshape: you get a plane only where nothing else is under the mouse, so a
 face, sketch or edge in front of (or with a plane running through it) is what gets picked. Click a plane where it
@@ -91,7 +93,7 @@ The table follows the sketch toolbar from left to right; tools that share a ▾ 
 | Select | `Esc` | click to select, drag points or curves to move them, drag a box to select several |
 | Line | `L` | click-click; lines chain until `Esc` or you click an existing point. Hover a point or midpoint then move level / plumb for a yellow guide; start from an arc's end or hover a circle to snap tangent |
 | Midpoint line | | click the middle, then one end — the other end mirrors it (a line centred on the origin, say) |
-| Corner / centre rectangle | `R` (corner) | adds horizontal / vertical constraints automatically |
+| Corner / centre rectangle | `G` (corner), `R` (centre) | adds horizontal / vertical constraints automatically |
 | Aligned rectangle | | two corners for one side at any angle, then click to set the width; the corners stay square |
 | Inscribed / circumscribed polygon | `Shift+X` | 6 sides (a hexagon) to start; centre, then a corner (inscribed) or the middle of a side (circumscribed); type the number of sides. Inscribed: the corners sit on a construction circle. Circumscribed: the sides touch it, so its diameter is the size across flats — handy for nut pockets |
 | Circle / ellipse | `C` | circle: centre, then radius; ellipse: centre, end of the long axis, then the width |
@@ -107,14 +109,14 @@ The table follows the sketch toolbar from left to right; tools that share a ▾ 
 | Dimension | `D` | click a line (length), circle (Ø), arc (R), two points (distance — horizontal/vertical depending on where you place it), point + line, or two lines (distance or angle). You can also click a **part's edge or corner** to dimension to it, like Onshape. Type the value; expressions and units work: `25/2`, `1 in`, `10 cm` |
 | Constraints | `I` `H` `V` `E` `T` `B` … | coincident (`I`), horizontal (`H`), vertical (`V`), equal (`E`), tangent (`T`), parallel (`B`), perpendicular (`Shift+L`; a line and a circle, arc or ellipse → **normal**: the line meets the curve at right angles), midpoint (`Shift+M`), concentric (`Shift+O`), symmetric (`Shift+Q`), fix (`Shift+J`; it holds only what isn't held already, so a circle with a diameter gets no radius, and something fully defined gets nothing). Select geometry then click the constraint, or click the constraint then the geometry |
 | Sketch fillet / chamfer | `Shift+F` (fillet) | click a corner where two lines meet, type the radius (or, for a chamfer, the distance back along each line) — the shape keeps its dimensions |
-| Offset / slot | `O` (offset) | offset: click a line, arc or circle to offset its whole connected outline; type the distance (negative = inside). Slot: click the two end centres, type the width |
+| Offset / slot | `O` (offset) | offset: click a line, arc or circle to offset its whole connected outline; type the distance (negative = inside). The *Both sides* button (shown while Offset is active) offsets to both sides at once. Slot: click the two end centres, type the width; or click an existing line, arc or chain and type the width to get a closed slot round it (the chain becomes construction geometry) |
 | Mirror | | select geometry, then click the line to mirror about — the copy stays linked to the original |
 | Transform / Copy | | select geometry, then click the point to turn about; type the move along X, along Y and the angle. Copy leaves the original where it was |
 | Linear / circular pattern | | click or box-select what to repeat, then click empty space or press `Enter` (not needed if it was selected first). The copies show as a dashed preview while you place them. Circular: click the centre, type the count and angle. Linear: click a line for the direction (copies go towards where you click), or two points — from where, to where; type the count and spacing. Then do the same for a second direction, or press `Enter` for none. A label beside the mouse says what the next click does. The centre and points snap to the sketch; `Esc` goes back a step. A linear pattern stays **live**: a dimensioned construction line from the first item gives its direction and spacing, and every copy follows it — turn the line, constrain it (horizontal, parallel …) or change its length; or delete that length and dimension between two copies instead. The count shows as **×N** at the end of the line: click it to change it (1 drops that direction's copies). A circular pattern is live too: two construction lines run from the centre — to the first item, and to where its first copy goes — with the angle between them dimensioned; change that angle and the copies turn (click a sketch point, such as a circle's centre, for the centre and the pattern follows it). Its **×N** sits past the second line: a new count keeps the angle it spans (all the way round stays all the way round). Changing the original changes every copy; changing the spacing, angle or count moves the copies, never the original |
 | Use (project) / Intersect | `U` (use) | use: project part edges into the sketch (edges seen side-on, like a cylinder's rim, become straight lines). Intersect: click part faces that cut through the sketch plane; where they cross it comes in as fixed construction geometry |
 | Trim / split / extend | `M` (trim), `X` (extend) | trim: removes the piece of a line, circle or arc you click, up to where other curves cross it (a circle becomes an arc; an arc's other pieces stay joined to what they met, and keep its radius dimension). A circle or arc nothing crosses is deleted. Split: click a line or arc where it should be cut in two; the halves stay in line and keep its constraints. Extend: click near the end of a line or arc to lengthen it to the next curve; the new end stays on that curve |
 | Delete | `Del` | deletes what's selected |
-| Insert DXF / image | | DXF: lines, arcs, circles, polylines, ellipses, splines and points come into the sketch in the file's units, ends joined so outlines make areas; blocks are exploded, text and dimensions skipped. Image: a picture to trace over, 100 mm wide at first — dimension between its bottom corners to set its real size |
+| Insert DXF / DXF or SVG / image | | DXF: lines, arcs, circles, polylines, ellipses, splines and points come into the sketch in the file's units, ends joined so outlines make areas; blocks are exploded, text and dimensions skipped. DXF or SVG: pick a `.dxf` or `.svg` file and a window shows its size, with the units it states, *Scale*, *Fit width*, the layers (DXF) or groups (SVG) to bring in and *Use file origin position*; its curves arrive selected and unconstrained, in one undo step. Text, images, hatches and DWG files are skipped (save a DWG as DXF), and open ends are reported in the status bar. Image: a picture to trace over, 100 mm wide at first — dimension between its bottom corners to set its real size |
 | Extrude ▾ (Revolve, Sweep) | `Shift+E`, `Shift+W` | finish the sketch and start that feature with the sketch's areas picked |
 
 **Typing sizes as you draw:** right after you finish a line, rectangle, polygon, circle or arc, a dimension box
@@ -207,10 +209,11 @@ arrow of its own, pointing the other way: drag it to set the Second depth.
   directions** (a different angle each way), or up to a face, part or vertex.
 - **Fillet** — pick edges, or a face to do all its edges; smooth (tangent) chains are followed — untick *Tangent
   propagation* to round just the edges you picked (the round stops square where an edge runs on into a bend; where
-  the bend turns back into the part it can't, as in Onshape); constant or **variable radius**. Drag the **arrow** on the round (at the first edge) to set the radius — in for bigger, as in Onshape. Too big to make? The round is still
+  the bend turns back into the part it can't, as in Onshape); constant or **variable radius** (set *Type* to *Variable radius* and pick the end vertices: each takes its own radius, a number or an expression, and the radius eases smoothly between them). Drag the **arrow** on the round (at the first edge) to set the radius — in for bigger, as in Onshape. Too big to make? The round is still
   drawn, in **purple**, with its edges in **red**, so you can see where it runs into trouble. An edge that runs into a corner an earlier fillet rounded can take a radius as big as that
   fillet's, or bigger (like Onshape's edge overflow): when the earlier fillet is the last change to that part,
-  the two are rounded together so the corner blends, and they stay separate features.
+  the two are rounded together so the corner blends, and they stay separate features. A fillet that fails names the
+  edge or corner and the reason, and says how large a radius would work.
 - **Chamfer** — equal distance, **two distances** or **distance and angle**, with *Flip sides*. *Tangent
   propagation* (on by default, as in Onshape) carries the bevel on round smooth corners — an edge that runs up
   into a fillet continues along it; untick it to bevel just the edges you picked, at any size.
@@ -229,6 +232,11 @@ arrow of its own, pointing the other way: drag it to set the Second depth.
 - **Constrained surface** — a smooth surface fitted through points (vertices, sketch points) or through every
   vertex of a part — a point cloud or scanned shape brought in as STEP or BREP, say — within a tolerance. It's trimmed to the rectangle the
   points span on the surface, so it can reach a little past the outermost points at its corners.
+- **Boundary surface** — a surface through curves in a U direction and, optionally, curves in a V direction (search
+  for *gordon*, *network surface* or *curve network*). Pick the curves of each direction in order; each V curve must
+  touch every U curve. U curves alone work on OpenCascade 7.9; V curves need 8.0. It is a surface Loft saved with a
+  marker, so it edits as a Loft and its faces are named as that Loft's are. It does not meet neighbouring faces
+  tangent: use Fill for that.
 - **Rib** — sketch a line across a corner and Rib grows a wall of a thickness from it until it meets the part,
   parallel to the sketch plane or along its normal.
 - **Helix** — around an axis, a circle edge or a cylinder, sized by turns and pitch, height and turns, or
@@ -278,7 +286,9 @@ arrow of its own, pointing the other way: drag it to set the Second depth.
 - **Split** — cut parts or surfaces with planes, flat or curved faces, sketch curves or whole surface parts (click
   one in the parts list — handy for a surface inside the part, or a hidden one) — several tools at once —
   keeping both sides or just the side each arrow points to. *Trim to face boundaries*: a face cuts only as far as it
-  goes. *Keep tools* off: a surface whose faces did the cutting is used up. **Face** split divides the picked faces
+  goes. *Keep tools* off: a surface whose faces did the cutting is used up. A whole surface part cuts as drawn, so
+  it must pass completely through the part (otherwise Split says so); pick one of its faces instead to cut with that
+  face extended. **Face** split divides the picked faces
   where the tools cross them; the part stays one part.
 - **Transform** — Onshape's types: *Translate by line* (pick a line to move by its length and direction, or a point — then a second box asks for the point to move to), *by distance*, *by XYZ*,
   *Transform by mate connectors* (one onto the other; the arrow button lands it the other way up), *Rotate*, *Copy
@@ -352,6 +362,12 @@ are picked in the view, and `Esc` or a click on empty space clears it all.
 where any of them overlap is shown in red, with each pair and its overlap volume listed. The red goes when the
 model next changes. (Assemblies have the same check on their toolbar.)
 
+**Interference detection** — the toolbar button (or *Interference detection* in Search tools) opens a panel that
+lists each pair of overlapping parts with the overlap's volume and size. Click a row to select the pair, frame the
+overlap and ghost it. The check runs in a helper process, so the window stays usable and a long check can be
+cancelled. A check that could not be worked out is listed as failed; it is never reported as clear. A change to the
+model greys the list until you check again. Surface parts are left out.
+
 **Measure** — select anything and its main measurement shows in the bottom-right corner, as in Onshape
 (`Min dist: 107.521 mm`, `Area: …`, `Volume: …`); click it for everything else — the X/Y/Z offsets, the angle,
 centre to centre, radius, mass and centre of mass. Vertices of parts and sketch points (line ends, centres) can be
@@ -392,6 +408,15 @@ the mesh's triangles, so they can't be filleted as one round face. A body whose 
 surface. Meshes over 200,000 triangles are refused: simplify them first (Decimate in Blender, or MeshLab). An STL
 goes into a Part Studio; to use it in an assembly, insert that part.
 
+**Context bar** — in an Assembly, select an instance and choose *Edit in context*: its Part Studio opens with the
+neighbouring parts shown as Context bodies you can sketch on and reference. A bar over the 3D view then shows the
+Context's status and has *Update context* (take the Assembly's current positions), *Go to assembly*, an eye for the
+whole Context, *Hide/show instances* (an eye for each neighbour), *Select through context* and a *Transparency*
+slider. With Select through context on, a click picks your own face behind a Context body; where only the Context
+body lies, it is still picked. Hiding the whole Context and hiding one instance are separate choices. Context bodies
+use the slider, not `Shift+T`. A Context body keeps its identity when an earlier instance is deleted and the Context
+is updated, so references to it stay on the same part.
+
 **Derived parts** — a part brought in from another Part Studio uses the copy saved in your file while the source
 file hasn't changed since, so the source isn't loaded and rebuilt each time; edit the source (or open it in a tab)
 and the part follows it again.
@@ -412,6 +437,8 @@ tab puts parts together and lets them move the way the real thing would — like
 - **Insert** (`I`) — pick parts from any open Part Studio tab (or a whole Part Studio at once), or from a `.fshape`
   or STEP file. Parts from Part Studios stay **linked**: change the part in its tab and the assembly updates when
   you come back to it. The first part inserted is **fixed** (⚓); everything else can move.
+- **Component library** — *Component library…* in the Insert panel (or in Search tools) browses a folder of STEP
+  files: choose the folder, search by name, tag or path, see a preview of each file and insert the one you pick.
 - **Sub-assemblies** — open assemblies are listed in the Insert panel too (*as a sub-assembly*), and *From file…*
   takes a `.fasm`. A sub-assembly moves as one rigid group: drag any of its parts and the rest follow, and it is
   fixed, hidden or deleted as a whole. Mate to any of its parts. Edit it in its own tab (or file) and the assembly
@@ -434,13 +461,30 @@ tab puts parts together and lets them move the way the real thing would — like
   | Slider | `Shift+L` | sliding along the axis |
   | Cylindrical | | sliding and rotation along the axis |
   | Planar | | sliding and turning on the plane |
+  | Pin slot | | sliding along the first connector's X axis and rotation about Z |
+  | Parallel | | everything except tilting: the two Z axes stay parallel |
   | Ball | | rotation about a point |
 
   A mate that can't hold together with the others turns red and is left out, so the rest still works.
   Right-click mates to edit, suppress or delete them; selecting a mate shows its connectors in the view.
+- **Mate limits and values** — tick *Limits* in a mate's dialog to give each freedom it leaves a minimum and a
+  maximum (either can be left empty); a limited mate shows ⇥ in the list. Right-click a mate for *Set value…* (type
+  the distance or angle of one freedom), *Apply limit position* (jump to a limit) and *Animate…* (play one freedom
+  from a start to an end value; the limits are the default range).
+- **Relations** — gear, rack and pinion, screw and linear: a relation ties the motion of two mates by a ratio (a
+  linear relation makes one slide move ratio times as far as another).
+- **Mate connectors** — a mate can use a mate connector made in the Part Studio, on a part or on sketch geometry,
+  in place of a clicked face or edge. `K` hides and shows them.
+- **Groups** — select instances and right-click ▸ *Group*: they move as one body. Right-click a group to rename it
+  or ungroup it.
+- **Sketches as layout** — the Insert panel also lists a Part Studio's sketches. An inserted sketch is an instance
+  you can mate parts to; `Shift+H` hides and shows them.
 - **Instances** — right-click for rename, fix / unfix, hide, isolate, colour, **Move / rotate** by exact amounts,
   duplicate, open its Part Studio, mass properties and the degrees of freedom it has left.
 - **Interference check** — shows in red where parts overlap, with the overlap volume.
+- **Interference detection** — the toolbar button opens the same panel as in a Part Studio (see *Interference
+  detection* above). *Include standard content* (ticked by default) brings Standard parts into the check. Thread fits
+  between a fastened screw and its hole go in the *Expected (threads)* group and are not counted.
 - **Bill of materials** — each different part with its quantity, volume and mass; copy it or save it as CSV.
 - **Export** — STEP keeps the assembly structure, part names and colours; STL is one mesh; BREP is the exact
   OpenCascade geometry (no names or colours).

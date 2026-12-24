@@ -75,6 +75,7 @@ import { StudioViewport } from '../viewport/StudioViewport'
 import { planDrop, useFileDrop } from '../viewport/fileDrop'
 import type { PreviewLook } from '../viewport/controller'
 import type { InstanceEntry, MateEntry, StudioOutputs } from '../wire'
+import { featureListPick } from '../dialog/featureField'
 import { DialogArea, DialogHost } from './DialogArea'
 import { explainError, explainLoadError } from './errors'
 import { DebugPopover, useDebugPanel } from './LinkStatus'
@@ -339,6 +340,8 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
       setPanelCollapsed: setCollapsed,
       selectedFeature,
       selectFeature: (id) => {
+        // a dialog's active field wants features (FS-78): the row is the field's, as on the desktop, and is not selected
+        if (id !== null && featureListPick(id)) return
         if (id !== null) selection.clear()
         setPickedFeature(id === null || currentTab === null ? null : { tab: currentTab, id, revision: selection.getState().revision })
       },

@@ -36,6 +36,10 @@ export interface SelectionFields {
   activate(key: string | null): void
   items(key: string): SelItem[]
   remove(key: string, index: number): void
+  /** Items chosen for the field without a pick in the view (a feature from a list): each joins it, or leaves it when it is there. */
+  toggle(key: string, added: readonly SelItem[]): void
+  /** Say under the field why what was chosen for it was not taken. */
+  refuse(key: string, text: string): void
   /** Why the last pick was refused, with the field it was for. */
   refusal: { key: string; text: string } | null
 }
@@ -184,6 +188,16 @@ export function useSelectionFields({ selection, outputs, base, dialog, documentI
     },
     [specOf, itemsOf, commitItems],
   )
+  const toggle = useCallback(
+    (key: string, added: readonly SelItem[]) => {
+      const spec = specOf(key)
+      if (spec === null || isReadOnlyField(spec)) return
+      setRefusal(null)
+      commitItems(key, afterPick(itemsOf(key), added, spec.multi === true))
+    },
+    [specOf, itemsOf, commitItems],
+  )
+  const refuse = useCallback((key: string, text: string) => setRefusal({ key, text }), [])
   const shownItems = (key: string): SelItem[] => (Array.isArray(sent[key]) ? (sent[key] as SelItem[]) : (fields[key] ?? []))
-  return { activeKey: active === null ? null : active.key, activate, items: shownItems, remove, refusal }
+  return { activeKey: active === null ? null : active.key, activate, items: shownItems, remove, toggle, refuse, refusal }
 }

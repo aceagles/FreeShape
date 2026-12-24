@@ -1,4 +1,4 @@
-import { Matrix4, Scene, Vector3, WebGLRenderer } from 'three'
+import { Scene, Vector3, WebGLRenderer } from 'three'
 import { PointerModule } from '../input/pointer'
 import type { NavHost } from '../input/pointer'
 import { wireSelection } from '../selection/aimCommit'
@@ -22,8 +22,9 @@ import { assemblyBoxHits, reconcileAssembly } from './select'
 import { MouseOverlay } from '../selection/mouseOverlay'
 import type { BoxDrag } from '../input/pointer'
 import type { SelectionItem } from '../selection/store'
-import { GizmoController, livePose } from './gizmo'
+import { GizmoController } from './gizmo'
 import type { DragSender, GizmoShape, LiveDrag } from './gizmo'
+import { DragPoses, heldByMates } from './live'
 import { MeasureLine } from '../viewport/measureLine'
 import { setSnapshotSource } from '../viewport/snapshot'
 import type { MeasureEnds } from '../viewport/measureLine'
@@ -59,12 +60,6 @@ declare global {
   }
 }
 
-/** A three.js matrix as 4 x 4 row-major rows. */
-function rowsOf(m: Matrix4): number[][] {
-  const e = m.elements
-  return [0, 1, 2, 3].map((i) => [e[i]!, e[4 + i]!, e[8 + i]!, e[12 + i]!])
-}
-
 /**
  * Owns the canvas, renderer, camera and scene of an Assembly view. The same plain three.js and pointer module as the Part
  * Studio's ViewportController, over `buildAssemblyScene`: one geometry per part, one object per drawn instance.
@@ -90,15 +85,8 @@ export class AssemblyController implements NavHost {
   /** The instances an insert made (FS-78): the view is fitted once all of them are drawn, as the desktop fits after an insert. */
   private fitFor: ReadonlySet<string> | null = null
   private disposed = false
-  /**
-   * A drag drawn ahead of the outputs (F17). `solved`: the placements move_to replies brought, newer than the outputs on
-   * screen, kept until outputs arrive after the drag is done. `live`: the dragged instance, drawn at `motion` applied to
-   * `base` (the newest solved placement of it) undoing `answered` (the motion that solve answered); before the first
-   * reply that is the motion applied to where it began, so it follows the pointer at once.
-   */
-  private solved = new Map<string, number[][]>()
-  private live: { instance: string; base: number[][]; answered: number[][]; motion: number[][] } | null = null
-  private dragging = false
+  /** A drag drawn ahead of the outputs (F17); an instance its mates hold is drawn only where a solve put it (FS-78). */
+  private readonly poses = new DragPoses()
   private sender: DragSender | null = null
   readonly pointer: PointerModule
   readonly gizmo: GizmoController
@@ -203,9 +191,7 @@ export class AssemblyController implements NavHost {
 
   /** Where instance `id` is drawn when that is not where the outputs on screen put it; null otherwise. */
   private pose(id: string): number[][] | null {
-    const l = this.live
-    if (l && l.instance === id) return livePose(l.motion, l.answered, l.base)
-    return this.solved.get(id) ?? null
+    return this.poses.pose(id)
   }
 
   private outputsT(id: string): number[][] | null {
@@ -216,46 +202,31 @@ export class AssemblyController implements NavHost {
   private liveBegin(id: string): void {
     const base = this.pose(id) ?? this.outputsT(id)
     if (!base) return
-    const I = rowsOf(new Matrix4())
-    this.dragging = true
-    this.live = { instance: id, base, answered: I, motion: I }
+    this.poses.begin(id, base, heldByMates(this.latest, id))
   }
 
   private liveMotion(id: string, T: number[][]): void {
-    if (!this.live || this.live.instance !== id) return
-    this.live.motion = T
-    this.placeOverrides()
+    if (this.poses.motion(id, T)) this.placeOverrides()
   }
 
-  /** A move_to answered: the instances its solve moved go where it put them; the dragged one keeps following the pointer. */
+  /** A move_to answered: the instances its solve moved go where it put them; a dragged one no mate holds keeps following the pointer. */
   private solvedStep(placements: Record<string, number[][]>, T: number[][]): void {
-    if (this.disposed || !this.dragging) return
-    for (const [id, P] of Object.entries(placements)) this.solved.set(id, P)
-    const l = this.live
-    if (l) {
-      const mine = placements[l.instance]
-      if (mine) l.base = mine
-      l.answered = T
-    }
+    if (this.disposed || !this.poses.active) return
+    this.poses.answer(placements, T)
     this.placeOverrides()
   }
 
   /** The server has answered the whole drag: draw what it solved until the next outputs arrive. */
   private liveDone(): void {
     if (this.disposed) return
-    this.live = null
-    this.dragging = false
+    this.poses.done()
     this.placeOverrides()
     if (this.latest && this.built) this.picker = new AssemblyPickIndex(this.latest, this.built)
   }
 
   private placeOverrides(): void {
     if (this.disposed || !this.built) return
-    for (const [id, P] of this.solved) this.built.place(id, P)
-    if (this.live) {
-      const P = this.pose(this.live.instance)
-      if (P) this.built.place(this.live.instance, P)
-    }
+    for (const [id, P] of this.poses.overrides()) this.built.place(id, P)
     this.gizmo.refresh()
     this.report()
     this.requestRender()
@@ -287,12 +258,12 @@ export class AssemblyController implements NavHost {
     reconcileAssembly(this.selection, outputs)
     this.drop()
     // outputs that arrive once a drag is done are newer than anything its replies said
-    if (!this.dragging) this.solved.clear()
+    this.poses.outputs()
     this.latest = outputs
     this.gizmo.setOutputs(outputs)
     this.built = buildAssemblyScene(outputs, { transparent: new Set(this.vis.transparent), connectors: this.connectorsDrawn, mates: this.vis.mates })
     this.scene.add(this.built.root)
-    if (this.dragging) this.placeOverrides()
+    if (this.poses.active) this.placeOverrides()
     this.picker = new AssemblyPickIndex(outputs, this.built)
     this.applyLook()
     this.revision = outputs.revision
@@ -357,9 +328,7 @@ export class AssemblyController implements NavHost {
     this.gizmo.setOutputs(null)
     this.latest = null
     this.revision = null
-    this.solved.clear()
-    this.live = null
-    this.dragging = false
+    this.poses.clear()
     this.fitted = false
     this.emptyFit = null
     this.fitFor = null

@@ -740,6 +740,11 @@ class ProcessEngine(Engine):
         """The model a feature dialog picks against, from the tab's worker (contract.Engine.base_outputs). A query."""
         return self._call(self._get(tab), "base", feature)
 
+    def outputs_at(self, tab, index):
+        """The Part Studio built from features[:index] by the tab's worker, its stored rollback unmoved
+        (contract.Engine.outputs_at). A query: no edit is logged, no revision moves and nothing is rebuilt."""
+        return self._call(self._get(tab), "outputs_at", index)
+
     def hold_blob(self, tab, data):
         """Bytes (an image a Canvas will name) held among the Part Studio's blobs by its worker; the sha256 key
         (contract.Engine.hold_blob). Not an edit: no revision moves, the tab is not dirty."""

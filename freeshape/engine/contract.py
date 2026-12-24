@@ -544,6 +544,18 @@ class Engine(abc.ABC):
         element indices. EngineError for an unknown feature or a tab that is not a Part Studio."""
 
     @abc.abstractmethod
+    def outputs_at(self, tab, index) -> "StudioOutputs":
+        """The Part Studio as it would be with the rollback bar at `index` (I5.6: one person's rollback view in hosted
+        mode), without moving the stored bar: a StudioOutputs built from `features[:index]`, the kind `outputs`
+        returns. `index` is an int from 0; past the end, or None, means every feature (as `set_rollback` reads it).
+        A QUERY, like `refs`: the stored rollback, the committed outputs, the revision, the undo stack and the
+        saved data are untouched, and no tab that consumes this one is rebuilt. Its revision, can_undo and can_redo
+        are the committed tab's; `rollback` is `index` (clamped); `errors`, `error_refs` and each FeatureOut's
+        `error` are those of the features[:index] build. The tab keeps the last 8 such builds, keyed by a hash of
+        the feature-list prefix (and what else changes the outputs), so a repeat is not rebuilt. EngineError for a
+        bad `index` or a tab that is not a Part Studio."""
+
+    @abc.abstractmethod
     def submit_preview(self, tab, feature, type, params) -> tuple:
         """`preview` without waiting: (n, Future of the answer). The process executor keeps at most one preview of a
         tab waiting behind the one its worker has: a newer request supersedes a waiting one, whose Future then

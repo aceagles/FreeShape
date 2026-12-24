@@ -23,11 +23,11 @@ def test_merge_scope_part_highlighted_only_while_its_box_is_active():
     w.edit_feature(e["id"])
     app.processEvents()
     d = w.dialog
-    assert d.fields["scope_sel"].items                                   # Part 1 is in the merge scope
-    assert d.active_field is not d.fields["scope_sel"]
+    assert d.fields["scope"].items                                   # Part 1 is in the merge scope
+    assert d.active_field is not d.fields["scope"]
     keys = {k for (k, _i), _g in d.overlays()}
-    assert "scope_sel" not in keys and "profiles" in keys                 # the region still shows; the part doesn't
-    d.activate(d.fields["scope_sel"])
+    assert "scope" not in keys and "profiles" in keys                 # the region still shows; the part doesn't
+    d.activate(d.fields["scope"])
     keys = {k for (k, _i), _g in d.overlays()}
-    assert "scope_sel" in keys                                           # picking in the box: it lights up
+    assert "scope" in keys                                           # picking in the box: it lights up
     w.cancel_dialog()

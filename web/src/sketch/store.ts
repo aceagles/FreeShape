@@ -4,8 +4,8 @@ import type { SketchHit } from './pick'
 import type { PickPointer } from '../viewport/pick'
 import { constructionPlan, deletionIds } from './select'
 import { isDrawTool } from './tools/shapes'
-import { parseSketchView } from './wire'
-import type { Frame, FrameEdge, SketchView, Uv } from './wire'
+import { parseSketchFrame, parseSketchView } from './wire'
+import type { SketchFrame, SketchView, Uv } from './wire'
 
 /** 2D keeps the view square to the sketch plane (one finger pans, two pan, zoom and twist); 3D orbits as the Part Studio does. */
 export type SketchNav = '2d' | '3d'
@@ -145,7 +145,8 @@ export class SketchStore {
   private state: SketchState = { ...CLOSED, showConstraints: storedShowConstraints() }
   private readonly listeners = new Set<() => void>()
   private off: (() => void)[] = []
-  private frame: { frame: Frame; edges: FrameEdge[] } | null = null
+  /** The frame, the model edges and their revision as the server last gave them: a `sketch.changed` carries none of the three. */
+  private frame: SketchFrame | null = null
   /** The tool that takes Commits first, if one is on (set by the tool itself). */
   pointerTool: SketchPointerTool | null = null
   /** More tools that take Commits and Aims first (Trim, Fillet and Use edge, I7.12); each takes them only while it is the tool on. */
@@ -428,7 +429,7 @@ export class SketchStore {
       case 'sketch.state': {
         const view = parseSketchView(m, this.frame ?? undefined)
         if (!view) return
-        this.frame = { frame: view.frame, edges: view.edges }
+        this.frame = { frame: view.frame, edges: view.edges, revision: view.revision }
         const fresh = !this.state.open
         this.set({
           open: true,
@@ -438,6 +439,17 @@ export class SketchStore {
           live: null,
           ...(fresh ? { nav: '2d' as const, selected: [], aimed: null, multi: false, openSeq: this.state.openSeq + 1, faceSeq: this.state.faceSeq + 1, committed: null } : {}),
         })
+        return
+      }
+      case 'sketch.frame': {
+        // FS-78: the model under the sketch was rebuilt. The frame, the edges and their revision are replaced together, so
+        // a pick is never made from one list and stamped with another's revision. The edge under the pointer came from the
+        // old list and is dropped; the sketch, the selection, the tool and a drag in progress stay as they are.
+        const now = this.state.view
+        const got = parseSketchFrame(m)
+        if (!got || !this.state.open || !now || got.document !== now.document || got.tab !== now.tab) return
+        this.frame = { frame: got.frame, edges: got.edges, revision: got.revision }
+        this.set({ view: { ...now, ...this.frame }, ...(this.state.preview?.kind === 'edge' ? { preview: null } : {}) })
         return
       }
       case 'sketch.constrained':

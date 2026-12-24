@@ -154,6 +154,54 @@ describe('turning by a ring', () => {
   })
 })
 
+describe('turning a ring past half a turn', () => {
+  it('keeps counting through 180 degrees, both ways, with no jump back', () => {
+    for (const way of [1, -1]) {
+      const r = rig('I2')
+      const s = r.shape()!
+      const ring = s.axes.find((a) => a.turn && a.axis === 2) ?? s.axes.find((a) => a.turn)!
+      const p = { x: ring.turn!.x, y: ring.turn!.y, pressure: 1, pointerId: 1 }
+      expect(r.gizmo.press(p, 'touch')).toBe(true)
+      const dx = p.x - s.origin.x
+      const dy = p.y - s.origin.y
+      const values: number[] = []
+      // a turn and a half about the gizmo's origin, in 30 degree steps
+      for (let k = 1; k <= 18; k++) {
+        const a = (way * k * Math.PI) / 6
+        r.gizmo.move({ ...p, x: s.origin.x + dx * Math.cos(a) - dy * Math.sin(a), y: s.origin.y + dx * Math.sin(a) + dy * Math.cos(a) })
+        values.push(r.gizmo.readout()!.value)
+      }
+      const sign = Math.sign(values[0]!)
+      values.forEach((v, i) => expect(v * sign).toBeCloseTo(30 * (i + 1), 6))
+      // the part is where a turn and a half puts it: half a turn from the start
+      const T = r.sent.filter((m) => m.op === 'move_to').at(-1)!.T!
+      expect(T[0]![0]! + T[1]![1]! + T[2]![2]!).toBeCloseTo(-1, 6)
+    }
+  })
+
+  it('a typed angle after a turn past 180 moves by the difference from the counted angle', async () => {
+    const r = rig('I2')
+    const s = r.shape()!
+    const ring = s.axes.find((a) => a.turn && a.axis === 2) ?? s.axes.find((a) => a.turn)!
+    const p = { x: ring.turn!.x, y: ring.turn!.y, pressure: 1, pointerId: 1 }
+    r.gizmo.press(p, 'touch')
+    const dx = p.x - s.origin.x
+    const dy = p.y - s.origin.y
+    for (let k = 1; k <= 9; k++) {
+      const a = (k * Math.PI) / 6
+      r.gizmo.move({ ...p, x: s.origin.x + dx * Math.cos(a) - dy * Math.sin(a), y: s.origin.y + dx * Math.sin(a) + dy * Math.cos(a) })
+    }
+    r.gizmo.release({ ...p, x: s.origin.x + dy, y: s.origin.y - dx })
+    const shown = r.gizmo.readout()!.value
+    expect(Math.abs(shown)).toBeCloseTo(270, 6)
+    r.sent.length = 0
+    await r.gizmo.typed(shown + Math.sign(shown) * 10)
+    // ten degrees more, not 370 the other way: the trace of a 10 degree turn is 1 + 2 cos 10
+    const T = r.sent[1]!.T!
+    expect(T[0]![0]! + T[1]![1]! + T[2]![2]!).toBeCloseTo(1 + 2 * Math.cos((10 * Math.PI) / 180), 6)
+  })
+})
+
 describe('a typed value', () => {
   it('reads a distance with its unit and an angle in degrees or radians', () => {
     expect(parseTyped('12.5 mm', 'move')).toBe(12.5)

@@ -43,7 +43,8 @@
   min-height: 0;
   overflow-y: auto;
   background: var(--c-viewport);
-  padding: var(--sp-20) var(--sp-16);
+  /* the list keeps clear of a phone's notch and home indicator; its background runs to the edges (shell.css) */
+  padding: var(--sp-20) max(var(--sp-16), var(--clear-right, 0px)) max(var(--sp-20), var(--safe-bottom, 0px)) max(var(--sp-16), var(--clear-left, 0px));
 }
 .home-column {
   max-width: 680px;
@@ -200,7 +201,7 @@
 /* The file explorer over the home screen (card I11.7): everything under the top bar */
 .home-explorer {
   position: fixed;
-  top: var(--top-bar);
+  top: calc(var(--safe-top, 0px) + var(--top-bar));
   right: 0;
   bottom: 0;
   left: 0;

@@ -199,6 +199,12 @@ export function lookAlong(view: ViewCamera, normal: Vector3 | null, anchor: Vect
 
 const reportItem = (i: SelectionItem): SelectionItemReport => ({ kind: i.kind, part: i.part, index: i.index, name: i.name, key: i.key })
 
+/** The two cameras look at the same place the same way: target, zoom, direction and roll (the view's size is not compared). */
+function sameView(a: CameraState, b: CameraState): boolean {
+  const near = (x: number, y: number) => Math.abs(x - y) <= 1e-9 * Math.max(1, Math.abs(x), Math.abs(y))
+  return near(a.scale, b.scale) && near(a.roll, b.roll) && [0, 1, 2].every((i) => near(a.target[i]!, b.target[i]!) && near(a.back[i]!, b.back[i]!))
+}
+
 declare global {
   interface Window {
     __freeshapeViewport?: ViewportReport
@@ -207,7 +213,8 @@ declare global {
 
 /**
  * Owns the canvas, the renderer, the camera and the current scene of one viewport. Plain three.js: React only
- * mounts it (see Viewport.tsx). The camera is fitted to the first model it gets; later outputs keep the view.
+ * mounts it (see Viewport.tsx). The camera is fitted to the first scene it gets and to the first model, unless the
+ * person has moved the view in between; later outputs keep the view (see `autoFit`).
  */
 export class ViewportController implements NavHost {
   readonly view = new ViewCamera()
@@ -218,7 +225,10 @@ export class ViewportController implements NavHost {
   private revision: number | null = null
   private frames = 0
   private pending = 0
+  /** A fit has been made since the view was last cleared. */
   private fitted = false
+  /** The camera as the fit of a scene with nothing drawn left it; null before that fit, and once a model has been drawn. */
+  private emptyFit: CameraState | null = null
   private disposed = false
   private highlighted: string | null = null
   private emptyKind: string | null = null
@@ -384,11 +394,23 @@ export class ViewportController implements NavHost {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     this.renderer.setSize(width, height, false)
     this.view.resize(width, height)
-    if (this.fitted === false && this.built) this.fit()
+    this.autoFit()
     this.requestRender()
   }
 
-  /** Replace the drawn model with this studio. The first model is fitted; later ones keep the camera. */
+  /**
+   * The fits nobody asked for: the first scene drawn since the view was cleared, and, when that scene had nothing drawn
+   * (a Part Studio with only a sketch), each scene after it up to the first model, but only while the camera is still
+   * where that fit left it. Once the person has moved the view it is theirs: a dialog's base, its previews and the first
+   * solid it makes are drawn in the view as it is.
+   */
+  private autoFit(): void {
+    if (!this.built) return
+    if (!this.fitted || (this.emptyFit !== null && sameView(this.emptyFit, this.view.state()))) this.fit()
+    else if (this.built.hasModel) this.emptyFit = null
+  }
+
+  /** Replace the drawn model with this studio. The first model is fitted (see `autoFit`); later ones keep the camera. */
   setOutputs(given: StudioOutputs, preview: PreviewLook | null = null): void {
     if (this.disposed) return
     this.lastShown = { shown: given, preview }
@@ -421,7 +443,7 @@ export class ViewportController implements NavHost {
     this.revision = outputs.revision
     this.outputs = outputs
     this.emptyKind = null
-    if (!this.fitted) this.fit()
+    this.autoFit()
     this.requestRender()
   }
 
@@ -481,6 +503,7 @@ export class ViewportController implements NavHost {
     this.revision = null
     this.outputs = null
     this.fitted = false
+    this.emptyFit = null
     this.emptyKind = kind
     this.previewNumber = null
     this.tinted = null
@@ -491,8 +514,9 @@ export class ViewportController implements NavHost {
   fit(): void {
     if (!this.built) return
     this.view.fit(this.built.fitBounds)
-    // an empty studio is fitted to the default box, but the first model that is drawn is fitted too
-    this.fitted = this.built.hasModel
+    this.fitted = true
+    // an empty studio is fitted to the default box, but the first model that is drawn is fitted too (see autoFit)
+    this.emptyFit = this.built.hasModel ? null : this.view.state()
     this.requestRender()
   }
 

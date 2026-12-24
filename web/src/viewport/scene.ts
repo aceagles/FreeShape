@@ -284,7 +284,9 @@ function partGroup(part: Part, mesh: PartMesh, translucent: boolean, materials: 
   // Built once so picking can ray-cast it. `indirect` keeps the index buffer as the server sent it (a plain build sorts it
   // in place, which would break `triangleFace[faceIndex]` and rewrite the response's typed array): a hit's `faceIndex`
   // is then the triangle's own number, the one `triangleFace` and `faceRanges` use.
-  mesh3.userData['bvh'] = new MeshBVH(g, { indirect: true })
+  // A mesh with no triangle gets none: MeshBVH throws on a geometry whose groups hold no triangle, and an imported STEP can
+  // hold a solid that meshed to nothing (FS-78). The pickers pass over a mesh without a BVH; there is nothing on it to hit.
+  if (mesh.indices.length > 0) mesh3.userData['bvh'] = new MeshBVH(g, { indirect: true })
   mesh3.userData['partId'] = part.id
   mesh3.name = `part:${part.id}`
   mesh3.renderOrder = translucent ? 2 : 0

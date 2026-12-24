@@ -25,7 +25,7 @@ from .. import features as F
 from ..document import PartStudioDoc
 from ..variable_studio import VariableStudioDoc
 from .contract import (ASSEMBLY_OPS, BadPick, DRAWING_OPS, STUDIO_OPS, VARIABLES_OPS, AssemblyOutputs, ConnectorOut,
-                       DrawingOutputs, Engine, EngineError, InstanceConnectorOut, InstanceOut, MateOut, StudioOutputs,
+                       DrawingOutputs, Engine, EngineError, InstanceConnectorOut, InstanceOut, MateOut, RelationOut, StudioOutputs,
                        VariablesOutputs, plain)
 from .encode import Encoder, connector_out, element_names, feature_list, mesh_out, sketch_out
 from .inputs import CrossTabInputs
@@ -1324,9 +1324,15 @@ class AssemblyTab(_ConsumerTab):
             mates.append(MateOut(id=str(m["id"]), name=str(m.get("name", "")), type=str(m.get("type")),
                                  suppressed=bool(m.get("suppressed")), a=self._connector(m["a"]),
                                  b=self._connector(m["b"]), params=plain(rest)))
+        relations = [RelationOut(id=str(r["id"]), name=str(r.get("name", "")), type=str(r.get("type")),
+                                 a=plain({k: r["a"][k] for k in ("mate", "dof")}),
+                                 b=plain({k: r["b"][k] for k in ("mate", "dof")}),
+                                 ratio=float(r.get("ratio", 1.0)), reverse=bool(r.get("reverse")),
+                                 suppressed=bool(r.get("suppressed")), error=doc.errors.get(r["id"]))
+                     for r in doc.relations]
         return AssemblyOutputs(tab=self.tab, kind=self.kind, name=str(doc.name), revision=self.revision,
                                errors=plain(dict(doc.errors)), consumes=self.consumes, parts=parts,
-                               instances=instances, mates=mates, dof=int(doc.dof))
+                               instances=instances, mates=mates, relations=relations, dof=int(doc.dof))
 
     # -- a drag by a Drag handle (I8.2): move_to is absolute against the placements move_begin remembered, so a
     # dropped (stale) move_to loses nothing; move_begin opens the one undo step and move_end closes it.
@@ -1390,6 +1396,46 @@ class AssemblyTab(_ConsumerTab):
         m = self._checked_mate(edit)
         self._mate(m["id"])
         self.doc.replace_mate(m)
+
+    # -- I2.3: relations (one block; the other piece is the `relations` keyword in outputs above)
+    def _checked_relation(self, edit):
+        r = _need(edit, "relation")
+        if not isinstance(r, dict) or not isinstance(r.get("id"), str) or r.get("type") not in A.RELATION_TYPES:
+            raise EngineError("relation: must be a relation dict with an id and a relation type")
+        r = copy.deepcopy(r)
+        spec = A.RELATION_TYPES[r["type"]]
+        r.setdefault("name", spec["label"])
+        r.setdefault("ratio", 1.0)
+        r.setdefault("reverse", False)
+        r.setdefault("phase", 0.0)
+        r["suppressed"] = bool(r.get("suppressed", False))
+        try:
+            self.doc._check_relation(r)
+        except (ValueError, TypeError, KeyError) as e:
+            raise EngineError(f"relation: {e}") from e
+        return r
+
+    def _relation(self, rid):
+        if not isinstance(rid, str) or self.doc.relation(rid) is None:
+            raise EngineError(f"no relation {rid!r} in “{self.doc.name}”")
+        return rid
+
+    def _add_relation(self, edit):
+        r = self._checked_relation(edit)
+        if self.doc.relation(r["id"]) is not None:
+            raise EngineError(f"relation.id: {r['id']!r} is in use")
+        self.doc.add_relation(r)
+
+    def _replace_relation(self, edit):
+        r = self._checked_relation(edit)
+        self._relation(r["id"])
+        self.doc.replace_relation(r)
+
+    def _set_relation_suppressed(self, edit):
+        self.doc.set_relation_suppressed(self._relation(_need(edit, "relation")), bool(_need(edit, "value")))
+
+    def _delete_relation(self, edit):
+        self.doc.delete_relation(self._relation(_need(edit, "relation")))
 
     # -- mate dialog sessions (I10.5): {dialog id: MateSession}, kept here, never in the saved data
     def mate_dialog(self, verb, dialog, arg=None):

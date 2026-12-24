@@ -15,6 +15,8 @@ import type {
   InstanceConnector,
   MateConnector,
   MateEntry,
+  RelationEnd,
+  RelationEntry,
   Part,
   PartMesh,
   PlaneOut,
@@ -387,6 +389,27 @@ function mate(x: unknown, where: string): MateEntry {
   }
 }
 
+function relationEnd(x: unknown, where: string): RelationEnd {
+  const f = record(x, where)
+  return { mate: str(f['mate'], `${where}.mate`), dof: str(f['dof'], `${where}.dof`) }
+}
+
+function relation(x: unknown, where: string): RelationEntry {
+  const f = dc(x, 'RelationOut', where)
+  const error = f['error']
+  return {
+    id: str(f['id'], `${where}.id`),
+    name: str(f['name'], `${where}.name`),
+    type: str(f['type'], `${where}.type`),
+    a: relationEnd(f['a'], `${where}.a`),
+    b: relationEnd(f['b'], `${where}.b`),
+    ratio: num(f['ratio'], `${where}.ratio`),
+    reverse: bool(f['reverse'], `${where}.reverse`),
+    suppressed: bool(f['suppressed'], `${where}.suppressed`),
+    error: error === null || error === undefined ? null : str(error, `${where}.error`),
+  }
+}
+
 function assembly(f: Fields, common: Common): AssemblyOutputs {
   const w = 'AssemblyOutputs'
   const parts: Record<string, Part> = {}
@@ -397,6 +420,8 @@ function assembly(f: Fields, common: Common): AssemblyOutputs {
     parts,
     instances: list(f['instances'], `${w}.instances`).map((e, i) => instance(e, `${w}.instances[${i}]`)),
     mates: list(f['mates'], `${w}.mates`).map((e, i) => mate(e, `${w}.mates[${i}]`)),
+    // an older payload has none
+    relations: f['relations'] === undefined ? [] : list(f['relations'], `${w}.relations`).map((e, i) => relation(e, `${w}.relations[${i}]`)),
     dof: f['dof'] === undefined ? 0 : num(f['dof'], `${w}.dof`),
   }
 }

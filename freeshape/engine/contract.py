@@ -131,6 +131,15 @@ ASSEMBLY_OPS = {
     "move_begin": "instance: start a drag; remembers every placement and opens one undo step",
     "move_to": "T (4x4 world motion applied to the placements at move_begin; latest wins), then solve",
     "move_end": "close the drag (nothing moved: the undo step is dropped)",
+    # I2.3 (one block): relations between two mate freedoms (AssemblyDoc.add_relation and its siblings)
+    "add_relation": "relation (a whole relation dict {id, type, a: {mate, dof}, b: {mate, dof}, ratio, reverse, "
+                    "suppressed, name}; its id must be free): one undo step; the phase is captured from the current "
+                    "mate values, so nothing moves. Refused, changing nothing, where AssemblyDoc._check_relation "
+                    "refuses: an unknown type, a mate it does not have, a freedom the mate lacks or of the wrong kind "
+                    "for the type, the same freedom twice, a zero ratio",
+    "replace_relation": "relation (a whole relation dict, matched by its id): one undo step, refused as add_relation is",
+    "set_relation_suppressed": "relation (an id), value: one undo step; unsuppressing recaptures the phase",
+    "delete_relation": "relation (an id): one undo step",
     "add_mate": "mate (a whole mate dict, as a mate dialog's result gives it; its id must be free): one undo step",
     "replace_mate": "mate (a whole mate dict, matched by its id): one undo step",
     "undo": "", "redo": "",
@@ -233,6 +242,20 @@ class MateOut:
     a: ConnectorOut
     b: ConnectorOut
     params: dict             # flip, offset, angle ... (whatever else the mate stores)
+
+
+@dataclass
+class RelationOut:
+    """One relation of an Assembly (I2.3): what ties a freedom of one mate to a freedom of another."""
+    id: str
+    name: str
+    type: str                # "linear" | "gear" | "rack_pinion" | "screw" (assembly.RELATION_TYPES)
+    a: dict                  # {"mate": mate id, "dof": freedom name}
+    b: dict
+    ratio: float             # in the type's unit (RELATION_TYPES[type]["ratio_unit"])
+    reverse: bool
+    suppressed: bool
+    error: str | None        # the solver's message for this relation, None when it holds
 
 
 # -- I10.3: the mate connectors an instance offers (block 1 of 1 in this file; the other piece is
@@ -362,6 +385,7 @@ class AssemblyOutputs(TabOutputs):
     parts: dict = field(default_factory=dict)          # hash -> PartOut, shared by instances of one part
     instances: list = field(default_factory=list)      # [InstanceOut]
     mates: list = field(default_factory=list)          # [MateOut] -- the mate connectors live here
+    relations: list = field(default_factory=list)      # [RelationOut] (I2.3); absent in an older payload: from_wire gives []
     dof: int = 0
 
 

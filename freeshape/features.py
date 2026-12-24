@@ -6560,7 +6560,7 @@ def default_params(ftype: str, state: ModelState | None = None) -> dict:
         # a missing thickness2 as thickness, and the upstream dialog writes all three)
         "extrude": {"creation": "solid", "regions": [], "faces": [], "curves": [], "thickness": 2.0,
                     "thin_side": "mid", "end": "blind", "depth": 25.0, "depth2": 10.0,
-                    "second": False, "end2": "blind", "flip": False, "draft": False, "draft_angle": 3.0,
+                    "second": False, "end2": "blind", "flip": False, "draft": False, "draft_angle": 5.0,
                     "own_direction": False, "direction": None,
                     "start_offset": False, "start_dist": 5.0, "start_flip": False, "flip2": False, "op": op},
         "revolve": {"creation": "solid", "regions": [], "faces": [], "curves": [], "thickness": 2.0,

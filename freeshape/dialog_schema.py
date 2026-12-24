@@ -2203,6 +2203,9 @@ def apply_preselection(ftype, fields, picks, state, params=None):
         k = spec["key"]
         if k not in out or (only is not None and k not in only):
             continue
+        shown = spec.get("visible")
+        if callable(shown) and not shown(params or {}):
+            continue                      # a box the dialog is not showing (Merge scope of a New feature) takes none
         for i, pk in enumerate(picks):
             if i in used or (not spec.get("multi", True) and out[k]) or spec.get("number"):
                 continue

@@ -89,7 +89,10 @@ def test_a_sweep_with_no_control_key_is_what_it_was():
     assert not err, err
     empty, f2, err2 = quarter_sweep(control="")
     assert not err2, err2
-    assert "control" not in f["params"]
+    # (a new sweep's defaults carry upstream's `control: "none"` now; one saved before has no such key)
+    bare, f3, err3 = quarter_sweep()
+    bare.replace_feature(dict(f3, params={k: v for k, v in f3["params"].items() if k != "control"}))
+    assert not bare.errors and K.volume(only(bare).shape) == pytest.approx(K.volume(only(base).shape), rel=1e-9)
     p0, p1 = only(base), only(empty)
     assert K.volume(p0.shape) == pytest.approx(60 * R * math.pi / 2, rel=1e-3)     # Pappus: area x path length
     assert len(K.faces(p0.shape)) == 6

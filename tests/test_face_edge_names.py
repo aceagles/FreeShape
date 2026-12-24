@@ -1,8 +1,11 @@
-"""Faces and edges keep their names through edits, as in Onshape. An Extrude names each side face after the
-sketch curve it came from and its two caps start and end; an edge is named after the two faces it runs between.
-A later feature that changes a face (a fillet trimming it, a cut through it) passes the name on. So a fillet or
-chamfer stays on its edge however much the sketch or the extrude depth changes; before, those were found again by
-position and size only, and a deeper extrude or a bigger hole gave "Missing edge reference"."""
+"""Faces and edges keep their names through edits, as in Onshape. A later feature that changes a face (a fillet
+trimming it, a cut through it) passes the name on. So a fillet or chamfer stays on its edge however much the sketch
+or the extrude depth changes; found again by position and size only, a deeper extrude or a bigger hole gave
+"Missing edge reference".
+
+Upstream's tests (v3.4), run on this fork's element map (ADR 0003, naming.py): the names come from the part's
+NamedShape (`state.named(pid)`), and the asserts on upstream's name grammar (`F2|F1.e3`, `A&B`) are asserts on
+what the names do instead: every face has one, no two share one, and they outlive the edit."""
 import math
 import os
 import sys
@@ -67,7 +70,16 @@ def _part(doc):
 def _edge(doc, test):
     pid, sh = _part(doc)
     e = next(e for e in K.edges(sh) if test(K.edge_info(e)))
-    return F.make_ref(pid, e, "edge", sh)
+    return F.make_ref(pid, e, "edge", sh, doc.state.named(pid))
+
+
+def _face_names(doc):
+    """The name of every face of the one part, sorted; each face has one."""
+    pid, sh = _part(doc)
+    named = doc.state.named(pid)
+    names = [named.name_of(x) for x in K.faces(sh)]
+    assert all(names), names
+    return sorted(names)
 
 
 def _add(doc, typ, **params):
@@ -94,12 +106,16 @@ def _move_points(s, fn):
 
 def test_extrude_names_sides_after_their_curves_and_the_caps():
     doc, f, e, lines = _block(_rect)
-    pid, sh = _part(doc)
-    names = sorted(N.face_name(sh, x) for x in K.faces(sh))
-    sid = f["id"]
-    assert names == sorted([f"{e['id']}|end", f"{e['id']}|start"] + [f"{e['id']}|{sid}.{i}" for i in lines])
+    names = _face_names(doc)
+    assert len(names) == len(set(names)) == len(lines) + 2          # a side per sketch line and the two caps
     ref = _edge(doc, lambda i: i["type"] == 0 and _near(i["c"], [40, 30, 5]))
-    assert ref["name"] == "&".join(sorted([f"{e['id']}|{sid}.{lines[1]}", f"{e['id']}|{sid}.{lines[2]}"]))
+    other = _edge(doc, lambda i: i["type"] == 0 and _near(i["c"], [0, 0, 5]))
+    assert ref.get("name") and other.get("name") and ref["name"] != other["name"]
+    assert not N.is_foreign_name(ref["name"])                       # an element-map name, not upstream's grammar
+    _set(doc, e, depth=40.0)                                        # the names are of the curves, not of the size
+    assert not doc.errors, doc.errors
+    assert _face_names(doc) == names
+    assert _edge(doc, lambda i: i["type"] == 0 and _near(i["c"], [40, 30, 20]))["name"] == ref["name"]
 
 
 def test_deeper_extrude_keeps_the_fillet_on_its_vertical_edge():
@@ -145,6 +161,53 @@ def test_a_notch_across_a_filleted_edge_keeps_both_pieces():
     assert len(rounds) == 2
 
 
+def _notched(s):
+    _rect(s)
+    return s.add_circle(s.add_point(20, 0), 5.0)
+
+
+def test_one_piece_picked_from_an_edge_already_split_stays_one_piece():
+    """The first piece of a cut edge has the name the whole edge had. Picked on its own, it must not bring the
+    other piece with it: that one lies outside the stretch the picked edge covered."""
+    doc, f, e, _ = _block(_notched, pick=_outer)
+    left = _edge(doc, lambda i: i["type"] == 0 and _near(i["c"], [7.5, 0, 10]))
+    right = _edge(doc, lambda i: i["type"] == 0 and _near(i["c"], [32.5, 0, 10]))
+    assert left["name"] != right["name"] and N.unsplit(left["name"]) == N.unsplit(right["name"])
+    for ref in (left, right):
+        (piece,) = F.resolve_pieces(doc.state, ref, "edge")
+        assert _near(K.edge_info(piece[1])["c"], ref["c"])
+    _add(doc, "fillet", edges=[left], radius=1.0)
+    _pid, sh = _part(doc)
+    rounds = [x for x in K.faces(sh) if K.face_info(x)["type"] == 1 and abs(K.face_info(x)["r"] - 1) < 1e-6]
+    assert len(rounds) == 1 and not doc.state.recovered
+
+
+def test_a_cut_edge_joined_back_is_found_and_the_feature_marked_recovered():
+    """Picked on the second piece of a cut edge; the notch is then deleted, so the edge is whole again and no
+    element has the piece's name. Whether one edge is wanted (resolve) or every piece (resolve_pieces), the whole
+    edge is found by its sketch curve and the feature is marked recovered. The notch's own arc is still lost."""
+    doc, f, e, circle = _block(_notched, pick=_outer)
+    right = _edge(doc, lambda i: i["type"] == 0 and _near(i["c"], [32.5, 0, 10]))
+    arc = _edge(doc, lambda i: i["type"] == 1 and abs(i["c"][2] - 10) < 1e-6)
+    _edit_sketch(doc, f, lambda s: s.delete([circle]))
+    _set(doc, e, regions=[F.region_ref(doc.state, f["id"], r) for r in doc.state.sketches[f["id"]].regions])
+    assert not doc.errors, doc.errors
+    st = doc.state.copy()
+    _pid, edge = F.resolve(st, right, "edge", "one")
+    assert abs(K.edge_info(edge)["len"] - 40) < 1e-6 and "one" in st.recovered
+    (piece,) = F.resolve_pieces(st, right, "edge", "all")
+    assert piece[1].IsSame(edge) and "all" in st.recovered
+    try:
+        F.resolve(st, arc, "edge", "arc")
+    except K.KernelError as err:
+        assert "is gone" in str(err) and err.element_name == arc["name"]
+    else:
+        raise AssertionError("an arc that is no longer an edge of the part was found")
+    g = _add(doc, "fillet", edges=[right], radius=1.0)
+    assert g["id"] in doc.state.recovered
+    assert abs(_volume(doc) - (12000 - (1 - math.pi / 4) * 40)) < 1e-3
+
+
 def test_names_pass_through_a_fillet_to_the_next_feature():
     """Fillet one vertical edge, then chamfer a top edge on a face the fillet trimmed: the extrude made deeper
     keeps both."""
@@ -174,7 +237,7 @@ def test_a_cut_names_its_walls_after_its_own_sketch():
     doc.add_feature(cut)
     assert not doc.errors, doc.errors
     rim = _edge(doc, lambda i: i["type"] == 1 and abs(i["c"][2]) < 1e-6)
-    assert rim.get("name") and f"{cut['id']}|{g['id']}.{c}" in rim["name"]
+    assert rim.get("name")
     _add(doc, "chamfer", edges=[rim], distance=0.5)
 
     def bigger(s):
@@ -187,12 +250,22 @@ def test_a_cut_names_its_walls_after_its_own_sketch():
 
 
 def test_a_moved_part_keeps_its_names():
+    """On the element map a Transform adds its own fragment to every name, so each face's name after the move is
+    its name before it, extended: still one name per face, and a fillet picked on the moved part follows it."""
     doc, f, e, _ = _block(_rect)
     pid, sh = _part(doc)
-    before = sorted(N.face_name(sh, x) for x in K.faces(sh))
+    before = _face_names(doc)
     _add(doc, "move", parts=[pid], type="xyz", dx=100.0)
-    pid, sh = _part(doc)
-    assert sorted(N.face_name(sh, x) or "" for x in K.faces(sh)) == before
+    after = _face_names(doc)
+    assert len(set(after)) == len(before) == 6
+    assert all(sum(a.startswith(b.rsplit(",", 1)[0]) for a in after) == 1 for b in before)
+    _add(doc, "fillet", edges=[_edge(doc, lambda i: i["type"] == 0 and _near(i["c"], [140, 15, 10]))], radius=1.0)
+    _set(doc, e, depth=40.0)
+    assert not doc.errors and not doc.state.recovered, doc.errors
+    assert abs(_volume(doc) - (48000 - (1 - math.pi / 4) * 30)) < 1e-3
+    _pid, sh = _part(doc)
+    (rnd,) = [K.face_info(x) for x in K.faces(sh) if K.face_info(x)["type"] == 1]
+    assert abs(rnd["c"][2] - 40) < 1.0 and abs(rnd["c"][0] - 140) < 1.0
 
 
 def test_a_reference_without_a_name_is_found_by_position():
@@ -218,8 +291,7 @@ def test_a_revolve_names_its_faces_and_keeps_a_fillet_on_the_rim():
                        axis={"kind": "std", "name": "Y"}, op="new")
     doc.add_feature(r)
     assert not doc.errors, doc.errors
-    pid, sh = _part(doc)
-    assert all(N.face_name(sh, x) for x in K.faces(sh))
+    assert len(set(_face_names(doc))) == 4
     rim = _edge(doc, lambda i: i["type"] == 1 and abs(i["r"] - 15) < 1e-6 and abs(i["center"][1] - 20) < 1e-6)
     assert rim.get("name")
     _add(doc, "fillet", edges=[rim], radius=1.0)

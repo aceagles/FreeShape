@@ -53,9 +53,14 @@ def test_an_invalid_solid_is_repaired_before_rounding(monkeypatch):
             and np.allclose(K.bbox(e)[1][:2], [40, 0], atol=1e-6)]
     real_try, real_valid = K._try_blend, K.is_valid
     monkeypatch.setattr(K, "is_valid", lambda s: False if s.IsSame(box) else real_valid(s))
-    monkeypatch.setattr(K, "_try_blend", lambda mk, s, es, size, add=None:
-                        None if s.IsSame(box) else real_try(mk, s, es, size, add))
-    monkeypatch.setattr(K, "_repair", lambda s: BRepBuilderAPI_Copy(s).Shape())
+    # (this fork's _try_blend and _repair also take with_history / why / two, for element names and failure reasons)
+    monkeypatch.setattr(K, "_try_blend", lambda mk, s, es, size, add=None, **kw:
+                        None if s.IsSame(box) else real_try(mk, s, es, size, add, **kw))
+
+    def repair(s, with_history=False):
+        cp = BRepBuilderAPI_Copy(s)
+        return (cp.Shape(), K._maker_history(cp, [s])) if with_history else cp.Shape()
+    monkeypatch.setattr(K, "_repair", repair)
     for op in (lambda: K.fillet(box, edge, 3.0), lambda: K.chamfer(box, edge, 3.0)):
         out = op()
         assert real_valid(out) and K.volume(out) < K.volume(box)

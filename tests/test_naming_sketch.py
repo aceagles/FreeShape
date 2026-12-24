@@ -265,7 +265,9 @@ def test_named_reference_never_calls_the_signature_matcher(monkeypatch):
     assert not doc.errors.get(ex["id"]), doc.errors
     assert calls == []
     assert ex["id"] not in doc.state.recovered
-    legacy = {k: v for k, v in ref.items() if k != "name"}
+    # (no `outer` either: a nameless reference that has one is matched by its outline curves first, card 2 of
+    # the upstream merge, and only then by signature)
+    legacy = {k: v for k, v in ref.items() if k not in ("name", "outer")}
     F.resolve_regions(doc.state, [legacy])
     assert calls, "the spy is not wired to the matcher"
 

@@ -662,7 +662,7 @@ def test_members_around_a_round_part_turn_the_same_way():
     e = doc.make_feature("extrude")
     e["params"].update(regions=[F.region_ref(sr, fid, sr.regions[0])], depth=80, op="new")
     doc.add_feature(e)
-    disc = next(p for p in doc.state.parts.values() if p.id.startswith(e["id"] + ":"))
+    disc = next(p for p in doc.state.parts.values() if p.id.startswith(e["id"] + "/"))
     _f, parts = add_frame(doc, [["part", disc.id]], align="tr", **SHARP_TUBE)       # both inside the cylinder
     assert len(parts) == 2
     lo, hi = bbox(parts)
@@ -718,7 +718,7 @@ def test_path_from_a_round_part_skips_the_seam():
     e = doc.make_feature("extrude")
     e["params"].update(regions=[F.region_ref(sr, fid, sr.regions[0])], depth=80, op="new")
     doc.add_feature(e)
-    disc = next(p for p in doc.state.parts.values() if p.id.startswith(e["id"] + ":"))
+    disc = next(p for p in doc.state.parts.values() if p.id.startswith(e["id"] + "/"))
     _f, parts = add_frame(doc, [["part", disc.id]], family="chs", size_chs="48.3x3.2")
     assert len(parts) == 2
     assert sorted(round(float(bbox(p)[0][2] + bbox(p)[1][2]) / 2, 6) for p in parts) == [0.0, 80.0]

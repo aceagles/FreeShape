@@ -57,7 +57,8 @@ def volume(shape):
 
 def test_rib_registered_with_defaults():
     assert F.FEATURE_LABELS["rib"] == "Rib"
-    assert F.RUNNERS["rib"] is F.run_rib
+    # (the registered runner picks by saved form since the upstream v3.4 merge: a fork-shaped rib is run_rib's)
+    assert F.RUNNERS["rib"].__name__ == "run_rib" and not F._UPSTREAM_FORM["rib"](F.default_params("rib"))
     p = F.default_params("rib")
     assert p == {"path": [], "parts": [], "thickness": 2.0, "mode": "parallel", "flip": False,
                  "extend": True, "merge": True}

@@ -95,5 +95,6 @@ def test_describe_is_plain_json_and_selection_kinds_are_refs_route_kinds():
 
 
 def test_describe_info_text_is_evaluated():
-    d = describe("hole", {**F.default_params("hole"), "standard": "sketch"})
+    # (with a sketch chosen: before anything is picked the line stays empty, upstream's rule)
+    d = describe("hole", {**F.default_params("hole"), "standard": "sketch", "sketch": "F1"})
     assert _field(d, "_info")["text"] == "Each hole is the size of the circle you drew"

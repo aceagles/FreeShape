@@ -140,6 +140,9 @@ def test_second_depth_does_not_combine():
     doc, _, f, _ = _build("upto", _vertex_at_top)
     g = copy.deepcopy(doc.feature(f["id"]))
     g["params"].update(second=True, depth2=5, flip=True)
+    # (a feature saved by this fork has no `end2`: with it, since the upstream v3.4 merge, the second end is
+    # upstream's own end and does combine with an up-to first end, features._extrude_needs_ends)
+    g["params"].pop("end2", None)
     doc.replace_feature(g)
     assert not doc.errors.get(f["id"])
     lo, hi = _bb(doc)

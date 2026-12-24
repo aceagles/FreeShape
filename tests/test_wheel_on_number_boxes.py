@@ -39,7 +39,8 @@ def test_wheel_steps_depth_and_count():
     assert abs(d.feature["params"]["depth"] - 18.9) < 1e-9
     for _ in range(30):
         _wheel(ed, -1)
-    assert d.feature["params"]["depth"] > 0                  # never below the box's smallest value
+    # (Depth is signed in this fork: below zero it goes the other way, and it is never zero)
+    assert d.feature["params"]["depth"] < 0 and not d._field_errors
     ed.setText("#nope * 2")
     _wheel(ed, 1)
     assert ed.text() == "#nope * 2"                           # an expression is left as typed

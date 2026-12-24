@@ -10,24 +10,34 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import itertools
 import json
 import os
 import re
+from concurrent.futures import Future
+from types import SimpleNamespace
 
 import numpy as np
 
 from .. import assembly as A
 from .. import drawing as D
+from .. import features as F
 from ..document import PartStudioDoc
 from ..variable_studio import VariableStudioDoc
-from .contract import (ASSEMBLY_OPS, DRAWING_OPS, STUDIO_OPS, VARIABLES_OPS, AssemblyOutputs, ConnectorOut,
-                       DrawingOutputs, Engine, EngineError, InstanceOut, MateOut, StudioOutputs, VariablesOutputs,
-                       plain)
-from .encode import Encoder, connector_out, sketch_out
+from .contract import (ASSEMBLY_OPS, BadPick, DRAWING_OPS, STUDIO_OPS, VARIABLES_OPS, AssemblyOutputs, ConnectorOut,
+                       DrawingOutputs, Engine, EngineError, InstanceConnectorOut, InstanceOut, MateOut, StudioOutputs,
+                       VariablesOutputs, plain)
+from .encode import Encoder, connector_out, element_names, feature_list, sketch_out
 from .inputs import CrossTabInputs
 from .linkgraph import live_package, package_digest, propagate
 from .. import blobstore
+from .. import dialog_schema as DSC
+from .. import kernel as K
+from .. import picking as PK
+from .. import sketch_ops as OPS
+from ..sketch import Sketch
 from .. import links
+from .. import mate_session as MS
 from .. import tabkinds as TK
 
 KINDS = TK.KINDS            # the registered tab kinds (freeshape/tabkinds.py), a live view
@@ -175,9 +185,88 @@ class _Tab:
     def outputs(self):
         raise NotImplementedError
 
+    def refs(self, picks, base=None):
+        raise EngineError(f"only a Part Studio has elements to pick (this tab is a {self.kind})")
+
+    def measure(self, picks):
+        raise EngineError(f"only a Part Studio or an Assembly has elements to measure (this tab is a {self.kind})")
+
+    def base_outputs(self, fid):
+        raise EngineError(f"only a Part Studio has a feature dialog (this tab is a {self.kind})")
+
+    def hold_blob(self, data):
+        raise EngineError(f"only a Part Studio holds images (this tab is a {self.kind})")
+
+    def get_blob(self, key):
+        raise EngineError(f"only a Part Studio holds images (this tab is a {self.kind})")
+
+    def feature_info(self, fid):
+        raise EngineError(f"only a Part Studio has features (this tab is a {self.kind})")
+
+    def start_feature(self, ftype, picks):
+        raise EngineError(f"only a Part Studio has features (this tab is a {self.kind})")
+
+    def startable(self, picks):
+        raise EngineError(f"only a Part Studio has features (this tab is a {self.kind})")
+
+    def preview(self, fid, ftype, params):
+        raise EngineError(f"only a Part Studio has a feature preview (this tab is a {self.kind})")
+
+    def sketch_frame(self, plane):
+        raise EngineError(f"only a Part Studio has sketch planes (this tab is a {self.kind})")
+
+    def project_edge(self, plane, pick):
+        raise EngineError(f"only a Part Studio has edges to project (this tab is a {self.kind})")
+
+    def mate_dialog(self, verb, dialog, arg=None):
+        raise EngineError(f"only an Assembly has mates (this tab is a {self.kind})")
+
+    def export(self, fmt, parts, options):
+        raise EngineError(f"a {self.kind} tab cannot be exported to STEP or STL")
+
+
+def export_document(doc, fmt, parts, options):
+    """`doc.export` (PartStudioDoc or AssemblyDoc, the call the desktop's export commands make) into a temporary
+    file, and the file's bytes back: {"data": bytes, "skipped": [part names left out]}. `fmt` is "step" or "stl";
+    `parts` the part ids to write (a Part Studio only; None for all), `options` the STL options {"defl", "angle",
+    "ascii"}. The file is removed again."""
+    import shutil
+    import tempfile
+    from .. import kernel as KN
+    if fmt not in ("step", "stl"):
+        raise EngineError(f"export format {fmt!r}: STEP or STL")
+    if parts is not None:
+        if isinstance(doc, A.AssemblyDoc):
+            raise EngineError("an Assembly exports all its shown instances; parts is for a Part Studio")
+        known = {k for k, p in doc.state.parts.items() if not p.reference}
+        bad = [str(x) for x in parts if x not in known]
+        if bad:
+            raise EngineError(f"no such part: {', '.join(bad[:5])}")
+        parts = set(parts)
+    if fmt == "stl":
+        # a shape keeps the finest triangulation made on it, and the display meshes are fine: clean them first, so a
+        # Coarse export is Coarse, and the same bytes come out whether or not the tab was drawn before
+        from OCP.BRepTools import BRepTools
+        held = doc.parts.values() if isinstance(doc, A.AssemblyDoc) else doc.state.parts.values()
+        for p in held:
+            BRepTools.Clean_s(p.shape)
+    work = tempfile.mkdtemp(prefix="freeshape-export-")
+    try:
+        path = os.path.join(work, "export." + fmt)
+        try:
+            doc.export(path, parts, options if fmt == "stl" else None)
+        except KN.KernelError as e:
+            raise EngineError(str(e)) from e
+        with open(path, "rb") as fh:
+            data = fh.read()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return {"data": data, "skipped": list(getattr(doc, "last_export_skipped", None) or [])}
+
 
 def apply_part_override(doc, edit):
-    """The `set_part_override` edit on a Part Studio Document: a part's name / color (None puts it back), or
+    """The `set_part_override` edit on a Part Studio Document: a part's name / color (None puts it back) and
+    `hidden` (the eye: true hides the part, false shows it; a view setting, no undo step), or
     `colors`, a {part: color} for several parts in one undo step. The window runs this too, so both copies of a
     tab change the same way."""
     colors = edit.get("colors")
@@ -185,29 +274,43 @@ def apply_part_override(doc, edit):
         doc.set_part_colors(colors)
         return
     part = _need(edit, "part")
+    hidden = edit.get("hidden")
+    if hidden is not None:
+        if not isinstance(hidden, bool):
+            raise EngineError("set_part_override: hidden is true or false")
+        if part not in doc.state.parts:
+            raise EngineError(f"no part {part!r} in “{doc.name}”")
     kw = {k: edit[k] for k in ("name", "color") if k in edit}
     gone = [k for k, v in kw.items() if v is None]
-    if not gone:
+    if kw and not gone:
         doc.set_part_override(part, **kw)
-        return
-    doc.checkpoint()
-    ov = doc.part_overrides.setdefault(part, {})
-    ov.update({k: v for k, v in kw.items() if v is not None})
-    for k in gone:
-        ov.pop(k, None)
-    if not ov:
-        del doc.part_overrides[part]
-    doc.rebuild()
+    elif gone:
+        doc.checkpoint()
+        ov = doc.part_overrides.setdefault(part, {})
+        ov.update({k: v for k, v in kw.items() if v is not None})
+        for k in gone:
+            ov.pop(k, None)
+        if not ov:
+            del doc.part_overrides[part]
+        doc.rebuild()
+    if hidden is not None:      # the eye: a view setting like the desktop's toggle, so no undo step
+        doc.set_parts_hidden([part], hidden)
 
 
 class StudioTab(_Tab):
     kind = "studio"
     OPS = STUDIO_OPS
 
+    previews = 0             # previews built on this tab (I5.4): a test counts the rebuilds a run of requests made
+
     def __init__(self, engine, tab, doc, consumes=()):
         super().__init__(engine, tab, doc, consumes)
         # an import's stored build (#64) names the very BREP bytes the outputs wrote for each geometry: no second write
         doc.import_brep = lambda shape, enc=engine.encoder: enc.base(shape)[0]
+
+    def export(self, fmt, parts, options):
+        self.sync()
+        return export_document(self.doc, fmt, parts, options)
 
     def _refs(self):
         return [f for f in self.doc.features if links.feature_source(f) is not None and not f.get("suppressed")]
@@ -264,7 +367,8 @@ class StudioTab(_Tab):
     def _add_feature(self, edit):
         f = copy.deepcopy(_need(edit, "feature"))
         if not f.get("id") or self.doc.feature(f["id"]) is not None:
-            f["id"] = self.doc.new_id()
+            # a new id is the feature's first key, where the desktop puts it, so the file saves the same bytes
+            f = {"id": self.doc.new_id(), **{k: v for k, v in f.items() if k != "id"}}
         self.doc.add_feature(f, edit.get("index"))
 
     def _delete_features(self, edit):
@@ -283,6 +387,19 @@ class StudioTab(_Tab):
 
     def _set_part_override(self, edit):
         apply_part_override(self.doc, edit)
+
+    def _set_features_hidden(self, edit):
+        ids = _need(edit, "ids")
+        value = _need(edit, "value")
+        if not isinstance(value, bool) or not isinstance(ids, (list, tuple)):
+            raise EngineError("set_features_hidden: ids is a list, value is true or false")
+        for i in ids:
+            f = self.doc.feature(i)
+            if f is None and i not in ("Top", "Front", "Right"):
+                raise EngineError(f"no feature {i!r} in “{self.doc.name}”")
+            if f is not None and f.get("type") not in ("sketch", "plane", "axis", "context"):
+                raise EngineError(f"feature {i!r} has no eye (it is a {f.get('type')})")
+        self.doc.set_features_hidden(ids, value)
 
     def _folder(self, edit):
         fo = _need(edit, "folder")
@@ -356,11 +473,251 @@ class StudioTab(_Tab):
         else:
             self.doc.python_builds[fid] = copy.deepcopy(build)
 
+    def feature_info(self, fid):
+        """`Engine.feature`: a copy of the stored feature, the variables defined before it and the defaults a
+        feature of its type has now (settings added since it was saved). Reads only: the Document is not changed."""
+        f = self._feature(fid)
+        base = self.doc.state_before(self.doc.features.index(f))
+        try:
+            defaults = plain(F.default_params(f["type"], base))
+        except Exception:                                     # noqa: BLE001  (as the desktop dialog: none then)
+            defaults = {}
+        return {"feature": copy.deepcopy(f), "variables": plain(dict(base.vars)), "defaults": defaults}
+
+    def hold_blob(self, data):
+        """`Engine.hold_blob`: the bytes go into the Document's in-memory blobs under their sha256; the next save
+        writes them if a feature names the key (PartStudioDoc._import_blobs). Nothing else changes."""
+        if not isinstance(data, (bytes, bytearray)) or not data:
+            raise EngineError("hold_blob: data must be bytes")
+        raw = bytes(data)
+        key = blobstore.key_of(raw)
+        self.doc._blob_bytes[key] = raw
+        return key
+
+    def get_blob(self, key):
+        """`Engine.get_blob`: the bytes under `key`, held in memory or in the tab's blob store."""
+        try:
+            return bytes(self.doc._blob_get(key))
+        except blobstore.BlobError as e:
+            raise EngineError(f"no blob {str(key)[:64]!r} in this tab: {e}") from e
+
+    def start_feature(self, ftype, picks):
+        """`Engine.start_feature`: a new feature of `ftype` as a dialog starts it, its fields seeded from `picks` by
+        dialog_schema.apply_preselection on this tab's built state. A query: nothing is changed, no id is taken."""
+        if not isinstance(ftype, str) or ftype not in DSC.startable_feature_types():
+            raise EngineError(f"no feature type {ftype!r} can be started here")
+        self.sync()
+        doc = self.doc
+        base = doc.state_before(doc.insert_index())
+        try:
+            params = plain(F.default_params(ftype, base))
+        except Exception as e:                                # noqa: BLE001
+            raise EngineError(f"{ftype}: cannot make its default parameters: {e}") from e
+        fields = DSC.params_to_fields(ftype, params)
+        got = DSC.Preselected(fields, {})
+        if picks:
+            state, keys = _StudioStart(doc).state(picks)
+            got = DSC.apply_preselection(ftype, fields, keys, state, params)
+        return {"feature": {"type": ftype, "name": doc.next_name(ftype), "suppressed": False,
+                            "params": params},
+                "variables": plain(dict(base.vars)),
+                "defaults": plain(params),
+                "fields": {k: [[kind, plain(PK.jsonable(ref))] for kind, ref in v] for k, v in got.fields.items()
+                           if not k.endswith("_numbers")},
+                "params": plain(PK.jsonable(got.params))}
+
+    def startable(self, picks):
+        """`Engine.startable`: {feature type: bool}, whether a tool of that type can start with `picks`."""
+        self.sync()
+        doc = self.doc
+        base = doc.state_before(doc.insert_index())
+        out = {}
+        read = _StudioStart(doc).state(picks) if picks else None
+        for ftype in DSC.startable_feature_types():
+            if read is None:
+                out[ftype] = True
+                continue
+            try:
+                params = plain(F.default_params(ftype, base))
+                fields = DSC.params_to_fields(ftype, params)
+                got = DSC.apply_preselection(ftype, fields, read[1], read[0], params)
+                out[ftype] = any(got.fields.get(k) != fields.get(k) for k in got.fields)
+            except Exception:                                 # noqa: BLE001  (a type that cannot start says no)
+                out[ftype] = False
+        return out
+
+    def refs(self, picks, base=None):
+        try:
+            picks = PK.parse_picks(picks)
+        except ValueError as e:
+            raise BadPick(str(e)) from None
+        if base is None:
+            st = self.doc.state
+        else:
+            if not isinstance(base, dict) or set(base) != {"feature"} \
+                    or not (base["feature"] is None or isinstance(base["feature"], str)):
+                raise EngineError("base: must be {\"feature\": a feature id or None}")
+            st = self._base_state(base["feature"])
+        reader = _StudioRefs(self.doc, st)
+        return [reader.one(i, p) for i, p in enumerate(picks)]
+
+    def measure(self, picks):
+        """`Engine.measure` on the model as last built (the state `refs` reads): the desktop's `_measure_text`."""
+        st, keys = _StudioStart(self.doc).state(_measure_picks(picks))
+        shapes = _SubShapes(st.part_shapes)
+        items, names = [], []
+        for kind, key in keys:
+            if kind == "region":
+                items.append((kind, st.sketches[key[0]].regions[key[1]]))
+                names.append(None)
+            elif kind in MEASURED:
+                items.append((kind, shapes.of(kind, key)))
+                names.append(st.parts[key[0]].name if kind == "part" else None)
+        return _measured(items, names)
+
+    def _base_state(self, fid):
+        """The model a dialog on feature `fid` picks against (F3): the state before it, or for None (a new feature)
+        the state at the rollback bar, where a new feature goes. Reads only (compute adds to the rebuild cache)."""
+        self.sync()
+        doc = self.doc
+        index = doc.insert_index() if fid is None else doc.features.index(self._feature(fid))
+        return doc.state_before(index)
+
+    def base_outputs(self, fid):
+        return self._outputs_of(self._base_state(fid), {}, {})
+
     def outputs(self):
         self.sync()
+        return self._outputs_of(self.doc.state, dict(self.doc.errors), getattr(self.doc, "error_refs", {}))
+
+    # ------------------------------------------------------------------ the sketch session's queries (I7.1)
+    def _sketch_plane(self, plane):
+        """(the K.Plane, the model before the sketch) for `plane`: a plane reference dict (std / plane feature /
+        face, as a sketch feature's `plane` param stores it) or the id of a sketch feature. Reads only."""
+        self.sync()
+        if isinstance(plane, str):
+            f = self._feature(plane)
+            if f.get("type") != "sketch":
+                raise EngineError(f"feature {plane!r} is a {f.get('type')}, not a sketch")
+            sr = self.doc.state.sketches.get(plane)
+            if sr is None:
+                raise EngineError(f"sketch {plane!r} has no plane (it did not build)")
+            return sr.plane, self.doc.state_before(self.doc.features.index(f))
+        if not isinstance(plane, dict):
+            raise EngineError("plane: must be a plane reference (an object) or a sketch feature id (a string)")
+        try:
+            return F.resolve_plane(self.doc.state, plane), self.doc.state
+        except (K.KernelError, KeyError) as e:
+            if str(e) == "Face is not planar":
+                face = plane.get("face") or {}
+                raise EngineError(f"face {face.get('name') or '(unnamed)'} of part {face.get('part') or '?'} is "
+                                  f"not planar: a sketch needs a flat face") from None
+            raise EngineError(f"plane: {e}") from None
+
+    def sketch_frame(self, plane):
+        pl, base = self._sketch_plane(plane)
+        if not isinstance(plane, str):                        # a new sketch is inserted at the rollback bar
+            base = self.doc.state_before(self.doc.insert_index())
+        edges = []
+        for pid, part in self.doc.state.parts.items():
+            seams = K.seam_edge_indices(part.shape)
+            for i, e in enumerate(K.edges(part.shape)):
+                if i in seams:
+                    continue
+                poly = np.asarray(K.discretize_edge(e), float)
+                if not len(poly):
+                    continue
+                d = (poly - pl.origin) @ pl.normal
+                edges.append({"pick": {"part": pid, "kind": "edge", "index": i + 1, "want": ["edge"]},
+                              "points": [list(pl.to_local(q)) for q in poly],
+                              "height": float(np.abs(d).max())})
+        return plain({"origin": pl.origin, "xdir": pl.xdir, "ydir": pl.ydir, "normal": pl.normal, "edges": edges,
+                      "variables": dict(base.vars)})
+
+    def project_edge(self, plane, pick):
+        pl, base = self._sketch_plane(plane)
+        try:
+            pk = PK.parse_pick(0, {"want": ["edge"], **pick} if isinstance(pick, dict) else pick)
+        except ValueError as e:
+            raise BadPick(str(e)) from None
+        if pk["kind"] != "edge":
+            raise BadPick(f"picks[0].kind: project_edge takes an edge (got {pk['kind']})")
+        part = self.doc.state.parts.get(pk["part"])
+        if part is None:
+            raise BadPick(f"picks[0].part: no part {pk['part']!r} in this tab")
+        edges = K.edges(part.shape)
+        _need_index("picks[0]", f"part {pk['part']!r} has edges: it", len(edges), pk["index"])
+        edge = edges[pk["index"] - 1]
+        got = F.project_edge(pl, edge)
+        if got is None:
+            raise EngineError("that edge has no points to project")
+        if got[0] == "curve":
+            raise EngineError("Only straight or circular edges can be used here")
+        sk = Sketch()                      # a scratch sketch: the entity the desktop's Use tool would add
+        out, _ = OPS.add_projected_edge(sk, got, False)
+        if got[0] == "point":
+            ent = {"type": "point", "p": list(sk.P(out))}
+        else:
+            e = sk.entities[out]
+            if e["type"] == "line":
+                ent = {"type": "line", "a": list(sk.P(e["p1"])), "b": list(sk.P(e["p2"]))}
+            elif e["type"] == "circle":
+                ent = {"type": "circle", "c": list(sk.P(e["c"])), "r": sk.radius(out)}
+            else:
+                ent = {"type": "arc", "c": list(sk.P(e["c"])), "p1": list(sk.P(e["p1"])), "p2": list(sk.P(e["p2"]))}
+        src = OPS.edge_src(base, pk["part"], edge, part.shape)
+        return plain({"kind": got[0], "entity": dict(ent, fixed=True), "ref": src})
+
+    def preview(self, fid, ftype, params):
+        """`Engine.preview` without its number: the model rebuilt with the proposed params (PartStudioDoc.preview,
+        the desktop dialog's replay). Reads only: the features, revision, undo stack and built state stay as they
+        are (compute only adds to the doc's rebuild cache). A failure is an answer, never an exception."""
+        self.sync()
+        doc = self.doc
+        if fid is None:
+            if not isinstance(ftype, str) or not ftype:
+                raise EngineError("preview: a new feature needs its type")
+            index = doc.insert_index()
+            used = {f["id"] for f in doc.features}
+            new_id = next(f"P{n}" for n in itertools.count(1) if f"P{n}" not in used)
+            feat = {"id": new_id, "type": ftype, "name": doc.next_name(ftype), "suppressed": False}
+        else:
+            stored = self._feature(fid)
+            if ftype is not None and ftype != stored["type"]:
+                raise EngineError(f"preview: feature {fid!r} is a {stored['type']}, not a {ftype}")
+            index = doc.features.index(stored)
+            feat = {k: v for k, v in stored.items() if k != "params"}
+        if not isinstance(params, dict):
+            raise EngineError("preview: params must be a dict")
+        feat = copy.deepcopy(feat)
+        feat["params"] = copy.deepcopy(params)
+        name = str(feat.get("name") or feat["type"])
+        self.previews += 1
+        try:
+            st, err = doc.preview(feat, index)
+            errors = {feat["id"]: str(err)} if err else {}
+            refs = {feat["id"]: doc._error_refs[feat["id"]]} if err and feat["id"] in getattr(doc, "_error_refs", {}) \
+                else {}
+            out = self._outputs_of(st, errors, refs)
+            if not err:                              # I6.3: the dialog's drag arrows, read on the state before it
+                out.manipulators = self._manipulators(feat, index, st)
+        except Exception as e:                       # noqa: BLE001  (a preview never takes the worker down)
+            return {"feature": fid, "ok": False, "outputs": None, "error": f"{name}: {type(e).__name__}: {e}"}
+        return {"feature": fid, "ok": not err, "outputs": out, "error": f"{name}: {err}" if err else None}
+
+    def _manipulators(self, feat, index, built=None):
+        """The drag arrows of a previewed feature, read on the model before it and, for the way an extrude went, on
+        `built`, the previewed model. They are a hint: any failure is []."""
+        try:
+            return plain(DSC.manipulators(feat["type"], feat["params"], self.doc.state_before(index), built,
+                                          feat["id"]))
+        except Exception:                            # noqa: BLE001
+            return []
+
+    def _outputs_of(self, st, errors, error_refs):
         doc, enc = self.doc, self.engine.encoder
-        st = doc.state
-        enc.fit(self.engine.studio_part_count())     # I1.2: caches big enough that this model stays in them
+        # I1.2: caches big enough that this model stays in them (a preview's `st` may hold more parts than the tabs)
+        enc.fit(max(self.engine.studio_part_count(), len(st.parts)))
         enc.set_model([p.shape for p in st.parts.values()])     # I2.3: small parts are meshed relative to it
         for p in st.parts.values():     # I3.7: hand each part its element-name map (encode.element_names reads it)
             if getattr(p, "named", None) is None:
@@ -376,10 +733,185 @@ class StudioTab(_Tab):
         connectors = [connector_out(fid, c) for fid, c in st.connectors.items()]
         planes = {str(fid): plain(pl.to_dict()) for fid, pl in st.planes.items()}
         axes = {str(fid): plain(dict(ax)) for fid, ax in getattr(st, "axes", {}).items()}
+        from .contract import CanvasOut      # I12.1: the Canvas features' images, in feature order
+        canvases = [CanvasOut(**plain(dict(c)), hidden=fid in doc.hidden_features)
+                    for fid, c in getattr(st, "canvases", {}).items()]
+        features, folders, rollback = feature_list(doc)
         return StudioOutputs(tab=self.tab, kind=self.kind, name=str(doc.name), revision=self.revision,
-                             errors=plain(dict(doc.errors)), consumes=self.consumes, parts=parts, context=context,
+                             errors=plain(dict(errors)), consumes=self.consumes, parts=parts, context=context,
                              sketches=sketches, connectors=connectors, variables=plain(dict(st.vars)),
-                             planes=planes, axes=axes, error_refs=plain(dict(getattr(doc, "error_refs", {}))))
+                             planes=planes, axes=axes, error_refs=plain(dict(error_refs)),
+                             features=features, folders=folders, rollback=rollback,
+                             can_undo=bool(doc.can_undo()), can_redo=bool(doc.can_redo()), canvases=canvases)
+
+
+def _need_index(at, what, n, index):
+    if index > n:
+        raise BadPick(f"{at}.index: {what} has {n} (got {index}, the first is 1)")
+
+
+MEASURED = ("face", "edge", "part", "region")      # the kinds freeshape.measure reads; the desktop skips the rest
+
+
+def _measure_picks(raw):
+    """The picks of a measure request as `parse_picks` takes them: `want` is not part of one (BadPick if sent)."""
+    if not isinstance(raw, list):
+        return raw
+    out = []
+    for i, p in enumerate(raw):
+        if isinstance(p, dict):
+            if "want" in p:
+                raise BadPick(f"picks[{i}].want: not used by measure")
+            p = dict(p, want=["element"])
+        out.append(p)
+    return out
+
+
+class _SubShapes:
+    """The face, the edge or the whole of a part's shape for a 0-based key, the element lists read once per part."""
+
+    def __init__(self, shapes):
+        self.shapes, self.lists = shapes, {}
+
+    def _list(self, kind, pid):
+        at = (pid, kind)
+        if at not in self.lists:
+            self.lists[at] = (K.faces if kind == "face" else K.edges)(self.shapes[pid])
+        return self.lists[at]
+
+    def count(self, kind, pid):
+        return len(self._list(kind, pid))
+
+    def of(self, kind, key):
+        return self.shapes[key[0]] if kind == "part" else self._list(kind, key[0])[key[1]]
+
+
+def _measured(items, names):
+    """`measure.measure(items, names)` as plain JSON values (`Engine.measure`), or None when there is nothing to
+    measure or the measuring fails: the desktop shows nothing then."""
+    from .. import measure as M
+    if not items:
+        return None
+    try:
+        m = M.measure(items, names)
+    except Exception:                                         # noqa: BLE001  (the desktop's _measure_text does the same)
+        return None
+    if not m:
+        return None
+    line = m.get("line")
+    return {"title": str(m["title"]), "rows": [[str(a), str(b)] for a, b in m["rows"]],
+            "line": None if line is None else [[float(c) for c in p] for p in line]}
+
+
+class _StudioRefs:
+    """`StudioTab.refs`: the picks read against the model as last built, or against `st` (a dialog's base, F3).
+    Reads, never writes: the tab's Document is not touched, nothing is rebuilt and no revision moves."""
+
+    def __init__(self, doc, st=None):
+        self.st = doc.state if st is None else st
+        self.counts = {}
+
+    def counts_of(self, pid, kind):
+        key = (pid, kind)
+        if key not in self.counts:
+            shape = self.st.parts[pid].shape
+            self.counts[key] = len((K.faces if kind == "face" else K.edges if kind == "edge" else K.vertex_points)(shape))
+        return self.counts[key]
+
+    def one(self, i, pick):
+        st, at = self.st, f"picks[{i}]"
+        kind, pid, want = pick["kind"], pick["part"], set(pick["want"])
+        if kind in ("region", "sketch_line", "sketch_point"):
+            sr = st.sketches.get(pid)
+            if sr is None:
+                raise BadPick(f"{at}.part: no sketch {pid!r} in this tab")
+            if kind == "region":
+                _need_index(at, "the sketch has regions: it", len(sr.regions), pick["index"])
+                key = (pid, pick["index"] - 1)
+            else:
+                if pick["entity"] not in sr.sketch.entities:
+                    raise BadPick(f"{at}.entity: no entity {pick['entity']!r} in sketch {pid!r}")
+                key = (pid, pick["entity"])
+        elif kind == "connector":        # I10.3: `part` is the mate_connector feature's id
+            if pid not in st.connectors:
+                raise BadPick(f"{at}.part: no mate connector {pid!r} in this tab")
+            key = (pid,)
+        elif pid not in st.parts:
+            raise BadPick(f"{at}.part: no part {pid!r} in this tab")
+        elif kind == "part":
+            key = (pid,)
+        else:
+            _need_index(at, f"part {pid!r} has {kind}s: it", self.counts_of(pid, kind), pick["index"])
+            key = (pid, pick["index"] - 1)
+        part = st.parts.get(pid)
+        names = {pid: element_names(SimpleNamespace(shape=part.shape, named=st.named(pid)))} if part else {}
+        item = PK.make_item({p: q.shape for p, q in st.parts.items()}, st.sketches, kind, key, want,
+                            st.named, names)
+        if item is not None:
+            got = PK.result_of(item)
+            if kind in ("face", "edge") and "element" in want and item[0] == kind:
+                # I10.4 (one block): a Mate connector's pick carries its stamp (click, snap, X reference), made
+                # from the click point as the desktop's dialog makes it; a face keeps the click, an edge has none
+                click = pick["point"] if kind == "face" else None
+                got["stamp"] = DSC.connector_stamp(st, item, click, None, {p: q.shape for p, q in st.parts.items()},
+                                                   pid)
+            return got
+        code, reason = PK.refusal(kind, want, shape=part.shape if kind == "face" and part else None)
+        return {"ok": False, "code": code, "reason": reason}
+
+
+class _StudioStart(_StudioRefs):
+    """The picks of a new feature's start (`StudioTab.start_feature`), read against the model as last built: the
+    refs route's pick format (1-based indices), turned into the viewport's keys (0-based) with the state
+    dialog_schema.apply_preselection reads. A pick may leave `want` out. Reads only."""
+
+    def state(self, raw):
+        """(state, [(kind, key)]) for `raw` picks; BadPick for a pick the tab has no such element for."""
+        raw = [dict(p, want=p.get("want", ["element"])) if isinstance(p, dict) else p for p in raw]
+        try:
+            picks = PK.parse_picks(raw)
+        except ValueError as e:
+            raise BadPick(str(e)) from None
+        st = self.st
+        keys, names = [], {}
+        for i, pick in enumerate(picks):
+            kind, pid, at = pick["kind"], pick["part"], f"picks[{i}]"
+            if kind in ("region", "sketch_line", "sketch_point"):
+                sr = st.sketches.get(pid)
+                if sr is None:
+                    raise BadPick(f"{at}.part: no sketch {pid!r} in this tab")
+                if kind == "region":
+                    _need_index(at, "the sketch has regions: it", len(sr.regions), pick["index"])
+                    key = (pid, pick["index"] - 1)
+                else:
+                    if pick["entity"] not in sr.sketch.entities:
+                        raise BadPick(f"{at}.entity: no entity {pick['entity']!r} in sketch {pid!r}")
+                    key = (pid, pick["entity"])
+            elif pid not in st.parts:
+                raise BadPick(f"{at}.part: no part {pid!r} in this tab")
+            elif kind == "part":
+                key = (pid,)
+            else:
+                _need_index(at, f"part {pid!r} has {kind}s: it", self.counts_of(pid, kind), pick["index"])
+                key = (pid, pick["index"] - 1)
+            if pid in st.parts and pid not in names:
+                names[pid] = element_names(SimpleNamespace(shape=st.parts[pid].shape, named=st.named(pid)))
+            keys.append((kind, key))
+        return _StartState(st, names), keys
+
+
+class _StartState:
+    """What apply_preselection reads on the worker: the built parts' shapes and sketches, with the rest of the
+    model state (`named`, `parts`, `vars` ...) as it is."""
+
+    def __init__(self, st, engine_names):
+        self._st = st
+        self.part_shapes = {p: q.shape for p, q in st.parts.items()}
+        self.sketches = st.sketches
+        self.engine_names = engine_names
+
+    def __getattr__(self, name):
+        return getattr(self._st, name)
 
 
 class VariablesTab(_Tab):
@@ -452,8 +984,42 @@ class AssemblyTab(_ConsumerTab):
     kind = "assembly"
     OPS = ASSEMBLY_OPS
 
+    def export(self, fmt, parts, options):
+        self.sync()
+        return export_document(self.doc, fmt, parts, options)
+
     def _refresh(self):
         self.doc.refresh(solve=True, notify=False)
+
+    def measure(self, picks):
+        """`Engine.measure` in an Assembly: `part` is an instance id and its shape is read where the instance is
+        placed (`AssemblyDoc.world_shape`, what the desktop's Assembly view measures); a part is named by its
+        instance. An Assembly draws no sketch regions, so only faces, edges and parts are measured."""
+        try:
+            picks = PK.parse_picks(_measure_picks(picks))
+        except ValueError as e:
+            raise BadPick(str(e)) from None
+        self.sync()
+        doc, world = self.doc, {}
+        for i, pick in enumerate(picks):
+            iid = pick["part"]
+            if pick["kind"] not in ("face", "edge", "part"):
+                continue
+            if iid not in world:
+                world[iid] = doc.world_shape(iid) if doc.instance(iid) is not None else None
+            if world[iid] is None:
+                raise BadPick(f"picks[{i}].part: no instance {iid!r} with a part in this tab")
+        shapes = _SubShapes(world)
+        items, names = [], []
+        for i, pick in enumerate(picks):
+            kind, iid = pick["kind"], pick["part"]
+            if kind not in ("face", "edge", "part"):
+                continue
+            if kind != "part":
+                _need_index(f"picks[{i}]", f"instance {iid!r} has {kind}s: it", shapes.count(kind, iid), pick["index"])
+            items.append((kind, shapes.of(kind, (iid, pick.get("index", 1) - 1))))
+            names.append(doc.instance(iid).get("name") if kind == "part" else None)
+        return _measured(items, names)
 
     def _instance(self, iid):
         if self.doc.instance(iid) is None:
@@ -480,6 +1046,84 @@ class AssemblyTab(_ConsumerTab):
     def _set_suppressed(self, edit):
         self.doc.set_suppressed(self._mate(_need(edit, "mate")), bool(_need(edit, "value")))
 
+    def _insert(self, edit):
+        """Parts of a Part Studio tab of this Document, in one undo step (AssemblyDoc.insert_parts: the desktop's
+        Insert panel runs the same code)."""
+        tab, part = _need(edit, "tab"), edit.get("part")
+        T = edit.get("T")
+        if T is not None:
+            T = np.asarray(T, float)
+            if T.shape != (4, 4):
+                raise EngineError("T must be a 4x4 matrix")
+        hit = self.engine.provide("studio", tab=tab) if isinstance(tab, str) else None
+        if hit is None:
+            raise EngineError(f"insert: {tab!r} is not a Part Studio of this Document")
+        studio = hit[1]
+        st = studio.state
+        insertable = {pid: p for pid, p in st.parts.items()
+                      if not getattr(p, "reference", False) and not K.is_surface(p.shape)}
+        if part is None:
+            pids = list(insertable)
+            if not pids:
+                raise EngineError(f"insert: “{studio.name}” has no parts to insert")
+        elif isinstance(part, str) and part in insertable:
+            pids = [part]
+        elif isinstance(part, str) and part in st.parts:
+            raise EngineError(f"insert: “{st.parts[part].name}” is a reference body or surface, which is not inserted")
+        else:
+            raise EngineError(f"insert: “{studio.name}” has no part {part!r}")
+        entries = [(links.studio_source(SimpleNamespace(id=tab, name=studio.name), pid), insertable[pid].shape)
+                   for pid in pids]
+        ids, errors = self.doc.insert_parts(entries, whole=part is None, T=T)
+        if errors:                                     # all or nothing: put back what was there
+            self.doc.undo()
+            self.doc._redo.clear()
+            raise EngineError("; ".join(errors))
+        self.sync(force=True)                          # records the new links in the Link graph
+
+    def _insert_step(self, edit):
+        """The solids of a STEP file, one instance each, in one undo step (AssemblyDoc.insert_step_parts: the desktop's
+        Insert from file runs the same code). The file is held as a blob only if it is inserted."""
+        import base64
+        import binascii
+        from .. import step_import
+        text = _need(edit, "data")
+        try:
+            raw = base64.b64decode(text, validate=True) if isinstance(text, str) else None
+        except (binascii.Error, ValueError):
+            raw = None
+        if raw is None or step_import.sniff(raw) != "step":
+            raise EngineError("insert_step: the data is not a STEP file (ISO-10303-21;)")
+        fname = step_import.clean_file_name(edit.get("filename"), "step")
+        doc = self.doc
+        kept = set(doc.blobs)
+        key = doc.add_step_blob(raw)
+
+        def refuse(text):
+            if key not in kept:
+                doc.blobs.pop(key, None)
+            raise EngineError(text)
+        try:
+            n = len(doc._step_parts({"blob": key}))
+        except Exception as e:                           # noqa: BLE001 -- the kernel's reader says why
+            refuse(f"insert_step: couldn't read {fname}: {e}")
+        if not n:
+            refuse(f"insert_step: {fname} has no solid to insert")
+        ids, errors = doc.insert_step_parts(key, fname)
+        if errors:                                       # all or nothing: put back what was there
+            doc.undo()
+            doc._redo.clear()
+            refuse("; ".join(errors))
+
+    # -- I10.4 (one block): the origin connector edit
+    def _add_origin_connector(self, edit):
+        """A mate connector at the origin of an instance's part (AssemblyDoc.add_instance_origin_connector, which the
+        desktop's context menu runs): one undo step, none when the instance has one already."""
+        name = edit.get("name")
+        if name is not None and (not isinstance(name, str) or not name.strip() or len(name) > 200):
+            raise EngineError("name must be text of 1 to 200 characters")
+        self.doc.add_instance_origin_connector(self._instance(_need(edit, "instance")), name.strip() if name else None)
+
     def _rename(self, edit):
         oid = _need(edit, "id")
         if self.doc.instance(oid) is None and self.doc.mate(oid) is None:
@@ -505,6 +1149,24 @@ class AssemblyTab(_ConsumerTab):
                             index=None if index is None else int(index) + 1,
                             frame=plain(dict(frame)), world=plain(world))
 
+    # -- I10.3: the connectors an instance offers (block 1 of 1 in this file; the other piece is one keyword in the
+    #    InstanceOut call of outputs below)
+    def _instance_connectors(self, iid):
+        """[InstanceConnectorOut] for instance `iid`: what its Part Studio publishes plus its origin connector, each with
+        its frame placed by the instance's transform. One that cannot be placed is left out, as the desktop does."""
+        out = []
+        for pc in self.doc.published_connectors(iid) or []:
+            try:
+                end = self.doc.named_connector(iid, pc["id"])
+                world = A.frame_to_json(self.doc.world_frame(end))
+            except Exception:
+                continue
+            frame = {k: [float(v) for v in pc["frame"][k]] for k in ("o", "z", "x")}
+            out.append(InstanceConnectorOut(id=str(pc["id"]), name=str(pc.get("name", "")), frame=frame,
+                                            world={k: [float(v) for v in world[k]] for k in ("o", "z", "x")},
+                                            kind=str(end.get("kind", "connector"))))
+        return out
+
     def outputs(self):
         self.sync()
         doc, enc = self.doc, self.engine.encoder
@@ -514,13 +1176,24 @@ class AssemblyTab(_ConsumerTab):
             key = None
             if p is not None:
                 po = enc.part(p)
-                parts.setdefault(po.hash, po)
+                if po.hash not in parts:
+                    # the part's Element names, as the Part Studio it links to has them (a STEP part has none)
+                    src = inst.get("source") or {}
+                    named = getattr(p, "named", None)
+                    # a worker's parts carry the names the parent sent (worker._part); in this process the studio hands
+                    # them out only once it has produced its own outputs, so ask it
+                    if named is None and not hasattr(self.engine, "upstream") \
+                            and src.get("kind") not in ("step", "standard") and not A.is_sketch_source(src):
+                        named = self.engine.inputs.named(src)
+                    po.names = element_names(SimpleNamespace(named=named, shape=p.shape))
+                    parts[po.hash] = po
                 key = po.hash
             instances.append(InstanceOut(
                 id=str(inst["id"]), name=str(inst.get("name", "")), part=key,
                 T=[[float(x) for x in row] for row in doc.T(inst["id"])], hidden=bool(inst.get("hidden")),
                 fixed=bool(inst.get("fixed")), color=tuple(float(c) for c in doc.instance_color(inst)),
-                source=plain(copy.deepcopy(inst.get("source") or {}))))
+                source=plain(copy.deepcopy(inst.get("source") or {})),
+                connectors=self._instance_connectors(inst["id"])))
         for m in doc.mates:
             rest = {k: v for k, v in m.items() if k not in ("id", "name", "type", "suppressed", "a", "b")}
             mates.append(MateOut(id=str(m["id"]), name=str(m.get("name", "")), type=str(m.get("type")),
@@ -529,6 +1202,108 @@ class AssemblyTab(_ConsumerTab):
         return AssemblyOutputs(tab=self.tab, kind=self.kind, name=str(doc.name), revision=self.revision,
                                errors=plain(dict(doc.errors)), consumes=self.consumes, parts=parts,
                                instances=instances, mates=mates, dof=int(doc.dof))
+
+    # -- a drag by a Drag handle (I8.2): move_to is absolute against the placements move_begin remembered, so a
+    # dropped (stale) move_to loses nothing; move_begin opens the one undo step and move_end closes it.
+    def _drag_close(self):
+        d, self._drag = getattr(self, "_drag", None), None
+        if d is not None and len(self.doc._undo) == d["undo_len"] and not any(
+                not np.allclose(i["T"], d["T"][i["id"]], atol=1e-9) for i in self.doc.instances if i["id"] in d["T"]):
+            self.doc._undo.pop()                      # nothing moved (or the mates put everything back): no undo step
+        return d
+
+    def _move_begin(self, edit):
+        iid = self._instance(_need(edit, "instance"))
+        self._drag_close()
+        self.doc.checkpoint()
+        self._drag = {"inst": iid, "undo_len": len(self.doc._undo),
+                      "T": {i["id"]: copy.deepcopy(i["T"]) for i in self.doc.instances}}
+
+    def _move_to(self, edit):
+        d = getattr(self, "_drag", None)
+        if d is None:
+            raise EngineError("move_to without move_begin")
+        M = np.asarray(_need(edit, "T"), float)
+        if M.shape != (4, 4):
+            raise EngineError("T must be a 4x4 matrix")
+        for i in self.doc.instances:
+            if i["id"] in d["T"]:
+                i["T"] = copy.deepcopy(d["T"][i["id"]])
+        inst = self.doc.instance(d["inst"])
+        inst["T"] = A.orthonormalize(M @ np.array(d["T"][d["inst"]], float)).tolist()
+        self.doc.solve(keep=d["inst"])
+        self.doc.notify()
+
+    def _move_end(self, edit):
+        self._drag_close()
+
+    # -- mates from a mate dialog (I10.5): the edits its accept sends, checked here because any client may send them
+    def _checked_mate(self, edit):
+        m = _need(edit, "mate")
+        if not isinstance(m, dict) or not isinstance(m.get("id"), str) or m.get("type") not in A.MATE_TYPES:
+            raise EngineError("mate: must be a mate dict with an id and a mate type")
+        m = copy.deepcopy(m)
+        for side in ("a", "b"):
+            c = m.get(side)
+            fr = c.get("frame") if isinstance(c, dict) else None
+            if not isinstance(fr, dict) or not all(isinstance(fr.get(k), (list, tuple)) and len(fr[k]) == 3
+                                                   for k in ("o", "z", "x")):
+                raise EngineError(f"mate.{side}: must be a connector with a frame")
+            self._instance(c.get("inst"))
+        if m["a"]["inst"] == m["b"]["inst"]:
+            raise EngineError(MS.SAME_PART)
+        m.setdefault("name", A.MATE_TYPES[m["type"]][0])
+        return m
+
+    def _add_mate(self, edit):
+        m = self._checked_mate(edit)
+        if self.doc.mate(m["id"]) is not None or self.doc.instance(m["id"]) is not None:
+            raise EngineError(f"mate.id: {m['id']!r} is in use")
+        self.doc.add_mate(m)
+
+    def _replace_mate(self, edit):
+        m = self._checked_mate(edit)
+        self._mate(m["id"])
+        self.doc.replace_mate(m)
+
+    # -- mate dialog sessions (I10.5): {dialog id: MateSession}, kept here, never in the saved data
+    def mate_dialog(self, verb, dialog, arg=None):
+        sessions = self.__dict__.setdefault("mate_sessions", {})
+        if verb == "close":
+            sessions.pop(dialog, None)
+            return None
+        self.sync()
+        if verb == "open":
+            if dialog in sessions:
+                raise EngineError(f"mate dialog {dialog!r} is already open")
+            try:
+                s = MS.MateSession.start(self.doc, arg.get("type"), arg.get("mate"),
+                                         [tuple(p) for p in arg.get("picks") or ()])
+            except MS.MateSessionError as e:
+                raise EngineError(str(e)) from e
+            sessions[dialog] = s
+            return {**s.view(), **s.preview_detached()}
+        s = sessions.get(dialog)
+        if s is None:
+            raise EngineError(f"no mate dialog {dialog!r} on this tab")
+        if verb == "update":
+            try:
+                refused = s.apply(arg)
+            except MS.MateSessionError as e:
+                raise EngineError(str(e)) from e
+            got = s.preview_detached()
+            if refused:
+                got["error"] = refused
+            return {**s.view(), **got}
+        if verb == "result":
+            if not s.is_new and self.doc.mate(s.mate["id"]) is None:
+                raise EngineError(f"the mate {s.mate.get('name')!r} was deleted")
+            try:
+                m = s.result()
+            except MS.MateSessionError as e:
+                raise EngineError(str(e)) from e
+            return {"op": "add_mate" if s.is_new else "replace_mate", "mate": plain(m)}
+        raise EngineError(f"unknown mate dialog request {verb!r}")
 
 
 class DrawingTab(_ConsumerTab):
@@ -642,6 +1417,7 @@ class InProcessEngine(Engine):
                 doc = VariableStudioDoc.from_data(data, path=path, blobs=blobs)
             elif kind == "assembly":
                 doc = A.AssemblyDoc.from_data(data, path=path, resolver=self.inputs.part, blobs=blobs)
+                doc.connector_resolver = self.inputs.connectors
             else:
                 doc = D.DrawingDoc.from_data(data, path=path, resolver=self.inputs.drawing_shape, blobs=blobs)
         if name:
@@ -673,6 +1449,7 @@ class InProcessEngine(Engine):
         elif kind == "assembly":
             doc = A.AssemblyDoc()
             doc.resolver = self.inputs.part
+            doc.connector_resolver = self.inputs.connectors
         else:
             doc = D.DrawingDoc()
             doc.resolver = self.inputs.drawing_shape
@@ -748,3 +1525,57 @@ class InProcessEngine(Engine):
 
     def outputs(self, tab):
         return self._get(tab).outputs()
+
+    def refs(self, tab, picks, base=None):
+        return self._get(tab).refs(picks, base)
+
+    def measure(self, tab, picks):
+        return self._get(tab).measure(picks)
+
+    def base_outputs(self, tab, feature):
+        return self._get(tab).base_outputs(feature)
+
+    def hold_blob(self, tab, data):
+        return self._get(tab).hold_blob(data)
+
+    def get_blob(self, tab, key):
+        return self._get(tab).get_blob(key)
+
+    def sketch_frame(self, tab, plane):
+        return self._get(tab).sketch_frame(plane)
+
+    def project_edge(self, tab, plane, pick):
+        return self._get(tab).project_edge(plane, pick)
+
+    def feature(self, tab, feature):
+        return self._get(tab).feature_info(feature)
+
+    def export(self, tab, fmt, parts, options):
+        return self._get(tab).export(fmt, parts, options)
+
+    def mate_dialog_open(self, tab, dialog, spec):
+        return self._get(tab).mate_dialog("open", dialog, spec)
+
+    def mate_dialog_update(self, tab, dialog, changes):
+        return self._get(tab).mate_dialog("update", dialog, changes)
+
+    def mate_dialog_result(self, tab, dialog):
+        return self._get(tab).mate_dialog("result", dialog)
+
+    def mate_dialog_close(self, tab, dialog):
+        return self._get(tab).mate_dialog("close", dialog)
+
+    def start_feature(self, tab, type, picks):
+        return self._get(tab).start_feature(type, picks)
+
+    def startable(self, tab, picks):
+        return self._get(tab).startable(picks)
+
+    def submit_preview(self, tab, feature, type, params):
+        """Built here and now (the in-process executor has no queue to supersede in)."""
+        t = self._get(tab)
+        got = t.preview(feature, type, params)
+        t.preview_count = n = getattr(t, "preview_count", 0) + 1
+        fut = Future()
+        fut.set_result({"preview": n, **got})
+        return n, fut

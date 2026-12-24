@@ -1,0 +1,725 @@
+/* A feature dialog in the dialog area, to the approved layout's dialog state (Main.dc.html, mode "dialog"). */
+.dlg-action {
+  width: var(--touch);
+  height: var(--touch);
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: var(--c-white);
+  color: var(--c-ink);
+  cursor: pointer;
+}
+.dlg-accept {
+  border-color: var(--c-accentDark);
+  background: var(--c-accent);
+  color: var(--c-white);
+}
+.dlg-action:disabled {
+  opacity: 0.45;
+}
+.dlg-notices:empty {
+  display: none;
+}
+.dlg-notices {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+  margin-bottom: var(--sp-10);
+}
+.dlg-banner {
+  padding: var(--sp-8) var(--sp-12);
+  border: 1px solid var(--c-danger);
+  border-radius: var(--r-sm);
+  background: var(--c-dangerSoft);
+  color: var(--c-danger);
+  font-size: var(--fs-small);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.dlg-status {
+  margin: 0;
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+}
+.dlg-desktop-only {
+  margin: 0;
+  padding: var(--sp-12);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: var(--c-surface);
+  color: var(--c-inkSoft);
+  line-height: 1.4;
+}
+.dlg-form {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-10);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.dlg-row {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+.dlg-label {
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--c-muted);
+}
+.dlg-label[data-active] {
+  color: var(--c-accentDark);
+}
+.dlg-field {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--touch);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  padding: 0 var(--sp-12);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: var(--c-white);
+  color: var(--c-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.dlg-field[data-invalid] {
+  border-color: var(--c-danger);
+}
+/* A selection field: chips with a remove button each, and a row under them that makes the field the active one. */
+.dlg-sel {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: var(--c-white);
+}
+.dlg-sel[data-active] {
+  border: 2px solid var(--c-accent);
+  background: var(--c-accentField);
+}
+.dlg-sel[data-readonly] {
+  background: var(--c-surface);
+}
+.dlg-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-6);
+  max-height: 148px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.dlg-chips:not(:empty) {
+  padding: var(--sp-8) var(--sp-8) 0;
+}
+.dlg-chip {
+  min-width: 0;
+  max-width: 100%;
+  height: 36px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--c-accentLine);
+  border-radius: 18px;
+  background: var(--c-accentSoft);
+  color: var(--c-ink);
+}
+.dlg-sel[data-readonly] .dlg-chip {
+  background: var(--c-white);
+  border-color: var(--c-line);
+}
+.dlg-chip-name {
+  min-width: 0;
+  padding: 0 var(--sp-12);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dlg-chip-x {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: -1px -1px -1px -6px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--c-inkSoft);
+  cursor: pointer;
+}
+.dlg-sel-tap {
+  width: 100%;
+  min-height: var(--touch);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  padding: 0 var(--sp-12);
+  border: none;
+  background: transparent;
+  color: var(--c-muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.dlg-sel-tap:disabled {
+  cursor: default;
+}
+.dlg-sel[data-active] .dlg-sel-hint {
+  color: var(--c-accentDark);
+  font-weight: 500;
+}
+.dlg-sel-count {
+  flex: none;
+  margin-left: auto;
+  font-size: var(--fs-small);
+  color: var(--c-muted);
+}
+.dlg-text-empty {
+  color: var(--c-muted);
+}
+.dlg-number {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-6);
+}
+.dlg-number-field {
+  flex: 1;
+  min-width: 0;
+}
+.dlg-number > .dlg-field {
+  flex: 1;
+  min-width: 0;
+}
+.dlg-flip {
+  width: var(--touch);
+  height: var(--touch);
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: var(--c-white);
+  color: var(--c-inkSoft);
+  cursor: pointer;
+}
+.dlg-flip[aria-pressed='true'] {
+  border-color: var(--c-accentLine);
+  background: var(--c-accentPinned);
+  color: var(--c-accentDark);
+}
+.dlg-message {
+  font-size: var(--fs-small);
+  color: var(--c-danger);
+  line-height: 1.3;
+}
+.dlg-info {
+  font-size: var(--fs-small);
+  color: var(--c-muted);
+  line-height: 1.35;
+}
+.dlg-info-row {
+  flex: none;
+}
+.dlg-segments {
+  display: flex;
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+}
+.dlg-segment {
+  flex: 1;
+  min-width: 0;
+  height: var(--touch);
+  padding: 0 var(--sp-2);
+  border: none;
+  border-left: 1px solid var(--c-line);
+  font-family: inherit;
+  font-size: var(--fs-tab);
+  background: var(--c-white);
+  color: var(--c-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dlg-segment:first-child {
+  border-left: none;
+}
+.dlg-segment[aria-checked='true'] {
+  background: var(--c-accent);
+  color: var(--c-white);
+  font-weight: 600;
+}
+.dlg-field-choice[aria-expanded='true'] {
+  border-color: var(--c-accentLine);
+  background: var(--c-accentField);
+}
+.dlg-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+}
+.dlg-list-item {
+  min-height: var(--touch);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  padding: 0 var(--sp-12);
+  border: none;
+  border-top: 1px solid var(--c-lineSoft);
+  background: var(--c-white);
+  color: var(--c-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.dlg-list-item:first-child {
+  border-top: none;
+}
+.dlg-list-item[aria-checked='true'] {
+  background: var(--c-accentSoft);
+  color: var(--c-accentDark);
+  font-weight: 600;
+}
+.dlg-switch {
+  flex: none;
+  min-height: var(--touch);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  padding: 0 var(--sp-12);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: var(--c-white);
+  color: var(--c-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.dlg-track {
+  flex: none;
+  width: 40px;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 2px;
+  border-radius: 12px;
+  background: var(--c-line);
+}
+.dlg-thumb {
+  display: block;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--c-white);
+  box-shadow: 0 1px 2px var(--c-shadow);
+}
+.dlg-switch[aria-checked='true'] .dlg-track {
+  background: var(--c-accent);
+}
+.dlg-switch[aria-checked='true'] .dlg-thumb {
+  transform: translateX(16px);
+}
+/* with chips above it the tap row is a footer: the count and the picking hint, shorter than a field */
+.dlg-sel:not([data-empty]) .dlg-sel-tap {
+  min-height: 34px;
+}
+
+/* ------------------------------------------------------------------------------------------------------------------
+   Desktop mode (card I9.16): the feature dialog as the desktop's FeatureDialog (freeshape/ui/dialogs.py, `_build` and
+   `_make_row`) in the 300 px floating dialog of I9.2: margins 10, 8, 10, 10 and 6 px between rows; a row is its label,
+   taking the spare width, with the field at its right: a 110 px number, right aligned, and a 24 px unit; a 150 px text;
+   a dropdown; a checkbox with its label. Fields are 13 px type, 24 px high, as the desktop's QLineEdit. Everything here
+   is scoped to data-mode='desktop'; Tablet mode is not touched.
+   ------------------------------------------------------------------------------------------------------------------ */
+.shell[data-mode='desktop'] .dialog-header:has(.dlg-action) {
+  height: 40px;
+  padding: 0 var(--sp-6) 0 var(--sp-10);
+  gap: 2px;
+  background: var(--c-white);
+  border-bottom: 1px solid var(--c-lineSoft);
+}
+.shell[data-mode='desktop'] .dialog-header:has(.dlg-action) .dialog-title {
+  font-size: var(--fs-tab);
+  font-weight: 700;
+}
+.shell[data-mode='desktop'] .dlg-action {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--c-danger);
+}
+.shell[data-mode='desktop'] .dlg-action svg {
+  width: 18px;
+  height: 18px;
+}
+.shell[data-mode='desktop'] .dlg-accept {
+  background: transparent;
+  color: var(--c-ok);
+}
+/* the desktop's order: Accept, then Cancel */
+.shell[data-mode='desktop'] .dialog-header .dlg-action:not(.dlg-accept) {
+  order: 2;
+}
+/* the desktop's segment rows (Result, Create) carry no label: the buttons say it */
+.shell[data-mode='desktop'] .dlg-row:has(> .dlg-segments) > .dlg-label {
+  display: none;
+}
+.shell[data-mode='desktop'] .dlg-action:hover:not(:disabled) {
+  background: var(--c-accentSoft);
+}
+.shell[data-mode='desktop'] .dialog-body:has(> .dlg-form) {
+  padding: 8px 10px 10px;
+}
+.shell[data-mode='desktop'] .dlg-form {
+  gap: 6px;
+  font-size: var(--fs-tab);
+}
+.shell[data-mode='desktop'] .dlg-row {
+  gap: 2px;
+}
+.shell[data-mode='desktop'] .dlg-label {
+  font-size: var(--fs-tab);
+  font-weight: 400;
+  color: var(--c-inkSoft);
+}
+.shell[data-mode='desktop'] .dlg-row-line {
+  min-height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.shell[data-mode='desktop'] .dlg-row-line > .dlg-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shell[data-mode='desktop'] .dlg-message,
+.shell[data-mode='desktop'] .dlg-info {
+  font-size: var(--fs-small);
+}
+
+/* The typed number (InlineNumber) and the typed text */
+.shell[data-mode='desktop'] .inline-number {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.shell[data-mode='desktop'] .inline-number-field,
+.shell[data-mode='desktop'] .dlg-text-inline {
+  box-sizing: border-box;
+  height: 24px;
+  padding: 3px 6px;
+  border: 1px solid var(--c-line);
+  border-radius: 4px;
+  background: var(--c-white);
+  color: var(--c-ink);
+  font: inherit;
+  font-size: var(--fs-tab);
+  outline: none;
+}
+.shell[data-mode='desktop'] .inline-number-field {
+  text-align: right;
+}
+.shell[data-mode='desktop'] .dlg-text-inline {
+  flex: none;
+  width: 150px;
+}
+.shell[data-mode='desktop'] .inline-number-field::placeholder,
+.shell[data-mode='desktop'] .dlg-text-inline::placeholder {
+  color: var(--c-muted);
+}
+.shell[data-mode='desktop'] .inline-number-field:focus,
+.shell[data-mode='desktop'] .dlg-text-inline:focus {
+  border-color: var(--c-accent);
+}
+/* the desktop's invalid style (theme.py: QLineEdit[invalid="true"]) */
+.shell[data-mode='desktop'] .inline-number-field[data-invalid],
+.shell[data-mode='desktop'] .dlg-text-inline[data-invalid] {
+  border-color: var(--c-danger);
+  background: var(--c-dangerSoft);
+}
+.shell[data-mode='desktop'] .inline-number-unit {
+  flex: none;
+  width: 24px;
+  color: var(--c-muted);
+  font-size: var(--fs-tab);
+}
+
+/* A choice: the desktop's QComboBox, its list drawn by the Menu component */
+.shell[data-mode='desktop'] .dlg-combo {
+  flex: none;
+  display: inline-flex;
+}
+.shell[data-mode='desktop'] .dlg-combo-button {
+  box-sizing: border-box;
+  min-width: 110px;
+  max-width: 170px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 4px 0 6px;
+  border: 1px solid var(--c-line);
+  border-radius: 4px;
+  background: var(--c-white);
+  color: var(--c-ink);
+  font: inherit;
+  font-size: var(--fs-tab);
+  text-align: left;
+  cursor: pointer;
+}
+.shell[data-mode='desktop'] .dlg-combo-button:focus-visible,
+.shell[data-mode='desktop'] .dlg-combo-button[aria-expanded='true'] {
+  border-color: var(--c-accent);
+  outline: none;
+}
+.shell[data-mode='desktop'] .dlg-combo-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shell[data-mode='desktop'] .dlg-combo .menu-list {
+  min-width: 150px;
+}
+
+/* A check: one checkbox and its label */
+.shell[data-mode='desktop'] .dlg-check {
+  min-height: 22px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--c-ink);
+  font-size: var(--fs-tab);
+  cursor: pointer;
+}
+.shell[data-mode='desktop'] .dlg-check input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--c-accent);
+  cursor: pointer;
+}
+
+/* Segments (Result, Create) as the desktop's: 28 px, 13 px type */
+.shell[data-mode='desktop'] .dlg-segments {
+  border-radius: 0;
+}
+.shell[data-mode='desktop'] .dlg-segment {
+  height: 28px;
+  font-size: var(--fs-tab);
+}
+.shell[data-mode='desktop'] .dlg-segment[aria-checked='true'] {
+  font-weight: 400;
+}
+
+/* A selection field: compact chips, one line each, 13 px, with a small clear cross */
+.shell[data-mode='desktop'] .dlg-sel {
+  border-radius: 4px;
+}
+.shell[data-mode='desktop'] .dlg-chips {
+  gap: 4px;
+}
+.shell[data-mode='desktop'] .dlg-chips:not(:empty) {
+  padding: 6px 6px 0;
+}
+.shell[data-mode='desktop'] .dlg-chip {
+  height: 22px;
+  border-radius: 11px;
+  font-size: var(--fs-tab);
+}
+.shell[data-mode='desktop'] .dlg-chip-name {
+  padding: 0 4px 0 8px;
+}
+.shell[data-mode='desktop'] .dlg-chip-x {
+  width: 18px;
+  height: 18px;
+  margin: 0 2px 0 0;
+}
+.shell[data-mode='desktop'] .dlg-chip-x svg {
+  width: 12px;
+  height: 12px;
+}
+.shell[data-mode='desktop'] .dlg-sel-tap,
+.shell[data-mode='desktop'] .dlg-sel:not([data-empty]) .dlg-sel-tap {
+  min-height: 26px;
+  padding: 0 8px;
+  font-size: var(--fs-tab);
+}
+.shell[data-mode='desktop'] .dlg-flip {
+  width: 24px;
+  height: 24px;
+}
+
+/* The sketch's inline dimension box (sketcher.py `edit_dimension`): 110 px at the label, a 2 px accent border, bold */
+.shell[data-mode='desktop'] .dimension-inline {
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.shell[data-mode='desktop'] .dimension-inline .inline-number-field {
+  height: 26px;
+  padding: 2px 4px;
+  border: 2px solid var(--c-accent);
+  font-weight: 600;
+  text-align: left;
+  box-shadow: 0 2px 8px var(--c-shadow);
+}
+.shell[data-mode='desktop'] .dimension-inline .inline-number-field[data-invalid] {
+  border-color: var(--c-danger);
+}
+.shell[data-mode='desktop'] .dimension-inline .dimension-refusal {
+  max-width: 260px;
+}
+
+/* ------------------------------------------------------------------------------------------------------------------
+ * Tick lists as the tabs of one row (card I10.2: the Derived's Parts, Sketches and Mate connectors), and the reason an
+ * option of a choice is off ("Desktop only for now").
+ */
+.dlg-list-item:disabled {
+  color: var(--c-muted);
+  cursor: default;
+}
+.dlg-list-why {
+  flex: none;
+  font-size: var(--fs-small);
+  color: var(--c-muted);
+}
+.dlg-segment:disabled {
+  color: var(--c-muted);
+  cursor: default;
+}
+.dlg-tabs {
+  display: flex;
+}
+.dlg-tab {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--touch);
+  padding: 0 var(--sp-4);
+  border: none;
+  border-bottom: 2px solid var(--c-line);
+  background: transparent;
+  color: var(--c-muted);
+  font: inherit;
+  font-size: var(--fs-tab);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.dlg-tab[aria-selected='true'] {
+  border-bottom-color: var(--c-accent);
+  color: var(--c-ink);
+  font-weight: 600;
+}
+.dlg-tick-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+}
+.dlg-tick-empty {
+  min-height: var(--touch);
+  display: flex;
+  align-items: center;
+  padding: 0 var(--sp-12);
+  font-size: var(--fs-small);
+  color: var(--c-muted);
+}
+.dlg-tick {
+  min-height: var(--touch);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-10);
+  padding: 0 var(--sp-12);
+  border: none;
+  border-top: 1px solid var(--c-lineSoft);
+  background: var(--c-white);
+  color: var(--c-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.dlg-tick:first-child {
+  border-top: none;
+}
+.dlg-tick-box {
+  flex: none;
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  border: 1.5px solid var(--c-muted);
+  border-radius: 4px;
+  background: var(--c-white);
+}
+.dlg-tick[aria-checked='true'] .dlg-tick-box {
+  border-color: var(--c-accent);
+  background: var(--c-accent)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M5 10.5l3.2 3.2L15 6.8' fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+    center / 18px no-repeat;
+}
+.dlg-tick-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dlg-studio-choice .picker {
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+}
+
+/* Desktop mode: the desktop's tab bar (a 2 px underline, the current tab bold with the accent) over a plain list of checkboxes */
+.shell[data-mode='desktop'] .dlg-tab {
+  min-height: 26px;
+  padding: 4px 3px;
+}
+.shell[data-mode='desktop'] .dlg-tick-list {
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 4px 6px;
+  gap: 2px;
+  border-radius: 4px;
+}
+.shell[data-mode='desktop'] .dlg-tick-empty {
+  min-height: 22px;
+  padding: 0;
+}
+.shell[data-mode='desktop'] .dlg-studio-choice .picker {
+  border-radius: 4px;
+}

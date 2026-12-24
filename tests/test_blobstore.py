@@ -7,6 +7,7 @@ import pytest
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
 from OCP.TopExp import TopExp_Explorer
 
+from freeshape import doc_lock
 from freeshape import kernel as K
 from freeshape.blobstore import (BlobError, BlobStore, brep_bytes, dump_json, load_json, shape_from_brep,
                                  store_for)
@@ -110,6 +111,15 @@ def test_json_is_canonical():
         load_json(b"\xff\xfe")
 
 
+def is_doc_lock_file(path):
+    """Whether `path` is the Document lock or one of its temp files: the heartbeat thread of a window left
+    alive by another test opens these at any moment, so a spy on opens must not see them."""
+    if not isinstance(path, (str, bytes, os.PathLike)):
+        return False
+    name = os.path.basename(os.fsdecode(os.fspath(path)))
+    return name == doc_lock.LOCK_NAME or (name.startswith(doc_lock.LOCK_NAME + ".") and name.endswith(".tmp"))
+
+
 class _Opens:
     """Patch builtins.open and os.open; record every path opened."""
 
@@ -118,11 +128,13 @@ class _Opens:
         real_open, real_os_open = builtins.open, os.open
 
         def spy(path, *a, **k):
-            self.paths.append(os.fspath(path) if not isinstance(path, int) else path)
+            if not is_doc_lock_file(path):
+                self.paths.append(os.fspath(path) if not isinstance(path, int) else path)
             return real_open(path, *a, **k)
 
         def spy_os(path, *a, **k):
-            self.paths.append(os.fspath(path))
+            if not is_doc_lock_file(path):
+                self.paths.append(os.fspath(path))
             return real_os_open(path, *a, **k)
         monkeypatch.setattr(builtins, "open", spy)
         monkeypatch.setattr(os, "open", spy_os)

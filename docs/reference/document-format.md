@@ -86,7 +86,7 @@ Each entry of `features` is an object.
 
 #### Feature types
 
-Built-in types: `sketch`, `extrude`, `revolve`, `fillet`, `chamfer`, `shell`, `plane`, `axis`, `mirror`, `linear_pattern`, `circular_pattern`, `boolean`, `import`, `hole`, `variable`, `sweep`, `rib`, `loft`, `draft`, `split`, `move`, `thread`, `sm_base`, `sm_flange`, `sm_hem`, `sm_jog`, `sm_tab`, `sm_convert`, `delete_face`, `move_face`, `offset_surface`, `thicken`, `enclose`, `fill`, `delete_part`, `variable_studio_ref`, `derived`, `mate_connector`, `context`. A Python feature has a type owned by a Plugin (`py:<plugin>/<name>`). A feature added by an upstream-style plugin file has type `plugin:<id>`.
+Built-in types: `sketch`, `extrude`, `revolve`, `fillet`, `chamfer`, `shell`, `plane`, `axis`, `mirror`, `linear_pattern`, `circular_pattern`, `boolean`, `import`, `hole`, `variable`, `sweep`, `rib`, `loft`, `draft`, `split`, `move`, `thread`, `sm_base`, `sm_flange`, `sm_hem`, `sm_jog`, `sm_tab`, `sm_convert`, `delete_face`, `move_face`, `offset_surface`, `thicken`, `enclose`, `fill`, `delete_part`, `variable_studio_ref`, `derived`, `mate_connector`, `context`, `canvas`. A Python feature has a type owned by a Plugin (`py:<plugin>/<name>`). A feature added by an upstream-style plugin file has type `plugin:<id>`.
 
 Types whose `params` name something outside the feature:
 
@@ -96,6 +96,11 @@ Types whose `params` name something outside the feature:
 | `import` | `blob` | string | Blob key of the imported STEP file. Since version 3. |
 | `import` | `data` | string | Before version 3: base64 of the imported STEP file, inline. Since version 3 written only as an empty string, by an import that holds no file yet. |
 | `import` | `filename` | string | Name of the imported file. |
+| `canvas` | `blob` | string | Since version 5 (card I12.1; additive, no migration step). Blob key of the image, a PNG or JPEG file. See Where binary data lives. Any other file, or one cut short, fails the feature with a message. |
+| `canvas` | `data` | string | Base64 of the image while it is held inline. A canvas added this way is turned into `blob` before it first builds; the file holds `data` only as an empty string, for a canvas that has no image yet. |
+| `canvas` | `filename`, `plane` | string, object | `filename` is the name of the image file. `plane` is where the image lies, a plane reference as a sketch's `plane` (`{kind: std, name}`, `{kind: plane, fid}` or `{kind: face, face}`; default Top). The plane or face is resolved on every rebuild: a face that moves carries the canvas, and a lost face, or one that is not flat, is the feature's error. |
+| `canvas` | `width`, `height`, `x`, `y`, `rotation`, `opacity` | number or expression | `width` and `height` are in mm and above 0; null means the image's default size, its pixels at its own resolution (PNG `pHYs`, JPEG JFIF density), else at 96 dpi (pixels x 25.4 / 96). With one of them null and `keep_aspect` true, it follows the other at the image's aspect ratio. Adding a canvas fills in nulls it can read. `x` and `y` (mm, default 0) place the image centre in the plane's own axes. `rotation` (degrees, default 0) turns it about the plane normal, counter-clockwise looking down the normal. `opacity` is 0 to 100 (default 50). |
+| `canvas` | `flip_h`, `flip_v`, `selectable`, `keep_aspect` | bool | `flip_h` mirrors the image left to right and `flip_v` top to bottom, in its own axes (default false). `selectable` (default true) lets a click pick the canvas. `keep_aspect` (default true) asks a dialog to keep width and height in proportion. |
 | `variable_studio_ref` | `source` | object | Link source of a Variable Studio Tab. See Link sources. |
 | `variable_studio_ref` | `names` | list of string | Optional. Only these variables are taken. Absent means all. |
 | `derived` | `source` | object | Link source of a Part Studio Tab or a Version of one. See Link sources. |
@@ -527,6 +532,7 @@ Keys: the in-Document keys plus `document` (the other Document's id) and `versio
 | Part shape for an Assembly instance | `blobs/<sha256>` beside the `.fasm` file, named by `instances[]._brep_blob` | zlib-compressed BREP, one blob per part shape. |
 | Imported STEP file in an Assembly | `blobs/<sha256>` beside the `.fasm` file, named by a `step` source's `blob` | The STEP file's bytes. |
 | Imported STEP file in a Part Studio | `blobs/<sha256>` beside the `.fshape` file, named by `params.blob` of an `import` feature | The STEP file's bytes. |
+| Canvas image in a Part Studio | `blobs/<sha256>` beside the `.fshape` file, named by `params.blob` of a `canvas` feature | The PNG or JPEG file's bytes, as added. |
 | Shown shape of a Drawing | `blobs/<sha256>` beside the `.fdwg` file, named by `_brep_blob` | zlib-compressed BREP. |
 | Exact Drawing views | `blobs/<sha256>` beside the `.fdwg` file, named by `_views_blob` | JSON curves plus the sha1 of the BREP. |
 | Last build of a Python feature | `blobs/<sha256>` beside the `.fshape` file, named by `python_builds` | BREP bytes and a names JSON, one blob each. |
@@ -539,3 +545,38 @@ A tab file holds blob keys only. A Document tab's blobs go through the store (`D
 Blob rules (`freeshape/blobstore.py`): a blob file is named by the sha256 of its bytes, in 64 lowercase hex characters. The `blobs/` folder sits beside the tab file. The store refuses a symlinked folder or file, a blob over 64 MiB, and content whose hash is not its name. Bytes reach a parser only after that check. Writes use a `.tmp` file and `os.replace`. Equal content is stored once.
 
 [ADR 0009](../adr/0009-tab-data-goes-through-a-document-store.md) records that all binary data lives in the store's blobs, addressed by hash. Before I4.9 it was stored three ways: base64 inline in Assembly and Drawing files, an inline `blobs` object for imported STEP files, and these blob folders.
+
+## Archive
+
+A Document is stored as a folder, and travels as one file: a zip with the extension `.fsdoc` ([ADR 0017](../adr/0017-document-archive.md)). `freeshape/doc_archive.py` writes it (`pack`) and reads it (`unpack`); the desktop's Document menu has Save Document archive… and Open Document archive…. Versions and Workspaces are not carried: the archive holds the Document as last saved.
+
+### Archive entries
+
+| Entry | Content |
+| --- | --- |
+| `freeshape-archive.json` | The marker. Always the first entry. See Archive marker. |
+| `.gitattributes` | The folder's `.gitattributes`, when it has one. |
+| `document.json` | The manifest, as saved. |
+| `<tab file>` | Each file the manifest names, at the same relative path. |
+| `<tab dir>/blobs/<sha256>` | Every blob in the `blobs/` folder beside a tab file. |
+
+Nothing else goes in: no `.git`, no `.freeshape-lock`, no other dot-file, and no file the manifest does not name. The entries after the marker are sorted by name, and every entry has the time 1980-01-01 00:00 and mode 0644, so packing the same folder twice gives the same bytes. Pack reads through the Document store, so a tab file that is a symlink or resolves outside the folder, and a blob that fails the blob rules, are refused.
+
+### Archive marker
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `format` | string | Always `freeshape-archive`. |
+| `version` | integer | Archive version. Current is 1. A value above it is refused. |
+
+### Opening an archive
+
+`unpack` treats the archive as hostile. Before it writes anything it refuses an archive that:
+
+- is not a zip, or has no marker, or a marker of another format or a newer version;
+- has more than 5,000 entries;
+- has an entry name that is absolute, holds a `..` segment, a backslash or a drive colon, has a segment starting with a dot (other than `.gitattributes`), or is not one of the entries above (a tab file must end in a tab kind's extension; a blob is 64 lowercase hex characters in a `blobs/` folder);
+- holds a name twice (ignoring case), a symlink entry, an encrypted entry, or an entry compressed other than stored or deflated;
+- unpacks to more than 1 GiB, or has an entry over 64 KiB that unpacks to more than 200 times its packed size.
+
+It then unpacks into a temporary folder and refuses a manifest that is not a Document or that names a tab file the archive lacks. The Document gets a fresh `id`, so it never clashes with the Document it was packed from. The folder is copied to a new folder named from the archive's name (`<name>`, then `<name> 2`, `<name> 3`, …), given a new git repository with one commit, and registered as a Document the app created. On a refusal nothing is left behind.

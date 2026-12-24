@@ -424,6 +424,130 @@ def polygon(sk: Sketch, centre, corner, sides: int, mode: str = "inscribed", con
     return lines, circ
 
 
+# --------------------------------------------------------------------------- drawing tools
+# The Qt-free body of the sketcher's rectangle, centre rectangle, circle and three-point / centre arc tools.
+# Each takes picks: a position (sketch coords), or (position, src) where src says which point the pick is:
+# None to make a new one, a point id to reuse, or a callable returning a point id (the desktop's snapping, which
+# is called at the moment the point is needed so point ids come out in the order the tools always made them).
+
+def _pick(p):
+    if isinstance(p, tuple) and len(p) == 2 and not np.isscalar(p[0]) and not isinstance(p[0], float):
+        return np.asarray(p[0], float), p[1]
+    return np.asarray(p, float), None
+
+
+def _pid(sk: Sketch, uv, src):
+    if src is None:
+        return sk.add_point(*uv)
+    return src() if callable(src) else src
+
+
+def circumcenter(a, b, c):
+    """Centre of the circle through three points, or None when they are in line."""
+    a, b, c = map(np.asarray, (a, b, c))
+    d = 2 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]))
+    if abs(d) < 1e-12:
+        return None
+    ux = ((a @ a) * (b[1] - c[1]) + (b @ b) * (c[1] - a[1]) + (c @ c) * (a[1] - b[1])) / d
+    uy = ((a @ a) * (c[0] - b[0]) + (b @ b) * (a[0] - c[0]) + (c @ c) * (b[0] - a[0])) / d
+    return np.array([ux, uy])
+
+
+def _four_lines(sk: Sketch, a, b, c, d, construction):
+    l1 = sk.add_line(a, b, construction)
+    l2 = sk.add_line(b, c, construction)
+    l3 = sk.add_line(c, d, construction)
+    l4 = sk.add_line(d, a, construction)
+    sk.add_constraint("horizontal", l1)
+    sk.add_constraint("horizontal", l3)
+    sk.add_constraint("vertical", l2)
+    sk.add_constraint("vertical", l4)
+    return [l1, l2, l3, l4]
+
+
+def rect(sk: Sketch, corner, opposite, construction=False):
+    """Axis-aligned rectangle between two opposite corners: four lines, two horizontal and two vertical.
+    Returns the line ids, from the first corner round to it."""
+    (u0, s0), (u1, s1) = _pick(corner), _pick(opposite)
+    if np.linalg.norm(u1 - u0) < TOL:
+        raise ValueError("Rectangle corners are in the same place")
+    a = _pid(sk, u0, s0)
+    c = _pid(sk, u1, s1)
+    b = sk.add_point(u1[0], u0[1])
+    d = sk.add_point(u0[0], u1[1])
+    return _four_lines(sk, a, b, c, d, construction)
+
+
+def center_rect(sk: Sketch, centre, corner, construction=False):
+    """Rectangle about `centre` through `corner`. As rect, plus a construction diagonal marked helper with the
+    centre as its midpoint, so the centre stays in the middle when a side is dragged. Returns the four line
+    ids and then the diagonal's."""
+    (u0, s0), (u1, s1) = _pick(centre), _pick(corner)
+    if np.linalg.norm(u1 - u0) < TOL:
+        raise ValueError("Rectangle corner is at the centre")
+    ctr = _pid(sk, u0, s0)
+    half = u1 - u0
+    a = sk.add_point(*(u0 - half))
+    c = _pid(sk, u1, s1)
+    b = sk.add_point(u0[0] + half[0], u0[1] - half[1])
+    d = sk.add_point(u0[0] - half[0], u0[1] + half[1])
+    lines = _four_lines(sk, a, b, c, d, construction)
+    diag = sk.add_line(a, c, True)
+    sk.entities[diag]["helper"] = True
+    sk.add_constraint("midpoint", ctr, diag)
+    return lines + [diag]
+
+
+def circle(sk: Sketch, centre, radius: float, construction=False) -> str:
+    """Circle about `centre`. Returns its id."""
+    u0, s0 = _pick(centre)
+    if radius < 1e-6:
+        raise ValueError("Radius is too small")
+    return sk.add_circle(_pid(sk, u0, s0), radius, construction)
+
+
+def arc3(sk: Sketch, start, end, through, construction=False) -> str:
+    """Arc between two end picks passing through a third (the order the tool is clicked in). The centre is the
+    circumcentre; the ends are swapped when the counter-clockwise arc start-end would miss `through` (a clockwise
+    pick). The third pick is kept as a real point, point_on the arc, so the arc stays defined by its three points.
+    Returns the arc id."""
+    (p1, s1), (p2, s2), (p3, s3) = _pick(start), _pick(end), _pick(through)
+    ctr = circumcenter(p1, p2, p3)
+    if ctr is None:
+        raise ValueError("The three points are in line")
+    if not _ccw_contains(ctr, p1, p2, p3):
+        p1, s1, p2, s2 = p2, s2, p1, s1
+    c = sk.add_point(*ctr)
+    a = _pid(sk, p1, s1)
+    b = _pid(sk, p2, s2)
+    aid = sk.add_arc(c, a, b, construction)
+    m = _pid(sk, p3, s3)
+    if m not in (a, b, c):
+        sk.add_constraint("point_on", m, aid)
+        if m not in sk.points or not any(m in sk.entity_points(e) for e in sk.entities):
+            sk.add_point_entity(m)
+    return aid
+
+
+def arc_center(sk: Sketch, centre, start, end, sweep: float = 1.0, construction=False) -> str:
+    """Arc about `centre` from `start`; `end` only gives the direction of the arc's far end (it is moved onto
+    the circle through `start` unless it is an existing point). sweep < 0: the pen went clockwise, so the ends
+    swap. Returns the arc id."""
+    (cu, cs), (p1, s1), (p2, s2) = _pick(centre), _pick(start), _pick(end)
+    r = float(np.linalg.norm(p1 - cu))
+    if r < 1e-9:
+        raise ValueError("Arc radius is too small")
+    v = p2 - cu
+    if np.linalg.norm(v) > 1e-9:
+        p2 = cu + v / np.linalg.norm(v) * r
+    c = _pid(sk, cu, cs)
+    a = _pid(sk, p1, s1)
+    b = _pid(sk, p2, s2)
+    if sweep < 0:
+        a, b = b, a
+    return sk.add_arc(c, a, b, construction)
+
+
 # --------------------------------------------------------------------------- extend
 
 def _crossings_along(sk: Sketch, oid, a, d):
@@ -675,3 +799,549 @@ def extent_along(sk: Sketch, ids, d):
         if eid in sk.entities:
             vals += [float(p @ d) for p in sk.polyline(eid, 24)]
     return (max(vals) - min(vals)) if vals else 0.0
+
+
+def pattern_direction(sk: Sketch, ids, line: str, uv):
+    """The direction of a linear pattern: the picked line's p2 - p1, turned towards the side `uv` was clicked on
+    (away from the middle of the selection), not the way the line happened to be drawn."""
+    e = sk.entities[line]
+    d = sk.P(e["p2"]) - sk.P(e["p1"])
+    pts = np.vstack([o for i in ids for o in sk.polylines(i, 16)])
+    if d @ (np.asarray(uv, float) - pts.mean(axis=0)) < 0:
+        d = -d
+    return d
+
+
+def pattern_spacing(sk: Sketch, ids, d, floor: float):
+    """The spacing a linear pattern opens with: 1.25 times the selection's extent along `d`, at least `floor`."""
+    return round(max(extent_along(sk, ids, d) * 1.25, floor), 3)
+
+
+# --------------------------------------------------------------------------- used (projected) model edges
+# The Qt-free half of the sketcher's Use tool (I7.1). The desktop's Sketcher and the engine's `project_edge`
+# request both go through these, so an edge is brought into a sketch the same way in both.
+
+def is_fixed(sk: Sketch, pid) -> bool:
+    return any(c["type"] == "fix" and c["refs"][0] == pid for c in sk.constraints)
+
+
+def used_line(sk: Sketch, a, b):
+    """The line already projected into the sketch from a part edge running a-b (both ends fixed there), or None."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    tol = 1e-6 * max(1.0, float(np.linalg.norm(b - a)))
+    for eid, e in sk.entities.items():
+        if e["type"] != "line":
+            continue
+        p, q = sk.P(e["p1"]), sk.P(e["p2"])
+        same = (np.linalg.norm(p - a) < tol and np.linalg.norm(q - b) < tol) or \
+               (np.linalg.norm(p - b) < tol and np.linalg.norm(q - a) < tol)
+        if same and is_fixed(sk, e["p1"]) and is_fixed(sk, e["p2"]):
+            return eid
+    return None
+
+
+def used_circle(sk: Sketch, c, r):
+    """The circle already projected from a part edge of centre c and radius r (centre fixed), or None."""
+    for eid, e in sk.entities.items():
+        if e["type"] == "circle" and abs(sk.radius(eid) - r) < 1e-6 * max(1.0, r) \
+                and np.linalg.norm(sk.P(e["c"]) - np.asarray(c, float)) < 1e-6 * max(1.0, r) \
+                and is_fixed(sk, e["c"]):
+            return eid
+    return None
+
+
+def add_used_line(sk: Sketch, a, b, cons) -> str:
+    pa, pb = sk.add_point(*a), sk.add_point(*b)
+    eid = sk.add_line(pa, pb, cons)
+    sk.add_constraint("fix", pa, value=[float(v) for v in a])
+    sk.add_constraint("fix", pb, value=[float(v) for v in b])
+    return eid
+
+
+def edge_src(state, pid, edge, shape):
+    """The reference a used edge stores so it follows the part (features.refresh_used_edges), or None when
+    the edge has no element name in the model before this sketch (`state`, None when unknown). It is kept only
+    when that name finds this same edge there: an edge of a later feature, or of a part with no names, stays
+    a frozen copy."""
+    if state is None:
+        return None
+    from . import features as F          # OCP: loaded only when an edge is used, so this module stays numpy-only
+    from . import kernel as K
+    try:
+        ref = F.make_ref(pid, edge, "edge", shape, state.named(pid))
+        if not ref.get("name"):
+            return None
+        _, found = F.resolve(state, ref, "edge")
+        a, b = K.edge_info(found), K.edge_info(edge)
+    except (K.KernelError, KeyError):
+        return None
+    tol = 1e-6 * max(1.0, float(a.get("len", 1.0)))
+    if a.get("type") != b.get("type") or abs(a["len"] - b["len"]) > tol \
+            or float(np.linalg.norm(np.asarray(a["c"], float) - np.asarray(b["c"], float))) > tol:
+        return None
+    return ref
+
+
+def add_projected_edge(sk: Sketch, got, cons):
+    """Add what `features.project_edge` returned (`got`, not None and not "curve") to the sketch as fixed
+    geometry. Returns (entity or point id, reused), `reused` being the id of the entity already projected from
+    the same edge (nothing is added then) or None."""
+    kind = got[0]
+    reused = None
+    if kind == "circle":
+        c, r = got[1], got[2]
+        reused = used_circle(sk, c, r)
+        if reused is not None:
+            out = reused
+        else:
+            pc = sk.add_point(*c)
+            sk.add_constraint("fix", pc, value=c.tolist())
+            out = sk.add_circle(pc, r, cons)
+            sk.add_constraint("radius", out, value=r)
+    elif kind == "arc":
+        c = got[1]                                         # partial circular edge: an arc
+        pc = sk.add_point(*c)
+        sk.add_constraint("fix", pc, value=c.tolist())
+        a, b = sk.add_point(*got[2]), sk.add_point(*got[3])
+        out = sk.add_arc(pc, a, b, cons)
+        for p_ in (a, b):
+            sk.add_constraint("fix", p_, value=list(sk.P(p_)))
+    elif kind == "point":
+        a = got[1]
+        out = sk.add_point(*a)                             # the edge points straight at you: a point
+        sk.add_constraint("fix", out, value=a.tolist())
+    else:
+        a, b = got[1], got[2]                              # a line between the outline's two extreme points
+        reused = used_line(sk, a, b)
+        out = reused or add_used_line(sk, a, b, cons)
+    return out, reused
+
+
+# --------------------------------------------------------------------------- constraint tools (I7.5)
+# One mapping from a constraint tool and the picked items to constraints, used by the desktop's Sketcher and by the
+# sketch session of `freeshape serve`. A client sends the tool and the picks; it never copies these rules.
+
+_CURVES = ("circle", "arc")
+
+# Which selections each tool takes, as the kinds of the picked items, in any order: "point", "line", "circle",
+# "arc"; "curve" stands for circle or arc, and a trailing "+" for one or more of that kind. Read off the branches of
+# constraints_for. Where the old card text and the code differed, the code is followed:
+#   horizontal / vertical also take several lines (each made so); concentric also takes a point with a curve and two
+#   points; there is no point_on tool (coincident makes it); symmetric also takes three lines (the third is the axis) and a circle with an arc; fix takes any items.
+FITS = {
+    "coincident": [("point", "point"), ("point", "line"), ("point", "curve"), ("curve", "curve")],
+    "horizontal": [("line+",), ("point", "point")],
+    "vertical": [("line+",), ("point", "point")],
+    "parallel": [("line", "line")],
+    "perpendicular": [("line", "line")],
+    "tangent": [("line", "curve"), ("curve", "curve")],
+    "equal": [("line", "line"), ("curve", "curve")],
+    "midpoint": [("point", "line")],
+    "concentric": [("curve", "curve"), ("point", "curve"), ("point", "point")],
+    "symmetric": [("point", "point", "line"), ("curve", "curve", "line"), ("line", "line", "line")],
+    "fix": [("any+",)],
+    "normal": [("line", "curve")],
+}
+FIT_TOOLS = tuple(FITS)
+
+
+def sketch_etype(sk: Sketch, i):
+    """The kind of item `i`: "point" (a point or a point entity), an entity's type, or None."""
+    if i in sk.points:
+        return "point"
+    if i in sk.entities:
+        return sk.entities[i]["type"]
+    return None
+
+
+def _as_point(sk: Sketch, i):
+    if i in sk.entities and sk.entities[i]["type"] == "point":
+        return sk.entities[i]["p"]
+    return i
+
+
+def _shape_fits(kinds, row):
+    """Does the multiset of `kinds` match `row` (see FITS)?"""
+    kinds = list(kinds)
+    if len(row) == 1 and row[0].endswith("+"):
+        base = row[0][:-1]
+        return bool(kinds) and all(base == "any" or k == base or (base == "curve" and k in _CURVES) for k in kinds)
+    if len(kinds) != len(row):
+        return False
+    rest = list(kinds)
+    for want in sorted(row, key=lambda w: w == "curve"):          # exact kinds first, then "curve"
+        for k in rest:
+            if k == want or (want == "curve" and k in _CURVES):
+                rest.remove(k)
+                break
+        else:
+            return False
+    return True
+
+
+def constraints_for(sk: Sketch, tool: str, picks) -> list:
+    """What the constraint `tool` makes of the picked items (point ids, entity ids), as a list of
+    (type, refs, value) to give to `apply_constraints`; empty when the picks do not fit the tool. Pure: `sk` is
+    only read. `picks` are already resolved to points and entities (the desktop resolves a picked constraint to
+    its point first), without repeats. The rules:
+      coincident   two points; a point and a line or curve is point_on; two curves are concentric
+      tangent      line and curve; two curves carry value 1 (external) or -1 (internal, centre distance < a radius)
+      fix          every point of the item at its place (not the origin), and a circle's radius
+      normal       point_on of the curve's centre on the line, flagged "normal" by `apply_constraints`
+      symmetric    the axis is the third pick (else the last line); two curves also become equal"""
+    picks = list(picks)
+    types = [sketch_etype(sk, p) for p in picks]
+    curves = _CURVES
+    made = []
+    if tool == "fix" and picks:
+        for p, t in zip(picks, types):
+            if t is None:
+                continue
+            for pid in ([_as_point(sk, p)] if t == "point" else sk.entity_points(p)):
+                if pid != ORIGIN:
+                    made.append(("fix", [pid], list(sk.points[pid])))
+            if p in sk.entities and sk.entities[p]["type"] == "circle":
+                made.append(("radius", [p], sk.entities[p]["r"]))
+    elif tool in ("horizontal", "vertical") and picks and all(t == "line" for t in types):
+        for p in picks:                        # one or several lines: each one made horizontal / vertical
+            made.append((tool, [p], None))
+    elif len(picks) == 2:
+        a, b = picks
+        ta, tb = types
+        if tool == "coincident":
+            if ta == "point" and tb == "point":
+                made.append(("coincident", [_as_point(sk, a), _as_point(sk, b)], None))
+            elif ta == "point" and tb in ("line",) + curves:
+                made.append(("point_on", [_as_point(sk, a), b], None))
+            elif tb == "point" and ta in ("line",) + curves:
+                made.append(("point_on", [_as_point(sk, b), a], None))
+            elif ta in curves and tb in curves:
+                made.append(("concentric", [a, b], None))
+        elif tool in ("horizontal", "vertical") and ta == "point" and tb == "point":
+            made.append((tool, [_as_point(sk, a), _as_point(sk, b)], None))
+        elif tool in ("parallel", "perpendicular") and ta == "line" and tb == "line":
+            made.append((tool, [a, b], None))
+        elif tool == "equal" and ((ta == tb == "line") or (ta in curves and tb in curves)):
+            made.append(("equal", [a, b], None))
+        elif tool == "concentric" and ta in curves + ("point",) and tb in curves + ("point",):
+            made.append(("concentric", [a if ta in curves else _as_point(sk, a),
+                                        b if tb in curves else _as_point(sk, b)], None))
+        elif tool == "midpoint":
+            if ta == "point" and tb == "line":
+                made.append(("midpoint", [_as_point(sk, a), b], None))
+            elif tb == "point" and ta == "line":
+                made.append(("midpoint", [_as_point(sk, b), a], None))
+        elif tool == "tangent":
+            if (ta == "line" and tb in curves) or (tb == "line" and ta in curves) or (ta in curves and tb in curves):
+                val = None
+                if ta in curves and tb in curves:
+                    d = np.linalg.norm(sk.P(sk.entities[a]["c"]) - sk.P(sk.entities[b]["c"]))
+                    internal = d < max(sk.radius(a), sk.radius(b))
+                    val = -1.0 if internal else 1.0
+                if tb == "line":
+                    a, b = b, a                 # stored line first, so the solver always takes it
+                made.append(("tangent", [a, b], val))
+    if tool == "normal" and len(picks) == 2:
+        a, b = picks
+        ta, tb = types
+        if ta == "line" and tb in curves:
+            a, b = b, a
+        elif not (tb == "line" and ta in curves):
+            a = None
+        if a is not None:
+            # point-on-line residual on the curve's centre, flagged so the badge reads "normal"
+            made.append(("point_on", [sk.entities[a]["c"], b], None))
+    if tool == "symmetric" and len(picks) == 3:
+        lines_ = [p for p, t in zip(picks, types) if t == "line"]
+        axis = picks[2] if types[2] == "line" else (lines_[-1] if lines_ else None)
+        others = [(p, t) for p, t in zip(picks, types) if p != axis]
+        if axis and len(others) == 2:
+            (a, ta), (b, tb) = others
+            if ta == "point" and tb == "point":
+                made.append(("symmetric", [_as_point(sk, a), _as_point(sk, b), axis], None))
+            elif ta in curves and tb in curves:
+                made.append(("symmetric", [sk.entities[a]["c"], sk.entities[b]["c"], axis], None))
+                made.append(("equal", [a, b], None))
+            elif ta == "line" and tb == "line":
+                ea, eb = sk.entities[a], sk.entities[b]
+                A0, A1 = sk.P(sk.entities[axis]["p1"]), sk.P(sk.entities[axis]["p2"])
+                d = (A1 - A0) / max(np.linalg.norm(A1 - A0), 1e-12)
+                refl = lambda q: A0 + 2 * ((q - A0) @ d) * d - (q - A0)
+                straight = np.linalg.norm(refl(sk.P(ea["p1"])) - sk.P(eb["p1"]))
+                crossed = np.linalg.norm(refl(sk.P(ea["p1"])) - sk.P(eb["p2"]))
+                q1, q2 = (eb["p1"], eb["p2"]) if straight <= crossed else (eb["p2"], eb["p1"])
+                made.append(("symmetric", [ea["p1"], q1, axis], None))
+                made.append(("symmetric", [ea["p2"], q2, axis], None))
+    return made
+
+
+def fits(sk: Sketch, selection) -> list:
+    """The constraint tools (FIT_TOOLS order) that take this selection: its shape is a row of FITS and
+    `constraints_for` makes something of it."""
+    sel = list(dict.fromkeys(selection))
+    kinds = [sketch_etype(sk, p) for p in sel]
+    if not sel or None in kinds:
+        return []
+    return [t for t, rows in FITS.items()
+            if any(_shape_fits(kinds, r) for r in rows) and constraints_for(sk, t, sel)]
+
+
+def _hv_pair(sk: Sketch, refs):
+    """The two points a horizontal / vertical constraint lines up (from a line, or two points), unordered."""
+    if len(refs) == 1 and refs[0] in sk.entities and sk.entities[refs[0]].get("type") == "line":
+        e = sk.entities[refs[0]]
+        return frozenset((e["p1"], e["p2"]))
+    return frozenset(refs[:2])
+
+
+def _swing_to(sk: Sketch, pair, t):
+    """Turn two points about their midpoint so they line up horizontally / vertically, keeping their distance.
+    Without this a vertical line made horizontal is squashed to a dot (the smallest move that satisfies the
+    solver), instead of being turned."""
+    a, b = sorted(pair)
+    if ORIGIN in (a, b) or a not in sk.points or b not in sk.points:
+        return
+    A, B = sk.P(a), sk.P(b)
+    d = B - A
+    L = float(np.linalg.norm(d))
+    along = abs(d[0]) if t == "horizontal" else abs(d[1])
+    across = abs(d[1]) if t == "horizontal" else abs(d[0])
+    if L < 1e-9 or along >= across:
+        return                              # already more that way than the other: the solver just nudges it
+    m = (A + B) / 2
+    sgn = 1.0 if (d[1] if t == "horizontal" else d[0]) >= 0 else -1.0
+    half = np.array([sgn * L / 2, 0.0]) if t == "horizontal" else np.array([0.0, sgn * L / 2])
+    sk.points[a] = (m - half).tolist()
+    sk.points[b] = (m + half).tolist()
+
+
+def apply_constraints(sk: Sketch, tool: str, made) -> list:
+    """Add what `constraints_for` returned to `sk` (the caller solves). A line can't be both horizontal and
+    vertical: one replaces the other, and asking again for what it already is changes nothing. Returns the new
+    constraint dicts."""
+    out = []
+    for t, refs, val in made:
+        if t in ("horizontal", "vertical"):
+            pair = _hv_pair(sk, refs)
+            other = "vertical" if t == "horizontal" else "horizontal"
+            if any(c["type"] == t and _hv_pair(sk, c["refs"]) == pair for c in sk.constraints):
+                continue
+            sk.constraints = [c for c in sk.constraints
+                              if not (c["type"] == other and _hv_pair(sk, c["refs"]) == pair)]
+            _swing_to(sk, pair, t)
+        c = sk.add_constraint(t, *refs, value=val)
+        if tool == "normal":
+            c["normal"] = True
+        out.append(c)
+    return out
+
+
+def new_relations(sk: Sketch, made) -> list:
+    """`made` (from `constraints_for`) without the relations `sk` already holds: a pair has at most one relation of
+    each kind (Sketch.find_constraint). Empty when every one is already there. The desktop and the served sketch
+    session both filter with this."""
+    return [m for m in made if sk.find_constraint(m[0], m[1]) is None]
+
+
+def unmet(sk: Sketch, ids) -> set:
+    """Which of the constraints `ids` the last solve of `sk` did not meet: the ones it reports bad (they fight what
+    is there) and the ones it skipped (no equation for that pair). A new constraint in this set is rolled back."""
+    st = sk.status or {}
+    return set(ids) & (set(st.get("bad", ())) | set(st.get("skipped", ())))
+
+
+# --------------------------------------------------------------------------- dimensions and trim (I7.6)
+# Moved out of the desktop's Sketcher (_dim_spec, _trim); the desktop and the sketch session of `freeshape serve` both
+# call these.
+
+def _cross2(a, b):
+    return float(a[0] * b[1] - a[1] * b[0])
+
+
+def _pt_line_dist(p, a, b):
+    d = b - a
+    n = np.linalg.norm(d)
+    if n < 1e-12:
+        return float(np.linalg.norm(p - a))
+    return float(abs(d[0] * (p - a)[1] - d[1] * (p - a)[0]) / n)
+
+
+def _intersections_with_line(sk, oid, a, b):
+    """Parameters t in [0,1] along segment a->b where entity oid crosses it."""
+    o = sk.entities[oid]
+    d = b - a
+    out = []
+    if o["type"] == "line":
+        c, e = sk.P(o["p1"]), sk.P(o["p2"])
+        f = e - c
+        den = d[0] * f[1] - d[1] * f[0]
+        if abs(den) < 1e-12:
+            return out
+        w = c - a
+        t = (w[0] * f[1] - w[1] * f[0]) / den
+        s = (w[0] * d[1] - w[1] * d[0]) / den
+        if -1e-9 <= s <= 1 + 1e-9:
+            out.append(t)
+    elif o["type"] in ("circle", "arc"):
+        c = sk.P(o["c"])
+        r = sk.radius(oid)
+        f = a - c
+        A = d @ d
+        B = 2 * f @ d
+        C = f @ f - r * r
+        disc = B * B - 4 * A * C
+        if disc < 0 or A < 1e-12:
+            return out
+        for sgn in (-1, 1):
+            t = (-B + sgn * math.sqrt(disc)) / (2 * A)
+            pt = a + t * d
+            if o["type"] == "arc":
+                a1, a2 = sk.arc_angles(oid)
+                ang = math.atan2(pt[1] - c[1], pt[0] - c[0])
+                while ang < a1:
+                    ang += 2 * math.pi
+                if ang > a2:
+                    continue
+            out.append(t)
+    return out
+
+
+def _dim_options(sk: Sketch, a, b, pos):
+    """(the kind the picks take by themselves, {kind: (refs, current value)} of every kind they can take, in the order
+    a chooser lists them), or None when the picks take no dimension. See dim_spec."""
+    def etype(i):
+        if i in sk.points:
+            return "point"
+        if i in sk.entities:
+            t = sk.entities[i]["type"]
+            return "point" if t == "point" else t
+        return None
+
+    def as_point(i):
+        if i in sk.entities and sk.entities[i]["type"] == "point":
+            return sk.entities[i]["p"]
+        return i
+
+    ta = etype(a)
+    tb = etype(b) if b else None
+    if b is None:
+        if ta == "line":
+            e = sk.entities[a]
+            return "distance", {"distance": ([a], float(np.linalg.norm(sk.P(e["p2"]) - sk.P(e["p1"]))))}
+        if ta == "circle":
+            return "diameter", {"diameter": ([a], 2 * sk.radius(a))}
+        if ta in ("arc", "ellipse"):    # an ellipse: half its width; the length is set with its dashed axis line
+            return "radius", {"radius": ([a], sk.radius(a))}
+        return None
+
+    def ptof(i, t):
+        if t == "point":
+            return as_point(i)
+        if t in ("circle", "arc", "ellipse"):
+            return sk.entities[i]["c"]
+        if t == "text":
+            return sk.entities[i]["p"]          # where the text starts
+        return None
+    if ta == "line" and tb == "line":
+        e1, e2 = sk.entities[a], sk.entities[b]
+        d1 = sk.P(e1["p2"]) - sk.P(e1["p1"])
+        d2 = sk.P(e2["p2"]) - sk.P(e2["p1"])
+        cr = abs(_cross2(d1 / np.linalg.norm(d1), d2 / np.linalg.norm(d2)))
+        la, lb = sk.P(e1["p1"]), sk.P(e1["p2"])
+        if cr < 1e-3:
+            return "distance", {"distance": ([e2["p1"], a], _pt_line_dist(sk.P(e2["p1"]), la, lb))}
+        dt = (d1 @ d2) / (np.linalg.norm(d1) * np.linalg.norm(d2))
+        # not parallel, a distance is still that of one end of the second line from the first line: the end that is
+        # farther from it (its first end when they are equally far), so two lines that share a corner measure the
+        # free end, never 0. No parallel constraint is added: the other end stays free.
+        q1, q2 = _pt_line_dist(sk.P(e2["p1"]), la, lb), _pt_line_dist(sk.P(e2["p2"]), la, lb)
+        far, val = (e2["p2"], q2) if q2 > q1 + 1e-9 else (e2["p1"], q1)
+        return "angle", {"angle": ([a, b], math.degrees(math.atan2(cr, dt))), "distance": ([far, a], val)}
+    if "line" in (ta, tb):
+        line, other, to = (a, b, tb) if ta == "line" else (b, a, ta)
+        p = ptof(other, to)
+        if p is None:
+            return None
+        e = sk.entities[line]
+        return "distance", {"distance": ([p, line], _pt_line_dist(sk.P(p), sk.P(e["p1"]), sk.P(e["p2"])))}
+    pa, pb = ptof(a, ta), ptof(b, tb)
+    if pa is None or pb is None:
+        return None
+    A, B = sk.P(pa), sk.P(pb)
+    lo, hi = np.minimum(A, B), np.maximum(A, B)
+    ctype = "distance"
+    if pos is not None and abs(A[0] - B[0]) > 1e-6 and abs(A[1] - B[1]) > 1e-6:
+        if lo[0] <= pos[0] <= hi[0] and not (lo[1] <= pos[1] <= hi[1]):
+            ctype = "hdistance"
+        elif lo[1] <= pos[1] <= hi[1] and not (lo[0] <= pos[0] <= hi[0]):
+            ctype = "vdistance"
+    refs = [pa, pb]
+    return ctype, {"distance": (refs, np.linalg.norm(A - B)), "hdistance": (refs, abs(A[0] - B[0])),
+                   "vdistance": (refs, abs(A[1] - B[1]))}
+
+
+def dim_kinds(sk: Sketch, a, b):
+    """The kinds of dimension the picks `a` and `b` (as dim_spec's) can take, in the order a chooser lists them; []
+    when they take none. Two points (or centres): distance, hdistance, vdistance. Two lines: angle, distance; parallel,
+    only distance. Anything else: the one kind dim_spec gives."""
+    got = _dim_options(sk, a, b, None)
+    return list(got[1]) if got else []
+
+
+def dim_spec(sk: Sketch, a, b, pos, kind=None):
+    """(type, refs, current value) of the dimension between picks `a` and `b` (ids of points or entities; `b` None
+    for a dimension of one item) with its label at `pos` (u, v) or None, or None when the picks take no dimension.
+    Two points far apart in both directions take a horizontal or vertical distance when `pos` lies beside their box.
+    `kind` asks for one of dim_kinds(sk, a, b) instead of the kind the picks and `pos` give (None when the picks
+    cannot take it): distance, hdistance or vdistance for two points; for two lines that are not parallel, distance
+    (refs [point, line]: the end of `b` farther from the line `a`, its first end when equally far, from `a`) instead
+    of the angle."""
+    got = _dim_options(sk, a, b, pos)
+    if got is None:
+        return None
+    ctype, options = got
+    if kind is not None:
+        if kind not in options:
+            return None
+        ctype = kind
+    refs, val = options[ctype]
+    return ctype, refs, val
+
+
+def trim(sk: Sketch, eid: str, uv):
+    """Trim the entity `eid` at the point `uv` (u, v): a line is cut back to its neighbouring intersections with the
+    other lines, circles and arcs, on each side of `uv`, and what is left of it stays as one or two lines (with the
+    old end points where they remain); a circle, arc or anything else that is not a line is deleted whole. The
+    solve is left to the caller. Returns {"removed": eid, "made": [ids of the lines left]}."""
+    e = sk.entities[eid]
+    if e["type"] != "line":
+        sk.delete([eid])
+        return {"removed": eid, "made": []}
+    uv = np.asarray(uv, float)
+    a, b = sk.P(e["p1"]), sk.P(e["p2"])
+    d = b - a
+    ts = []
+    for oid, o in sk.entities.items():
+        if oid == eid or o["type"] == "point":
+            continue
+        for t in _intersections_with_line(sk, oid, a, b):
+            if 1e-6 < t < 1 - 1e-6:
+                ts.append(t)
+    t_click = float(np.clip(((uv - a) @ d) / max(d @ d, 1e-12), 0, 1))
+    lo = max([t for t in ts if t < t_click], default=0.0)
+    hi = min([t for t in ts if t > t_click], default=1.0)
+    p1, p2 = e["p1"], e["p2"]
+    cons = e.get("construction", False)
+    sk.delete([eid])
+    made = []
+    if lo > 1e-6:
+        q = sk.add_point(*(a + lo * d))
+        if p1 not in sk.points:
+            p1 = sk.add_point(*a)
+        made.append(sk.add_line(p1, q, cons))
+    if hi < 1 - 1e-6:
+        q = sk.add_point(*(a + hi * d))
+        if p2 not in sk.points:
+            p2 = sk.add_point(*b)
+        made.append(sk.add_line(q, p2, cons))
+    return {"removed": eid, "made": made}

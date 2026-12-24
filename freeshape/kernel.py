@@ -952,6 +952,40 @@ def sketch_regions(plane: Plane, curves, with_history=False) -> list:
     return done(regions, sp, big)
 
 
+def region_outline(plane: Plane, face, ndigits=6) -> list:
+    """The outline of a sketch region (a face of sketch_regions) in the plane's (u, v): its outer loop, then
+    one loop per hole, each a list of [u, v] points that runs round the loop once (the last point is not the
+    first again). A viewer draws and picks the region from this, so regions split by crossing curves keep the
+    shape the splitter gave them."""
+    from OCP.BRepTools import BRepTools_WireExplorer
+    outer = BRepTools_OuterWire(face)
+    wires = [outer] + [_as_wire(w) for w in _sub_shapes(face, TopAbs_WIRE) if not w.IsSame(outer)]
+    loops = []
+    for w in wires:
+        chain = []
+        ex = BRepTools_WireExplorer(w)
+        while ex.More():
+            pts = discretize_edge(ex.Current()).astype(float)
+            if len(pts) >= 2:
+                chain.append(pts)
+            ex.Next()
+        if not chain:
+            continue
+        if len(chain) > 1:                   # run every edge's points the way the loop travels
+            near = lambda p, q: min(np.linalg.norm(p - q[0]), np.linalg.norm(p - q[-1]))
+            if near(chain[0][0], chain[1]) < near(chain[0][-1], chain[1]):
+                chain[0] = chain[0][::-1]
+            for i in range(1, len(chain)):
+                prev = chain[i - 1][-1]
+                if np.linalg.norm(prev - chain[i][0]) > np.linalg.norm(prev - chain[i][-1]):
+                    chain[i] = chain[i][::-1]
+        pts = np.concatenate([c[:-1] for c in chain])     # each edge's end is the next one's start
+        loop = [[round(u, ndigits), round(v, ndigits)] for u, v in (plane.to_local(p) for p in pts)]
+        if len(loop) >= 3:
+            loops.append(loop)
+    return loops
+
+
 def _place_text(plane: Plane, c):
     """The text shape of a sketch text curve, moved and turned to where it sits on the sketch plane."""
     shp = text_shape(*c["key"])

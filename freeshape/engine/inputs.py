@@ -117,9 +117,21 @@ class CrossTabInputs:
         with self._resolving(src):
             return self.resolver.resolve_source(src)
 
+    def connectors(self, src):
+        """The mate connectors the Part Studio behind `src` publishes for its part, [{"id", "name", "frame"}] in the
+        part's coordinates, or None when it is not open (an AssemblyDoc.connector_resolver; card I10.3)."""
+        with self._resolving(src):
+            return self.resolver.resolve_connectors(src)
+
     def drawing_shape(self, src):
         with self._resolving(src):
             return self.resolver.resolve_drawing_source(src)
+
+    def named(self, src):
+        """The element map (naming.NamedShape) of the part `part(src)` returns, or None (a part that has none, a
+        Part Studio that is not open). Read for the Assembly's outputs only, which name what a pick hits (I8.1)."""
+        with self._resolving(src):
+            return self.resolver.resolve_named(src)
 
     def variables(self, src):
         """{name: value} of the Variable Studio tab a "variable_studio_ref" source names (by tab id, uid, then

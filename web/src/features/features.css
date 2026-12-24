@@ -1,0 +1,444 @@
+/* The feature list, its rows, the rollback bar and the rail icons. Sizes and colours are the layout's
+   (src/theme/tokens.ts through the custom properties on .shell). */
+.feature-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.panel-empty {
+  margin: 0;
+  padding: var(--sp-14);
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+  line-height: 1.4;
+}
+.panel-row {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--feature-row);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-10);
+  padding: 0 var(--sp-14);
+  border: none;
+  background: transparent;
+  color: var(--c-ink);
+  text-align: left;
+  cursor: pointer;
+  /* a long press opens the row's menu: no iOS callout, no text selection */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.panel-row[data-indent] {
+  padding-left: calc(var(--sp-14) + var(--sp-16));
+}
+.panel-row[aria-current='true'] {
+  background: var(--c-selected);
+}
+.row-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.row-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row-message {
+  font-size: var(--fs-small);
+  color: var(--c-inkSoft);
+  /* a long message wraps, up to three lines; the selected row shows all of it */
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+.panel-row[aria-current='true'] .row-message {
+  -webkit-line-clamp: unset;
+  line-clamp: unset;
+  display: block;
+}
+
+/* Failed: a red-tinted row, the name in red, the message under it (two lines, as in the layout). */
+.panel-row[data-state='failed'] {
+  align-items: flex-start;
+  padding-top: var(--sp-10);
+  padding-bottom: var(--sp-10);
+  background: var(--c-dangerSoft);
+}
+.panel-row[data-state='failed'][aria-current='true'] {
+  background: var(--c-selected);
+}
+.panel-row[data-state='failed'] .row-name {
+  font-weight: 600;
+  color: var(--c-danger);
+}
+/* Suppressed: greyed and struck through. Rolled back (below the bar): greyed. The desktop does the same. */
+.panel-row[data-state='suppressed'] {
+  color: var(--c-muted);
+}
+.panel-row[data-state='suppressed'] .row-name {
+  text-decoration: line-through;
+}
+.panel-row[data-state='suppressed'] svg,
+.panel-row[data-state='rolled-back'] svg {
+  opacity: 0.5;
+}
+.panel-row[data-state='rolled-back'] {
+  color: var(--c-muted);
+}
+.panel-row[data-state='rolled-back'] .row-text {
+  opacity: 0.7;
+}
+
+/* The rollback bar: a blue line with its Drag handle at the right end. */
+.rollback-bar {
+  position: relative;
+  height: var(--feature-row);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  padding-left: var(--sp-14);
+  z-index: 1;
+}
+.rollback-bar[data-dragging] {
+  background: rgba(255, 255, 255, 0.85);
+}
+.rollback-line {
+  flex: 1;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--c-accent);
+}
+.rollback-handle {
+  flex: none;
+  width: var(--touch);
+  height: var(--touch);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--c-accent);
+  cursor: grab;
+  /* the handle is dragged, never the list or the page under it */
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.rollback-handle:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.rollback-bar[data-dragging] .rollback-handle {
+  cursor: grabbing;
+  background: var(--c-accentSoft);
+}
+
+/* Sketch, plane and axis rows end in an eye like the Parts list's; a hidden one is greyed. */
+.feature-eyed {
+  display: flex;
+  align-items: center;
+}
+.feature-eyed > .panel-row {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  align-self: stretch;
+}
+.feature-eye {
+  align-self: stretch;
+  height: auto;
+  min-height: var(--touch);
+}
+.feature-eyed[data-hidden] .panel-row:not([data-state='failed']) {
+  color: var(--c-muted);
+}
+.feature-eyed[data-hidden] .panel-row svg {
+  opacity: 0.5;
+}
+.feature-eyed[data-hidden] .feature-eye {
+  color: var(--c-muted);
+}
+
+/* The Parts list: under the features, in the same scrolling body. The heading is the layout's: 12 px, 600, muted. */
+.panel-parts-slot {
+  flex: none;
+}
+.parts-heading {
+  padding: var(--sp-12) var(--sp-14) var(--sp-4);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--c-muted);
+}
+.parts-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.part-row {
+  display: flex;
+  align-items: center;
+  min-height: var(--feature-row);
+}
+/* the row's button takes what the eye leaves; the eye sits flush at the right end */
+.part-select {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  align-self: stretch;
+}
+.part-swatch {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  box-sizing: border-box;
+  border: 1px solid rgba(31, 35, 40, 0.28);
+  border-radius: 4px;
+}
+.part-row[data-hidden] .part-select {
+  color: var(--c-muted);
+}
+.part-row[data-hidden] .part-select svg,
+.part-row[data-hidden] .part-swatch {
+  opacity: 0.45;
+}
+.part-eye {
+  align-self: stretch;
+  height: auto;
+  min-height: var(--touch);
+}
+.part-row[data-hidden] .part-eye {
+  color: var(--c-muted);
+}
+.part-row[data-selected] {
+  background: var(--c-selected);
+}
+
+/* The colour choice: the palette in a 5 by 2 grid of 48 px swatches. */
+.colour-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 48px);
+  gap: var(--sp-10);
+  justify-content: center;
+  margin: 0 0 var(--sp-16);
+}
+.colour-choice {
+  width: 48px;
+  height: 48px;
+  box-sizing: border-box;
+  padding: 0;
+  border: 1px solid rgba(31, 35, 40, 0.28);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.colour-choice[aria-pressed='true'] {
+  border: 3px solid var(--c-accent);
+  box-shadow: inset 0 0 0 2px var(--c-white);
+}
+
+/* The rail: one icon per feature, a thin line under the expand button. */
+.rail-divider {
+  flex: none;
+  width: 32px;
+  height: 1px;
+  margin: var(--sp-2) 0;
+  background: var(--c-lineSoft);
+}
+.rail-feature[aria-current='true'] {
+  background: var(--c-selected);
+}
+.rail-feature[data-state='failed'] {
+  background: var(--c-dangerSoft);
+  color: var(--c-danger);
+}
+.rail-feature[data-state='failed'][aria-current='true'] {
+  background: var(--c-selected);
+}
+.rail-feature[data-state='suppressed'],
+.rail-feature[data-state='rolled-back'] {
+  color: var(--c-muted);
+  opacity: 0.5;
+}
+
+/* ------------------------------------------------------------------------------------------------------------------
+   Desktop mode (card I9.15): the desktop's density. Every size is a --d-* token from shell.css; nothing here applies to
+   Tablet mode.
+   ------------------------------------------------------------------------------------------------------------------ */
+.shell[data-mode='desktop'] .panel-header {
+  height: var(--d-head-height);
+  padding: 0 4px 0 0;
+  border-bottom: none;
+}
+.shell[data-mode='desktop'] .panel-title,
+.shell[data-mode='desktop'] .parts-heading {
+  padding: var(--d-head-pad);
+  font-size: var(--d-font);
+  font-weight: 700;
+  line-height: var(--d-line);
+  color: var(--c-ink);
+}
+.shell[data-mode='desktop'] .panel-header .icon-button {
+  width: var(--d-header-button);
+  height: var(--d-header-button);
+}
+.shell[data-mode='desktop'] .panel-header .icon-button svg {
+  width: 16px;
+  height: 16px;
+}
+.shell[data-mode='desktop'] .parts-heading {
+  height: var(--d-head-height);
+  box-sizing: border-box;
+  border-top: var(--d-head-rule) solid var(--c-line);
+  margin-top: var(--d-head-gap);
+}
+.shell[data-mode='desktop'] .panel-row {
+  min-height: var(--d-row-feature);
+  gap: var(--d-row-gap);
+  padding: var(--d-row-pad-y) var(--d-row-pad-x);
+  border-radius: var(--d-row-radius);
+  font-size: var(--d-font);
+  line-height: var(--d-line);
+}
+.shell[data-mode='desktop'] .panel-row[data-indent] {
+  padding-left: calc(var(--d-row-pad-x) + var(--d-indent));
+}
+.shell[data-mode='desktop'] .panel-row > svg {
+  width: var(--d-icon-feature);
+  height: var(--d-icon-feature);
+}
+/* a folder row: the arrow in the desktop's 16 px column, then the folder */
+.shell[data-mode='desktop'] .panel-row[data-folder] > svg:first-child {
+  width: var(--d-icon-chevron);
+  height: var(--d-icon-chevron);
+  margin-right: -2px;
+}
+.shell[data-mode='desktop'] .panel-row[data-state='failed'] {
+  align-items: center;
+}
+.shell[data-mode='desktop'] .row-message {
+  font-size: var(--fs-small);
+  line-height: 14px;
+}
+.shell[data-mode='desktop'] .row-text {
+  gap: 0;
+}
+/* hover and selection paint the whole row, eye included */
+.shell[data-mode='desktop'] li[data-row] {
+  border-radius: var(--d-row-radius);
+}
+.shell[data-mode='desktop'] li[data-row]:hover,
+.shell[data-mode='desktop'] .part-row:hover {
+  background: var(--d-hover);
+}
+.shell[data-mode='desktop'] .panel-row[aria-current='true'],
+.shell[data-mode='desktop'] li[data-row]:has(.panel-row[aria-current='true']),
+.shell[data-mode='desktop'] .part-row[data-selected] {
+  background: var(--d-selected);
+}
+.shell[data-mode='desktop'] .panel-row[aria-current='true'] {
+  border-radius: var(--d-row-radius) 0 0 var(--d-row-radius);
+}
+
+/* The eye: 18 px at the right end of the row under the mouse, and faint and crossed out on a hidden row. */
+.shell[data-mode='desktop'] .feature-eye,
+.shell[data-mode='desktop'] .part-eye {
+  width: var(--d-eye-column);
+  min-height: 0;
+  height: auto;
+  border-radius: var(--d-row-radius);
+  color: var(--d-eye-ink);
+}
+.shell[data-mode='desktop'] .feature-eye svg,
+.shell[data-mode='desktop'] .part-eye svg {
+  width: var(--d-eye-size);
+  height: var(--d-eye-size);
+}
+.shell[data-mode='desktop'] [data-eye='off']:not(:focus-visible) {
+  opacity: 0;
+}
+.shell[data-mode='desktop'] .feature-eye:not(:disabled):hover,
+.shell[data-mode='desktop'] .part-eye:not(:disabled):hover {
+  color: var(--c-accent);
+  background: transparent;
+}
+.shell[data-mode='desktop'] .feature-eyed[data-hidden] .feature-eye,
+.shell[data-mode='desktop'] .part-row[data-hidden] .part-eye {
+  color: var(--d-eye-ink-hidden);
+}
+.shell[data-mode='desktop'] .feature-eyed[data-hidden] .feature-eye:not(:disabled):hover,
+.shell[data-mode='desktop'] .part-row[data-hidden] .part-eye:not(:disabled):hover {
+  color: var(--c-accent);
+}
+.shell[data-mode='desktop'] .feature-eyed[data-hidden] .feature-eye svg,
+.shell[data-mode='desktop'] .part-row[data-hidden] .part-eye svg {
+  opacity: 1;
+}
+
+/* Parts (and Assembly instances): a 24 px row whose icon is the 14 px colour swatch, as on the desktop; the cube is not
+   drawn and the swatch moves from the right end to the front (card F18). */
+.shell[data-mode='desktop'] .part-row {
+  min-height: var(--d-row-part);
+}
+.shell[data-mode='desktop'] .part-select {
+  min-height: var(--d-row-part);
+}
+.shell[data-mode='desktop'] .part-select > svg {
+  display: none;
+}
+.shell[data-mode='desktop'] .part-swatch {
+  order: -1;
+  width: var(--d-icon-part);
+  height: var(--d-icon-part);
+  border-radius: 3px;
+}
+
+/* The rollback bar: the desktop's 8 px bar (2 px above and below) in a 12 px row; the Drag handle is a small grip at its end. */
+.shell[data-mode='desktop'] .rollback-bar {
+  box-sizing: border-box;
+  height: var(--d-rollback-row);
+  gap: 4px;
+  padding: 0 4px;
+}
+.shell[data-mode='desktop'] .rollback-line {
+  height: var(--d-rollback-bar);
+  border-radius: 2px;
+}
+.shell[data-mode='desktop'] .rollback-handle {
+  width: 18px;
+  height: var(--d-rollback-row);
+  border-radius: 2px;
+}
+.shell[data-mode='desktop'] .rollback-handle svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* The rail: the desktop's 1 px separator, compact buttons. */
+.shell[data-mode='desktop'] .panel-rail {
+  gap: 2px;
+  padding-top: 4px;
+}
+.shell[data-mode='desktop'] .panel-rail .icon-button {
+  width: var(--d-rail-button);
+  height: var(--d-rail-button);
+}
+.shell[data-mode='desktop'] .panel-rail .icon-button svg {
+  width: var(--d-icon-feature);
+  height: var(--d-icon-feature);
+}
+.shell[data-mode='desktop'] .rail-divider {
+  width: 100%;
+  margin: 2px 0;
+  background: var(--c-line);
+}

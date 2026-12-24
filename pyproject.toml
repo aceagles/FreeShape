@@ -10,7 +10,7 @@ license = { text = "GPL-3.0-or-later" }
 authors = [{ name = "Richard Willmott" }]
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["cadquery-ocp>=7.7", "PySide6>=6.5", "PyOpenGL>=3.1", "numpy>=1.24", "ezdxf>=1.1", "fonttools>=4.40"]
+dependencies = ["cadquery-ocp>=7.7", "PySide6>=6.5", "PyOpenGL>=3.1", "numpy>=1.24", "ezdxf>=1.1", "fonttools>=4.40", "aiohttp>=3.14.5,<4"]
 
 [project.scripts]
 freeshape = "freeshape.__main__:main"
@@ -19,5 +19,10 @@ freeshape = "freeshape.__main__:main"
 include = ["freeshape*"]
 
 [tool.setuptools.package-data]
-freeshape = ["assets/*", "static/*.html", "addons/**/*.csv", "addons/**/plugin.json", "addons/**/NOTICE.md", "addons/*/*.svg",
+freeshape = ["assets/*", "static/app/**/*", "addons/**/*.csv", "addons/**/plugin.json", "addons/**/NOTICE.md", "addons/*/*.svg",
              "plugin_examples/*.py"]
+
+[tool.pytest.ini_options]
+# A test that is silent for this many seconds has every thread's stack printed (pytest's faulthandler plugin); the
+# run carries on. Without it a hung test prints nothing until the CI job limit kills the shard.
+faulthandler_timeout = 600

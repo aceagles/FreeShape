@@ -1,0 +1,108 @@
+/* The Assembly panel: the Parts list's rows (features.css) with a fixed toggle beside the eye, the Delete under the
+   selected instance, and the read-only mate rows. Sizes and colours are the layout's custom properties on .shell. */
+.instance-fixed[aria-pressed='true'] {
+  color: var(--c-accent);
+}
+.instance-row[data-fixed] .instance-fixed {
+  background: var(--c-accentSoft);
+}
+.instance-row[data-hidden] .instance-fixed {
+  opacity: 0.45;
+}
+.instance-actions {
+  display: flex;
+  padding: var(--sp-4) var(--sp-14) var(--sp-8);
+}
+.instance-delete {
+  box-sizing: border-box;
+  min-height: var(--touch);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-8);
+  padding: 0 var(--sp-14);
+  border: 1px solid var(--c-danger);
+  border-radius: var(--r-sm);
+  background: var(--c-white);
+  color: var(--c-danger);
+  font: inherit;
+  cursor: pointer;
+}
+.instance-delete:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.mate-row {
+  box-sizing: border-box;
+  min-height: var(--feature-row);
+  display: flex;
+  align-items: center;
+  padding: var(--sp-8) var(--sp-14);
+  color: var(--c-ink);
+}
+.mate-row[data-state='suppressed'] .row-name {
+  color: var(--c-muted);
+  text-decoration: line-through;
+}
+.mate-row[data-state='failed'] {
+  background: var(--c-dangerSoft);
+}
+.mate-row[data-state='failed'] .row-name,
+.mate-error {
+  color: var(--c-danger);
+}
+.assembly-error {
+  color: var(--c-danger);
+}
+
+/* Desktop mode (card I9.15): the instance and mate rows at the desktop's density (tokens in shell.css). */
+.shell[data-mode='desktop'] .instance-fixed {
+  color: var(--d-eye-ink);
+}
+.shell[data-mode='desktop'] .instance-fixed[aria-pressed='true'] {
+  color: var(--c-accent);
+}
+.shell[data-mode='desktop'] .instance-row[data-hidden] .instance-fixed {
+  opacity: 1;
+}
+.shell[data-mode='desktop'] .instance-row[data-hidden] .instance-fixed[data-eye='off'] {
+  opacity: 0;
+}
+/* Desktop mode deletes with the Delete key (I9.6) or this small button in the Instances title row (card F18); the
+   panel has no Delete block under the list */
+.shell[data-mode='desktop'] .panel-header .instance-delete-icon {
+  color: var(--d-eye-ink);
+}
+.shell[data-mode='desktop'] .panel-header .instance-delete-icon:not(:disabled):hover {
+  color: var(--c-danger);
+}
+/* a mate is one line, its name only, as on the desktop; the type and the two instances are its tooltip (card F18) */
+.shell[data-mode='desktop'] .mate-row {
+  min-height: var(--d-row-mate);
+  padding: var(--d-row-pad-y) var(--d-row-pad-x);
+  border-radius: var(--d-row-radius);
+  font-size: var(--d-font);
+  line-height: var(--d-line);
+}
+.shell[data-mode='desktop'] .mate-row:hover {
+  background: var(--d-hover);
+}
+.shell[data-mode='desktop'] .mate-row .row-text {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 8px;
+}
+.shell[data-mode='desktop'] .mate-row .row-name {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.shell[data-mode='desktop'] .mate-row .mate-detail {
+  display: none;
+}
+/* a failed mate keeps its error after the name, one line, red */
+.shell[data-mode='desktop'] .mate-row .mate-error {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

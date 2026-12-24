@@ -27,7 +27,9 @@ spare worker is kept warm (`Spares`): a pool already started, its initializer ru
 no tab. Opening or restarting a tab takes the spare and starts the next one in the background.
 
 Threads: call the engine from one thread. `submit` returns a Future that completes on the pool's own thread;
-that callback only updates the tab's own record. With Qt up, the cyclic garbage collector runs only on the GUI
+that callback only updates the tab's own record. A preview that waited behind another (`_queue_preview`) is
+handed to the worker from that thread, with no inputs: the engine's thread sent them ahead of it.
+With Qt up, the cyclic garbage collector runs only on the GUI
 thread (`gui_gc`): the pools' threads allocate while that thread waits on them, and a Qt widget they collected
 would wait for the GUI thread in turn (issue #72).
 """
@@ -41,7 +43,7 @@ import os
 import sys
 import threading
 import time
-from concurrent.futures import Future, ProcessPoolExecutor
+from concurrent.futures import CancelledError, Future, ProcessPoolExecutor
 from concurrent.futures import wait as wait_futures
 from concurrent.futures.process import BrokenProcessPool
 
@@ -130,6 +132,7 @@ class Spares:
                     pool = cand
         if pool is None:
             pool = _new_pool(ctx)
+        _time_warm(pool)
         self.fill(ctx, keep)
         return pool
 
@@ -147,6 +150,25 @@ class Spares:
 
 
 SPARES = Spares()
+
+
+def warm_spare(keep=1):
+    """Start warm workers until `keep` are ready to take a tab. Returns at once: each one starts and imports
+    OCP in the background. For a caller that wants the first tab it opens to find one (`freeshape serve`, F42)."""
+    SPARES.fill(multiprocessing.get_context("spawn"), keep)
+
+
+def _time_warm(pool):
+    """Record on `pool` how long, from now, its worker takes to answer: about 0 for a warm spare, the process
+    start plus `import OCP` for a cold one. Read by `ProcessEngine.worker_wait` (the open timing, F42)."""
+    t0 = time.perf_counter()
+
+    def done(_f):
+        pool.warm_wait_s = time.perf_counter() - t0
+    try:
+        pool.submit(W.probe).add_done_callback(done)
+    except Exception:                    # noqa: BLE001 -- a broken pool: the load that follows reports it
+        pass
 
 
 class _Tab:
@@ -172,6 +194,9 @@ class _Tab:
         self.open_name = None    # the name open_tab_data was given (None: the data's own)
         self.lookup = None       # the blob lookup open_tab_data was given
         self.blobs = {}          # {key: bytes} the worker holds: sent from `lookup`, or returned by it (`tab_data`)
+        self.previews = 0        # preview numbers handed out (I5.4)
+        self.preview_busy = False    # a preview is with the worker (submitted to its pool, not yet answered)
+        self.preview_wait = None     # (arg, Future) of the one preview waiting behind it, or None
         self.lock = threading.Lock()
 
     def take_meta(self, meta):
@@ -201,6 +226,21 @@ def _file_sources(kind, d, path):
                 src["path"] = cand
         out.append(src)
     return out
+
+
+def _superseded(arg):
+    """The answer of a preview a newer request replaced before it started."""
+    return {"preview": arg["number"], "feature": arg["feature"], "ok": False, "outputs": None, "error": None,
+            "superseded": True}
+
+
+def _answer(out, result=None, error=None):
+    """Settle a preview's Future, unless its waiter has cancelled it already."""
+    if out.set_running_or_notify_cancel():
+        if error is not None:
+            out.set_exception(error)
+        else:
+            out.set_result(result)
 
 
 def _wait_exit(proc, timeout):
@@ -302,6 +342,8 @@ class ProcessEngine(Engine):
 
     def _submit(self, t, op, arg=None, seen=(), blobs=None):
         gui_gc.guard()
+        if op == "preview":
+            return self._queue_preview(t, arg)
         self._check_alive(t)
         upstream, key = self._upstream(t, seen)
         self._record_inputs(t, upstream)
@@ -315,6 +357,71 @@ class ProcessEngine(Engine):
 
     def _call(self, t, op, arg=None, seen=()):
         return self._wait(t, self._submit(t, op, arg, seen))
+
+    # ------------------------------------------------------------------ previews (I5.4)
+    def _queue_preview(self, t, arg):
+        """The queue rule for previews. A tab has at most one preview with its worker and one waiting behind it:
+        a request while the worker has one becomes the waiting one, and supersedes the one that was waiting (it
+        never started; its Future answers `superseded`). The waiting one goes to the worker when the one before it
+        answers. So requests made faster than the worker builds cost at most two rebuilds per burst, and the
+        newest is always built. Returns a Future of the answer."""
+        self._check_alive(t)
+        upstream, key = self._upstream(t)
+        self._record_inputs(t, upstream)
+        if key != t.sent:
+            # the inputs as they are now go to the worker first, so a waiting preview can be sent with none (it
+            # runs after every call made before it, on the inputs the last of them handed over)
+            try:
+                t.pool.submit(W.call, "meta", None, upstream, key)
+            except BrokenProcessPool as e:
+                self._died(t, e)
+                raise TabErrored(t.tab, t.error) from e
+            t.sent = key
+        out = Future()
+        with t.lock:
+            busy = t.preview_busy
+            if busy:
+                old, t.preview_wait = t.preview_wait, (arg, out)
+            else:
+                t.preview_busy = True
+        if busy:
+            if old is not None:
+                _answer(old[1], _superseded(old[0]))
+            return out
+        self._send_preview(t, arg, out)
+        return out
+
+    def _send_preview(self, t, arg, out):
+        """Hand one preview to the worker; its answer goes to `out` and then the waiting one, if any, follows.
+        Runs on the engine's thread for the first and on the pool's thread for each that waited."""
+        try:
+            if t.pool is None:
+                raise EngineError(f"tab {t.tab!r} is closed")
+            if t.error is not None:
+                raise TabErrored(t.tab, t.error)
+            fut = t.pool.submit(W.call, "preview", arg)
+        except BaseException as e:      # noqa: BLE001 -- answered through `out`
+            fut = Future()
+            fut.set_exception(e)
+        fut.add_done_callback(lambda f: self._preview_done(t, f, out))
+
+    def _preview_done(self, t, fut, out):
+        err = None
+        try:
+            got = fut.result()
+        except BrokenProcessPool as e:
+            self._died(t, e)
+            err = TabErrored(t.tab, t.error)
+        except CancelledError:
+            err = EngineError(f"tab {t.tab!r} closed before its preview ran")
+        except BaseException as e:      # noqa: BLE001 -- handed to the caller
+            err = e
+        with t.lock:
+            nxt, t.preview_wait = t.preview_wait, None
+            t.preview_busy = nxt is not None
+        _answer(out, got if err is None else None, err)
+        if nxt is not None:
+            self._send_preview(t, *nxt)
 
     # ------------------------------------------------------------------ the Link graph
     def use_document(self, document_id, registry=None):
@@ -561,7 +668,7 @@ class ProcessEngine(Engine):
         """Send one edit to the tab's worker; the Future gives the tab's new revision, or raises EngineError
         for an edit the tab refuses and TabErrored if the worker died first."""
         t = self._get(tab)
-        src = links.source_edit(edit)
+        src = links.source_edit(edit) or self._insert_source(t, edit)
         if src is not None and src not in t.sources:
             t.sources.append(copy.deepcopy(src))                     # so its input goes with the edit
         logged = copy.deepcopy(edit)
@@ -589,6 +696,17 @@ class ProcessEngine(Engine):
         fut.add_done_callback(done)
         return out
 
+    def _insert_source(self, t, edit):
+        """The source an Assembly's `insert` edit reads: the whole Part Studio tab it names, so the Studio's package
+        goes to the worker with the edit. None for any other edit, or a tab that is no Part Studio of this Document
+        (the worker refuses it)."""
+        if t.kind != "assembly" or not isinstance(edit, dict) or edit.get("op") != "insert":
+            return None
+        tab = edit.get("tab")
+        src = {"kind": "studio", "tab": tab, "part": None}
+        hit = self._match(src) if isinstance(tab, str) else None
+        return None if hit is None else dict(src, studio_name=str(hit.name))
+
     def submit_edit(self, tab, edit):
         revision = self._watch(self._get(tab), self.submit(tab, edit))
         self.rebuild_dependents(tab)
@@ -596,6 +714,104 @@ class ProcessEngine(Engine):
 
     def outputs(self, tab):
         return self._call(self._get(tab), "outputs")
+
+    def refs(self, tab, picks, base=None):
+        """Picks turned into stored references by the tab's worker (contract.Engine.refs). A query: no edit is
+        logged, no revision moves and nothing is rebuilt."""
+        if base is None:
+            return self._call(self._get(tab), "refs", picks)
+        return self._call(self._get(tab), "refs", {"picks": picks, "base": base})
+
+    def measure(self, tab, picks):
+        """The measurement of a selection, made by the tab's worker (contract.Engine.measure). A query: no edit is
+        logged, no revision moves and nothing is rebuilt."""
+        return self._call(self._get(tab), "measure", picks)
+
+    def published(self, tab):
+        """What the Part Studio tab `tab` publishes to the tabs that link it, as the worker's `upstream` call gives it
+        (the package a Derived of it is built from): {"parts": [lean parts, Context bodies and surfaces left out],
+        "sketches": [SketchOut dicts], "connectors": [MateConnectorOut dicts], "aliases", "error", ...}; None while
+        the tab is errored. A query, cached as the tab's input of other tabs is (card I10.2: the browser's Derived
+        dialog lists a source's contents from it)."""
+        hit = self._lean(self._get(tab), ())
+        return None if hit is None else hit[1]
+
+    def base_outputs(self, tab, feature):
+        """The model a feature dialog picks against, from the tab's worker (contract.Engine.base_outputs). A query."""
+        return self._call(self._get(tab), "base", feature)
+
+    def hold_blob(self, tab, data):
+        """Bytes (an image a Canvas will name) held among the Part Studio's blobs by its worker; the sha256 key
+        (contract.Engine.hold_blob). Not an edit: no revision moves, the tab is not dirty."""
+        return self._call(self._get(tab), "hold_blob", bytes(data))
+
+    def get_blob(self, tab, key):
+        """The bytes under `key` in the tab's blobs, from its worker (contract.Engine.get_blob). A query."""
+        return self._call(self._get(tab), "get_blob", key)
+
+    def feature(self, tab, feature):
+        """One stored feature and the studio's variables (contract.Engine.feature). A query."""
+        return self._call(self._get(tab), "feature", feature)
+
+    def sketch_frame(self, tab, plane):
+        """A sketch plane's frame and the model edges, from the tab's worker (contract.Engine.sketch_frame). A query."""
+        return self._call(self._get(tab), "sketch_frame", plane)
+
+    def project_edge(self, tab, plane, pick):
+        """One model edge as a sketch entity, from the tab's worker (contract.Engine.project_edge). A query."""
+        return self._call(self._get(tab), "project_edge", {"plane": plane, "pick": pick})
+
+    def export(self, tab, fmt, parts, options):
+        """The tab as it is now, exported by its worker (contract.Engine.export). A query: no edit is logged."""
+        return self._call(self._get(tab), "export", {"format": fmt, "parts": None if parts is None else list(parts),
+                                                      "options": dict(options or {})})
+
+    def _mate_dialog(self, tab, verb, dialog, arg=None):
+        t = self._get(tab)
+        if t.kind != "assembly":
+            raise EngineError(f"only an Assembly has mates (this tab is a {t.kind})")
+        return self._call(t, "mate_dialog", {"verb": verb, "dialog": dialog, "arg": copy.deepcopy(arg)})
+
+    def mate_dialog_open(self, tab, dialog, spec):
+        """Open a mate dialog in the tab's worker (contract.Engine.mate_dialog_open). A query: no edit is logged. A
+        worker that is restarted loses its mate dialogs."""
+        return self._mate_dialog(tab, "open", dialog, spec)
+
+    def mate_dialog_update(self, tab, dialog, changes):
+        """Change and preview a mate dialog in the tab's worker (contract.Engine.mate_dialog_update). A query."""
+        return self._mate_dialog(tab, "update", dialog, changes)
+
+    def mate_dialog_result(self, tab, dialog):
+        """The edit that accepts a mate dialog (contract.Engine.mate_dialog_result). A query."""
+        return self._mate_dialog(tab, "result", dialog)
+
+    def mate_dialog_close(self, tab, dialog):
+        """Forget a mate dialog in the tab's worker (contract.Engine.mate_dialog_close)."""
+        return self._mate_dialog(tab, "close", dialog)
+
+    def start_feature(self, tab, type, picks):
+        """A new feature seeded from picks (contract.Engine.start_feature). A query."""
+        return self._call(self._get(tab), "start_feature", {"type": type, "picks": picks})
+
+    def startable(self, tab, picks):
+        """Which feature types can start with `picks` (contract.Engine.startable). A query."""
+        return self._call(self._get(tab), "startable", picks)
+
+    def submit_preview(self, tab, feature, type, params):
+        """The model with a feature's proposed params, built by the tab's worker (contract.Engine.preview). A query:
+        no edit is logged, no revision moves and nothing is rebuilt. Returns (n, Future); see `_queue_preview` for
+        how a newer request supersedes one that has not started."""
+        t = self._get(tab)
+        if t.kind != "studio":
+            raise EngineError(f"only a Part Studio has a feature preview (this tab is a {t.kind})")
+        src = links.feature_source({"type": type, "params": params})
+        if src is not None and src not in t.sources:
+            t.sources.append(copy.deepcopy(src))      # a Derived's source goes with its preview, as with its edit
+        with t.lock:
+            t.previews += 1
+            n = t.previews
+        arg = {"feature": feature, "type": type, "params": copy.deepcopy(params), "number": n}
+        return n, self._submit(t, "preview", arg)
 
     # ------------------------------------------------------------------ crashes
     def errored(self, tab):
@@ -619,6 +835,10 @@ class ProcessEngine(Engine):
             self._died(t, e)
             raise TabErrored(t.tab, t.error) from e
         return self.outputs(tab)
+
+    def worker_wait(self, tab):
+        """Seconds the tab's last (re)start waited for its worker to be warm (None when not known)."""
+        return getattr(self._get(tab).pool, "warm_wait_s", None)
 
     def pid(self, tab):
         """The tab's worker process id."""

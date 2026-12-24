@@ -8,6 +8,10 @@
 #   check    build, lint and e2e, one runner each, running the harness.jsonc command unchanged.
 #   test     the pytest suite split into SHARDS shards per OCP venv, one runner each. A shard collects
 #            the whole suite and runs every SHARDS-th test id (round robin), exactly as fs-gate does.
+#   web      the Browser client in web/: npm ci, check, build, e2e:static (WebKit), on Node 22 on the runner.
+#   web-e2e  the Browser client's smoke (scripts/web/e2e.sh): npm ci and build on the runner, then the WebKit specs
+#            against a served copy of the example Documents, inside the harness image with no network. Split
+#            into shards, one runner each; the script deals whole slices to shards (see its header).
 #   gate     green only if every job above is green. Wait on this one.
 #
 # Containers run with no network, as a non-root user, with .git mounted read-only, as in fs-gate.
@@ -236,18 +240,99 @@ jobs:
             -v "$PWD:$PWD" -v "$PWD/.git:$PWD/.git:ro" -w "$PWD" \
             --entrypoint sh "$IMAGE" -c "$SCRIPT"
 
+  web:
+    # The Browser client (web/). Runs on the runner with Node, not in the harness container (no network there).
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+      - run: npx playwright install --with-deps webkit
+      - run: npm run e2e:static
+        env:
+          CI: "true"
+
+  web-e2e:
+    # The Browser client against a real `freeshape serve`, under WebKit, in the harness image (Playwright and
+    # WebKit are baked into it by Dockerfile.harness). npm ci runs here because the container has no network;
+    # the script builds the client again from the installed modules.
+    needs: prepare
+    name: web-e2e ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    # In one job the slices S1 to S14 took 21 to 23 minutes (17 Nov), the slowest job of the gate. In three shards
+    # the same timings come to 7 to 8 minutes of specs each plus 1.5 of setup. The limit leaves room to double that.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]          # 1 .. number of shards; the script is told the count from the length of this list
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - run: npm --prefix web run build
+      - name: Pull the harness image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ needs.prepare.outputs.image }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker pull -q "$IMAGE"
+          docker logout ghcr.io
+      - name: scripts/web/e2e.sh
+        env:
+          IMAGE: ${{ needs.prepare.outputs.image }}
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: |
+          docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$PWD:$PWD" -w "$PWD" \
+            --entrypoint sh "$IMAGE" -c "sh scripts/web/e2e.sh --shard=$SHARD"
+      - name: Keep the traces of failed specs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-e2e-traces-shard-${{ matrix.shard }}
+          path: web/test-results/serve
+          if-no-files-found: ignore
+          retention-days: 7
+
   gate:
     if: always()
-    needs: [prepare, check, test]
+    needs: [prepare, check, test, web, web-e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: All gate jobs green
+        # check, test and web-e2e are matrix jobs: their result is success only if every leg succeeded, and
+        # failure or cancelled if any leg failed or was cancelled.
         env:
           PREPARE: ${{ needs.prepare.result }}
           CHECK: ${{ needs.check.result }}
           TEST: ${{ needs.test.result }}
+          WEB: ${{ needs.web.result }}
+          WEBE2E: ${{ needs.web-e2e.result }}
           SHA: ${{ needs.prepare.outputs.sha }}
         run: |
-          echo "commit $SHA: prepare=$PREPARE check=$CHECK test=$TEST"
-          [ "$PREPARE" = success ] && [ "$CHECK" = success ] && [ "$TEST" = success ]
+          echo "commit $SHA: prepare=$PREPARE check=$CHECK test=$TEST web=$WEB web-e2e=$WEBE2E"
+          [ "$PREPARE" = success ] && [ "$CHECK" = success ] && [ "$TEST" = success ] && [ "$WEB" = success ] && [ "$WEBE2E" = success ]

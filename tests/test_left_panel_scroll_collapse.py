@@ -16,10 +16,18 @@ from freeshape.document import Document  # noqa: E402
 from freeshape.ui import panels as P  # noqa: E402
 
 
+_SHOWN = []            # the lists `_list` has shown in the running test
+
+
 @pytest.fixture
 def app():
+    """The QApplication. After the test, every list `_list` showed is closed: a window still shown when Python's
+    cyclic collector frees it on a thread other than this one never returns from its destructor (F45), and the
+    next test files run engine pools whose threads collect."""
     from PySide6.QtWidgets import QApplication
-    return QApplication.instance() or QApplication([])
+    yield QApplication.instance() or QApplication([])
+    while _SHOWN:
+        _SHOWN.pop().close()
 
 
 def _doc(n):
@@ -33,6 +41,7 @@ def _list(app):
     lst = P.FeatureList()
     lst.resize(220, 160)            # room for a few rows only, so the list scrolls
     lst.show()
+    _SHOWN.append(lst)
     app.processEvents()
     return lst
 

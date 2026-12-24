@@ -1,9 +1,11 @@
 """Main window: ties the document, viewport, panels, toolbars and dialogs together."""
 from __future__ import annotations
 
+import base64
 import copy
 import os
 import sys
+import threading
 import weakref
 
 import numpy as np
@@ -18,11 +20,14 @@ from PySide6.QtWidgets import (
 from .. import kernel as K
 from .. import measure as M
 from .. import features as F
+from .. import step_import
 from ..document import PartStudioDoc
 from ..assembly import AssemblyDoc
 from ..drawing import DrawingDoc
 from .. import blobstore
+from .. import doc_archive
 from .. import doc_folder
+from .. import doc_lock
 from .. import docstore
 from .. import doc_registry
 from .. import tabkinds as TK
@@ -33,7 +38,7 @@ from . import theme, navstyles
 from . import filedlg
 from .icons import icon
 from .viewport import Viewport, Pick
-from .panels import LeftPanel, STD_PLANES, DocTabBar, DependenciesPanel
+from .panels import LeftPanel, STD_PLANES, DocTabBar, DependenciesPanel, ROLE_KIND, ROLE_ID
 from .dialogs import FeatureDialog, SketchDialog, pick_to_item
 from .section import SectionPanel
 from .context_bar import ContextBar
@@ -135,6 +140,45 @@ class _DocChip(QToolButton):
             self.style().polish(self)
 
 
+class _LockHold:
+    """The Document lock this window holds and the plain thread that keeps its heartbeat fresh.
+
+    The thread is not the Qt event loop: a rebuild, an import or a hidden-line view can stall the window for longer
+    than the lock timeout, and the server would then see the lock as stale. It touches no widget. When a refresh
+    finds the lock gone it sets `lost` and stops; the window polls `lost` from a QTimer on the Qt thread."""
+
+    def __init__(self, lock, interval):
+        self.lock = lock
+        self.lost = threading.Event()
+        self._stop = threading.Event()
+        self._interval = interval
+        self._thread = threading.Thread(target=self._run, name="freeshape-doc-lock", daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        while not self._stop.wait(self._interval):
+            try:
+                if not self.lock.refresh():
+                    self.lost.set()
+                    return
+            except OSError:
+                pass            # a failed write (share briefly unreachable): try again at the next beat
+
+    def close(self, release=True):
+        """Stop the thread (joined, so it cannot write after this returns), then release the lock."""
+        self._stop.set()
+        if self._thread is not threading.current_thread():
+            self._thread.join(10)
+        if release:
+            try:
+                self.lock.release()
+            except OSError:
+                pass
+
+    def running(self):
+        return self._thread.is_alive()
+
+
 def _sep():
     f = QFrame()
     f.setObjectName("sep")
@@ -152,6 +196,10 @@ class MainWindow(QMainWindow):
         self.doc = None             # the document in the current tab
         self.docs = {}              # tab key -> Document
         self.folder = None          # the open folder Document (doc_folder.FolderDocument), if any
+        self._lock_hold = None      # the Document lock this window holds, with its heartbeat thread (_LockHold)
+        self._lock_ro = None        # {"holder": doc_lock.Holder | None, "lost": bool} while the open Document is read-only
+        self._lock_path = None      # the folder _lock_hold / _lock_ro are about
+        self._lock_takeover = None  # (folder, Lock) handed from take_over to the reopen that follows it
         self._views = {}            # tab key -> saved camera state
         self._studio_counter = 0
         self.mode = "idle"          # idle | dialog | sketch
@@ -218,6 +266,7 @@ class MainWindow(QMainWindow):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         root.addWidget(self._build_topbar())
+        root.addWidget(self._build_lock_banner())
         self.main_stack = QStackedWidget()
         self.main_stack.currentChanged.connect(lambda i: self.doc_label.set_plain(i != 0))   # Home: the name alone
         work = QWidget()
@@ -297,6 +346,7 @@ class MainWindow(QMainWindow):
         pm.addAction(icon("assembly", 16), "Create Assembly", self.new_assembly)
         pm.addAction(icon("drawing", 16), "Create Drawing…", lambda: self.new_drawing())
         plus.setMenu(pm)
+        self._lock_plus = plus
         tl.addWidget(plus)
         # which Document the tabs that follow belong to; hidden while only loose files are open
         self.tab_document = QLabel()
@@ -335,6 +385,7 @@ class MainWindow(QMainWindow):
         hp.clearRecent.connect(self._clear_recent)
         self.setAcceptDrops(True)
         self.setCentralWidget(central)
+        self.main_stack.currentChanged.connect(lambda _i: self._apply_lock_state())     # the banner shows on the work page
 
         self.measure = QLabel(self.viewport)
         self.measure.setStyleSheet("background: rgba(255,255,255,235); border: 1px solid %s; border-radius: 5px;"
@@ -366,6 +417,7 @@ class MainWindow(QMainWindow):
         self.viewport.owner_name = self._pick_owner_name
         self.viewport.label_override = lambda pk: self.asm.row_label(pk) if self.is_asm else None
         self.viewport.doubleClicked.connect(self._viewport_double)
+        self.viewport.canvasPicked.connect(self._canvas_picked)
         self.viewport.hoverChanged.connect(self._hover_changed)
 
     def _build_topbar(self):
@@ -398,6 +450,7 @@ class MainWindow(QMainWindow):
         self._add_action(m, "Open…", self.open_dialog, "Ctrl+O")
         self._add_action(m, "New Document folder…", self._home_new_document)
         self._add_action(m, "Open Document folder…", self.open_document_dialog)
+        self._add_action(m, "Open Document archive…", self.open_document_archive)
         self._add_action(m, "Add files to Document…", self.add_to_document)
         self.recent_menu = m.addMenu("Open recent")
         self.recent_menu.aboutToShow.connect(self._fill_recent)
@@ -405,9 +458,11 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         self._add_action(m, "Save", self.save, "Ctrl+S")
         self._add_action(m, "Save as…", self.save_as, "Ctrl+Shift+S")
+        self._add_action(m, "Save Document archive…", self.save_document_archive)
         m.addSeparator()
         self._add_action(m, "Import STEP / BREP (new tab)…", self.import_step)
         self._add_action(m, "Import STEP / BREP into this tab…", lambda: self.import_step(into_current=True))
+        self._add_action(m, "Insert canvas…", lambda: self.insert_canvas())
         self._add_action(m, "Component library…", self.open_step_library, "Ctrl+Shift+L")
         self._add_action(m, "Export STEP…", lambda: self.export(None, "step"))
         self._add_action(m, "Export STL…", lambda: self.export(None, "stl"))
@@ -429,6 +484,10 @@ class MainWindow(QMainWindow):
         self._add_action(m, "About FreeShape", self.show_about)
         self._add_action(m, "Quit", self.close, "Ctrl+Q")
         menu_btn.setMenu(m)
+        self._lock_actions = [a for a in m.actions() if a.text() in (
+            "New Part Studio", "New Assembly", "New Drawing…", "Add files to Document…", "Save", "Save as…",
+            "Save Document archive…", "Import STEP / BREP (new tab)…", "Import STEP / BREP into this tab…",
+            "Insert canvas…")]
         h.addWidget(menu_btn)
         view_btn = QToolButton()
         view_btn.setObjectName("menuButton")
@@ -680,6 +739,8 @@ class MainWindow(QMainWindow):
               self.nest_for_cutting, "sheet metal dxf laser plasma layout stock", "File"),
             C("import", "Import STEP or BREP", "Open a STEP or BREP file in a new tab.", lambda: self.import_step(),
               "open file", "File"),
+            C("canvas", "Insert canvas", "Place a PNG or JPEG image on a plane or flat face, to sketch over.",
+              lambda: self.insert_canvas(), "image photo picture trace reference drawing", "File"),
             C("import", "Component library", "Search a folder of STEP parts, see their previews and insert one.",
               self.open_step_library, "step parts browse servo motor bearing standard catalogue insert", "File"),
             C("export", "Export", "Export the model as STEP, STL, 3MF, OBJ or BREP.",
@@ -952,6 +1013,8 @@ class MainWindow(QMainWindow):
             self._tb(h, name, tip, lambda _=False, n=name: self.start_feature(n))
         h.addWidget(_sep())
         self._tb(h, "import", "Import STEP (opens in a new tab)", lambda: self.import_step())
+        self._tb(h, "canvas", "Canvas — place a PNG or JPEG image on a plane or flat face, to sketch over",
+                 lambda: self.insert_canvas())
         self._tb(h, "export", "Export STEP / STL / 3MF / OBJ / BREP", lambda: self.export(None, None))
         h.addStretch(1)
         self.btn_section = self._tb(h, "section", "Section view (Shift+X) — select a face or plane first to cut there",
@@ -1170,9 +1233,10 @@ class MainWindow(QMainWindow):
         sc("Shift+S", lambda: self.start_sketch() if self.mode == "idle" and not self.is_dwg else None)
         sc("Shift+E", lambda: self._feature_from_sketch("extrude"))
         sc("Shift+W", lambda: self._feature_from_sketch("revolve"))
-        sc("Shift+F", lambda: self.asm.start_mate("fastened") if self.is_asm else self.start_feature("fillet"))
+        sc("Shift+F", lambda: self._refuse_edit() or (self.asm.start_mate("fastened") if self.is_asm
+                                                      else self.start_feature("fillet")))
 
-        sc("N", lambda: self.dwg.set_tool("note") if self.is_dwg else self._normal_key())
+        sc("N", lambda: self._refuse_edit() or self.dwg.set_tool("note") if self.is_dwg else self._normal_key())
         # Onshape's visibility keys. Window shortcuts, so they work with the focus in a list as well as in the
         # 3D view; where a key does not apply (_vis_key) the widget that would have had it gets it instead.
         self._vis_shortcuts = {}
@@ -1327,6 +1391,60 @@ class MainWindow(QMainWindow):
                 planes.append((("plane", fid), pl, f["name"] if f else "", half * 0.6))
         return planes
 
+    def _canvases_for(self, state):
+        """The Canvas images the 3D view draws (I12.3): each Canvas feature's placed image with its decoded picture,
+        none for a hidden one (the eye in the feature list). The picture is decoded once per blob."""
+        out = []
+        for fid, c in getattr(state, "canvases", {}).items():
+            if fid in self.doc.hidden_features:
+                continue
+            key, img = c.get("blob"), None
+            if not key:                         # a new Canvas dialog still holds its picture inline (I12.4: to calibrate on)
+                key, img = self._dialog_canvas_image(fid)
+            else:
+                img = self._canvas_image(key)
+            out.append(dict(c, id=fid, blob=key, image=img))
+        return out
+
+    def _dialog_canvas_image(self, fid):
+        """(blob key, QImage) of the picture a new Canvas dialog for feature `fid` holds as base64 `data`, else
+        ("", None). The key is the picture's SHA-256, as the blob it becomes on accept."""
+        import base64
+        import binascii
+        import hashlib
+        d = self.dialog
+        data = d.feature["params"].get("data") if d is not None and d.ftype == "canvas" and d.feature["id"] == fid \
+            else None
+        if not isinstance(data, str):
+            return "", None
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except (binascii.Error, ValueError):
+            return "", None
+        key = hashlib.sha256(raw).hexdigest()
+        cache = self.__dict__.setdefault("_canvas_images", {})
+        if key not in cache:
+            from PySide6.QtGui import QImage
+            img = QImage.fromData(raw)
+            cache[key] = None if img.isNull() else img
+        return key, cache[key]
+
+    def _canvas_image(self, key):
+        """The QImage of the blob `key` of this tab (None when it is missing or no image); kept per window."""
+        if not key:
+            return None
+        cache = self.__dict__.setdefault("_canvas_images", {})
+        if key not in cache:
+            from PySide6.QtGui import QImage
+            try:
+                img = QImage.fromData(self.doc._blob_get(key))
+            except (blobstore.BlobError, ValueError, TypeError, AttributeError):
+                img = None
+            cache[key] = None if img is None or img.isNull() else img
+            while len(cache) > 16:                  # the oldest picture goes
+                cache.pop(next(iter(cache)))
+        return cache[key]
+
     def _axes_for(self, state):
         axes = []
         if not self.show_axes:
@@ -1363,10 +1481,13 @@ class MainWindow(QMainWindow):
                 continue
             sketches.append((fid, sr))
         self.viewport.set_scene(parts, self._planes_for(state), sketches, self._axes_for(state))
+        self.viewport.set_canvases(self._canvases_for(state))
         self.viewport.triads = self._connector_triads(state)
 
     # ================================================================== feature dialogs
-    def start_feature(self, ftype, edit_fid=None, preselect=None):
+    def start_feature(self, ftype, edit_fid=None, preselect=None, params=None):
+        if self._refuse_edit():
+            return
         if self.is_asm or self.is_dwg:
             return
         door = ftype if ftype in F.FRONT_DOORS else None        # a front door (I7.9): its type plus a marker
@@ -1390,6 +1511,8 @@ class MainWindow(QMainWindow):
                 taken = {g["name"] for g in self.doc.features}
                 n = next(i for i in range(1, len(taken) + 2) if f"{F.FRONT_DOORS[door][1]} {i}" not in taken)
                 feat["name"] = f"{F.FRONT_DOORS[door][1]} {n}"
+            if params:                                   # e.g. a Canvas's image (insert_canvas)
+                feat["params"].update(params)
             index = self.doc.insert_index()
             is_new = True
             pre = list(preselect) if preselect else list(self.viewport.selection)
@@ -1483,6 +1606,7 @@ class MainWindow(QMainWindow):
         self.dialog = None
         self.mode = "idle"
         vp = self.viewport
+        vp.end_calibrating()
         vp.pick_handler = None
         vp.select_filter = None
         vp.snap_provider = None
@@ -1510,6 +1634,8 @@ class MainWindow(QMainWindow):
         self._populate_lists()
 
     def edit_feature(self, fid):
+        if self._refuse_edit():
+            return
         f = self.doc.feature(fid)
         if f is None or self.mode != "idle":
             return
@@ -1528,6 +1654,8 @@ class MainWindow(QMainWindow):
 
     # ================================================================== sketch mode
     def start_sketch(self, edit_fid=None):
+        if self._refuse_edit():
+            return
         if self.mode != "idle" or self.is_asm or self.is_dwg:
             return
         extra, base = [], None
@@ -2295,6 +2423,71 @@ class MainWindow(QMainWindow):
         if path:
             self.open_any(path)
 
+    # ------------------------------------------------------------------ the .fsdoc archive (ADR 0017)
+    def _pick_archive_to_open(self):
+        path, _ = filedlg.getOpenFileName(self, "Open Document archive", "",
+                                          f"FreeShape Document archives (*{doc_archive.EXTENSION})",
+                                          doc_path=self._doc_path())
+        return path
+
+    def _pick_archive_save_path(self, name):
+        path, _ = filedlg.getSaveFileName(self, "Save Document archive", f"{name}{doc_archive.EXTENSION}",
+                                          f"FreeShape Document archives (*{doc_archive.EXTENSION})",
+                                          doc_path=self._doc_path())
+        return path
+
+    def open_document_archive(self, path=None):
+        """Unpack a `.fsdoc` archive into a new Document folder in the managed folder and open it. Returns the
+        opened FolderDocument, or None."""
+        self._leave_modes()
+        path = path or self._pick_archive_to_open()
+        if not path:
+            return None
+        if not self._close_document():
+            return None
+        try:
+            if os.path.getsize(path) > doc_archive.MAX_BYTES:
+                raise doc_archive.ArchiveError(f"the file is over {doc_archive.MAX_BYTES} bytes")
+            with open(path, "rb") as fh:
+                data = fh.read()
+            name = os.path.splitext(os.path.basename(path))[0]
+            folder = doc_archive.unpack(data, doc_registry.managed_root(), name,
+                                        registry=doc_registry.default_registry())
+        except (K.KernelError, OSError) as e:
+            QMessageBox.critical(self, APP_NAME, f"Could not open the Document archive {path}:\n{e}")
+            return None
+        return self.open_document(folder)
+
+    def save_document_archive(self, path=None):
+        """Save the open Document, then write it as a `.fsdoc` archive. True when the archive was written."""
+        fd = self.folder
+        if fd is None:
+            QMessageBox.information(self, APP_NAME, "Open or create a Document first, then save it as an archive.")
+            return False
+        self._leave_modes()
+        if self.versions_ui.refuse_save() or not self._save_document():
+            return False
+        path = path or self._pick_archive_save_path(fd.name)
+        if not path:
+            return False
+        if not path.lower().endswith(doc_archive.EXTENSION):
+            path += doc_archive.EXTENSION
+        tmp = path + ".tmp"
+        try:
+            data = doc_archive.pack(fd.path)
+            with open(tmp, "wb") as fh:
+                fh.write(data)
+            os.replace(tmp, path)
+        except (K.KernelError, OSError) as e:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            QMessageBox.critical(self, APP_NAME, f"Could not save the Document archive:\n{e}")
+            return False
+        self.status.showMessage(f"Saved the Document archive {path}", 4000)
+        return True
+
     def create_document(self, path, name=None):
         """Make a new Document folder with one empty Part Studio tab and open it."""
         if os.path.isdir(path) and os.listdir(path):
@@ -2345,6 +2538,7 @@ class MainWindow(QMainWindow):
     def _adopt_document(self, fd):
         """Show every tab of an opened Document and make it the open Document."""
         self.folder = fd
+        self._lock_document(fd)
         fd.resolver.flat_pattern_of = self.flat_pattern_of
         loose_blank = [d for d in self.docs.values() if self._is_pristine(d)]
         for tab in fd.tabs:
@@ -2365,6 +2559,7 @@ class MainWindow(QMainWindow):
             self._views.pop(id(d), None)
         self._note_document_tab(fd, active.id if active is not None else None)
         self._add_recent(fd.path)
+        self._apply_lock_state()
         self._refresh_workspaces()
 
     def _close_document(self):
@@ -2387,6 +2582,7 @@ class MainWindow(QMainWindow):
             self._drop_autosave(doc)
             self._remove_tab_silently(doc)
         self.folder = None
+        self._unlock_document()
         self._refresh_workspaces()
         return True
 
@@ -2402,6 +2598,8 @@ class MainWindow(QMainWindow):
         to tab ids. The originals are not touched. Saves the Document, since the copies are new files."""
         if self.folder is None:
             QMessageBox.information(self, APP_NAME, "Open or create a Document first, then add files to it.")
+            return []
+        if self.lock_refusal("add files", write=True):
             return []
         if paths is None:
             paths = self._pick_files_to_add()
@@ -2429,6 +2627,8 @@ class MainWindow(QMainWindow):
 
     def _save_document(self):
         fd = self.folder
+        if self.lock_refusal("save", write=True):
+            return False
         for tab in fd.tabs:
             if tab.doc is not None:
                 tab.name = tab.doc.name
@@ -2448,6 +2648,195 @@ class MainWindow(QMainWindow):
         self._add_recent(fd.path)
         self.status.showMessage(f"Saved {fd.path}", 4000)
         self._refresh_versions()
+        return True
+
+    # ================================================================== Document lock (one program edits a Document)
+    LOCK_PROGRAM = "desktop"                    # the name the server's banner shows; the server's own is "browser"
+    LOCK_TIMEOUT = doc_lock.DEFAULT_TIMEOUT
+    LOCK_INTERVAL = doc_lock.REFRESH_INTERVAL
+    _LOCK_PROGRAMS = {"browser": "the browser client", "desktop": "another FreeShape desktop window"}
+
+    def _holder_label(self, holder):
+        if holder is None:
+            return "another program"
+        return self._LOCK_PROGRAMS.get(holder.program, holder.program)
+
+    def _lock_reason(self):
+        """One line on why the open Document is read-only (the banner and the refusals use it)."""
+        ro = self._lock_ro
+        name = self.folder.name if self.folder is not None else "The Document"
+        if ro is None:
+            return ""
+        who = self._holder_label(ro["holder"])
+        if ro["lost"]:
+            if ro["holder"] is None:
+                return f"The lock on “{name}” was removed, so this window is read-only now."
+            return f"{who[:1].upper() + who[1:]} took over “{name}”, so this window is read-only now."
+        return f"“{name}” is being edited in {who}, so it is open read-only here."
+
+    def _lock_document(self, fd):
+        """Take the lock of the Document folder `fd` (a Document under the same folder keeps what it has), or mark
+        the Document read-only when another program holds it. A folder where the lock file cannot be written opens
+        as it always did, with no lock."""
+        path = fd.path and os.path.abspath(fd.path)
+        if not path or fd.read_only:
+            return
+        if self._lock_path == path and (self._lock_hold is not None or self._lock_ro is not None):
+            return
+        self._unlock_document()
+        pending, self._lock_takeover = self._lock_takeover, None
+        try:
+            if pending is not None and pending[0] == path:
+                lock = pending[1]
+            else:
+                lock = doc_lock.acquire(path, self.LOCK_PROGRAM, self.LOCK_TIMEOUT)
+        except doc_lock.LockHeld as e:
+            self._lock_path = path
+            self._lock_ro = {"holder": e.holder, "lost": False}
+            return
+        except OSError:
+            return
+        self._lock_path = path
+        self._hold_lock(lock)
+
+    def _hold_lock(self, lock):
+        hold = self._lock_hold = _LockHold(lock, self.LOCK_INTERVAL)
+        self.destroyed.connect(lambda *_a, h=hold: h.close())      # a window deleted without closing lets go too
+        timer = getattr(self, "_lock_timer", None)
+        if timer is None:
+            timer = self._lock_timer = QTimer(self)
+            timer.timeout.connect(self._poll_lock)
+            timer.start(500)
+
+    def _unlock_document(self):
+        """Stop the heartbeat thread and release the lock (if it is still ours); forget the read-only state."""
+        hold, self._lock_hold = self._lock_hold, None
+        if hold is not None:
+            hold.close()
+        self._lock_ro = None
+        self._lock_path = None
+        self._apply_lock_state()
+
+    def _poll_lock(self):
+        """On the Qt thread: has the heartbeat thread found the lock taken from us?"""
+        hold = self._lock_hold
+        if hold is not None and hold.lost.is_set():
+            self._lost_lock()
+
+    def _lost_lock(self):
+        """The lock is no longer ours: stop the heartbeat, leave any open tool and turn the window read-only."""
+        hold, self._lock_hold = self._lock_hold, None
+        if hold is None or self._lock_path is None:
+            return
+        hold.close(release=False)
+        holder = doc_lock.holder(self._lock_path, self.LOCK_TIMEOUT)
+        self._lock_ro = {"holder": holder, "lost": True}
+        self._leave_modes()
+        self._apply_lock_state()
+        self._refresh_workspaces()
+        self.status.showMessage(self._lock_reason(), 15000)
+
+    def lock_refusal(self, what, write=False):
+        """The reason `what` is refused (also put on the status bar), or None when the open Document is ours.
+        `write` first reads the lock file, so a lock taken since the last heartbeat is noticed before a write."""
+        if self.folder is None:
+            return None
+        hold = self._lock_hold
+        if write and hold is not None and not hold.lock.still_mine():
+            self._lost_lock()
+        if self._lock_ro is None:
+            return None
+        msg = f"Can't {what}: {self._lock_reason()}"
+        self.status.showMessage(msg, 15000)
+        return msg
+
+    def _edit_locked(self):
+        """The current tab is a tab of a Document this window may not edit."""
+        return self._lock_ro is not None and self.doc is not None and self._folder_tab(self.doc) is not None
+
+    def _refuse_edit(self, doc=None):
+        """True (with a note on the status bar) when `doc`, default the current tab, may not be edited now."""
+        doc = doc or self.doc
+        if self._lock_ro is None or doc is None or self._folder_tab(doc) is None:
+            return False
+        self.status.showMessage(f"Can't edit: {self._lock_reason()}", 8000)
+        return True
+
+    def _build_lock_banner(self):
+        bar = QWidget()
+        bar.setObjectName("lockBanner")
+        bar.setStyleSheet("QWidget#lockBanner { background: #fff4dc; border-bottom: 1px solid #d5d9de; }"
+                          "QWidget#lockBanner QLabel { background: transparent; color: #1f2328; }")
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(12, 6, 12, 6)
+        h.setSpacing(10)
+        self.lock_label = QLabel()
+        self.lock_label.setObjectName("lockBannerText")
+        self.lock_label.setWordWrap(True)
+        h.addWidget(self.lock_label, 1)
+        self.lock_take_over = QToolButton()
+        self.lock_take_over.setObjectName("outlineButton")
+        self.lock_take_over.setText("Take over")
+        self.lock_take_over.setToolTip("Edit this Document here instead. The other program stops being able to save.")
+        self.lock_take_over.clicked.connect(lambda _c=False: self.take_over_lock())
+        h.addWidget(self.lock_take_over)
+        bar.setVisible(False)
+        self.lock_banner = bar
+        return bar
+
+    def _apply_lock_state(self):
+        """Show or hide the banner and enable or disable the editing controls for the current tab."""
+        banner = getattr(self, "lock_banner", None)
+        if banner is None or getattr(self, "viewport", None) is None:
+            return
+        ro = self._edit_locked()
+        banner.setVisible(self._lock_ro is not None and self.folder is not None
+                          and self.main_stack.currentIndex() == 0)
+        if self._lock_ro is not None:
+            self.lock_label.setText(self._lock_reason() + " Editing, saving and Versions are off.")
+        self.tool_stack.setEnabled(not ro)
+        for a in self._lock_actions:
+            a.setEnabled(not ro)
+        self._lock_plus.setEnabled(not ro)
+        if self.is_asm:
+            self.viewport.drag_handler = None if ro else self.asm
+
+    def take_over_lock(self):
+        """Ask, then take the Document's lock from whoever holds it. With nothing unsaved here the Document is read
+        again from disk first-hand (the other program may have saved); with unsaved changes they stay as they are and
+        a save here overwrites what the other program saved."""
+        fd = self.folder
+        if fd is None or self._lock_ro is None:
+            return False
+        who = self._holder_label(self._lock_ro["holder"])
+        unsaved = fd.unsaved_tabs()
+        text = (f"Take over “{fd.name}” from {who}?\n\n{who[:1].upper() + who[1:]} may still be editing it: whatever "
+                "it has not saved is lost, and it cannot save again until it takes the Document back.")
+        if unsaved:
+            text += ("\n\nThis window has unsaved changes to " + ", ".join(f"“{n}”" for n in unsaved) +
+                     ". They are kept, and saving them replaces what the other program saved.")
+        if QMessageBox.question(self, APP_NAME, text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return False
+        path = self._lock_path
+        try:
+            lock = doc_lock.take_over(path, self.LOCK_PROGRAM, self.LOCK_TIMEOUT)
+        except OSError as e:
+            QMessageBox.warning(self, APP_NAME, f"Could not take over the Document:\n{e}")
+            return False
+        self._lock_ro = None
+        self._hold_lock(lock)
+        if not unsaved:
+            old = [t.doc for t in fd.tabs if t.doc is not None and self._tab_index(t.doc) >= 0]
+            cur = self._folder_tab(self.doc)
+            try:
+                fd.reload()
+            except (K.KernelError, OSError, ValueError) as e:
+                QMessageBox.warning(self, APP_NAME, f"The Document is yours now, but reading it again failed:\n{e}")
+            else:
+                self._reload_document_tabs(old, cur.id if cur is not None else None)
+        self._apply_lock_state()
+        self._refresh_workspaces()
+        self.status.showMessage(f"Editing “{fd.name}” here now", 6000)
         return True
 
     # ================================================================== Workspaces (git branches of the Document)
@@ -2490,7 +2879,7 @@ class MainWindow(QMainWindow):
             menu.addSeparator()
             menu.addAction(self.workspace_new)
             menu.addAction(self.merge_action)
-        self.workspace_new.setEnabled(fd is not None and problem is None)
+        self.workspace_new.setEnabled(fd is not None and problem is None and self._lock_ro is None)
         self.merge_action.setText(f"Merge another Workspace into “{current}”…" if current
                                   else "Merge another Workspace…")
         self.doc_label.set_workspace(current, menu if fd is not None else None)
@@ -2533,6 +2922,8 @@ class MainWindow(QMainWindow):
     def _workspace_op(self, what, op):
         """Run a Workspace change (`op(dirty)` on the Document) behind the dirty guard, then reload the tabs."""
         fd = self.folder
+        if self.lock_refusal("change Workspace", write=True):
+            return False
         try:
             if fd is None:
                 return False
@@ -2591,7 +2982,7 @@ class MainWindow(QMainWindow):
     def new_workspace_dialog(self):
         """Ask for a version and a name, then create the Workspace."""
         fd = self.folder
-        if fd is None:
+        if fd is None or self.lock_refusal("start a Workspace", write=True):
             return False
         try:
             versions = fd.versions()
@@ -2620,14 +3011,22 @@ class MainWindow(QMainWindow):
     def _refresh_versions(self):
         """Recompute the Versions buttons and the update badge (on open, close, save and Workspace change)."""
         self.versions_ui.refresh()
+        if self._lock_ro is not None and self.folder is not None:      # a read-only Document makes no Version
+            self.versions_ui.create_btn.setEnabled(False)
+            self.versions_ui.create_btn.setToolTip(f"Unavailable: {self._lock_reason()}")
+            self.versions_ui.updates_btn.setEnabled(False)
 
     def create_version_dialog(self):
+        if self.lock_refusal("create a Version", write=True):
+            return False
         return self.versions_ui.create_dialog()
 
     def versions_dialog(self):
         return self.versions_ui.list_dialog()
 
     def updates_dialog(self):
+        if self.lock_refusal("update links", write=True):
+            return None
         return self.versions_ui.updates_dialog()
 
     # ================================================================== Merge (another Workspace into this one)
@@ -2644,7 +3043,7 @@ class MainWindow(QMainWindow):
         btn = getattr(self, "merge_action", None)
         if btn is not None:
             btn.setVisible(fd is not None)
-            btn.setEnabled(fd is not None and not fd.read_only and fd.git_problem() is None)
+            btn.setEnabled(fd is not None and not fd.read_only and fd.git_problem() is None and self._lock_ro is None)
         self._show_document_warnings(fd)
 
     def _show_document_warnings(self, fd):
@@ -2671,7 +3070,7 @@ class MainWindow(QMainWindow):
     def merge_dialog(self):
         """Ask which Workspace to merge into the current one, then preview and merge it."""
         fd = self.folder
-        if fd is None:
+        if fd is None or self.lock_refusal("merge a Workspace", write=True):
             return False
         try:
             current = fd.current_workspace()
@@ -2694,7 +3093,7 @@ class MainWindow(QMainWindow):
         choices and returns True to merge."""
         from .. import doc_merge
         fd = self.folder
-        if fd is None:
+        if fd is None or self.lock_refusal("merge a Workspace", write=True):
             return False
         self._leave_modes()
         try:
@@ -2792,6 +3191,8 @@ class MainWindow(QMainWindow):
             self.open_document(folder)
             if self.folder is None or self.folder.id != info.get("id"):
                 return False
+        if self._lock_ro is not None:            # someone else holds the Document: recover the tab as a loose file
+            return False
         kind = info.get("kind")
         if kind not in doc_folder.LOADERS:
             return False
@@ -2888,6 +3289,8 @@ class MainWindow(QMainWindow):
         for doc in list(self.docs.values()):
             if not (doc.dirty and self._has_content(doc)):
                 continue
+            if self._lock_ro is not None and self._folder_tab(doc) is not None:
+                continue            # a read-only Document is not ours to write, not even to the autosave folder
             try:
                 links.repair_links(self._resolver_for(doc), doc)
                 if hasattr(doc, "write_blobs"):         # the blobs its data names go first (I4.9)
@@ -3237,18 +3640,25 @@ class MainWindow(QMainWindow):
 
     # ================================================================== undo / misc
     def undo(self):
+        if self._refuse_edit():
+            return
         if self.mode == "sketch":
             self._sk("undo")
         elif self.mode == "idle":
             self.doc.undo()
 
     def redo(self):
+        if self._refuse_edit():
+            return
         if self.mode == "sketch":
             self._sk("redo")
         elif self.mode == "idle":
             self.doc.redo()
 
     def _escape(self):
+        if self.viewport.calibrating is not None:        # Calibrate Canvas (I12.4): Esc ends it, not the dialog
+            self.viewport.calibrating.cancel()
+            return
         if self.is_dwg:
             self.dwg.key(_FakeKey(Qt.Key_Escape))
             return
@@ -3271,6 +3681,8 @@ class MainWindow(QMainWindow):
             self.left.parts.clearSelection()
 
     def _delete_key(self):
+        if self._refuse_edit():
+            return
         if self.is_dwg:
             if self.dwg.selection:
                 self.doc.delete(self.dwg.selection)
@@ -3305,6 +3717,9 @@ class MainWindow(QMainWindow):
 
     # ================================================================== tree interactions
     def _tree_reordered(self, ids, rollback, folders=None):
+        if self._refuse_edit():
+            self._populate_lists()
+            return
         if self.mode != "idle":
             self._populate_lists()
             return
@@ -3334,6 +3749,8 @@ class MainWindow(QMainWindow):
             self.doc.set_folder_open(fo, not info.get("open", True))
 
     def _new_folder(self, ids):
+        if self._refuse_edit():
+            return
         if self.doc is None or self.is_asm or self.is_dwg or self.mode != "idle":
             return
         if not ids:
@@ -3348,6 +3765,8 @@ class MainWindow(QMainWindow):
         self._rename_folder(fo, first=True)
 
     def _rename_folder(self, fo, first=False):
+        if self._refuse_edit():
+            return
         info = self.doc.folders.get(fo)
         if info is None:
             return
@@ -3579,9 +3998,9 @@ class MainWindow(QMainWindow):
         if f["type"] == "context":
             m.addAction("Update context", lambda: self.update_context(fid))
             self._add_context_hide_action(m, fid)
-        if f["type"] in ("sketch", "plane", "axis"):
+        if f["type"] in ("sketch", "plane", "axis", "canvas"):
             sel = [i for i in self.left.features.selected_feature_ids()
-                   if (self.doc.feature(i) or {}).get("type") in ("sketch", "plane", "axis")]
+                   if (self.doc.feature(i) or {}).get("type") in ("sketch", "plane", "axis", "canvas")]
             vis = sel if fid in sel and len(sel) > 1 else [fid]
             hide = any(i not in self.doc.hidden_features for i in vis)
             n = f" {len(vis)} items" if len(vis) > 1 else ""
@@ -3638,6 +4057,8 @@ class MainWindow(QMainWindow):
     def update_context(self, fid=None):
         """Recapture a Context feature of the current studio from its Assembly (one undoable edit). Acts on `fid`,
         else the selected Context row, else the studio's only Context feature."""
+        if self._refuse_edit():
+            return
         tab = self._folder_tab(self.doc)
         if self.is_asm or self.is_dwg or tab is None:
             return
@@ -3679,6 +4100,8 @@ class MainWindow(QMainWindow):
             self.dialog.use_origin()
 
     def _rename_feature(self, fid):
+        if self._refuse_edit():
+            return
         f = self.doc.feature(fid)
         name, ok = QInputDialog.getText(self, "Rename feature", "Name:", text=f["name"])
         if ok and name.strip():
@@ -3730,6 +4153,8 @@ class MainWindow(QMainWindow):
         m.exec(gpos)
 
     def _rename_part(self, pid):
+        if self._refuse_edit():
+            return
         p = self.doc.state.parts[pid]
         name, ok = QInputDialog.getText(self, "Rename part", "Name:", text=p.name)
         if ok and name.strip():
@@ -3744,6 +4169,8 @@ class MainWindow(QMainWindow):
     def _auto_color(self, pids):
         """Give each part a different colour. Doing it again moves along the palette, so a second go gives a
         new set of colours."""
+        if self._refuse_edit():
+            return
         pids = [p for p in pids if p in self.doc.state.parts]
         if not pids:
             return
@@ -4131,6 +4558,8 @@ class MainWindow(QMainWindow):
 
     def _set_part_material(self, pid):
         """Ask for a part's material and store it as a part override (saved with the file)."""
+        if self._refuse_edit():
+            return
         names = ["(none: weighed as PLA)"] + list(M.MATERIALS)
         cur = M.material_name(self.doc.part_overrides.get(pid, {}).get("material"))
         name, ok = QInputDialog.getItem(self, "Material", "Material of this part:", names,
@@ -4199,7 +4628,7 @@ class MainWindow(QMainWindow):
     def _viewport_double(self, pk):
         if self.mode != "idle" or pk is None or self.is_asm:
             return
-        if pk.kind in ("region", "sketch_line"):
+        if pk.kind in ("region", "sketch_line", "canvas"):
             self.edit_feature(pk.key[0])
         elif pk.kind == "plane" and pk.key[0] == "plane":
             self.edit_feature(pk.key[1])
@@ -4499,6 +4928,7 @@ class MainWindow(QMainWindow):
             if self.doc.kind != "drawing":
                 self._views[id(self.doc)] = self.viewport.cam.state()
         self.doc = doc
+        self._apply_lock_state()
         self._refresh_context_bar()
         self.viewport.transparent_ids = set(self._transparent.get(doc, ())) | set(self.tool_transparent)
         self.viewport.clear_selection()
@@ -4518,7 +4948,7 @@ class MainWindow(QMainWindow):
         self.view_stack.setCurrentIndex(0)
         self.tool_stack.setCurrentIndex(2 if asm else 0)
         self.left_stack.setCurrentIndex(1 if asm else 0)
-        self.viewport.drag_handler = self.asm if asm else None
+        self.viewport.drag_handler = self.asm if asm and not self._edit_locked() else None
         self.viewport.triads = []
         self.viewport.ghosts = []
         self._on_doc_changed()                 # (an Assembly or Drawing is refreshed when its inputs change: LiveTabs)
@@ -4584,6 +5014,9 @@ class MainWindow(QMainWindow):
         if i < 0:
             return
         doc = self.docs.get(self.tabs.tabData(i))
+        if doc is not None and self._lock_ro is not None and self._folder_tab(doc) is not None:
+            self._refuse_edit(doc)
+            return
         name, ok = QInputDialog.getText(self, "Rename tab", "Name:", text=doc.name)
         if ok and name.strip():
             doc.name = name.strip()
@@ -4604,6 +5037,9 @@ class MainWindow(QMainWindow):
     def _duplicate_tab(self, i):
         src = self.docs.get(self.tabs.tabData(i))
         if src is None:
+            return
+        if self._lock_ro is not None and self._folder_tab(src) is not None:
+            self._refuse_edit(src)
             return
         import json
         if src.kind == "drawing":
@@ -4645,12 +5081,16 @@ class MainWindow(QMainWindow):
         self._add_tab(doc)
 
     def new_doc(self):
+        if self._refuse_edit():
+            return
         self._leave_tab()
         doc = self._new_document()
         self._register_in_document(doc)
         self._add_tab(doc)
 
     def new_assembly(self):
+        if self._refuse_edit():
+            return
         self._leave_tab()
         self._asm_counter = getattr(self, "_asm_counter", 0) + 1
         a = AssemblyDoc()
@@ -4692,6 +5132,8 @@ class MainWindow(QMainWindow):
 
     def new_drawing(self, preselect=None):
         """Create a Drawing tab of a part, a Part Studio or an Assembly."""
+        if self._refuse_edit():
+            return
         self._leave_modes()
         from .drawing_ui import NewDrawingDialog
         sources = self.drawing_sources()
@@ -4909,7 +5351,7 @@ class MainWindow(QMainWindow):
         if self.versions_ui.refuse_save():
             return False
         if self._folder_tab(self.doc) is not None:
-            return self._save_document()
+            return self._save_document()       # refuses by itself while the Document is read-only
         if not self.doc.path:
             return self.save_as()
         if self.is_asm or self.is_dwg:
@@ -4957,6 +5399,70 @@ class MainWindow(QMainWindow):
         if path:
             self.import_step_file(path, into_current)
 
+    def insert_canvas(self, path=None):
+        """Canvas (I12.3): pick a PNG or JPEG, then the Canvas dialog for it, on the selected plane or flat face (Top
+        when none is selected). The dialog is the generic FeatureDialog built from SCHEMAS["canvas"], the one the
+        Browser client serves. I12.4's Calibrate button attaches to that dialog (FeatureDialog._build, after the
+        schema's rows)."""
+        if self._refuse_edit():
+            return
+        if self.is_asm or self.is_dwg or self.doc is None or getattr(self.doc, "kind", "studio") != "studio":
+            self.status.showMessage("A canvas goes in a Part Studio", 5000)
+            return
+        if self.mode != "idle":
+            self._leave_modes()
+        path = path or self._pick_canvas_image()
+        if not path:
+            return
+        got = self.read_canvas_image(path)
+        if got is None:
+            return
+        self.start_feature("canvas", preselect=list(self.viewport.selection), params=got)
+
+    def _pick_canvas_image(self):
+        """The image file to place (a method of its own, so a test can answer for the file dialog)."""
+        path, _ = filedlg.getOpenFileName(self, "Insert canvas", "", "Images (*.png *.jpg *.jpeg);;All files (*)",
+                                          doc_path=self._doc_path())
+        return path
+
+    def read_canvas_image(self, path):
+        """The params a new Canvas starts with for the image file at `path` ({data, filename, width, height}), or None
+        after telling the person why it is refused. The refusals are the server's: the byte limit, then
+        image_info.check_upload (a PNG or JPEG read from its header, at most MAX_PIXELS); an image the header check
+        refuses is never decoded."""
+        from .. import image_info as II
+        from ..serve import MAX_IMAGE
+        try:
+            size = os.path.getsize(path)
+            if size > MAX_IMAGE:
+                raise II.ImageError(f"The image is over {MAX_IMAGE // (1024 * 1024)} MiB")
+            with open(path, "rb") as fh:
+                raw = fh.read()
+            info = II.check_upload(raw)
+        except II.ImageError as e:
+            QMessageBox.warning(self, APP_NAME, str(e))
+            return None
+        except OSError as e:
+            QMessageBox.warning(self, APP_NAME, f"Cannot read {os.path.basename(path)}: {e.strerror or e}")
+            return None
+        width, height = info.default_size_mm()
+        return {"data": base64.b64encode(raw).decode("ascii"),
+                "filename": II.clean_file_name(os.path.basename(path), info.format), "width": width, "height": height}
+
+    def _canvas_picked(self, fid):
+        """A click on a Selectable canvas in the 3D view: its row in the feature list is selected."""
+        if self.mode != "idle" or self.is_asm or self.is_dwg:
+            return
+        lst = self.left.features
+        for i in range(lst.count()):
+            it = lst.item(i)
+            if it.data(ROLE_KIND) == "feature" and it.data(ROLE_ID) == fid:
+                lst.clearSelection()
+                lst.setCurrentItem(it)
+                it.setSelected(True)
+                lst.scrollToItem(it)
+                return
+
     def open_step_library(self):
         """The Component library browser: one window, kept so its search and scroll position survive."""
         from .step_library_ui import StepLibraryDialog
@@ -4970,12 +5476,16 @@ class MainWindow(QMainWindow):
 
     def _insert_library_part(self, path, into_current):
         """Insert a library part into this tab when it is a Part Studio or an Assembly, else in a new tab."""
+        if self._refuse_edit():
+            return
         if self.mode != "idle":
             self._leave_modes()
         can_take = self.doc is not None and getattr(self.doc, "kind", "studio") in ("studio", "assembly")
         self.import_step_file(path, into_current and can_take)
 
     def import_step_file(self, path, into_current=False):
+        if self._refuse_edit():
+            return
         from .progress import ImportProgress, read_step_in_background
         if into_current and self.is_asm:
             n = self.asm.insert_step(path)
@@ -4993,16 +5503,8 @@ class MainWindow(QMainWindow):
             if not in_engine and not F.is_brep_name(fname) and not read_step_in_background(raw, prog, self):
                 self.status.showMessage("Import cancelled", 5000)
                 return
-            if into_current:
-                doc = self.doc
-            else:
-                doc = PartStudioDoc()
-                doc.name = os.path.splitext(fname)[0]
-            f = doc.make_feature("import")
-            f["name"] = "Import " + fname
-            key = blobstore.key_of(raw)
-            doc._blob_bytes[key] = raw          # held as the file's blob (I4.9), never as base64 text in the feature
-            f["params"] = {"blob": key, "filename": fname}
+            doc = self.doc if into_current else step_import.new_studio(fname)
+            f = step_import.import_feature(fname, raw, doc)   # holds the file as a blob in doc (I4.9)
             prog.stage("Building the parts…")
             self.viewport.progress_cb = prog.step
             if not into_current:
@@ -5178,11 +5680,12 @@ class MainWindow(QMainWindow):
             pass
         if self.studio_engine is not None:
             self.studio_engine.shutdown()
+        self._unlock_document()
         e.accept()
 
     def keyPressEvent(self, e):
         # assembly keys (plain shortcuts would steal the same letters from the sketcher)
-        if self.is_asm and self.mode == "idle":
+        if self.is_asm and self.mode == "idle" and not self._edit_locked():
             k, mods = e.key(), e.modifiers()
             if k == Qt.Key_I and not mods:
                 self.asm.toggle_insert()

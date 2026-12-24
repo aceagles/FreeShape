@@ -358,7 +358,10 @@ def _images(history, sub, generated):
     try:
         if history.IsRemoved(sub):
             return []                # § 6: a deleted element simply has no name
-        return list(history.Generated(sub) if generated else history.Modified(sub))
+        found = history.Generated(sub) if generated else history.Modified(sub)
+        # most elements have no image, and list() of an OCCT list costs ~0.3 ms even when it is empty: asking
+        # first halves the time of a rebuild (F42)
+        return [] if found.IsEmpty() else list(found)
     except Exception:
         return []
 

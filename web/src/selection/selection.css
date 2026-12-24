@@ -1,0 +1,101 @@
+/* The selection chip, as drawn in web/design/layout.html (selection-chip): 52 px high, 44 px buttons. */
+.selection-chip {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  height: 52px;
+  box-sizing: border-box;
+  padding: 0 var(--sp-4) 0 var(--sp-14);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-lg);
+  background: var(--c-white);
+}
+.selection-chip-count {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  margin-right: var(--sp-6);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.selection-chip-swatch {
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  border-radius: 3px;
+  background: var(--c-selection);
+  border: 1px solid var(--c-ink);
+}
+/* nothing selected: the square is an empty outline and the text is muted */
+.selection-chip[data-empty] .selection-chip-swatch {
+  background: transparent;
+  border-color: var(--c-muted);
+}
+.selection-chip[data-empty] .selection-chip-count {
+  color: var(--c-muted);
+}
+.selection-chip-multi {
+  height: var(--touch);
+  padding: 0 var(--sp-14);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: var(--c-white);
+  color: var(--c-ink);
+  font-weight: 600;
+  cursor: pointer;
+}
+.selection-chip-multi[aria-pressed='true'] {
+  border-color: var(--c-accentDark);
+  background: var(--c-accent);
+  color: var(--c-white);
+}
+.selection-chip-clear {
+  height: var(--touch);
+  padding: 0 var(--sp-12);
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--c-accentDark);
+  font-weight: 600;
+  cursor: pointer;
+}
+.selection-chip-clear:disabled {
+  color: var(--c-muted);
+  opacity: 0.55;
+}
+
+/* Desktop mode (I9.9): the mouse's selection box, as the desktop's boxsel.draw_box: left to right blue and solid (what is
+   wholly inside), right to left green and dashed (what it crosses), filled at 15%. */
+.select-box {
+  position: absolute;
+  z-index: 3;
+  box-sizing: border-box;
+  border: 1.3px solid rgb(31 111 209);
+  background: rgb(31 111 209 / 15%);
+  pointer-events: none;
+}
+.select-box[data-crossing] {
+  border: 1.3px dashed rgb(46 160 67);
+  background: rgb(46 160 67 / 15%);
+}
+.select-box[hidden],
+.select-count-badge[hidden] {
+  display: none;
+}
+/* The count beside the cursor when more than one item is selected (the desktop's count_badge). */
+.select-count-badge {
+  position: absolute;
+  z-index: 3;
+  min-width: 18px;
+  box-sizing: border-box;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: #e8891c;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  pointer-events: none;
+  white-space: nowrap;
+}

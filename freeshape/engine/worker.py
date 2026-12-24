@@ -81,8 +81,9 @@ class _StudioView:
         self.packages = {}       # configuration ("": none named) -> the links.StudioPackage link_inputs hands out
 
     def _state(self, parts, pkg):
+        # connectors: what the parent published (read by links.resolve_connectors for an Assembly's instances, I10.3)
         return SimpleNamespace(parts=PartMap(parts, aliases=self.part_aliases), vars=dict(pkg.get("vars") or {}),
-                               sheet={})
+                               sheet={}, connectors={c["id"]: dict(c) for c in pkg.get("connectors") or ()})
 
     def state_for(self, config=None):
         """The state in configuration `config` (as PartStudioDoc.state_for), if the parent sent it; else the
@@ -343,6 +344,35 @@ class _Worker:
             return self.meta()
         if op == "meta":
             return self.meta()
+        if op == "refs":                          # a query: reads the tab as last built, changes nothing
+            if isinstance(arg, dict):             # F3: {"picks", "base"}, picks against a dialog's base model
+                return self.engine.refs(self.tab, arg["picks"], arg["base"])
+            return self.engine.refs(self.tab, arg)
+        if op == "measure":                       # a query: the measurement of a selection (F38), changes nothing
+            return self.engine.measure(self.tab, arg)
+        if op == "base":                          # a query: the model a feature dialog picks against (F3)
+            return self.engine.base_outputs(self.tab, arg)
+        if op == "hold_blob":                     # keeps bytes in this tab's blobs, changes no edit or revision (I12.2)
+            return self.engine.hold_blob(self.tab, arg)
+        if op == "get_blob":                      # a query: the bytes of one blob of this tab (I12.2)
+            return self.engine.get_blob(self.tab, arg)
+        if op == "feature":                       # a query: one stored feature and the variables, changes nothing
+            return self.engine.feature(self.tab, arg)
+        if op == "start_feature":                 # a query: a new feature seeded from picks (I6.1)
+            return self.engine.start_feature(self.tab, arg["type"], arg["picks"])
+        if op == "startable":                     # a query: which types can start with these picks (I6.1)
+            return self.engine.startable(self.tab, arg)
+        if op == "preview":                       # a query: the model with proposed params, changes nothing (I5.4)
+            got = self.engine._get(self.tab).preview(arg["feature"], arg["type"], arg["params"])
+            return {"preview": arg["number"], **got}
+        if op == "sketch_frame":                  # a query: a sketch plane's frame and the model edges (I7.1)
+            return self.engine.sketch_frame(self.tab, arg)
+        if op == "project_edge":                  # a query: one model edge as the sketch entity it gives (I7.1)
+            return self.engine.project_edge(self.tab, arg["plane"], arg["pick"])
+        if op == "mate_dialog":                   # an Assembly's mate dialog session (I10.5): a query, kept in this worker
+            return self.engine._get(self.tab).mate_dialog(arg["verb"], arg["dialog"], arg.get("arg"))
+        if op == "export":                        # a query: the tab as it is now, written to a temporary file (I11.3)
+            return self.engine._get(self.tab).export(arg["format"], arg["parts"], arg["options"])
         if op == "data":
             return self.data()
         raise EngineError(f"unknown worker call {op!r}")

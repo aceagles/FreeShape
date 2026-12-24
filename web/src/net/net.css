@@ -1,0 +1,60 @@
+/* The connection debug panel (opened from the top bar's connection state, see src/shell). */
+.net-panel {
+  display: grid;
+  gap: 8px;
+  min-width: 260px;
+  font-size: 14px;
+  color: #1f2328;
+}
+.net-panel p {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.net-up::before,
+.net-down::before {
+  content: '';
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 8px;
+  border-radius: 50%;
+}
+.net-up::before {
+  background: #2e9e44;
+}
+.net-down::before {
+  background: #ffc740;
+}
+.net-rtt {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 16px;
+  margin: 0;
+}
+.net-rtt dt {
+  color: #5c6570;
+}
+.net-rtt dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.net-panel button {
+  min-height: 44px;
+  border: 1px solid #d5d9de;
+  border-radius: 8px;
+  background: #f5f6f8;
+  color: #1f2328;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.net-copied {
+  min-height: 1em;
+  color: #5c6570;
+  font-size: 13px;
+}
+.net-copied:empty {
+  display: none;
+}

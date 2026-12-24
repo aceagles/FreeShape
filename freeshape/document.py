@@ -64,6 +64,11 @@ def _migrate_part_ids(data):
 M.register("document", _migrate_part_ids)
 
 
+# feature types that keep a file of their own as a held blob: an "import" its STEP file (I4.9), a "canvas" its
+# image (I12.1). Each is added with the file inline (base64 `params.data`) and saved naming it by `params.blob`.
+BLOB_FILE_TYPES = ("import", "canvas")
+
+
 def _import_params_with_blob(params, key):
     """An "import" feature's params with its inline base64 `data` replaced, in place, by `blob`: its key."""
     return {("blob" if k == "data" else k): (key if k == "data" else v) for k, v in params.items()}
@@ -343,11 +348,30 @@ class PartStudioDoc:
     def _hold_import(self, feat):
         """An "import" feature made with its STEP file inline (base64 `params.data`, as the Import command makes
         it) is turned, in place and before it first builds, into the form the file keeps: `params.blob`, the
-        bytes held until the next save (I4.9)."""
+        bytes held until the next save (I4.9). A "canvas" is held the same way (I12.1), and a width or height it
+        leaves as None is filled in from the image (features.canvas_size) when the image can be read."""
         stored = self._file_feature(feat)
         if stored is not feat:
             feat["params"] = stored["params"]
+        if feat.get("type") == "canvas":
+            self._size_canvas(feat)
         return feat
+
+    def _size_canvas(self, feat):
+        p = feat.get("params")
+        if not isinstance(p, dict) or (p.get("width") is not None and p.get("height") is not None):
+            return
+        from . import image_info
+        from .features import canvas_size
+        key = p.get("blob")
+        try:
+            info = image_info.read_info(self._blob_get(key) if isinstance(key, str) and key else None)
+        except (image_info.ImageError, blobstore.BlobError, ValueError, TypeError):
+            return                  # unreadable: the feature builds red and says why
+        try:
+            p["width"], p["height"] = canvas_size(p, info)
+        except (TypeError, ValueError, ZeroDivisionError):
+            return
 
     def add_feature(self, feat, index=None):
         self._hold_import(feat)
@@ -553,6 +577,9 @@ class PartStudioDoc:
             if entry is not None:
                 params.update(stored=entry, stored_get=self._blob_get)
             return dict(f, params=params)
+        if f.get("type") in BLOB_FILE_TYPES and not f.get("suppressed") and (f.get("params") or {}).get("blob"):
+            h.update(b"1" if self._has_blob(f["params"]["blob"]) else b"0")   # a canvas's image blob
+            return dict(f, params=dict(f["params"], resolved=self._blob_get))
         if f.get("type") not in links.SOURCE_FEATURES or f.get("suppressed"):
             return f
         if f.get("type") == "variable_studio_ref":
@@ -1160,26 +1187,29 @@ class PartStudioDoc:
         return key
 
     def _file_feature(self, f):
-        """`f` as the file holds it: an "import" feature names its STEP file by blob key (I4.9)."""
+        """`f` as the file holds it: an "import" feature names its STEP file by blob key (I4.9), a "canvas" its
+        image (I12.1)."""
         p = f.get("params")
-        if f.get("type") == "import" and isinstance(p, dict) and isinstance(p.get("data"), str) and p["data"]:
+        if f.get("type") in BLOB_FILE_TYPES and isinstance(p, dict) and isinstance(p.get("data"), str) and p["data"]:
             key = self._import_key(p["data"])
             if key is not None:
                 return dict(f, params=_import_params_with_blob(p, key))
         return f
 
     def _import_blobs(self, has=None):
-        """{key: bytes} of the STEP file of every "import" feature that can be read now (a missing one stays
-        missing; its feature is red). One that `has(key)` says is there already, and is not held in memory, is
-        left out rather than read (#64: a save to the folder that holds it never loads the file)."""
+        """{key: bytes} of the STEP file of every "import" feature, and the image of every "canvas", that can be
+        read now (a missing one stays missing; its feature is red). One that `has(key)` says is there already, and
+        is not held in memory, is left out rather than read (#64: a save to the folder that holds it never loads
+        the file)."""
         out = {}
         for f in self.features:
-            key = (self._file_feature(f).get("params") or {}).get("blob") if f.get("type") == "import" else None
+            key = (self._file_feature(f).get("params") or {}).get("blob") if f.get("type") in BLOB_FILE_TYPES \
+                else None
             if isinstance(key, str):
                 if key not in self._blob_bytes and has is not None and has(key):
                     continue
-                try:
-                    out[key] = self._import_get(key)
+                try:                # a STEP file is read with the import size limit, an image with the usual one
+                    out[key] = self._import_get(key) if f.get("type") == "import" else self._blob_get(key)
                 except blobstore.BlobError:
                     continue
         return out

@@ -13,7 +13,7 @@ Nothing else goes in: no `.git`, no lock file, no other dot-file, no autosave an
 name. Versions and Workspaces are not carried. Entry names are sorted after the marker and every entry has the
 same fixed time and mode, so packing the same folder twice gives the same bytes.
 
-`pack(folder) -> bytes` reads the folder through docstore.FolderStore and the blob store, so a tab file that is
+`pack_store(store) -> bytes` reads any DocumentStore; `pack(folder)` is `pack_store(FolderStore(folder))`, so a tab file that is
 a symlink or resolves outside the folder, a blob folder that is a symlink and a blob whose content is not its
 key are refused with the same checks a Document open makes.
 
@@ -130,17 +130,29 @@ def _attributes(folder):
         return fh.read(MAX_BYTES + 1)
 
 
-def _entries(folder):
-    """{entry name: bytes} of everything a Document folder's archive holds, the marker aside."""
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+
+
+def _blob_keys(store, blobs, tab_id, data):
+    """Keys of the blobs of tab `tab_id`. A store that can list them (a folder's `blobs/`) does; any other store
+    gives the keys its tab data names that it holds."""
+    keys = getattr(blobs, "keys", None)
+    if keys is not None:
+        return keys()
+    named = set(_HEX64.findall(data.decode("utf-8", "replace")))
+    return sorted(k for k in named if store.has_blob(k, tab_id))
+
+
+def _entries(store):
+    """{entry name: bytes} of everything the archive of the DocumentStore `store` holds, the marker aside."""
     from . import doc_folder as DF
-    store = DS.FolderStore(folder)
     try:
         raw = store.read_manifest(max_bytes=MAX_BYTES)
     except FileNotFoundError:
-        raise ArchiveError(f"{folder} is not a Document folder: it has no {DS.MANIFEST_NAME}") from None
+        raise ArchiveError(f"{store.describe()} is not a Document: it has no {DS.MANIFEST_NAME}") from None
     manifest = DF.FolderDocument._read_manifest(raw)
     out = {DS.MANIFEST_NAME: bytes(raw)}
-    attributes = _attributes(folder)
+    attributes = _attributes(store.folder) if store.has_folder else None
     if attributes is not None:
         out[ATTRIBUTES_NAME] = attributes
     for entry in manifest.get("tabs", []):
@@ -151,10 +163,13 @@ def _entries(folder):
         _check_name(rel, f"{label}: its file")
         if rel in out:
             raise ArchiveError(f"{label}: its file {file!r} is named by another tab too")
-        with open(store.checked_tab_path(tab_id), "rb") as fh:
-            out[rel] = fh.read(MAX_BYTES + 1)
+        if store.has_folder:
+            with open(store.checked_tab_path(tab_id), "rb") as fh:
+                out[rel] = fh.read(MAX_BYTES + 1)
+        else:
+            out[rel] = bytes(store.read_tab(tab_id))
         blobs = store.blobs(tab_id)
-        for key in blobs.keys():
+        for key in _blob_keys(store, blobs, tab_id, out[rel]):
             name = posixpath.join(posixpath.dirname(rel), "blobs", key)
             if name not in out:
                 try:
@@ -169,10 +184,16 @@ def _marker():
 
 
 def pack(folder) -> bytes:
-    """The `.fsdoc` archive of the Document folder at `folder`, as saved on disk. Raises ArchiveError (a
-    K.KernelError) when the folder is not a Document, a tab file or blob is refused by the store's checks, or the
-    result would be refused by `unpack`."""
-    entries = _entries(folder)
+    """The `.fsdoc` archive of the Document folder at `folder`, as saved on disk: `pack_store` over a FolderStore."""
+    return pack_store(DS.FolderStore(folder))
+
+
+def pack_store(store) -> bytes:
+    """The `.fsdoc` archive of the Document in any DocumentStore (a folder, a hosted Workspace head). Raises
+    ArchiveError (a K.KernelError) when the store holds no Document, a tab file or blob is refused by the store's
+    checks, or the result would be refused by `unpack`. A store that cannot list a tab's blobs contributes those its
+    tab data names by hash. `.gitattributes` is carried only from a store with a folder."""
+    entries = _entries(store)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for name, data in [(MARKER_NAME, _marker())] + sorted(entries.items()):

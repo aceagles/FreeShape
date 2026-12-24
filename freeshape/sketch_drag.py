@@ -55,10 +55,14 @@ class SketchDrag:
                 x[i] = float(sk.entities[k]["r"])
         at = {(ORIGIN, 0): 0.0, (ORIGIN, 1): 0.0, **{k: float(x[i]) for k, i in idx.items()}}
         eqs = []
-        for _cid, f, keys in sk._equations():
+        ties = {c["id"] for c in sk.constraints if c["type"] in ("pattern", "cpattern")}
+        tied = set()                             # the equations of a live pattern's ties (sketch_ops: one a copied point)
+        for cid, f, keys in sk._equations():
             r = np.atleast_1d(np.asarray(f(at.__getitem__), float))
             if np.all(np.isfinite(r)) and float(np.max(np.abs(r))) <= WAS_MET:
                 eqs.append((f, sorted({k for k in keys if k in idx}, key=idx.get), len(r)))
+                if cid in ties:
+                    tied.add(id(f))
         ent = sk.entities[self.item] if self.kind == "entity" else None
         rim = ent is not None and ent["type"] == "circle"
         if self.kind == "point":
@@ -69,6 +73,7 @@ class SketchDrag:
         # only what the constraints join to the dragged item can move, so only that is solved
         eqs, keys = self._joined(eqs, [k for k in seed if k in idx])
         self.eqs, self.idx, self.n = eqs, {k: i for i, k in enumerate(keys)}, len(keys)
+        self.patterned = any(id(f) in tied for f, _ks, _m in eqs)       # a live pattern moves with this drag
         self._at = at
         self.x = self.x0 = np.array([at[k] for k in keys], float)
         self.m = sum(m for _f, _k, m in eqs)
@@ -150,6 +155,21 @@ class SketchDrag:
             u, s, vt = np.linalg.svd(J, full_matrices=True)
             rank = int(np.sum(s > 1e-6 * max(1.0, float(s[0]) if len(s) else 1.0)))
             fix = -(vt[:rank].T / s[:rank]) @ u[:self.m, :rank].T
+            if rank < len(s) and self.patterned:
+                # Something counted as no constraint, by its size against the largest. That size is the units of a row
+                # as much as what the row holds: an angle between two long lines changes little per mm, and the largest
+                # grows with every row that shares a point. So in a live pattern of some tens of copies the angle that
+                # sets its step fell under the cut, and the drag was led along a way the constraints do not allow (every
+                # step failed: nothing moved). Look again with every row at length 1, which has the same rank and the
+                # same null space. Rows that really say nothing new stay out; when none comes back the first answer
+                # stands, as it was. Only with a pattern in the drag: any other sketch is cut as it always was.
+                size = np.linalg.norm(J, axis=1)
+                scale = 1.0 / np.where(size > 1e-12, size, 1.0)
+                un, sn, vtn = np.linalg.svd(J * scale[:, None], full_matrices=True)
+                again = int(np.sum(sn > 1e-6 * max(1.0, float(sn[0]))))
+                if again > rank:
+                    rank, vt = again, vtn
+                    fix = -(vtn[:rank].T / sn[:rank]) @ (un[:self.m, :rank].T * scale[:self.m])
             null = vt[rank:].T
         else:
             fix, null = np.zeros((n, 0)), np.eye(n)

@@ -507,6 +507,79 @@ def test_the_pattern_angle_and_spacing_are_dimensions_that_move_the_copies_and_l
     assert s.sk.P(a) == pytest.approx([10, 0], abs=1e-6)
 
 
+def _free_pattern(shape, radius, count, angle):
+    """A free source `radius` from a free centre point: a circle, a line or a rectangle (1, 2 or 4 points a copy), and
+    a line to pattern along. `angle` None: a linear pattern of `count`, else a circular one over `angle` degrees.
+    Returns (session, made, the source's first point, the centre point)."""
+    sk = Sketch()
+    centre = sk.add_point(0, 0)
+    sk.add_point_entity(centre)
+    if shape == "circle":
+        ids = [sk.add_circle(sk.add_point(radius, 0), 2.0)]
+    elif shape == "line":
+        ids = [sk.add_line(sk.add_point(radius, 0), sk.add_point(radius + 5, 0))]
+    else:
+        p = [sk.add_point(radius + u, v) for u, v in ((0, -2), (4, -2), (4, 2), (0, 2))]
+        ids = [sk.add_line(p[i], p[(i + 1) % 4]) for i in range(4)]
+    far = sk.add_line(sk.add_point(-40, -radius - 50), sk.add_point(60, -radius - 50), True)
+    sk.solve()
+    s = _new(sk.to_dict())
+    if angle is None:
+        made = s.linear_pattern({"ids": ids, "line": far, "at": [50, -radius - 50], "count": count, "spacing": 7})
+    else:
+        made = s.circular_pattern({"ids": ids, "centre": {"at": [0, 0], "point": centre}, "count": count,
+                                   "angle": angle})
+    return s, made, s.sk.entity_points(ids[0])[0], centre
+
+
+# FS-78: a free pattern used not to drag at all from some tens of copies on. The drag's rank cut measured each
+# constraint against the largest singular value, which grows with the copies, and the angle that sets the pattern's
+# step (small per mm, smaller the further out) fell under it. The first four sizes are ones that froze; the rest are
+# the limit, a part turn, a large and a small radius, and linear patterns.
+@pytest.mark.parametrize("shape,radius,count,angle", [
+    ("rect", 100, 24, 360), ("rect", 100, 36, 360), ("line", 100, 30, 360), ("circle", 100, 38, 360),
+    ("circle", 500, 22, 360), ("circle", 100, 51, 90), ("circle", 10, 161, 360), ("rect", 2000, 41, -200),
+    ("rect", 100, 12, None), ("line", 100, 81, None), ("circle", 100, 161, None)])
+@pytest.mark.parametrize("which", ["source", "copy"])
+def test_a_free_pattern_drags_at_every_size_and_stays_a_pattern(shape, radius, count, angle, which):
+    s, made, source, centre = _free_pattern(shape, radius, count, angle)
+    assert s._status["ok"] and _held(s.sk, made) < 1e-6
+    pid = source if which == "source" else s.sk.entity_points(made["entities"][len(made["entities"]) // 2])[0]
+    at = np.array(s.sk.P(pid), float)
+    s.drag_begin({"point": pid, "at": [float(v) for v in at]})
+    for k in (1, 2, 3):                                             # three moves, as a pointer gives them
+        got = s.drag_move({"at": [float(at[0] + k), float(at[1] + 2 * k / 3)]})
+        assert got["held"] is False, f"move {k}"
+    s.drag_end(False)
+    assert s.sk.P(pid) == pytest.approx(at + np.array([3.0, 2.0]), abs=1e-3), "the dragged point is at the pointer"
+    assert s._status["ok"] and _held(s.sk, made) < 1e-6
+    if angle is not None:
+        one = abs(angle) / (count if abs(angle) == 360 else count - 1)
+        assert abs(math.degrees(OPS._pattern_step(s.sk, made["pattern"]))) == pytest.approx(one, abs=1e-6)
+
+
+def test_a_patterns_step_angle_cannot_be_set_to_0_and_another_angle_can():
+    s, made, source, centre = _free_pattern("circle", 30, 6, 360)
+    (step,) = [c for c in s.sk.constraints if c["type"] == "angle"]
+    before = _snapshot(s)
+    for value in (0, 360, "0"):
+        with pytest.raises(SketchError, match="dimension.set.value: a pattern's step of 0"):
+            s.dimension_set({"constraint": step["id"], "value": value})
+    assert _snapshot(s) == before
+    s.dimension_set({"constraint": step["id"], "value": 45})
+    assert s._status["ok"] and _held(s.sk, made) < 1e-6
+    # an angle that is not a pattern's step is not refused for that reason (what the solve makes of 0 is as before)
+    sk = Sketch()
+    a, b = sk.add_line(sk.add_point(0, 0), sk.add_point(10, 0)), sk.add_line(sk.add_point(0, 5), sk.add_point(10, 9))
+    k = sk.add_constraint("angle", a, b, value=20.0)
+    sk.solve()
+    t = _new(sk.to_dict())
+    try:
+        t.dimension_set({"constraint": k["id"], "value": 0})
+    except SketchError as err:
+        assert "pattern" not in str(err)
+
+
 def test_deleting_one_copy_leaves_the_others_held_and_deleting_the_source_frees_them():
     d, line, a, b = _spoke(fixed=True)
     s = _new(d)
@@ -670,18 +743,24 @@ def test_a_pattern_holds_at_most_max_pattern_points_copied_points_and_the_limit_
         for run, body in ((s.circular_pattern, {"ids": ids, "centre": [0, 0]}),
                           (s.linear_pattern, {"ids": ids, "line": far, "at": [50, -20], "spacing": 1})):
             for extra in ({}, {"preview": True}):
-                with pytest.raises(SketchError, match=f"count: a pattern holds at most {MAX_PATTERN_POINTS}"):
+                with pytest.raises(SketchError, match=f"count: the patterns of a sketch hold at most {MAX_PATTERN_POINTS} copied"):
                     run({**body, "count": over, **extra})
     assert _snapshot(s) == before
     # it is exact (shown with a small limit, so the test makes no large pattern)
     monkeypatch.setattr("freeshape.sketch_session.MAX_PATTERN_POINTS", 12)
     for ids, most in (([c], 13), (box, 4)):
-        with pytest.raises(SketchError, match="count: a pattern holds at most 12 copied points"):
+        with pytest.raises(SketchError, match="count: the patterns of a sketch hold at most 12 copied points"):
             s.circular_pattern({"ids": ids, "centre": [0, 0], "count": most + 1})
         made = s.circular_pattern({"ids": ids, "centre": [0, 0], "count": most})
         assert len(made["entities"]) == (most - 1) * len(ids) and s._status["ok"] and _held(s.sk, made) < 1e-6
         s.undo()
     assert _snapshot(s)[0] == before[0]
+    # it is over all the patterns of the sketch: 8 points held already leave room for 4 more, not for 5
+    s.circular_pattern({"ids": box, "centre": [0, 0], "count": 3})
+    with pytest.raises(SketchError, match="12 copied points between them, and 5 copies .* would make it 13"):
+        s.linear_pattern({"ids": [c], "line": far, "at": [50, -20], "count": 6, "spacing": 3})
+    made = s.linear_pattern({"ids": [c], "line": far, "at": [50, -20], "count": 5, "spacing": 3})
+    assert len(made["entities"]) == 4
 
 
 def test_any_of_the_three_is_refused_during_a_drag_and_leaves_the_drag_alone():

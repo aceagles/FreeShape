@@ -37,7 +37,9 @@ MAX_STEP_CONSTRAINTS = 64       # constraints one add message may attach
 MAX_EXPR = 200                  # characters of an expression a dimension or fillet may take
 MAX_IDS = 1000                  # ids one delete or construction message may name
 MAX_PATTERN_COUNT = 500         # instances one linear or circular pattern may make (the desktop has no limit)
-MAX_PATTERN_POINTS = 160        # copied points one pattern may hold (copies x the points of what is copied). Every
+MAX_PATTERN_POINTS = 160        # copied points the patterns of a sketch may hold between them (copies x the points of
+#                                 what is copied; a pattern made here is refused past it, a sketch that has more opens
+#                                 as it is). Every
 #                                 one is a constraint the solver meets on each step and each drag move, and the cost
 #                                 climbs steeply: measured with one BLAS thread, 156 points make in 0.13 s and drag
 #                                 in under 0.1 s a move; 199 take 0.6 s and 4 s; 499 take 15 s and 100 s
@@ -591,6 +593,11 @@ class SketchSession:
         text = value if isinstance(value, str) else None
         v = self._number(value, "dimension.set.value", angle=(c["type"] == "angle"),
                          positive=(c["type"] != "angle")) if value is not None else None
+        if v is not None and c["type"] == "angle" and abs(math.sin(math.radians(v))) < 1e-9 \
+                and math.cos(math.radians(v)) > 0 and any(
+                    set(c["refs"]) == {line, pat.get("line2")} for line, pat in OPS.pattern_lines(self.sk).items()):
+            # the step of a circular pattern (the angle between its two lines): as when the pattern is made
+            raise SketchError("dimension.set.value: a pattern's step of 0 would put every copy on its original")
         out = {}
 
         def change():
@@ -738,14 +745,18 @@ class SketchSession:
 
     def _copy_room(self, ids, copies, extra=0):
         """Refuse, before anything is copied, a pattern whose copies (and the `extra` points and construction lines
-        of its own a live pattern adds) would not fit MAX_ITEMS, or would hold more than MAX_PATTERN_POINTS points."""
+        of its own a live pattern adds) would not fit MAX_ITEMS, or would bring what the sketch's patterns hold
+        past MAX_PATTERN_POINTS points."""
         pts = {p for i in ids for p in self.sk.entity_points(i)}
         if len(self.sk.points) + len(self.sk.entities) + copies * (len(ids) + len(pts)) + extra > MAX_ITEMS:
             raise SketchError(f"count: the copies would make the sketch hold more than {MAX_ITEMS} points and "
                               "entities")
-        if copies * len(pts) > MAX_PATTERN_POINTS:
-            raise SketchError(f"count: a pattern holds at most {MAX_PATTERN_POINTS} copied points, and {copies} "
-                              f"copies of this selection have {copies * len(pts)}; pattern fewer or simpler items")
+        # every pattern of the sketch is solved together, so what they hold between them is what counts
+        held = sum(1 for c in self.sk.constraints if c["type"] in ("pattern", "cpattern"))
+        if held + copies * len(pts) > MAX_PATTERN_POINTS:
+            raise SketchError(f"count: the patterns of a sketch hold at most {MAX_PATTERN_POINTS} copied points "
+                              f"between them, and {copies} copies of this selection would make it "
+                              f"{held + copies * len(pts)}; pattern fewer or simpler items")
 
     @staticmethod
     def _pattern_of(sk, new):

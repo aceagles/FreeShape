@@ -509,8 +509,9 @@ constraints. A pattern is live, as the desktop's (FS-78): besides the copies it 
 holds the copy its number of steps from its original. So a copy cannot be dragged off its place, and moving the
 originals, the centre or the pattern's dimension moves every copy. Ids are entity ids (a point id is refused); a count,
 spacing or angle is a number or an expression (not kept); every refusal is the error message naming the field, and the
-sketch, its status and both stacks are as they were. A pattern holds at most 160 copied points (copies times the
-points of the items copied; sketch_session.MAX_PATTERN_POINTS): more is refused, naming "count".
+sketch, its status and both stacks are as they were. The patterns of a sketch hold at most 160 copied points between
+them (copies times the points of the items copied; sketch_session.MAX_PATTERN_POINTS): a pattern that would pass it is
+refused, naming "count". sketch.dimension.set refuses 0 for the angle between a circular pattern's two lines.
   sketch.mirror {"type": "sketch.mirror", "ids": [entity id, ...], "line": a line's id that is not in ids,
                 "preview"?: bool}  copies linked by one symmetric constraint per point pair naming the line, equal for
                 circles; points on the line are shared. made {"entities": [the new ids]}.

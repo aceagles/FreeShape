@@ -305,7 +305,8 @@ class Workspace:
     def save(self, folder):
         """Write every document as a file in `folder` (Name.fshape / .fasm / .fdwg); returns the paths."""
         os.makedirs(folder, exist_ok=True)
-        ext = {"studio": ".fshape", "assembly": ".fasm", "drawing": ".fdwg"}
+        from . import tabkinds
+        ext = {kind: tabkinds.get(kind).ext for kind in ("studio", "assembly", "drawing")}
         files = []
         for b in sorted(self.items, key=lambda b: {"studio": 0, "assembly": 1, "drawing": 2}[b.kind]):
             safe = re.sub(r'[\\/:*?"<>|]+', "_", b.name).strip() or b.kind

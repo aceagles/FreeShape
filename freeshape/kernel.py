@@ -2014,6 +2014,20 @@ def _numbered(shape, calls):
     return out
 
 
+class _LazyMaker:
+    """The maker of a blend the helper process built: the same maker, built here the first time it is asked
+    anything (what it generated from an edge, say). Most callers never ask, and then it costs nothing."""
+
+    def __init__(self, mk):
+        self.__dict__["_mk"], self.__dict__["_built"] = mk, False
+
+    def __getattr__(self, name):
+        if not self._built:
+            self.__dict__["_built"] = True
+            self._mk.Build()
+        return getattr(self._mk, name)
+
+
 def _run_blend(kind, shape, calls, limit=None, with_history=False, why=None):
     """Do a fillet / chamfer; None if it doesn't work. Raises BlendStuck if OpenCascade doesn't finish: anything but a
     simple one is done in a helper process that can be stopped (see blend_worker).
@@ -2051,6 +2065,9 @@ def _run_blend(kind, shape, calls, limit=None, with_history=False, why=None):
         return None
     if with_history:
         return _blend_build(mk, shape, True, why)
+    if why is not None:                                  # `why["maker"]` is the maker on a success too
+        why.clear()
+        why["maker"] = _LazyMaker(mk)
     return _blend_unpack(got)
 
 

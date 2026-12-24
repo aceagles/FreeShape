@@ -3634,8 +3634,9 @@ class FeatureDialog(_ResizableFrame):
         got = on_field_set(self.ftype, key, value, self._field_values(), p)
         p.clear()
         p.update(got.params)
-        if key == "separate" and value and p.get("op", "new") != "new":
-            # separate parts only makes sense for New: switch to it (and stop choosing the op automatically)
+        if key == "separate" and value and before.get("op", "new") != "new":
+            # separate parts only makes sense for New: switch to it (and stop choosing the op automatically).
+            # on_field_set has switched params already, so the op from before the change is the one to ask
             p["op"] = "new"
             p.pop("scope", None)
             self._op_chosen = True

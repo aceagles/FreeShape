@@ -73,11 +73,11 @@ def export_file_name(name, fmt) -> str:
     `.stl` or `.step`. "export" when nothing is left."""
     text = "".join("_" if c in _NAME_SWAP else c for c in display_name(name))
     low = text.lower()
-    for ext in (".stl", ".step", ".stp", ".svg", ".dxf"):
+    for ext in (".stl", ".step", ".stp", ".svg", ".dxf", ".pdf"):
         if low.endswith(ext):
             text = text[:-len(ext)]
             break
-    ext = {"stl": ".stl", "svg": ".svg", "dxf": ".dxf"}.get(fmt, ".step")
+    ext = {"stl": ".stl", "svg": ".svg", "dxf": ".dxf", "pdf": ".pdf"}.get(fmt, ".step")
     stem = text.strip().lstrip(".").strip()[:MAX_EXPORT_NAME]
     while stem and len((stem + ext).encode("utf-8")) > MAX_NAME_BYTES:
         stem = stem[:-1]

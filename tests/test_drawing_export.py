@@ -139,3 +139,54 @@ def test_a_tab_that_is_not_a_drawing_is_refused(root):
     assert status == 400 and "drawing" in payload["error"]
     status, _ = r.request("GET", f"/documents/{doc_id}/tabs/nope/drawing.dxf")
     assert status == 404
+
+
+def _pdf_text(data):
+    """The text strings of an uncompressed reportlab page stream."""
+    import re
+    return " ".join(m.decode("latin1") for m in re.findall(rb"\(((?:[^()\\]|\\.)*)\)\s*Tj", data))
+
+
+def test_to_pdf_is_one_page_the_sheet_size_with_the_title():
+    import re
+    g = bracket_drawing()
+    data = DE.to_pdf(g)
+    assert data.startswith(b"%PDF")
+    assert len(re.findall(rb"/Type /Page\b", data)) == 1
+    box = [float(x) for x in re.search(rb"/MediaBox \[ ([^\]]+) \]", data).group(1).split()]
+    W, H = g.sheet_size()
+    assert abs(box[2] - box[0] - W * 72 / 25.4) < 1 and abs(box[3] - box[1] - H * 72 / 25.4) < 1
+    assert f"/Title ({g.title_value('title')})".encode() in data
+    assert str(g.title_value("title")) in _pdf_text(data)
+    assert b"/BaseFont /Helvetica" in data
+
+
+def test_to_pdf_is_the_same_bytes_twice():
+    g = bracket_drawing()
+    assert DE.to_pdf(g) == DE.to_pdf(g)
+
+
+def test_the_desktop_pdf_export_writes_the_same_file_as_to_pdf(tmp_path):
+    from freeshape.ui import drawing_ui as DU
+    g = bracket_drawing()
+    path = str(tmp_path / "d.pdf")
+    DU.export_pdf(g, path)
+    with open(path, "rb") as f:
+        assert f.read() == DE.to_pdf(g)
+
+
+def test_the_pdf_route_downloads_the_sheet(root):
+    r, doc_id, tab = _drawing_tab(root)
+    import http.client
+    c = http.client.HTTPConnection("127.0.0.1", r.port, timeout=90)
+    try:
+        c.putrequest("GET", f"/documents/{doc_id}/tabs/{tab}/drawing.pdf", skip_host=True)
+        c.putheader("Host", f"127.0.0.1:{r.port}")
+        c.endheaders()
+        resp = c.getresponse()
+        data = resp.read()
+        assert resp.status == 200 and resp.getheader("Content-Type") == "application/pdf"
+        assert resp.getheader("Content-Disposition").startswith('attachment; filename="Bracket sheet.pdf"')
+        assert data.startswith(b"%PDF")
+    finally:
+        c.close()

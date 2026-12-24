@@ -4,8 +4,8 @@ import type { Page } from '@playwright/test'
 import { openApp } from './support/app.ts'
 import { closeAll } from './support/docs.ts'
 
-// Browser Parity P4, card I4.10: a Drawing tab's menu has Export SVG and Export DXF; each saves a file whose name ends .svg or
-// .dxf, made by the server's drawing.svg / drawing.dxf routes. Tablet mode, 1024 x 768, on the Bracket.
+// Browser Parity P4, cards I4.10 and I4.11: a Drawing tab's menu has Export SVG, Export DXF and Export PDF; each saves a file whose
+// name ends .svg, .dxf or .pdf, made by the server's drawing.svg / .dxf / .pdf routes. Tablet mode, 1024 x 768, on the Bracket.
 test.afterEach(async ({ page }) => closeAll(page.request))
 
 /** Add a Drawing of the bracket's first part on an A4 sheet, with the standard views. */
@@ -46,6 +46,13 @@ test('Export DXF downloads the sheet as a .dxf', async ({ page }) => {
   expect(name).toMatch(/\.dxf$/)
   expect(file.length).toBeGreaterThan(100)
   expect(file.toString('latin1')).toContain('SECTION')
+})
+
+test('Export PDF downloads the sheet as a .pdf', async ({ page }) => {
+  await addDrawing(page)
+  const { name, file } = await exportAs(page, 'Export PDF')
+  expect(name).toMatch(/\.pdf$/)
+  expect(file.subarray(0, 4).toString('latin1')).toBe('%PDF')
 })
 
 test('a Part Studio tab has no Drawing menu', async ({ page }) => {

@@ -36,6 +36,10 @@ ezdxf — DXF export
   Licence: MIT
   https://github.com/mozman/ezdxf
 
+reportlab — PDF export
+  Licence: BSD 3-Clause
+  https://www.reportlab.com/opensource/
+
 fontTools — SVG path parsing for SVG import
   Licence: MIT
   https://github.com/fonttools/fonttools

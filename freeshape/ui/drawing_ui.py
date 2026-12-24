@@ -179,20 +179,12 @@ def render_sheet_image(doc, w=480, h=300, groups=None):
 
 
 def export_pdf(doc, path, groups=None):
-    groups = groups or build_groups(doc.items())
-    W, H = doc.sheet_size()
-    pdf = QPdfWriter(path)
-    pdf.setResolution(1200)
-    pdf.setPageLayout(QPageLayout(QPageSize(QSizeF(W, H), QPageSize.Millimeter, doc.sheet.get("size", "")),
-                                  QPageLayout.Portrait, QMarginsF(0, 0, 0, 0)))
-    pdf.setTitle(doc.title_value("title"))
-    pdf.setCreator("FreeShape")
-    p = QPainter(pdf)
-    p.setRenderHint(QPainter.Antialiasing, True)
-    dpmm = pdf.resolution() / 25.4
-    p.setTransform(QTransform(dpmm, 0, 0, -dpmm, 0, H * dpmm))
-    paint_groups(p, groups, dpmm, print_mode=True)
-    p.end()
+    """PDF at true size: the Qt-free `drawing_export.to_pdf`, the file the server's drawing.pdf route sends.
+    `groups` is accepted for the callers' sake and not needed."""
+    from ..drawing_export import to_pdf
+    with open(path, "wb") as f:
+        f.write(to_pdf(doc))
+
 
 def export_svg(doc, path, groups=None):
     """SVG at true size (mm width/height and viewBox): the Qt-free `drawing_export.to_svg`, the file the server's

@@ -1,14 +1,16 @@
-"""Drawing exports that need no Qt (I4.10): the sheet as SVG and as DXF bytes.
+"""Drawing exports that need no Qt (I4.10, I4.11): the sheet as SVG, as DXF bytes and as a PDF.
 
 `to_svg(doc)` writes `DrawingDoc.items()` (paper-space items in mm, y up) as an SVG sized in millimetres, one user
 unit per mm. The desktop's `export_svg` and the server's `drawing.svg` route both call it, so they write the same
 file. `dxf_bytes(doc)` runs `drawing.export_dxf` into a temporary file and reads the bytes back, so the server's
-`drawing.dxf` route writes nothing outside the system temp folder.
+`drawing.dxf` route writes nothing outside the system temp folder. `to_pdf(doc)` draws the same items with reportlab
+(BSD) onto one page the size of the sheet, in the base PDF font Helvetica, so text looks the same on every machine.
 """
 from __future__ import annotations
 
 import math
 import os
+import io
 import tempfile
 from xml.sax.saxutils import escape, quoteattr
 
@@ -117,10 +119,91 @@ def dxf_bytes(doc, full_size=False) -> bytes:
         os.unlink(path)
 
 
+_MM = 72.0 / 25.4       # PDF points per millimetre
+_PDF_FONT = "Helvetica"
+
+
+def _hex_rgb(h):
+    return tuple(int(h[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
+
+
+def to_pdf(doc) -> bytes:
+    """The sheet as a one-page PDF: the page is the sheet's size in points, the document title is the title block's
+    title, drawn from `doc.items()` in Helvetica. Page streams are left uncompressed so the file is the same bytes
+    for the same drawing and its text can be read back."""
+    from reportlab.pdfgen import canvas
+
+    W, H = doc.sheet_size()
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(W * _MM, H * _MM), pageCompression=0, invariant=1)
+    title = str(doc.title_value("title"))
+    c.setTitle(title)
+    c.setCreator("FreeShape")
+    c.setAuthor("")
+    c.scale(_MM, _MM)                                   # user units are mm, y up, as the items are
+    c.setLineJoin(1)
+    last_layer = None
+    for it in doc.items():
+        kind, layer = it[0], it[1]
+        if kind != "text" and kind != "tri" and layer == "TRIM":
+            continue                                    # print mode: the trim line is not drawn
+        rgb = _hex_rgb(LAYER_COLOR.get(layer, _BLACK))
+        if layer != last_layer:
+            wd, dash, _c, _lt = DW.LAYER_STYLE.get(layer, (0.25, None, 7, ""))
+            c.setLineWidth(wd)
+            c.setDash(list(dash) if dash else [])
+            c.setLineCap(0 if dash else 1)
+            last_layer = layer
+        c.setStrokeColorRGB(*rgb)
+        c.setFillColorRGB(*rgb)
+        if kind == "text":
+            _k, _l, _o, pos, txt, h, ang, ha, va = it
+            fs = h / _CAP_RATIO
+            dy = {"baseline": 0.0, "bottom": _DESCENT * fs, "middle": -h / 2, "top": -h}.get(va, 0.0)
+            c.saveState()
+            c.translate(pos[0], pos[1])
+            c.rotate(ang)
+            c.setFont(_PDF_FONT, fs)
+            {"left": c.drawString, "center": c.drawCentredString, "right": c.drawRightString}.get(
+                ha, c.drawString)(0, dy, str(txt))
+            c.restoreState()
+        elif kind == "tri":
+            p = c.beginPath()
+            p.moveTo(*it[3][:2])
+            p.lineTo(*it[4][:2])
+            p.lineTo(*it[5][:2])
+            p.close()
+            c.drawPath(p, stroke=0, fill=1)
+        elif kind == "line":
+            c.line(it[3][0], it[3][1], it[4][0], it[4][1])
+        elif kind == "circle":
+            c.circle(it[3][0], it[3][1], it[4], stroke=1, fill=0)
+        elif kind == "arc":
+            ctr, r, a0, a1 = it[3], it[4], it[5], it[6]
+            if a1 < a0:
+                a1 += 360.0
+            p = c.beginPath()
+            p.arc(ctr[0] - r, ctr[1] - r, ctr[0] + r, ctr[1] + r, startAng=a0, extent=min(a1 - a0, 359.999))
+            c.drawPath(p, stroke=1, fill=0)
+        elif kind == "poly":
+            pts = it[3]
+            if len(pts) > 1:
+                p = c.beginPath()
+                p.moveTo(*pts[0][:2])
+                for q in pts[1:]:
+                    p.lineTo(*q[:2])
+                c.drawPath(p, stroke=1, fill=0)
+    c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
 def export_bytes(doc, fmt):
-    """`{"data": bytes, "skipped": []}` for fmt "svg" or "dxf" (the engine's export shape)."""
+    """`{"data": bytes, "skipped": []}` for fmt "svg", "dxf" or "pdf" (the engine's export shape)."""
     if fmt == "svg":
         return {"data": to_svg(doc).encode("utf-8"), "skipped": []}
     if fmt == "dxf":
         return {"data": dxf_bytes(doc), "skipped": []}
-    raise ValueError(f"a drawing exports to svg or dxf, not {fmt!r}")
+    if fmt == "pdf":
+        return {"data": to_pdf(doc), "skipped": []}
+    raise ValueError(f"a drawing exports to svg, dxf or pdf, not {fmt!r}")

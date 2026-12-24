@@ -6,10 +6,11 @@ import { Popover, PopoverItem, anchorOf } from '../shell/Popover'
 import type { Anchor } from '../shell/Popover'
 import './drawingMenu.css'
 
-/** The two files a Drawing tab exports (card I4.10): the routes `.../drawing.svg` and `.../drawing.dxf`. */
+/** The files a Drawing tab exports (cards I4.10, I4.11): the routes `.../drawing.svg`, `.dxf` and `.pdf`. */
 export const DRAWING_EXPORTS = [
   { ext: 'svg', label: 'Export SVG' },
   { ext: 'dxf', label: 'Export DXF' },
+  { ext: 'pdf', label: 'Export PDF' },
 ] as const
 export type DrawingExport = (typeof DRAWING_EXPORTS)[number]['ext']
 
@@ -20,7 +21,7 @@ export function drawingExportPath(doc: string, tab: string, ext: DrawingExport):
 
 /**
  * The Drawing tab's menu, floated at the top right of the view so it shows whatever the tab body draws: one button that
- * opens Export SVG and Export DXF. Each is a download; a refusal goes to `onError` as the person's message.
+ * opens Export SVG, Export DXF and Export PDF. Each is a download; a refusal goes to `onError` as the person's message.
  */
 export function DrawingMenu({ documentId, tab, tabName, onError }: { documentId: string; tab: string; tabName: string; onError: (title: string, text: string) => void }) {
   const [anchor, setAnchor] = useState<Anchor | null>(null)

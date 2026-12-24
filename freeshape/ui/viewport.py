@@ -2799,7 +2799,10 @@ class Viewport(QOpenGLWidget):
             best = (np.inf, None)
             # a dialog field that takes regions (Extrude's profiles) sees through bodies to them, as in Onshape:
             # a region inside or behind a part still wins over the face in front of it
-            through_to_regions = self.select_filter is not None and "region" in self.select_filter
+            # -- until the open feature shows sketches of its own through the parts (xray_sketches, upstream): then
+            # those are the ones picked through, and any other sketch is behind the part as it is drawn
+            through_to_regions = (self.select_filter is not None and "region" in self.select_filter
+                                  and not self.xray_sketches)
             for fid, sr, meshes in self.sketches:
                 if self.sketcher and self.sketcher.fid == fid:
                     continue
@@ -2945,7 +2948,10 @@ class Viewport(QOpenGLWidget):
 
         out = sorted(found, key=lambda pk: -found[pk])       # stable: equal depths keep discovery order
         head = self.pick(x, y, kinds, _through=frozenset())      # pick_all lists everything: no Context filtering
-        if head in found and found[head] >= found[out[0]] - self.cam.scale * 12 - 1e-6:    # pick's tie-break only
+        # a plane's rectangle in front of the model does not count as "in front" here: a click takes the geometry
+        # behind it (pick() ranks planes last whatever their depth), and the list starts with what a click takes
+        front = next((pk for pk in out if pk.kind != "plane"), out[0] if out else None)
+        if head in found and found[head] >= found[front] - self.cam.scale * 12 - 1e-6:    # pick's tie-break only
             out.remove(head)
             out.insert(0, head)
         return out

@@ -160,10 +160,11 @@ def test_plane_and_visibility_keys():
     assert set(sketches) <= w.doc.hidden_features             # Shift+H: sketches hidden
     _key(w, app, Qt.Key_H, Qt.ShiftModifier)
     assert not set(sketches) & w.doc.hidden_features
-    _key(w, app, Qt.Key_P, Qt.ShiftModifier)                  # Shift+P: all construction geometry
-    assert not w.act_planes.isChecked() and set(sketches) <= w.doc.hidden_features
+    _key(w, app, Qt.Key_P, Qt.ShiftModifier)                  # Shift+P: planes, axes and mate connectors (as
+    assert not w.act_planes.isChecked() and not w.show_axes and not w.show_connectors          # Onshape; the fork's)
+    assert not set(sketches) & w.doc.hidden_features          # sketches are Shift+H's
     _key(w, app, Qt.Key_P, Qt.ShiftModifier)
-    assert w.act_planes.isChecked() and not set(sketches) & w.doc.hidden_features
+    assert w.act_planes.isChecked() and w.show_axes and w.show_connectors
     pid = next(iter(w.doc.state.parts))
     vp.set_selection([Pick("part", (pid,))])
     _key(w, app, Qt.Key_Y)
@@ -218,9 +219,9 @@ def test_shift_enter_keeps_the_feature_and_starts_another():
     w.cancel_dialog()
 
 
-def test_p_and_the_plane_eyes_are_one_switch():
-    """P used to hide the default planes with a switch of its own: the feature list still showed them as shown,
-    and while P had them off their eyes did nothing (and the other way round)."""
+def test_p_is_a_view_switch_and_the_plane_eyes_hide_single_planes():
+    """P shows or hides every plane as a view setting (the fork's model: nothing in the document changes, so the
+    eyes keep what they say); a plane's eye hides that one plane in the document."""
     from freeshape.ui.panels import ROLE_EYE, ROLE_ID, ROLE_KIND, STD_PLANES
     app, w, vp = _win()
 
@@ -233,14 +234,16 @@ def test_p_and_the_plane_eyes_are_one_switch():
         return {key[1] for key, *_ in vp.planes if key[0] == "std"}
 
     assert eyes() == {n: "shown" for n in STD_PLANES} and drawn() == set(STD_PLANES)
-    _key(w, app, Qt.Key_P)                                    # P hides them: the list says so
-    assert eyes() == {n: "hidden" for n in STD_PLANES} and not drawn() and not w.act_planes.isChecked()
-    w._tree_eye("std_plane:Top")                              # the eye brings one back while P had them off
-    app.processEvents()
-    assert eyes()["Top"] == "shown" and drawn() == {"Top"} and w.act_planes.isChecked()
-    _key(w, app, Qt.Key_P)                                    # P with one shown: hide them all
-    assert not drawn() and set(eyes().values()) == {"hidden"}
+    _key(w, app, Qt.Key_P)                                    # P hides them all in the view; the document is as it was
+    assert not drawn() and not w.act_planes.isChecked() and not w.doc.hidden_features
+    assert eyes() == {n: "shown" for n in STD_PLANES}
     _key(w, app, Qt.Key_P)                                    # and P again shows them all
+    assert drawn() == set(STD_PLANES) and w.act_planes.isChecked()
+    w._tree_eye("std_plane:Top")                              # an eye hides its own plane only
+    app.processEvents()
+    assert eyes()["Top"] == "hidden" and drawn() == set(STD_PLANES) - {"Top"} and w.act_planes.isChecked()
+    w._tree_eye("std_plane:Top")
+    app.processEvents()
     assert drawn() == set(STD_PLANES) and set(eyes().values()) == {"shown"}
     w._tree_eye("std_plane:Front")                            # an eye hides one; P still works after
     app.processEvents()

@@ -25,7 +25,7 @@ def test_search_filters_the_table():
     d.search.setText("trim")
     assert d.visible_keys() == ["M"]
     d.search.setText("shift+x")
-    assert d.visible_keys() == ["Shift+X", "Shift+X"]           # section view, and the sketch's hexagon
+    assert d.visible_keys() == ["Shift+X"]                      # section view, in a sketch too (the fork's key)
     d.search.setText("planes off")
     assert d.visible_keys() == ["P"]
     d.search.setText("nothing like this")

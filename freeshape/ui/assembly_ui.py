@@ -3003,7 +3003,7 @@ class AssemblyController:
             m.addAction("Animate…", lambda: self.start_animate(mid))
         limited = [r for r in limit_rows(mt) if r[3] is not None or r[4] is not None]
         if limited:
-            sub = m.addMenu("Apply limit position")
+            sub = submenu(m, "Apply limit position")
             for dof, label, unit, lo, hi in limited:
                 for end, bound in (("Min", lo), ("Max", hi)):
                     if bound is not None:

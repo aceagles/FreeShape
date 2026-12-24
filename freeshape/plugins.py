@@ -729,8 +729,9 @@ class Host:
         return doc
 
     def open(self, path, allow=None):
-        """Open a .fshape / .fasm / .fdwg file in a tab (or switch to it if it's open already) and return it.
-        Raises an error instead of showing a message box.
+        """Open a FreeShape file (.fshape, .fasm, .fdwg and every other registered tab kind) in a tab (or switch
+        to it if it's open already) and return it. A Document folder opens as the app's Document, one tab per
+        entry; the document in the tab it lands on is returned. Raises an error instead of showing a message box.
 
         allow: optional callable(path) -> bool, asked about the file itself and about every linked file (Part
         Studios, assemblies) FreeShape would read from disk to open it. A refused file isn't read: the document
@@ -740,14 +741,21 @@ class Host:
         path = os.path.abspath(path)
         if not os.path.exists(path):
             raise FileNotFoundError(path)
-        if os.path.splitext(path)[1].lower() not in (".fshape", ".fcad", ".fasm", ".fdwg"):
-            raise ValueError("FreeShape opens .fshape, .fasm and .fdwg documents")
+        from . import tabkinds as TK
+        folder = os.path.isdir(path)
+        if not folder and os.path.splitext(path)[1].lower() not in TK.extensions() + (".fcad",):
+            raise ValueError(f"FreeShape opens {TK.extension_list()} documents and Document folders")
         if allow is not None and not allow(path):
             raise PermissionError(f"Not allowed to open {path}")
         main._leave_modes()
         main._link_check = allow
         try:
-            doc = main.open_file(path, quiet=True)
+            if folder:
+                if main.open_document(path, quiet=True) is None:        # the person kept their unsaved Document
+                    raise RuntimeError(f"The Document {path} was not opened")
+                doc = main.doc
+            else:
+                doc = main.open_file(path, quiet=True)
             if allow is not None and getattr(doc, "kind", None) == "assembly":
                 doc.refresh(solve=False, notify=False)       # its sub-assemblies, while the check applies
         finally:
@@ -770,6 +778,7 @@ class Host:
             doc.units = main.default_units()
         else:
             raise ValueError("kind must be 'studio' or 'assembly'")
+        main._register_in_document(doc)                 # with a Document open, the new tab joins it (as new_doc does)
         main._add_tab(doc)
         return doc
 

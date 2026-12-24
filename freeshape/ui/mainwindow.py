@@ -1564,6 +1564,8 @@ class MainWindow(QMainWindow):
         self._sk_group(h, [("offset", "Offset (O)"), ("slot", "Slot — two end centres, then the width")])
         b = QToolButton()
         b.setText(tr("Both sides"))
+        b.setProperty("command_id", "offset_both")      # a stable id for saved toolbar layouts (not its position),
+        b.setProperty("icon_name", "offset")            # and an icon for its row in Customize toolbar
         b.setToolTip(tr("Offset to both sides of the line, arc or chain at once"))
         b.setCheckable(True)
         b.setAutoRaise(True)
@@ -3343,7 +3345,8 @@ class MainWindow(QMainWindow):
             names |= {"plugin:" + k.split(":", 1)[-1] for k in P.FEATURES}
         except Exception:
             pass
-        return sorted(n for n in names if n and not str(n).startswith("__"))
+        # (a Python feature's icon, "py:gears/spur", is its addon's own SVG file: not one of FreeShape's drawings)
+        return sorted(n for n in names if n and not str(n).startswith(("__", "py:")))
 
     def open_icons_folder(self):
         from PySide6.QtCore import QUrl
@@ -3775,8 +3778,9 @@ class MainWindow(QMainWindow):
         self._note_git_problem(fd)
         return fd
 
-    def open_document(self, path):
-        """Open a Document folder: one tab per manifest entry."""
+    def open_document(self, path, quiet=False):
+        """Open a Document folder: one tab per manifest entry. quiet: raise errors instead of showing them (for
+        plugins)."""
         if self.folder is not None and os.path.abspath(self.folder.path) == os.path.abspath(path):
             return self.folder
         if not self._close_document():
@@ -3786,6 +3790,8 @@ class MainWindow(QMainWindow):
             fd = doc_folder.FolderDocument.open_document(path, registry=doc_registry.default_registry(),
                                                          build=not unbuilt)
         except (K.KernelError, OSError, ValueError) as e:
+            if quiet:
+                raise
             QMessageBox.critical(self, APP_NAME, f"Could not open the Document {path}:\n{e}")
             return None
         timing.mark("open: document read (manifest, tabs, git)")
@@ -3796,7 +3802,7 @@ class MainWindow(QMainWindow):
         self.show_workspace()
         self._note_git_problem(fd)
         timing.mark("open: workspace shown")
-        if fd.errors:
+        if fd.errors and not quiet:
             QMessageBox.warning(self, APP_NAME, "Some tabs could not be opened:\n\n" + "\n".join(
                 f"• {fd.tab(t).name if fd.tab(t) else t}: {m}" for t, m in fd.errors.items()))
         return fd
@@ -5766,9 +5772,12 @@ class MainWindow(QMainWindow):
             prog.setValue(n)
             QApplication.processEvents()
         try:
-            res = overlaps({p: parts[p].shape for p in pids}, step)
+            # strict=False: a pair whose boolean failed comes back in res.failed, and is reported as not checked
+            res = overlaps({p: parts[p].shape for p in pids}, step, strict=False)
         finally:
             prog.close()
+        unchecked = [tr("• could not check {a}  ×  {b}").format(a=parts[c.a].name, b=parts[c.b].name)
+                     for c in getattr(res, "failed", ())]
         ghosts = []
         for _a, _b, _v, ov in res:
             try:
@@ -5779,14 +5788,23 @@ class MainWindow(QMainWindow):
         self._interference_state = self.doc.state if ghosts else None
         self.viewport.update()
         n = len(pids)
+        title = tr("Check interference")
+        if unchecked and not res:                           # never "No interference" for a pair that was not checked
+            self.status.showMessage(tr("Interference could not be checked for {k} pair(s).").format(k=len(unchecked)),
+                                    8000)
+            QMessageBox.warning(self, title, tr("Interference could not be checked for {k} pair(s) of parts:")
+                                .format(k=len(unchecked)) + "\n\n" + "\n".join(unchecked[:30]))
+            return res
         if not res:
             self.status.showMessage(f"No interference between the {n} parts.", 6000)
-            QMessageBox.information(self, "Check interference", f"No interference — none of the {n} parts overlap.")
+            QMessageBox.information(self, title, f"No interference — none of the {n} parts overlap.")
             return res
         lines = [f"• {parts[a].name}  ×  {parts[b].name}:  {fmt(v, 2)} mm³" for a, b, v, _ov in res]
         self.status.showMessage(f"{len(res)} interference(s) found — shown in red until the model changes.", 8000)
-        QMessageBox.information(self, "Check interference", f"{len(res)} pair(s) of parts overlap (shown in red):\n\n"
-                                + "\n".join(lines[:30]))
+        text = f"{len(res)} pair(s) of parts overlap (shown in red):\n\n" + "\n".join(lines[:30])
+        if unchecked:
+            text += "\n\n" + tr("Not checked:") + "\n" + "\n".join(unchecked[:30])
+        (QMessageBox.warning if unchecked else QMessageBox.information)(self, title, text)
         return res
 
     def _add_hide_actions(self, m, pids):
@@ -7663,7 +7681,10 @@ class MainWindow(QMainWindow):
             "See the LICENSE file for details.</p>"
             "<p>Built on open-source libraries including the Open CASCADE Technology geometry kernel (LGPL 2.1) "
             "and Qt / PySide6 (LGPL 3) — see THIRD-PARTY-NOTICES.txt.</p>"
-            "<p><a href='https://github.com/richiewillmott/FreeShape'>github.com/richiewillmott/FreeShape</a></p>"))
+            "<p>This build is the aceagles fork — releases and issues: "
+            "<a href='https://github.com/aceagles/FreeShape'>github.com/aceagles/FreeShape</a></p>"
+            "<p>Based on Richard Willmott's FreeShape: "
+            "<a href='https://github.com/richiewillmott/FreeShape'>github.com/richiewillmott/FreeShape</a></p>"))
 
     # ------------------------------------------------------------------ variables table
     def show_variables(self):

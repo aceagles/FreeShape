@@ -201,10 +201,13 @@ def test_the_configuration_list_still_shows_itself_only_with_configurations(win)
     assert box.isHidden()                                   # not shown by being moved, nor hidden by Customize
 
 
+VARIABLE_GROUP = ["variable", "variables_table", "variable_studio_ref"]     # (the last is the fork's tool)
+
+
 def test_tools_added_in_a_later_version_go_into_their_dropdown_or_next_to_the_one_before(win):
     app, w = win
     tl = w.toolbar_layouts["studio"]
-    saved = [e for e in tl.default if e not in (["helix"], ["variable", "variables_table"])]
+    saved = [e for e in tl.default if e not in (["helix"], VARIABLE_GROUP)]
     saved = [[n for n in e if n != "enclose"] if isinstance(e, list) else e for e in saved]
     saved.remove(["plane"])
     saved.insert(0, ["plane"])                              # moved to the left end in an older version
@@ -212,9 +215,10 @@ def test_tools_added_in_a_later_version_go_into_their_dropdown_or_next_to_the_on
     saved.append("gone_divider")
     got = tl.complete(saved)
     assert sorted(map(str, got)) == sorted(map(str, tl.default))
-    assert got[:2] == [["plane"], ["helix"]]                # after the one before it on the default toolbar
+    assert got[0] == ["plane"]                              # after the one before it on the default toolbar:
+    assert got[got.index(["axis"]) + 1] == ["helix"]        # that is Axis (the fork's tool, between Plane and Helix)
     assert ["thicken", "enclose"] in got                     # back in its own ▾
-    assert got[got.index("divider9") + 1] == ["variable", "variables_table"]
+    assert got[got.index("divider9") + 1] == VARIABLE_GROUP
 
 
 def test_saved_layouts_that_cant_be_read_are_ignored(win):

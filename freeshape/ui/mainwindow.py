@@ -2639,7 +2639,7 @@ class MainWindow(QMainWindow):
             part = base.parts.get(pid)
             if part is None:
                 return None
-            made = self.doc.feature(pid.split(":")[0]) if ":" in pid else None
+            made = self.doc.feature(pid.split("/")[0]) if "/" in pid else None     # (this fork's ids: "F2/1")
             return f"{part.name} ({made['name']})" if made else part.name
 
         def source_shape(ref, kind, base=base):

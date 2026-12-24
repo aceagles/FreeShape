@@ -28,7 +28,7 @@ from conftest import TOP, add, rect_lines, region_refs, sketch_feature  # noqa: 
 from freeshape import doc_folder as DF  # noqa: E402
 from freeshape import doc_registry as R  # noqa: E402
 from freeshape import kernel as K  # noqa: E402
-from freeshape.document import Document  # noqa: E402
+from freeshape.document import PartStudioDoc  # noqa: E402
 from freeshape.engine import InProcessEngine, ProcessEngine  # noqa: E402
 from freeshape.engine import process as P  # noqa: E402
 from freeshape.variable_studio import VariableStudioDoc  # noqa: E402
@@ -58,8 +58,8 @@ def part_height(engine, tab):
 
 
 def extrude_doc(depth, before=None):
-    """A Document with a 20 x 10 sketch extruded by `depth`; `before(doc)` adds features first."""
-    doc = Document()
+    """A Part Studio with a 20 x 10 sketch extruded by `depth`; `before(doc)` adds features first."""
+    doc = PartStudioDoc()
     if before:
         before(doc)
     sid = sketch_feature(doc, lambda s: rect_lines(s, 0, 0, 20, 10), TOP)

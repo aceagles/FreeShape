@@ -287,6 +287,9 @@ class _Backend:
     def exists(self, doc_id):
         return False
 
+    def list(self):
+        return []
+
 
 @pytest.fixture
 def served(jwks):

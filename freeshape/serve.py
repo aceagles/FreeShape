@@ -26,6 +26,10 @@ Routes (an exact table; no part of a request is ever joined to a file path):
     GET  /health                {"ok", "version", "qt_imported", "qt_modules"}
     GET  /documents             {"documents": [{id, name, modified, holder, open, missing}]}  (ids from the registry)
     POST /documents             body {"name"}; makes a Document folder under the root, reply 201 {id, name}
+                                With --hosted (I1.9) these are database rows: GET lists the Documents not deleted, POST {"name"}
+                                makes one (400 for a bad name, checked as a tab name), POST /documents/<id>/rename {"name"}
+                                renames it as a Microversion, DELETE /documents/<id> soft-deletes it (its session closes, its
+                                sockets get `closed` with reason "deleted", 404 afterwards)
     POST /documents/<id>/open   opens the session and takes the lock as holder "browser"; 409 naming the open one
                                 when another Document is open; read-only (reply read_only true, holder) when the
                                 lock is held elsewhere
@@ -604,10 +608,11 @@ MAX_FOLDER = 80                 # longest folder name made from it
 _DOC_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _TAB_PATH = re.compile(r"^/tabs/([A-Za-z0-9_-]{1,64})/(outputs|mesh\.json|edit)$")
 _DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})"
-                       r"(?:/(open|close|take-over|save|tabs|recover|discard-autosave|archive)"
+                       r"(?:/(open|close|take-over|save|tabs|recover|discard-autosave|archive|rename)"
                        r"|/tabs/([A-Za-z0-9_-]{1,64})(?:/(outputs|mesh\.json|edit|rename|refs|measure|assembly/types))?)$")
 _DOC_VERBS = {"open": "POST", "close": "POST", "take-over": "POST", "save": "POST", "tabs": "GET", "recover": "POST",
-              "discard-autosave": "POST", "archive": "GET"}
+              "discard-autosave": "POST", "archive": "GET", "rename": "POST"}
+_HOSTED_DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})$")       # DELETE, hosted mode only (I1.9)
 _DIALOG_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/tabs/([A-Za-z0-9_-]{1,64})"
                           r"(?:/features/(?:([A-Za-z0-9_.-]{1,64})/(dialog)|(dialog|types))"
                           r"|/dialog/([0-9a-f]{16})/(update|accept|cancel|preview|base|calibrate))$")
@@ -971,12 +976,33 @@ class _HostedBackend:
             return self._db.migrate(conn)
 
     def exists(self, doc_id):
+        """True for a Document that is not deleted (I1.9)."""
+        from .hosted import documents
+        return documents.exists(self._connect, doc_id)
+
+    def list(self):
+        from .hosted import documents
+        return documents.list_documents(self._connect)
+
+    def create(self, name):
+        from .hosted import documents
+        return documents.create_document(self._connect, self._blobs, name)
+
+    def rename(self, doc_id, name, store=None):
+        """Rename on `store` (the open session's) or on a store made here."""
+        from .hosted import documents
+        from .hosted.store_pg import PostgresStore
+        if store is not None:
+            return documents.rename_document(self._connect, store, doc_id, name)
+        own = PostgresStore(self._connect, self._blobs, doc_id)
         try:
-            key = uuid.UUID(doc_id)
-        except ValueError:
-            return False
-        with self._connect() as conn:
-            return conn.execute("SELECT 1 FROM document WHERE id = %s", (key,)).fetchone() is not None
+            return documents.rename_document(self._connect, own, doc_id, name)
+        finally:
+            own.close()
+
+    def delete(self, doc_id):
+        from .hosted import documents
+        return documents.delete_document(self._connect, doc_id)
 
     def session(self, doc_id, folder=None):
         from .hosted.microversions import HostedSession
@@ -1654,9 +1680,15 @@ class _Server:
         if m is not None:
             verb = "open" if m.group(4) else ("new" if m.group(5) == "dialog" else m.group(5) or m.group(7))
             return "dialog." + verb, m.group(1), m.group(2), "GET" if verb in ("preview", "types", "base") else "POST"
+        if self.hosted is not None:                          # I1.9: the Document routes of hosted mode
+            m = _HOSTED_DOC_PATH.match(path)
+            if m is not None and m.group(1) != "archive":
+                return "document.delete", m.group(1), None, "DELETE"
         m = _DOC_PATH.match(path)
         if m is not None:
             doc_id, verb, tab, edge = m.group(1), m.group(2), m.group(3), m.group(4)
+            if verb == "rename" and self.hosted is None:     # folder mode has no such route
+                return None
             if tab is not None and edge is None:
                 return "tab", doc_id, tab, "DELETE"          # DELETE /documents/<id>/tabs/<tab>
             if edge is not None:
@@ -1827,6 +1859,8 @@ class _Server:
         if route == "diagnostics.drag":
             return await self._drag_samples(body)
         if route == "documents.list":
+            if self.hosted is not None:
+                return self._json(200, {"documents": await self._off_loop(self._list_hosted)})
             return self._json(200, {"documents": await self._off_loop(self._list_documents)})
         if route == "documents.create":
             return await self._create_document(body)
@@ -1839,6 +1873,10 @@ class _Server:
         d = None
         if doc_id is None:                                       # an old route: it means the single Document
             d = self._single
+        elif route in ("document.delete", "rename") and self.hosted is not None:
+            if route == "rename":
+                return await self._hosted_rename(doc_id, body)
+            return await self._hosted_delete(doc_id)
         elif route not in ("open", "close"):
             d = await self._find_open(doc_id)
             if not isinstance(d, _Open):
@@ -1935,7 +1973,57 @@ class _Server:
                         "autosave": {"time": found[-1].time, "count": len(found)} if found else None})
         return out
 
+    def _list_hosted(self):
+        """Pool thread. The hosted Documents not deleted: the folder-mode row shape, with no lock holder."""
+        return [{**r, "holder": None, "open": r["id"] in self.docs or r["id"] in self._closing, "missing": False,
+                 "autosave": None} for r in self.hosted.list()]
+
+    async def _hosted_create(self, body):
+        from .session import SessionError
+        try:
+            doc_id, name = await self._off_loop(self.hosted.create, body.get("name"))
+        except SessionError as e:
+            return self._fail(400, str(e))
+        return self._json(201, {"id": doc_id, "name": name})
+
+    async def _hosted_rename(self, doc_id, body):
+        """POST /documents/<id>/rename {"name"}: one Microversion on the Document's Workspace; 200 {"id", "name"}."""
+        from .session import SessionError
+        from .hosted.store_pg import HeadMoved
+        async with self._open_lock:
+            if not await self._off_loop(self.hosted.exists, doc_id):
+                return self._fail(404, "not found")
+            d = self.docs.get(doc_id)
+            try:
+                if d is None:
+                    name = await self._off_loop(self.hosted.rename, doc_id, body.get("name"))
+                else:                                            # through the open session's store, then its name
+                    def renamed():
+                        name = self.hosted.rename(doc_id, body.get("name"), d.session.store)
+                        d.session.name = name
+                        d.session._fd.name = name
+                        return name
+                    name = await self._in_session(d, renamed)
+            except SessionError as e:
+                return self._fail(400, str(e))
+            except HeadMoved:
+                return self._fail(409, "the Document changed while it was renamed; try again")
+        return self._json(200, {"id": doc_id, "name": name})
+
+    async def _hosted_delete(self, doc_id):
+        """DELETE /documents/<id>: mark it deleted, close its open session and its clients ("deleted"); 200
+        {"deleted": id}. Nothing is removed from the database."""
+        async with self._open_lock:
+            if not await self._off_loop(self.hosted.delete, doc_id):
+                return self._fail(404, "not found")
+            d = self.docs.get(doc_id)
+            if d is not None:
+                await self._release_document(d, reason="deleted")
+        return self._json(200, {"deleted": doc_id})
+
     async def _create_document(self, body):
+        if self.hosted is not None:
+            return await self._hosted_create(body)
         if self.registry is None:
             return self._fail(409, "this server serves a single Document; it cannot create another")
         try:

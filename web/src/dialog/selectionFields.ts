@@ -16,8 +16,9 @@ import type { SelItem } from './dialogApi'
  * axis field (the route turns it into one), and an edge field: the route answers with the face's edges, as the desktop's
  * fillet and chamfer take a face. A region field takes a sketch's region (card I7.13). A mate connector (card I10.3) fills
  * a field that wants `connector` (the Axis tool) or `axis_connector` (the Plane tool): the route turns it into the connector itself or
- * its Z axis. What the refs route has no pick for (a datum plane or axis) is left out: a field that wants only those cannot be
- * filled from the view, and nothing is pickable.
+ * its Z axis. A Mate connector's element field (FS-78) also takes a curve or a point of a shown sketch: the route answers
+ * with the sketch reference the engine's mate connector takes. What the refs route has no pick for (a datum plane or axis)
+ * is left out: a field that wants only those cannot be filled from the view, and nothing is pickable.
  */
 const KINDS_OF_WANT: Record<string, readonly PickKind[]> = {
   face: ['face'],
@@ -28,7 +29,7 @@ const KINDS_OF_WANT: Record<string, readonly PickKind[]> = {
   part: ['part'],
   region: ['region'],
   path: ['edge'],
-  element: ['face', 'edge'],
+  element: ['face', 'edge', 'sketch_line', 'sketch_point'],
   connector: ['connector'],
   axis_connector: ['connector'],
 }
@@ -44,6 +45,14 @@ export function refPick(item: SelectionItem, want: readonly string[]): Record<st
   // a Part Studio's mate connector: `part` is its feature id for the route (an Assembly instance's connector has no refs route)
   if (item.kind === 'connector') return item.instance === undefined && item.key !== null ? { part: item.key, kind: 'connector', want } : null
   if (item.part === null) return null
+  if (item.kind === 'sketch_line' || item.kind === 'sketch_point') {
+    // sketch geometry: `part` is the sketch's feature id for the route and the entity goes by its own id; where a curve was
+    // hit says which end, middle or centre a Mate connector takes
+    if (item.key === null) return null
+    const pick: Record<string, unknown> = { part: item.part, kind: item.kind, entity: item.key, want }
+    if (item.point !== undefined && want.includes('element')) pick['point'] = [...item.point]
+    return pick
+  }
   if (item.kind === 'part') return { part: item.part, kind: 'part', want }
   if (item.kind !== 'face' && item.kind !== 'edge' && item.kind !== 'vertex' && item.kind !== 'region') return null
   const pick: Record<string, unknown> = { part: item.part, kind: item.kind, index: item.index + 1, want }
@@ -67,6 +76,11 @@ export function baseIndex(item: SelectionItem, drawn: StudioOutputs | null, base
   if (base === null) return undefined
   // a connector is found in the base by its feature id: the base model has it, or the feature that makes it comes later
   if (item.kind === 'connector') return base.connectors.some((c) => c.id === item.key) ? item.index : null
+  if (item.kind === 'sketch_line' || item.kind === 'sketch_point') {
+    // sketch geometry is found in the base by the sketch's and the entity's own ids
+    const ents = base.sketches.find((s) => s.id === item.part)?.sketch['entities']
+    return item.key !== null && typeof ents === 'object' && ents !== null && item.key in ents ? item.index : null
+  }
   if (drawn === base || item.kind === 'part') return item.index
   if (item.kind === 'region') {
     // a region is the sketch's: found in the base by its Element name (`part` is the sketch's feature id)
@@ -149,6 +163,19 @@ export const asSent = (i: SelItem): SelItem => ({ ok: true, kind: i.kind ?? 'ite
 
 const KIND_WORD: Record<string, string> = { face: 'Face', edge: 'Edge', vertex: 'Vertex', plane: 'Plane', axis: 'Axis', part: 'Part', path: 'Path', region: 'Region', sketch: 'Sketch curve', sketch_line: 'Sketch line', sketch_point: 'Sketch point', connector: 'Connector' }
 
+const ROLE_WORD: Record<string, string> = { centre: 'Centre', mid: 'Middle', end1: 'Start', end2: 'End' }
+
+/**
+ * A reference to sketch geometry (ADR 0011: sketch, entity, role, etype) in words: "Centre of circle", "Middle of line",
+ * "Start of arc", "Point". The role is where on the entity a Mate connector sits.
+ */
+function sketchPlace(ref: Record<string, unknown>): string {
+  const etype = typeof ref['etype'] === 'string' ? ref['etype'] : 'curve'
+  const role = ROLE_WORD[typeof ref['role'] === 'string' ? ref['role'] : '']
+  if (etype === 'point' || role === undefined) return etype === 'point' ? 'Point' : `Sketch ${etype}`
+  return `${role} of ${etype}`
+}
+
 /** Index of the region of `sketch` that the reference's centroid and area point at (0-based), or -1. */
 function regionIndex(ref: Record<string, unknown>, outputs: StudioOutputs, sketchId: string): number {
   const sketch = outputs.sketches.find((s) => s.id === sketchId)
@@ -176,8 +203,8 @@ function regionIndex(ref: Record<string, unknown>, outputs: StudioOutputs, sketc
 /**
  * What a chip says. An element with an Element name shows the name. A sketch region (which has no name until the sketch
  * has named it) reads "Region 2 of Sketch 1": the sketch's name from the feature list, the number from matching the
- * reference against the sketch's regions. A plane or axis by feature shows the feature's name, and so does a feature.
- * Anything else is its kind.
+ * reference against the sketch's regions. Sketch geometry (FS-78) says where on it and in which sketch: "Centre of circle
+ * in Sketch 3". A plane or axis by feature shows the feature's name, and so does a feature. Anything else is its kind.
  */
 export function itemLabel(item: SelItem, outputs: StudioOutputs | null, fallback: StudioOutputs | null = null): string {
   const ref = asRecord(item.ref)
@@ -193,6 +220,11 @@ export function itemLabel(item: SelItem, outputs: StudioOutputs | null, fallback
   if (item.kind === 'connector' && ref) {
     const f = featureName(ref['fid'])
     if (f) return f
+  }
+  if (item.kind === 'sketch' && ref && typeof ref['entity'] === 'string') {
+    const id = typeof ref['sketch'] === 'string' ? ref['sketch'] : ''
+    const sketch = featureName(id) ?? fallback?.features.find((f) => f.id === id)?.name ?? (id === '' ? null : id)
+    return `${sketchPlace(ref)}${sketch ? ` in ${sketch}` : ''}`
   }
   if ((item.kind === 'plane' || item.kind === 'axis') && ref) {
     if (ref['kind'] === 'std' && typeof ref['name'] === 'string') return ref['name']
@@ -237,7 +269,7 @@ export function nameIndex(outputs: StudioOutputs): NameIndex {
  * The drawn elements a field's items stand for, to highlight. An item is a reference, not a pick: it is matched to the
  * outputs by Element name within its part (the part is `ref.part`; without one, the first part that has the name). A plane
  * or axis taken from a face highlights that face. A region is matched to its sketch's regions (by name, else by its centroid
- * and area). An item without a name (a legacy reference, a face's edges, a part) is listed in the chips and not highlighted: nothing in the outputs says which element it is.
+ * and area), sketch geometry to its sketch's entity by id. An item without a name (a legacy reference, a face's edges, a part) is listed in the chips and not highlighted: nothing in the outputs says which element it is.
  */
 export function highlightItems(items: readonly SelItem[], outputs: StudioOutputs | null): SelectionItem[] {
   if (outputs === null) return []
@@ -251,6 +283,17 @@ export function highlightItems(items: readonly SelItem[], outputs: StudioOutputs
       if (at >= 0 && typeof id === 'string') {
         const name = outputs.sketches.find((x) => x.id === id)?.regionNames[at] ?? null
         out.push({ id: idOfItem('region', id, name, at, null), kind: 'region', part: id, index: at, name, key: null })
+      }
+      continue
+    }
+    if (it.kind === 'sketch' && ref) {
+      // sketch geometry: the entity of the sketch, when that sketch is drawn and still has it
+      const id = ref['sketch']
+      const entity = ref['entity']
+      const ents = typeof id === 'string' ? outputs.sketches.find((x) => x.id === id)?.sketch['entities'] : undefined
+      if (typeof id === 'string' && typeof entity === 'string' && typeof ents === 'object' && ents !== null && entity in ents) {
+        const kind = ref['etype'] === 'point' ? 'sketch_point' : 'sketch_line'
+        out.push({ id: idOfItem(kind, id, null, -1, entity), kind, part: id, index: -1, name: null, key: entity })
       }
       continue
     }

@@ -11,6 +11,7 @@ import type { BuiltScene } from './scene'
 import { pickTriad } from './connectors'
 import type { TriadSpec } from './connectors'
 import type { CanvasSpec } from './canvases'
+import type { SketchCurves } from './sketchCurves'
 
 /**
  * Picking: what is under a view position. A port of `Viewport.pick` in freeshape/ui/viewport.py (the desktop's order
@@ -30,7 +31,12 @@ import type { CanvasSpec } from './canvases'
  *                                    behind a part face that is in front of it, ahead of the face it lies on and of the plane it is on
  *                                    (a sketch region on it comes first). `DEFAULT_KINDS` has it; the Select menu has no item for it
  *                                    (the desktop picks a canvas as a feature, whatever the menu says), so `filterKinds` adds it.
- *   sketch_line, sketch_point ....... not here: the scene has nothing to hit for them; their kinds are not in `PickKind` yet.
+ *   sketch_line, sketch_point ....... here (FS-78): a curve or a point entity of a sketch the eye shows, found on screen among
+ *                                    the strokes the view draws (sketchCurves.ts). A circle, arc or ellipse is also hit at its
+ *                                    centre, which is where a Mate connector on it sits. Only when the filter names them
+ *                                    (`DEFAULT_KINDS` leaves them out: they fill a dialog's field and are never selected).
+ *                                    Tried after a triad and ahead of the parts; a part's edge or vertex nearer the pointer
+ *                                    wins, and sketch geometry behind a face is not hit (it is not seen either).
  *
  * INDEX BASE. `index` is 0-based, as everywhere in the client (see wire/types.ts). Add 1 when it goes back to the
  * server. `name` is the Element name the outputs carry for it (null when the element has none), which needs no index.
@@ -51,7 +57,7 @@ import type { CanvasSpec } from './canvases'
  * edges and vertices a pick could return (the hidden ones do not count); that also measures the room that is seen.
  */
 
-export type PickKind = 'face' | 'edge' | 'vertex' | 'part' | 'plane' | 'axis' | 'region' | 'connector' | 'canvas'
+export type PickKind = 'face' | 'edge' | 'vertex' | 'part' | 'plane' | 'axis' | 'region' | 'connector' | 'canvas' | 'sketch_line' | 'sketch_point'
 
 /** `touch` is a finger (the Pointer Events name); the pointer module's pen and mouse use the same words. */
 export type PickPointer = 'pen' | 'touch' | 'mouse'
@@ -150,7 +156,21 @@ export interface CanvasPick extends PickBase {
   readonly distancePx: null
 }
 
-export type PickHit = ElementPick | PartPick | DatumPick | RegionPick | ConnectorPick | CanvasPick
+/**
+ * A curve (`sketch_line`: a line, circle, arc, ellipse or spline) or a point entity (`sketch_point`) of a shown sketch (FS-78).
+ * `part` is the sketch feature's id and `key` the sketch entity's id, which is what a reference to sketch geometry stores
+ * (ADR 0011). `point` is the nearest point of the curve, or the centre when a circle or arc was hit at its centre.
+ */
+export interface SketchPick extends PickBase {
+  readonly kind: 'sketch_line' | 'sketch_point'
+  readonly part: string
+  readonly index: -1
+  readonly name: null
+  readonly key: string
+  readonly distancePx: number
+}
+
+export type PickHit = ElementPick | PartPick | DatumPick | RegionPick | ConnectorPick | CanvasPick | SketchPick
 
 /** The pick a triad stands for. */
 export function connectorHit(t: TriadSpec, distancePx: number): ConnectorPick {
@@ -285,8 +305,12 @@ export class PickIndex {
   /** The canvases a pick can take (card I12.5): drawn, not hidden, not a dialog's preview. */
   private readonly canvases: readonly CanvasSpec[]
 
-  constructor(outputs: StudioOutputs, built: Pick<BuiltScene, 'root' | 'stats'> & Partial<Pick<BuiltScene, 'triads' | 'canvases'>>) {
+  /** The entities of the shown sketches (FS-78), as the view draws them. */
+  private readonly sketches: readonly SketchCurves[]
+
+  constructor(outputs: StudioOutputs, built: Pick<BuiltScene, 'root' | 'stats'> & Partial<Pick<BuiltScene, 'triads' | 'canvases' | 'sketchCurves'>>) {
     this.triads = built.triads ?? []
+    this.sketches = built.sketchCurves ?? []
     this.canvases = (built.canvases ?? []).filter((c) => c.selectable)
     const byId = new Map<string, Part>()
     const contextIds = new Set<string>()
@@ -388,11 +412,84 @@ export class PickIndex {
       if (t) return connectorHit(t.spec, t.distancePx)
     }
     this.project(view)
+    const sketch = allowed.has('sketch_line') || allowed.has('sketch_point') ? this.sketchHit(view, x, y, pointer, allowed) : null
+    const other = this.model(view, x, y, pointer, allowed)
+    if (sketch === null) return other
+    // a part's edge or vertex that is nearer the pointer than the sketch geometry keeps its place
+    if (other && (other.kind === 'edge' || other.kind === 'vertex') && other.distancePx !== null && other.distancePx < sketch.distancePx - TIE_PX) return other
+    return sketch
+  }
+
+  private model(view: ViewCamera, x: number, y: number, pointer: PickPointer, allowed: ReadonlySet<PickKind>): PickHit | null {
     if (this.parts.some((p) => p.context)) {
       const hit = this.pass(view, x, y, pointer, allowed, true)
       if (hit && (hit.kind === 'face' || hit.kind === 'edge' || hit.kind === 'vertex' || hit.kind === 'part')) return hit
     }
     return this.pass(view, x, y, pointer, allowed, false)
+  }
+
+  /**
+   * The sketch geometry at (x, y): a point entity within the vertex tolerance first, then the nearest of the curves within
+   * the edge tolerance and the centres of circles, arcs and ellipses within the vertex tolerance. Whatever lies behind a
+   * drawn face is passed over. There are few of these, so nothing is cached.
+   */
+  private sketchHit(view: ViewCamera, x: number, y: number, pointer: PickPointer, allowed: ReadonlySet<PickKind>): SketchPick | null {
+    const tol = TOLERANCE[pointer]
+    const found: { kind: 'sketch_line' | 'sketch_point'; sketch: string; id: string; point: Vec3; d: number }[] = []
+    const screen = (p: ArrayLike<number>, i: number) => view.project([p[i] as number, p[i + 1] as number, p[i + 2] as number])
+    for (const sk of this.sketches) {
+      for (const s of sk.strokes) {
+        if (s.point) {
+          if (!allowed.has('sketch_point')) continue
+          const q = screen(s.pts, 0)
+          const d = Math.hypot(q.x - x, q.y - y)
+          if (d <= tol.vertex) found.push({ kind: 'sketch_point', sketch: sk.sketch, id: s.id, point: [s.pts[0] as number, s.pts[1] as number, s.pts[2] as number], d })
+          continue
+        }
+        if (!allowed.has('sketch_line')) continue
+        let best: { d: number; point: Vec3 } | null = null
+        let a = screen(s.pts, 0)
+        for (let i = 3; i + 2 < s.pts.length; i += 3) {
+          const b = screen(s.pts, i)
+          const vx = b.x - a.x
+          const vy = b.y - a.y
+          const len = vx * vx + vy * vy
+          const t = len > 0 ? Math.min(1, Math.max(0, ((x - a.x) * vx + (y - a.y) * vy) / len)) : 0
+          const d = Math.hypot(a.x + t * vx - x, a.y + t * vy - y)
+          if (best === null || d < best.d) {
+            const at = (k: number): number => (s.pts[i - 3 + k] as number) + t * ((s.pts[i + k] as number) - (s.pts[i - 3 + k] as number))
+            best = { d, point: [at(0), at(1), at(2)] }
+          }
+          a = b
+        }
+        if (best !== null && best.d > tol.edge) best = null
+        if (s.centre) {
+          const q = view.project(s.centre)
+          const d = Math.hypot(q.x - x, q.y - y)
+          if (d <= tol.vertex && (best === null || d < best.d)) best = { d, point: s.centre }
+        }
+        if (best !== null) found.push({ kind: 'sketch_line', sketch: sk.sketch, id: s.id, point: best.point, d: best.d })
+      }
+    }
+    // points before curves, then the nearest; equal distances keep the order drawn
+    found.sort((p, q) => Number(q.kind === 'sketch_point') - Number(p.kind === 'sketch_point') || p.d - q.d)
+    for (const f of found) {
+      if (this.behindFace(view, f.point)) continue
+      return { kind: f.kind, part: f.sketch, index: -1, name: null, key: f.id, point: f.point, distancePx: f.d }
+    }
+    return null
+  }
+
+  /** Whether a drawn face lies in front of the model point `p` by more than the depth the picker calls level. */
+  private behindFace(view: ViewCamera, p: Vec3): boolean {
+    const at = view.project(p)
+    const ray = viewRay(view, at.x, at.y)
+    const depth = new Vector3(p[0], p[1], p[2]).sub(ray.origin).dot(ray.direction)
+    for (const part of this.parts) {
+      const hit = part.bvh.raycastFirst(ray, DoubleSide)
+      if (hit && hit.distance < depth - view.scale * LEVEL_PX) return true
+    }
+    return false
   }
 
   /** The screen position of every edge point and vertex for this camera, cached until the camera changes. */

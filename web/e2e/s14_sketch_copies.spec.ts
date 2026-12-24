@@ -357,14 +357,15 @@ async function run(page: Page, io: Io, name: string): Promise<void> {
   await expect(copyPanel(page)).toHaveCount(0)
   await expect.poll(() => tool(page)).toBe('select')
 
-  // the mirror: the second circle, then the line
+  // the mirror (FS-78, as the desktop since 723e353): the line, then the second circle; Select ends it
   await io.tool('sk_mirror', 'Mirror')
-  await expect(page.getByTestId('copy-hint')).toHaveText('Mirror: tap the geometry to mirror, then the mirror line.')
-  await click(await rim(c2[0], c2[1], 2))
   await expect(page.getByTestId('copy-hint')).toHaveText('Mirror: tap the line to mirror about.')
   await click(await screenFor(page, 0, 12))
+  await expect(page.getByTestId('copy-hint')).toContainText('Mirror: tap each entity to mirror.')
+  await click(await rim(c2[0], c2[1], 2))
   await expect.poll(() => w.of('sketch.mirror', false).length).toBe(1)
   await expect.poll(() => w.circles().length).toBe(8)
+  await io.tool('select', 'Select')
   await expect.poll(() => tool(page)).toBe('select')
 
   // the linear pattern: the second circle and its image, then the right side of the plate below them; 2 at 40

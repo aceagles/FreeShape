@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { STANDARD_VIEWS, ViewCamera } from './camera'
+import { ORBIT_RATE, STANDARD_VIEWS, ViewCamera } from './camera'
 import type { StandardView } from './camera'
 
 const near = (a: readonly number[], b: readonly number[], tol = 1e-3) => a.forEach((v, i) => expect(v).toBeCloseTo(b[i]!, -Math.log10(tol)))
@@ -44,6 +44,35 @@ describe('standard views', () => {
     near(v.state().back, [0, -1, 0])
     v.normalTo([-0.1, 0.1, -0.9])
     near(v.state().back, [0, 0, -1])
+  })
+})
+
+describe('orbit about the vertical axis', () => {
+  it('goes on round past half a turn, both ways, in even steps and at the same tilt', () => {
+    for (const way of [1, -1]) {
+      for (const roll of [0, 0.4]) {
+        const v = new ViewCamera()
+        v.roll = roll
+        // the drag that turns the turntable without tilting it, as the screen sees it when the view is rolled
+        const dx = way * 25 * Math.cos(roll)
+        const dy = way * 25 * Math.sin(roll)
+        const z = v.state().back[2]
+        let turned = 0
+        let before = v.state().back
+        // two full turns in 0.2 rad steps
+        for (let k = 0; k < Math.ceil((4 * Math.PI) / (25 * ORBIT_RATE)); k++) {
+          v.orbit(dx, dy, v.target.clone())
+          const b = v.state().back
+          const step = Math.atan2(before[0] * b[1] - before[1] * b[0], before[0] * b[0] + before[1] * b[1])
+          expect(step).toBeCloseTo(-way * 25 * ORBIT_RATE, 9)
+          expect(b[2]).toBeCloseTo(z, 9)
+          expect(v.roll).toBe(roll)
+          turned += step
+          before = b
+        }
+        expect(Math.abs(turned)).toBeGreaterThan(4 * Math.PI - 1e-6)
+      }
+    }
   })
 })
 

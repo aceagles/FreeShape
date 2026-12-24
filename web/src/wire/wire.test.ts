@@ -264,3 +264,115 @@ describe('refusing bad payloads', () => {
     expect(codeOf(() => decodeOutputs(padded))).toBe('bad-structure')
   })
 })
+
+/** A fixture file as the ArrayBuffer fetch().arrayBuffer() would give. */
+function fixture(name: string): ArrayBuffer {
+  const b = readFileSync(new URL(name, dir))
+  return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer
+}
+
+/** A payload with `root` as its header's root and no buffers. */
+function headerOnly(root: unknown): Uint8Array {
+  const text = new TextEncoder().encode(JSON.stringify({ version: 1, buffers_size: 0, root }))
+  const out = new Uint8Array(Math.ceil((8 + text.length) / 8) * 8)
+  out.set([0x46, 0x53, 0x57, 0x31])
+  new DataView(out.buffer).setUint32(4, out.length - 8, true)
+  out.set(text, 8)
+  out.fill(0x20, 8 + text.length)
+  return out
+}
+
+// FS-78: the Python writer sends a dict or dataclass it meets twice as one "share" and then "ref" nodes (wire.py, since #74).
+// The fixtures below come from that writer (web/fixtures/make_tags_fixture.py, make_two_boxes_fixture.py), and
+// tests/test_wire_web_fixtures.py fails when the writer knows a tag the tags fixture lacks.
+describe('every tag the Python writer sends', () => {
+  const want = JSON.parse(readFileSync(new URL('tags.expected.json', dir), 'utf8')) as { tags: Record<string, number> }
+  type Sample = Record<string, unknown> & { meshes: { cls: string; fields: Record<string, { data: Float32Array }> }[]; names: unknown[]; outers: { names: unknown; label: string }[] }
+  const root = (): Sample => decodeWire(fixture('tags.fsw')) as Sample
+
+  it('is in the fixture, shares and refs among them', () => {
+    expect(Object.keys(want.tags).sort()).toEqual(['bytes', 'dc', 'dict', 'float', 'frozenset', 'int', 'ndarray', 'npscalar', 'ref', 'set', 'share', 'tuple'])
+    expect(want.tags['share']).toBeGreaterThan(0)
+    expect(want.tags['ref']).toBeGreaterThan(0)
+  })
+
+  it('decodes to the values the writer was given', () => {
+    const r = root()
+    expect(r['tuple']).toEqual([1, 'a', null])
+    expect(r['set']).toEqual(new Set([7]))
+    expect(r['frozenset']).toEqual(new Set(['x']))
+    expect(r['dict']).toEqual(new Map<unknown, unknown>([[1, 'one'], [[2, 3], 'pair']]))
+    expect(r['int']).toEqual([2n ** 60n, -(2n ** 60n)])
+    expect(r['float']).toEqual([NaN, Infinity, -Infinity])
+    expect(new TextDecoder().decode(r['bytes'] as Uint8Array)).toBe('FreeShape')
+    expect(r['ndarray']).toMatchObject({ dtype: '<f8', shape: [2, 3], data: new Float64Array([0, 1, 2, 3, 4, 5]) })
+    expect(r['npscalar']).toEqual([1.5, -4])
+    expect(r.meshes[0]!.cls).toBe('MeshOut')
+    expect(Array.from(r.meshes[0]!.fields['verts']!.data)).toEqual([0, 0, 0, 1, 0, 0, 0, 1, 0])
+    expect(r.outers[0]!.label).toBe('outer')
+  })
+
+  it('gives one object for a share and each ref to it, never a copy', () => {
+    const r = root()
+    expect(r.meshes).toHaveLength(3)
+    expect(r.meshes[1]).toBe(r.meshes[0])
+    expect(r.meshes[2]).toBe(r.meshes[0])
+    expect(r.names[1]).toBe(r.names[0])
+    expect(r.outers[1]).toBe(r.outers[0])
+    // a share inside a share: the names dict the shared `outer` holds is the one `names` holds
+    expect(r.outers[0]!.names).toBe(r.names[0])
+    expect((r.names[0] as { face: Map<number, string> }).face.get(1)).toBe('Face1')
+  })
+
+  it('refuses a ref with no earlier share, a share number used twice, and a share without a value', () => {
+    const shared = { $: 'share', n: 0, v: { k: 1 } }
+    expect(decodeWire(headerOnly([shared, { $: 'ref', n: 0 }]))).toEqual([{ k: 1 }, { k: 1 }])
+    expect(() => decodeWire(headerOnly([shared, { $: 'ref', n: 7 }]))).toThrow(/'ref' names 7/)
+    expect(codeOf(() => decodeWire(headerOnly([{ $: 'ref', n: 0 }, shared])))).toBe('bad-node')
+    expect(codeOf(() => decodeWire(headerOnly([shared, { $: 'ref', n: '0' }])))).toBe('bad-node')
+    expect(() => decodeWire(headerOnly([shared, { $: 'share', n: 0, v: 1 }]))).toThrow(/'share' needs a new integer/)
+    expect(codeOf(() => decodeWire(headerOnly([{ $: 'share', n: 0 }])))).toBe('bad-node')
+    // a share is known only once its value is read, so it cannot hold a ref to itself
+    expect(codeOf(() => decodeWire(headerOnly([{ $: 'share', n: 0, v: [{ $: 'ref', n: 0 }] }])))).toBe('bad-node')
+    expect(codeOf(() => decodeWire(headerOnly([{ $: 'bogus' }])))).toBe('bad-node')
+  })
+})
+
+describe('a Part Studio whose parts share one name map (an imported STEP of two solids)', () => {
+  const want = JSON.parse(readFileSync(new URL('two_boxes.expected.json', dir), 'utf8')) as {
+    parts: { id: string; name: string; triangles: number; names: Record<ElementKind, Record<string, string>> }[]
+    one_names_dict: boolean
+    share: number
+    ref: number
+  }
+  const out = (): StudioOutputs => {
+    const o = decodeOutputs(fixture('two_boxes.outputs.fsw'))
+    if (!isStudio(o)) throw new Error('fixture is not a studio')
+    return o
+  }
+
+  it('is a payload with a share and a ref in it', () => {
+    expect(want.one_names_dict).toBe(true)
+    expect(want.share).toBeGreaterThan(0)
+    expect(want.ref).toBeGreaterThan(0)
+  })
+
+  it('decodes every part with its mesh and its names', () => {
+    const parts = out().parts
+    expect(parts.map((p) => [p.id, p.name, p.mesh!.indices.length / 3])).toEqual(want.parts.map((p) => [p.id, p.name, p.triangles]))
+    parts.forEach((p, i) => {
+      for (const kind of ['face', 'edge', 'vertex'] as const) {
+        const names = Object.entries(want.parts[i]!.names[kind])
+        expect(p.names[kind].size).toBe(names.length)
+        for (const [engineIndex, name] of names) expect(elementName(p, kind, Number(engineIndex) - 1)).toBe(name)
+      }
+    })
+  })
+
+  it('keeps one name map for the parts that share it', () => {
+    const parts = out().parts
+    expect(parts).toHaveLength(2)
+    expect(parts[1]!.names).toBe(parts[0]!.names)
+    expect(parts[1]!.mesh).not.toBe(parts[0]!.mesh)
+  })
+})

@@ -6,6 +6,8 @@ import type { StandardView } from './camera'
 export interface ViewHandler {
   setStandardView(name: StandardView): void
   fit(): void
+  /** Fit once these instances are drawn (an Assembly view, after an insert: FS-78). */
+  fitWhenShown?(ids: readonly string[]): void
   /** An arrow key: turn one 15 degree step (h: Right arrow -1, v: Up arrow +1). */
   turnStep?(h: number, v: number): boolean
   /** Ctrl+Shift+arrow: pan a tenth of the view (sx right, sy down). */
@@ -35,4 +37,12 @@ export function runViewCommand(command: StandardView | 'fit'): boolean {
   if (command === 'fit') current.fit()
   else current.setStandardView(command)
   return true
+}
+
+/**
+ * An insert into an Assembly answered with its new instances (FS-78): the view on screen fits them in once it draws them, as the
+ * desktop fits after every insert. A view that is not an Assembly ignores it.
+ */
+export function fitToInserted(ids: readonly string[]): void {
+  current?.fitWhenShown?.(ids)
 }

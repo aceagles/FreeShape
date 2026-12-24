@@ -28,10 +28,9 @@ import numpy as np
 from . import sketch_ops as OPS
 from .expr import ExprError, has_vars, parse_number
 from .sketch import DIMENSIONS, ORIGIN, Sketch
+from .sketch_drag import SketchDrag
 
 MAX_UNDO = 300                  # undo steps a session keeps (the desktop's limit)
-DRAG_MAX_SOLVES = 24            # solves one drag move may spend walking towards the pointer (FS-78)
-DRAG_MIN_SPAN = 1.0 / 64.0      # the smallest part of a move a drag step is cut down to before it stops there
 MAX_ITEMS = 5000                # points plus entities one sketch may hold through a session
 MAX_CONSTRAINTS = 5000          # constraints one sketch may hold through a session
 MAX_STEP_CONSTRAINTS = 64       # constraints one add message may attach
@@ -162,6 +161,7 @@ class SketchSession:
         self.stored = None                     # the stored feature dict of an existing sketch (the server sets it)
         self.committing = False                # a commit is on its way (the server sets it, under `lock`)
         self.variables = {}                    # #name -> number, the Document's variables an expression may use
+        self.frame_revision = None             # the tab revision `frame`, `edges` and `variables` were read at
         self.drag = None                       # the drag in progress (drag_begin), or None
         self.drag_pending = None               # serve.py: the one move waiting for the solver (latest wins)
         self.drag_worker = None                # serve.py: the task that solves the waiting moves
@@ -845,7 +845,7 @@ class SketchSession:
 
     def drag_begin(self, body):
         """{"point": id | "entity": id, "at": [u, v]}: start dragging a point or an entity from `at`. The sketch
-        stays as it is (every move is solved from this state, so nothing drifts) until drag_end."""
+        stays as it is until drag_end. Returns {"follow"}: how the sketch moves from here (see drag_move)."""
         _only(body, {"point", "entity", "at"}, "drag")
         self._not_dragging()
         if ("point" in body) == ("entity" in body):
@@ -861,19 +861,22 @@ class SketchSession:
         if kind == "entity" and self.sk.entities[item]["type"] == "point":
             item = self.sk.entities[item].get("p", item)       # a point entity is dragged by its point
             kind = "point"
-        self.drag = {"kind": kind, "id": item, "start": start, "orig": self.sk.to_dict(), "cur": None,
-                     "cur_at": None}
+        solver = SketchDrag(self.sk, kind, item, start)
+        self.drag = {"solver": solver, "orig": self.sk.to_dict(), "cur": None}
+        return {"follow": self._follow(solver)}
+
+    @staticmethod
+    def _follow(solver):
+        points, radii = solver.follow()
+        return {"points": points, "radii": radii}
 
     def drag_move(self, body):
-        """{"at": [u, v], "t"?: the client's send time}: move the dragged items to where the pointer is, held heavily,
-        points riding on what moves carried along (Sketch.solve_drag, #77; the desktop's Sketcher.mouse_drag), and
-        solve. Their target is always their place at drag_begin plus the pointer's offset from the start, so the items
-        themselves do not drift; the solve starts from the last move that solved (FS-78), and a move that does not
-        solve in one go is walked towards the pointer in smaller steps, so a long drag follows the pointer instead of
-        failing once it is a few millimetres from the press. Returns
-        {"t", "solve_ms", "points": {id: [u, v]}, "radii": {entity id: r}, "held": bool}: `held` true when the
-        constraints would not let the items reach the pointer, and the furthest place they did reach is returned
-        (the drag-start sketch when they reached nowhere). Does not change the sketch; drag_end keeps the last result."""
+        """{"at": [u, v], "t"?: the client's send time}: move the dragged item to where the pointer is, or as near as the
+        constraints let it, with what it is joined to (freeshape/sketch_drag.py; the desktop's Sketcher.mouse_drag does
+        the same). Returns {"t", "at", "solve_ms", "points": {id: [u, v]}, "radii": {entity id: r}, "held": bool,
+        "follow": {"points": {id: [du/dx, dv/dx, du/dy, dv/dy]}, "radii": {id: [dr/dx, dr/dy]}}}: `held` true when the
+        item is not where the pointer has it; `follow` says how everything goes on moving with the pointer, so a client
+        can draw the next moves before their answers. Does not change the sketch; drag_end keeps the last result."""
         _only(body, {"at", "t"}, "drag")
         d = self.drag
         if d is None:
@@ -883,77 +886,15 @@ class SketchSession:
         if t is not None:
             t = _finite(t, "drag.t")
         began = time.perf_counter()
-        base = Sketch.from_dict(d["orig"])
-        good = d["cur"] if d["cur"] is not None else base          # the last solved result
-        good_at = d.get("cur_at") or d["start"]                     # the pointer position it was solved for
-        span, frac, solves = 1.0, 0.0, 0                            # `frac` of the way from good_at to uv is reached
-        while frac < 1.0 and solves < DRAG_MAX_SOLVES:
-            f = min(1.0, frac + span)
-            at = uv if f >= 1.0 else [good_at[0] + (uv[0] - good_at[0]) * f, good_at[1] + (uv[1] - good_at[1]) * f]
-            solves += 1
-            got = self._drag_try(base, good, at)
-            if got is None:
-                span /= 2.0
-                if span < DRAG_MIN_SPAN:
-                    break
-                continue
-            good, frac = got, f
-            span = min(1.0 - frac, span * 2.0) if frac < 1.0 else span
-        if good is not base:
-            d["cur"] = good
-            d["cur_at"] = [good_at[0] + (uv[0] - good_at[0]) * frac, good_at[1] + (uv[1] - good_at[1]) * frac] \
-                if frac < 1.0 else list(uv)
-        held = frac < 1.0
+        solver = d["solver"]
+        solver.move(uv)
+        cur = d["cur"] = solver.result(Sketch.from_dict(d["orig"]))
+        follow = self._follow(solver)
         self.drag_solves += 1
-        return {"t": t, "solve_ms": max(time.perf_counter() - began, 1e-6) * 1000.0,
-                "points": {k: [float(x) for x in p] for k, p in good.points.items()},
-                "radii": {k: float(e["r"]) for k, e in good.entities.items() if "r" in e}, "held": held}
-
-    def _drag_try(self, base, frm, uv):
-        """Solve the drag for the pointer at `uv`, starting from the solved Sketch `frm`: the dragged items are put at
-        their drag-start place (in `base`) plus the offset and held heavily. The solved Sketch, or None when the
-        constraints are not met there or the solve does not give finite numbers."""
-        d = self.drag
-        work = frm.copy()
-        sk, kind, i = work, d["kind"], d["id"]
-        delta = [uv[0] - d["start"][0], uv[1] - d["start"][1]]
-        weights = {}
-        if kind == "point":
-            sk.points[i] = [float(base.points[i][0]) + delta[0], float(base.points[i][1]) + delta[1]]
-            weights = {(i, 0): 1e3, (i, 1): 1e3}
-        elif sk.entities[i]["type"] == "circle":
-            c = base.points[sk.entities[i]["c"]]
-            if self._radius_held(base, i):
-                # a held radius (a radius or diameter dimension, an equal) cannot follow the rim: the circle moves whole
-                cid = sk.entities[i]["c"]
-                sk.points[cid] = [float(c[0]) + delta[0], float(c[1]) + delta[1]]
-                weights = {(cid, 0): 1e3, (cid, 1): 1e3}
-            else:
-                # the rim follows the pointer by the distance it has gone from the centre since the press (the press is
-                # on the rim for a direct drag, and up to a handle's length off it for a Drag handle)
-                grown = math.hypot(uv[0] - c[0], uv[1] - c[1]) - math.hypot(d["start"][0] - c[0], d["start"][1] - c[1])
-                sk.entities[i]["r"] = float(max(float(base.entities[i]["r"]) + grown, 1e-3))
-                weights = {(i, "r"): 1e3}
-        else:
-            for pid in sk.entity_points(i):
-                if pid != ORIGIN:
-                    sk.points[pid] = [float(base.points[pid][0]) + delta[0], float(base.points[pid][1]) + delta[1]]
-                    weights[(pid, 0)] = weights[(pid, 1)] = 1e3
-        try:
-            # #77: points riding on what moves come with it, at their place on the curve at drag_begin (`base`)
-            sk.solve_drag(base, weights)
-            if not sk.status.get("ok", True):
-                return None
-            self._check_finite(work)
-        except (SketchError, ValueError, KeyError, IndexError, TypeError, ZeroDivisionError, ArithmeticError):
-            return None
-        return work
-
-    @staticmethod
-    def _radius_held(sk, eid):
-        """True when a constraint fixes the radius of circle `eid`: a radius or diameter dimension on it, or an
-        equal with another curve. A rim drag then moves the circle instead of resizing it (the desktop only resizes)."""
-        return any(c["type"] in ("radius", "diameter", "equal") and eid in c.get("refs", ()) for c in sk.constraints)
+        return {"t": t, "at": uv, "solve_ms": max(time.perf_counter() - began, 1e-6) * 1000.0,
+                "points": {k: [float(x) for x in p] for k, p in cur.points.items()},
+                "radii": {k: float(e["r"]) for k, e in cur.entities.items() if "r" in e},
+                "held": solver.held, "follow": follow}
 
     @staticmethod
     def _same(orig, cur):
@@ -977,4 +918,5 @@ class SketchSession:
             self.undo_stack.pop(0)
         self.redo_stack.clear()
         self.sk = d["cur"]
+        self.sk.solve(iters=0)                                 # the status only: a drag leaves the constraints met
         self._status = status_of(self.sk)

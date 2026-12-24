@@ -42,16 +42,26 @@ export interface CopyState {
   hint: string | null
   /** The pattern panel, while it is open. */
   panel: PatternPanel | null
+  /** Mirror: the line picked first, which every later pick is mirrored about (FS-78); null until it is picked. */
+  mirrorLine: string | null
 }
 
-const OFF: CopyState = { tool: null, hint: null, panel: null }
+const OFF: CopyState = { tool: null, hint: null, panel: null, mirrorLine: null }
+
+/**
+ * Mirror's words, after the desktop's (freeshape/ui/sketcher.py TOOL_HINTS and STEP_HINTS since 723e353): the line first, then
+ * each entity. How to finish is added by the hint's view (Esc or Enter in Desktop mode, Select in Tablet mode).
+ */
+export const MIRROR_LINE_HINT = 'Mirror: tap the line to mirror about.'
+export const MIRROR_EACH_HINT = 'Mirror: tap each entity to mirror.'
+export const MIRROR_NOT_LINE = 'Mirror: that is not a line. Tap the line to mirror about.'
 
 /** The server message of each tool. */
 const MESSAGE: Record<CopyId, string> = { sk_mirror: 'sketch.mirror', sk_lpattern: 'sketch.linear_pattern', sk_cpattern: 'sketch.circular_pattern' }
 
 /** The desktop's words (freeshape/ui/sketcher.py): before something is selected, and after. */
 const HINTS: Record<CopyId, { pick: string; line: string }> = {
-  sk_mirror: { pick: 'Mirror: tap the geometry to mirror, then the mirror line.', line: 'Mirror: tap the line to mirror about.' },
+  sk_mirror: { pick: MIRROR_LINE_HINT, line: MIRROR_LINE_HINT },
   sk_lpattern: { pick: 'Linear pattern: tap the geometry, then a line for the direction.', line: 'Linear pattern: tap a line for the direction.' },
   sk_cpattern: { pick: 'Circular pattern: tap the geometry, then the centre point.', line: 'Circular pattern: tap the centre point.' },
 }
@@ -96,8 +106,11 @@ export interface CopyDeps {
 /**
  * Mirror (I14.2) and the linear and circular patterns (I14.3), the sketch's tools that copy what is selected. The flow is the
  * desktop's (Sketcher._ops_click): the tool keeps the selection it is chosen with; a Commit on an entity adds it to the
- * selection or takes it out. Mirror: a Commit on a line that is not selected, with something selected, is the mirror line
- * and sends sketch.mirror {ids, line}; Aim on such a line asks for a preview and shows the copies as a ghost.
+ * selection or takes it out. Mirror (FS-78, the desktop's `_mirror_click` since 723e353, as Onshape): the first Commit takes a
+ * line as the mirror line (anything else is refused in the hint) and keeps it selected; entities selected before the tool are
+ * mirrored about it at once; then each entity picked is mirrored straight away, one sketch.mirror {ids, line} (one undo step)
+ * each, and the tool stays on until Esc, Enter or another tool. Aim shows the copies as a ghost: before the line, of the
+ * selection about the line under the pen; after it, of the entity under the pen about the line.
  * Linear pattern: a Commit on such a line takes it as the direction and the tapped point as the side (`at`). Circular
  * pattern: with something selected, a Commit on a point takes it as the centre ({at, point}); on empty space or on an
  * entity that is not selected the tapped point ([u, v], unsnapped); on a selected entity it only takes it out. A pattern
@@ -128,6 +141,10 @@ export class CopyTools implements SketchPointerTool {
   private waiting = false
   /** The id of the commit sent and not yet answered. */
   private pendingId: string | null = null
+  /** Mirror: the entities sent in the message awaiting its answer. */
+  private pendingMirror: string[] = []
+  /** Mirror: the entities mirrored this use of the tool, and their copies: picked again they are not mirrored twice. */
+  private mirrored = new Set<string>()
 
   constructor(private readonly deps: CopyDeps) {}
 
@@ -160,6 +177,7 @@ export class CopyTools implements SketchPointerTool {
   }
 
   private baseHint(tool: CopyId): string {
+    if (tool === 'sk_mirror') return this.state.mirrorLine !== null ? MIRROR_EACH_HINT : MIRROR_LINE_HINT
     return this.selectedIds().length > 0 ? HINTS[tool].line : HINTS[tool].pick
   }
 
@@ -198,7 +216,16 @@ export class CopyTools implements SketchPointerTool {
       this.dropPanel()
       this.clearGhost()
       this.pendingId = null
+      this.mirrored.clear()
+      const line = this.state.mirrorLine
+      this.state = { ...this.state, mirrorLine: null }
+      // Mirror ends (Esc, Enter, another tool): the line it held selected is let go, as the desktop's set_tool drops the selection
+      if (line !== null && s.selected.length === 1 && s.selected[0]!.kind === 'entity' && s.selected[0]!.id === line) this.deps.sketch.clearSelection()
       this.set({ tool, hint: tool ? this.baseHint(tool) : null })
+    } else if (tool === 'sk_mirror' && this.state.mirrorLine !== null && s.view !== null && !(this.state.mirrorLine in s.view.sketch.entities)) {
+      // the mirror line was deleted or undone: it is picked again
+      this.clearGhost()
+      this.set({ mirrorLine: null, hint: MIRROR_LINE_HINT })
     } else if (this.state.panel !== null) {
       // the panel holds its own picks; a sketch that changed under it is previewed again
       if (viewMoved && !this.state.panel.pending) this.askPreview()
@@ -216,17 +243,67 @@ export class CopyTools implements SketchPointerTool {
     return ids.length > 0 && !ids.includes(hit.id) ? hit.id : null
   }
 
-  /** Aim (Mirror): show what a Commit here would do, the copies as a ghost. One request per aimed line. */
+  /**
+   * The entity a Mirror pick is on (the desktop's `_mirror_pick`): an entity, or the point entity standing on a picked point. A
+   * bare end of a line is not geometry of its own: null.
+   */
+  private mirrorPick(hit: SketchHit | null): string | null {
+    const entities = this.deps.sketch.getState().view?.sketch.entities ?? {}
+    if (hit?.kind === 'entity') return hit.id in entities ? hit.id : null
+    if (hit?.kind !== 'point') return null
+    return Object.entries(entities).find(([, e]) => e.type === 'point' && (e as { p?: string }).p === hit.id)?.[0] ?? null
+  }
+
+  /** Mirror, the line picked: the entity a Commit on `hit` would mirror, or null (the line itself, one already mirrored, nothing). */
+  private mirrorTarget(hit: SketchHit | null): string | null {
+    const id = this.mirrorPick(hit)
+    return id === null || id === this.state.mirrorLine || this.mirrored.has(id) ? null : id
+  }
+
+  /** Aim (Mirror): show what a Commit here would do, the copies as a ghost. One request per aimed line (or, once the line is picked, per aimed entity). */
   aim(hit: SketchHit | null): void {
     const tool = this.state.tool
     if (tool !== 'sk_mirror' || this.pendingId !== null) return
-    const line = this.lineAt(hit)
-    if (line === null) return this.clearGhost()
-    if (line === this.aimedLine) return
+    const axis = this.state.mirrorLine
+    const target = axis === null ? this.lineAt(hit) : this.mirrorTarget(hit)
+    if (target === null) return this.clearGhost()
+    if (target === this.aimedLine) return
     this.deps.sketch.setPreview(null)
-    this.aimedLine = line
+    this.aimedLine = target
     this.previewId = `copy-preview-${++this.requests}`
-    if (!this.deps.transport.send({ type: MESSAGE[tool], id: this.previewId, ids: this.selectedIds(), line, preview: true })) this.clearGhost()
+    const body = axis === null ? { ids: this.selectedIds(), line: target } : { ids: [target], line: axis }
+    if (!this.deps.transport.send({ type: MESSAGE[tool], id: this.previewId, ...body, preview: true })) this.clearGhost()
+  }
+
+  /** A Commit with Mirror on: the first picks the line (and mirrors what was selected), each one after mirrors what it is on. */
+  private mirrorCommit(hit: SketchHit | null): true {
+    const axis = this.state.mirrorLine
+    if (axis === null) {
+      const id = this.mirrorPick(hit)
+      if (id === null) return true
+      if (this.deps.sketch.getState().view?.sketch.entities[id]?.type !== 'line') {
+        this.set({ hint: MIRROR_NOT_LINE })
+        return true
+      }
+      const before = this.selectedIds().filter((i) => i !== id)
+      this.set({ mirrorLine: id, hint: MIRROR_EACH_HINT })
+      // the mirror line stays highlighted while the tool is on
+      this.deps.sketch.setSelection([{ kind: 'entity', id }])
+      if (before.length > 0) this.sendMirror(before, id)
+      return true
+    }
+    const id = this.mirrorTarget(hit)
+    if (id !== null) this.sendMirror([id], axis)
+    return true
+  }
+
+  private sendMirror(ids: string[], line: string): void {
+    this.pendingId = `copy-${++this.requests}`
+    this.pendingMirror = ids
+    if (!this.deps.transport.send({ type: MESSAGE.sk_mirror, id: this.pendingId, ids, line })) {
+      this.pendingId = null
+      this.set({ hint: 'The connection is down.' })
+    }
   }
 
   /** The pointer's Commit: true when a copy tool is on and took it. */
@@ -236,6 +313,7 @@ export class CopyTools implements SketchPointerTool {
     // the panel has the numbers: the view takes no picks until it is closed
     if (this.pendingId !== null || this.state.panel !== null) return true
     this.clearGhost()
+    if (tool === 'sk_mirror') return this.mirrorCommit(hit)
     const ids = this.selectedIds()
     if (tool === 'sk_cpattern' && ids.length > 0 && uv) {
       // the desktop's rule: a point is the centre; empty space or an entity not selected gives the tapped point
@@ -246,14 +324,6 @@ export class CopyTools implements SketchPointerTool {
     const line = tool === 'sk_cpattern' ? null : this.lineAt(hit)
     if (line !== null && tool === 'sk_lpattern') {
       if (uv) this.openPanel({ tool, ids, line, at: [uv[0], uv[1]], floor: patternFloor(mmPerPx ?? 0) })
-      return true
-    }
-    if (line !== null) {
-      this.pendingId = `copy-${++this.requests}`
-      if (!this.deps.transport.send({ type: MESSAGE[tool], id: this.pendingId, ids, line })) {
-        this.pendingId = null
-        this.set({ hint: 'The connection is down.' })
-      }
       return true
     }
     // any other entity joins the selection or leaves it; selected points and dimensions stay as they are
@@ -427,6 +497,12 @@ export class CopyTools implements SketchPointerTool {
         this.ghost = false
         this.set({ panel: { ...p, pending: false, refusal: words } })
       } else this.set({ hint: words })
+    } else if (m['type'] === 'sketch.changed' && this.state.tool === 'sk_mirror' && this.state.mirrorLine !== null) {
+      // Mirror stays on: the sources and their copies are not mirrored again, and the line stays the one selected
+      const made = (m['made'] as { entities?: unknown } | undefined)?.entities
+      for (const id of [...this.pendingMirror, ...(Array.isArray(made) ? made.filter((x): x is string => typeof x === 'string') : [])]) this.mirrored.add(id)
+      this.deps.sketch.setSelection([{ kind: 'entity', id: this.state.mirrorLine }])
+      this.set({ hint: MIRROR_EACH_HINT })
     } else if (m['type'] === 'sketch.changed') {
       this.dropPanel()
       this.deps.sketch.clearSelection()

@@ -10,9 +10,19 @@ import { WireError } from './errors'
  *   tuple -> array, set / frozenset -> Set, dict -> Map (any key type), int (beyond 2**53) -> bigint,
  *   float (nan, inf) -> number, bytes -> Uint8Array view, npscalar -> number or bigint,
  *   ndarray -> {@link NdArray} (a typed array over the payload: no copy when the offset is aligned),
- *   dc -> {@link DataclassNode}.
+ *   dc -> {@link DataclassNode},
+ *   share -> the value under it, ref -> that same value again (see below).
  * A Python dict with only string keys is a plain object; an int-keyed dict is a Map, except that an EMPTY one
  * is also a plain `{}`. Use {@link intKeyMap} to read either.
+ *
+ * A dict or dataclass the writer met more than once (the name map or the mesh that placed copies of a part hold) arrives
+ * once, as a "share" numbered n, and after that as "ref" nodes naming n. Both decode to ONE object, as the Python reader
+ * gives one: a hundred copies of a part cost one decoded name map, not a hundred. So a decoded value may be reached from
+ * several places and must not be changed. A ref must name a share that came earlier in the header and is complete, which
+ * also means a value cannot hold itself.
+ *
+ * Every tag wire.py can write must be read here. web/fixtures/tags.fsw holds one of each, written by wire.py
+ * (make_tags_fixture.py); tests/test_wire_web_fixtures.py fails when wire.py gains a tag the fixture lacks.
  */
 
 export type TypedArray =
@@ -120,6 +130,9 @@ class Reader {
     private readonly size: number,
   ) {}
 
+  /** share number -> the value decoded for it */
+  private readonly shared = new Map<number, unknown>()
+
   private span(node: Record<string, unknown>): [number, number] {
     const off = node['off']
     const len = node['len']
@@ -194,6 +207,18 @@ class Reader {
         for (const [k, v] of Object.entries(f)) fields[k] = this.node(v, depth + 1)
         return { cls, fields } satisfies DataclassNode
       }
+      case 'share': {
+        const n = x['n']
+        if (!isShareNumber(n) || this.shared.has(n) || !('v' in x)) throw bad(`tag 'share' needs a new integer 'n' and a 'v', got n=${String(n)}`)
+        const value = this.node(x['v'], depth + 1)
+        this.shared.set(n, value)
+        return value
+      }
+      case 'ref': {
+        const n = x['n']
+        if (!isShareNumber(n) || !this.shared.has(n)) throw bad(`tag 'ref' names ${String(n)}, which no earlier 'share' defined`)
+        return this.shared.get(n)
+      }
       default:
         throw bad(typeof tag === 'string' ? `unknown tag ${tag}` : 'tag is not a string')
     }
@@ -230,6 +255,10 @@ function dtypeOf(x: Record<string, unknown>): string {
 
 function isIndex(v: unknown): v is number {
   return typeof v === 'number' && Number.isInteger(v) && v >= 0
+}
+
+function isShareNumber(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v)
 }
 
 function bad(message: string): WireError {

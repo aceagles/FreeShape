@@ -157,12 +157,13 @@ def _import(s, doc_id, body, tab="T1", ctype="application/json", **query):
 
 def test_files_lists_the_configured_root(srv):
     s = srv()
-    assert s.get("/files") == {"roots": [{"name": "lib", "files": 4, "max_upload": SV.MAX_UPLOAD}], "export_roots": []}
+    assert s.get("/files") == {"roots": [{"name": "lib", "files": 4, "max_upload": SV.MAX_UPLOAD}],
+                               "max_upload": SV.MAX_UPLOAD, "export_roots": []}
 
 
 def test_no_roots_is_an_empty_list_and_any_root_name_is_404(srv):
     s = srv(roots=[])
-    assert s.get("/files") == {"roots": [], "export_roots": []}
+    assert s.get("/files") == {"roots": [], "max_upload": SV.MAX_UPLOAD, "export_roots": []}
     s.get("/files/lib", 404)
 
 
@@ -325,14 +326,44 @@ def test_import_by_entry_refuses_an_entry_replaced_by_a_symlink_after_indexing(s
     assert [e["file"] for e in s.entries()] == []
 
 
-def test_import_by_entry_refuses_a_file_over_the_limit_and_a_read_only_document(srv, monkeypatch):
+def test_import_by_entry_is_not_held_to_the_upload_limit(srv, monkeypatch):
+    """FS-78: the file is on the server already, so MAX_UPLOAD (an upload's limit) says nothing about it."""
+    s = srv()
+    doc_id = s.bracket()
+    monkeypatch.setattr(SV, "MAX_UPLOAD", 100)                           # far under the file's size
+    status, reply = _import(s, doc_id, {"root": "lib", "entry": s.entry_id("top.step")})
+    assert status == 200 and reply["feature"]["error"] is None and len(reply["parts"]) == 1, (status, reply)
+
+
+def test_import_by_entry_of_a_file_over_64_mib_is_not_refused_for_its_size(srv):
+    """FS-78: 64 MiB was the limit that refused Adam's 70 MB and 185 MB STEP files. A sparse 65 MiB file stands in
+    for one: it is read whole and then refused for what it is (not a STEP), never with a 413."""
+    s = srv()
+    doc_id = s.bracket()
+    size = 65 * 1024 * 1024
+    with open(os.path.join(s.lib, "huge.step"), "wb") as fh:
+        fh.truncate(size)
+    assert s.request("POST", "/files/lib/rescan", {})[0] == 200
+    assert size > 64 * 1024 * 1024 and SV.MAX_ROOT_IMPORT > SV.MAX_UPLOAD > size
+    status, reply = _import(s, doc_id, {"root": "lib", "entry": s.entry_id("huge.step")})
+    assert status == 415 and "STEP" in reply["error"], (status, reply)
+
+
+def test_import_by_entry_refuses_a_file_a_document_could_not_read_back_and_a_read_only_document(srv, monkeypatch):
     s = srv()
     doc_id = s.bracket()
     eid = s.entry_id("top.step")
-    monkeypatch.setattr(SV, "MAX_UPLOAD", 100)
+    assert SV.MAX_ROOT_IMPORT == 2 * 1024 ** 3                           # blobstore.IMPORT_MAX_BYTES
+    monkeypatch.setattr(SV, "MAX_ROOT_IMPORT", 1024 * 1024)
+    before = s.get(f"/documents/{doc_id}/tabs")
+    with open(os.path.join(s.lib, "top.step"), "ab") as fh:
+        fh.truncate(3 * 1024 * 1024)
     status, reply = _import(s, doc_id, {"root": "lib", "entry": eid})
-    assert status == 413, (status, reply)
+    assert status == 413 and reply["error"] == "the file is 3 MiB; the most that can be imported is 1 MiB", reply
+    assert _import(s, doc_id, {"root": "lib", "entry": eid}, new_tab="1")[0] == 413
+    assert s.get(f"/documents/{doc_id}/tabs") == before                  # the refusal made no tab
     monkeypatch.undo()
+    eid = s.entry_id("lib1/c/d.stp")
     from freeshape import doc_lock
     s.request("POST", f"/documents/{doc_id}/close", {})
     lock = doc_lock.acquire(os.path.join(s.root, "Doc"), "desktop")
@@ -350,6 +381,16 @@ def test_an_upload_is_still_taken_and_other_content_types_are_415(srv, tmp_path)
     status, reply = _import(s, doc_id, _box_bytes(tmp_path), ctype="application/octet-stream", name="up.step")
     assert status == 200 and reply["feature"]["name"] == "Import up.step"
     assert _import(s, doc_id, b"x", ctype="text/plain")[0] == 415
+
+
+def test_an_upload_over_the_limit_is_pointed_at_the_component_library_when_the_server_has_a_root(srv, tmp_path, monkeypatch):
+    s = srv()
+    doc_id = s.bracket()
+    monkeypatch.setattr(SV, "MAX_UPLOAD", 1024 * 1024)
+    big = _box_bytes(tmp_path) + b"\n" * (1024 * 1024)
+    status, reply = _import(s, doc_id, big, ctype="application/octet-stream", name="up.step")
+    assert status == 413 and reply["error"].startswith("the file is 1.0 MiB; an upload can be at most 1 MiB. "), reply
+    assert reply["error"].endswith("A bigger file can be imported from a server folder (Component library).")
 
 
 # =========================================================================== the command line

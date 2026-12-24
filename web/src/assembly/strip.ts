@@ -41,8 +41,15 @@ export function typeInfo(types: AssemblyTypes | null): Map<string, { label: stri
 
 const tool = (id: string, label: string, icon: string = id): ToolDef => ({ id, label, icon })
 
+/** The Tablet strip's Connector tool. */
+export const CONNECTOR_TOOL = 'asm_connector'
+/** What Connector says with no instance selected: what it does, and where the other kinds of mate connector come from. */
+export const CONNECTOR_SELECT_TEXT =
+  'Select an instance, then tap Connector: it adds a mate connector at the origin of that part. For one on a face or edge, tap the face or edge while making a mate, or add a Mate connector in the Part Studio.'
+
 /**
- * The Assembly strip of Tablet mode: Insert, a Mate group with the types of the route, a Relation group, Move and Fix, Fit.
+ * The Assembly strip of Tablet mode: Insert, a Mate group with the types of the route, a Relation group, Connector (a mate
+ * connector at the origin of each selected instance, FS-78), Move and Fix, Fit.
  * The types come from the route; before it has answered the groups hold the ids' names (see useAssemblyTypes).
  */
 export function assemblyStrip(types: AssemblyTypes | null): StripDef[] {
@@ -55,6 +62,7 @@ export function assemblyStrip(types: AssemblyTypes | null): StripDef[] {
     { kind: 'tool', tool: tool('insert', 'Insert') },
     { kind: 'group', key: 'mate', name: 'Mate', gap: space.s10, tools: kind('m', MATE_IDS) },
     { kind: 'group', key: 'relation', name: 'Relation', tools: kind('r', RELATION_IDS) },
+    { kind: 'tool', tool: tool(CONNECTOR_TOOL, 'Connector', 'mate_connector') },
     { kind: 'tool', tool: tool('move', 'Move'), gap: space.s10 },
     { kind: 'tool', tool: tool('asm_fix', 'Fix') },
     { kind: 'tool', tool: tool('fit', 'Fit'), gap: space.s10 },
@@ -68,7 +76,7 @@ export const instancesOf = (items: readonly { instance?: string }[]): string[] =
 export interface AssemblyToolbarEnv {
   types: AssemblyTypes | null
   /** The Assembly on screen, or null while it loads. */
-  instances: readonly { id: string; name: string; fixed: boolean; hidden: boolean }[]
+  instances: readonly { id: string; name: string; fixed: boolean; hidden: boolean; connectors?: readonly { kind: string }[] }[]
   /** The instances with anything selected on them. */
   selected: readonly string[]
   /** The Document is read-only here. */
@@ -76,6 +84,8 @@ export interface AssemblyToolbarEnv {
   undo: () => void
   redo: () => void
   setFixedAll: (instances: readonly string[], fixed: boolean) => Promise<void>
+  /** A mate connector at an instance's part origin (the server adds nothing when it has one); resolves false when it failed. */
+  addOriginConnector: (instance: string) => Promise<boolean>
   view: (command: 'fit' | 'iso') => void
   /** Open the Export dialog (the Desktop row's Export button). */
   openExport: () => void
@@ -94,7 +104,7 @@ export interface AssemblyToolbarEnv {
 
 /**
  * The Assembly toolbar's buttons the client can do: Undo, Redo, Insert, Fix, Move, Export, Fit and Iso (Iso has a place in the Desktop row
- * only), and the eight mate types, which open the mate dialog (card I10.6). Anything else of the row is not
+ * only), Connector (the Tablet strip only: the desktop's toolbar has none, its instance menu does), and the eight mate types, which open the mate dialog (card I10.6). Anything else of the row is not
  * here, so the row disables it as "Desktop only for now". Both modes use the same commands.
  */
 export function assemblyCommands(env: AssemblyToolbarEnv): Record<string, ToolbarCommand> {
@@ -115,6 +125,19 @@ export function assemblyCommands(env: AssemblyToolbarEnv): Record<string, Toolba
         if (chosen.length === 0) return env.say('Fix', 'Select an instance to fix or free.')
         const fix = !chosen.every((i) => i.fixed)
         void env.setFixedAll(chosen.filter((i) => i.fixed !== fix).map((i) => i.id), fix)
+      },
+    },
+    [CONNECTOR_TOOL]: {
+      enabled: !env.readOnly && env.mateType === null,
+      run: () => {
+        if (chosen.length === 0) return env.say('Mate connector', CONNECTOR_SELECT_TEXT)
+        // an instance takes one origin connector
+        const need = chosen.filter((i) => !(i.connectors ?? []).some((c) => c.kind === 'origin'))
+        if (need.length === 0) return env.say('Mate connector', `${chosen.length === 1 ? `${chosen[0]!.name} already has` : 'These instances already have'} a mate connector at the origin.`)
+        // one at a time: the Assembly takes one edit at once
+        void (async () => {
+          for (const i of need) if (!(await env.addOriginConnector(i.id))) return
+        })()
       },
     },
     move: {

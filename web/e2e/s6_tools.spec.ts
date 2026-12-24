@@ -93,7 +93,7 @@ test('pins: six fit at 1024 wide with nothing clipped, the strip is full at the 
   }
   const six = [{ group: 'Modify', tool: 'Fillet' }, { group: 'Modify', tool: 'Chamfer' }, { group: 'Modify', tool: 'Shell' }, { group: 'Modify', tool: 'Hole' }, { group: 'Create', tool: 'Extrude' }, { group: 'Create', tool: 'Revolve' }]
   for (const p of six) await pin(p)
-  await expect(strip(page).locator('.strip-button')).toHaveCount(5 + 6)
+  await expect(strip(page).locator('.strip-button')).toHaveCount(6 + 6)
   const box = (await strip(page).boundingBox())!
   const overflow = await strip(page).evaluate((el) => el.scrollWidth - el.clientWidth)
   expect(overflow).toBe(0)
@@ -107,11 +107,11 @@ test('pins: six fit at 1024 wide with nothing clipped, the strip is full at the 
   const full = page.getByTestId('strip-full')
   await expect(full).toHaveText('The strip is full. Unpin a tool to pin another.')
   await page.getByRole('menu', { name: 'Modify' }).getByRole('button', { name: 'Pin Draft', exact: true }).click()
-  await expect(strip(page).locator('.strip-button')).toHaveCount(5 + 6)
+  await expect(strip(page).locator('.strip-button')).toHaveCount(6 + 6)
   await page.getByTestId('strip-scrim').click({ position: { x: 900, y: 700 } })
   await page.reload()
   await expect(page.getByTestId('shell')).toBeVisible({ timeout: 30_000 })
-  await expect(strip(page).locator('.strip-button')).toHaveCount(5 + 6)
+  await expect(strip(page).locator('.strip-button')).toHaveCount(6 + 6)
   await expect(strip(page).locator('[data-pinned]')).toHaveAttribute('data-tool', 'extrude')
   // clean up the user state of this browser context
   await page.evaluate(() => window.localStorage.removeItem('freeshape.toolPins'))

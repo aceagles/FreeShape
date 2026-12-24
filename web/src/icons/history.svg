@@ -13,7 +13,7 @@ font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal"
 <circle cx="17" cy="17" r="11"/>
 </g>
 
-<g fill="#ffffff" fill-opacity="1" stroke="#1f6fd1" stroke-opacity="1" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+<g fill="#ffffff" fill-opacity="1" stroke="#1f6fd1" stroke-opacity="1" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
 font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
 >
 <polyline fill="none" vector-effect="none" points="17,17 17,10 " />

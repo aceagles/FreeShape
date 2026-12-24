@@ -33,6 +33,15 @@ export interface MateValue {
   unit: string
 }
 
+/** One free degree of freedom of the mate and its limit: min and max in `unit`, null for no bound (I2.1). */
+export interface MateLimit {
+  dof: string
+  label: string
+  unit: string
+  min: number | null
+  max: number | null
+}
+
 /** The view of a mate dialog: what every reply of the session carries. */
 export interface MateView {
   mate: string
@@ -50,6 +59,14 @@ export interface MateView {
   /** A refused pick, else the previewed mate's solver error; null for none. */
   error: string | null
   dof: number
+  /** One per free degree of freedom of the type, in the order of `values`. */
+  limits: MateLimit[]
+  /** The limits could not be met with the other mates. */
+  limit_failed: boolean
+  /** The preview ended with a limit held. */
+  limits_active: boolean
+  /** The bound each held freedom is held at, by dof. */
+  limit_holds: Record<string, number>
 }
 
 export interface MateOpened extends MateView {
@@ -63,7 +80,7 @@ export interface MateOpened extends MateView {
 export type SidePick = { instance: string; kind: 'face' | 'edge'; index: number; point?: readonly [number, number, number] } | { instance: string; connector: string }
 
 /** What an update may set (serve.py "Mate dialogs", update). */
-export interface MateUpdate {
+export interface MateFields {
   type?: string
   name?: string
   a?: SidePick | null
@@ -73,6 +90,13 @@ export interface MateUpdate {
   angle?: number
   turn90?: boolean
 }
+
+/** The update key of one end of a freedom's limit: "limit.rz.min". */
+export type LimitKey = `limit.${string}.${'min' | 'max'}`
+/** A limit's end of a free freedom: a number (degrees or mm), or null for no bound (I2.1). */
+export type LimitFields = Partial<Record<LimitKey, number | null>>
+export type MateUpdate = MateFields | LimitFields
+export const limitKey = (dof: string, end: 'min' | 'max'): LimitKey => `limit.${dof}.${end}`
 
 export type Side = 'a' | 'b'
 export const otherSide = (s: Side): Side => (s === 'a' ? 'b' : 'a')

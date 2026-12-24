@@ -74,13 +74,45 @@
 .mate-value-unit {
   flex: none;
 }
-.mate-limits:disabled {
-  color: var(--c-muted);
-  cursor: default;
+.mate-limit-rows {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
 }
-.mate-limits-note {
-  font-size: var(--fs-small);
+.mate-limit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+.mate-limit-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+}
+.mate-limit-line > .dlg-row {
+  flex: 1;
+}
+.mate-limit-clear {
+  flex: none;
+  width: var(--touch);
+  height: var(--touch);
+  padding: 0;
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: var(--c-white);
   color: var(--c-muted);
+  font: inherit;
+  font-size: 18px;
+  cursor: pointer;
+}
+.mate-limit[data-held] {
+  border-left: 3px solid var(--c-accent);
+  padding-left: var(--sp-6);
+}
+.mate-limit-held {
+  font-size: var(--fs-small);
+  color: var(--c-accentDark);
 }
 
 /* Desktop mode: the desktop's 300 px dialog, 28 px buttons */
@@ -101,6 +133,11 @@
 .shell[data-mode='desktop'] .mate-values,
 .shell[data-mode='desktop'] .mate-value {
   font-size: var(--fs-tab);
+}
+.shell[data-mode='desktop'] .mate-limit-clear {
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
 }
 .shell[data-mode='desktop'] .mate-limits {
   min-height: 26px;

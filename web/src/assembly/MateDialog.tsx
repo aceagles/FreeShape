@@ -13,8 +13,9 @@ import { DesktopNumberRow, NumberRow, SelectionRow } from '../dialog/fields'
 import type { RowKeys } from '../dialog/fields'
 import type { AssemblyOutputs } from '../wire'
 import type { AssemblyTypes } from './strip'
-import { acceptMateDialog, cancelMateDialog, hasAngle, hasFlip, hasOffset, MATE_PICK_KINDS, openMateDialog, otherSide, pickOf, sideItem, sideText, updateMateDialog } from './mates'
-import type { MateUpdate, MateView, Side, SidePick } from './mates'
+import { LimitRow } from './LimitRow'
+import { acceptMateDialog, cancelMateDialog, hasAngle, hasFlip, hasOffset, limitKey, MATE_PICK_KINDS, openMateDialog, otherSide, pickOf, sideItem, sideText, updateMateDialog } from './mates'
+import type { LimitKey, MateUpdate, MateView, Side, SidePick } from './mates'
 import '../dialog/dialog.css'
 import './mates.css'
 
@@ -28,7 +29,7 @@ export interface MateStart {
 
 export const NEED_BOTH = 'Pick a mate connector on each of the two parts first.'
 export const PICK_HINT = 'Click a flat face, a round face (picks the end nearest the click), a circular edge, a straight edge or a teal mate connector on each part.'
-export const LIMITS_NOTE = 'Desktop only for now'
+export const LIMITS_FAILED = 'The limits could not be met with the other mates.'
 
 /** What the desktop's Enter and Esc do to the open mate dialog, and the type buttons of the toolbar while it is open (card I10.6). */
 export interface MateKeys {
@@ -265,6 +266,9 @@ export function useMateDialog({ store, documentId, documentName, tab, start, out
   return { phase, failure, view, active, sent, problem, accepting, activate, clear, set: send, accept, cancel }
 }
 
+/** The fields of the dialog that take a number: Offset and Angle, and each end of a freedom's limit. */
+type NumberKey = 'offset' | 'angle' | LimitKey
+
 /** A number row's field: the schema row the standard rows draw from, for the two numbers of a mate. */
 const numberSpec = (key: 'offset' | 'angle'): FieldSpec => ({ key, kind: 'num', standard: true, visible: true, label: key === 'offset' ? 'Offset' : 'Angle', unit: key === 'offset' ? 'mm' : '°' })
 const FIELD_LABEL: Record<Side, string> = { a: 'First mate connector', b: 'Second mate connector' }
@@ -287,14 +291,15 @@ export interface MateDialogProps {
 /**
  * The mate dialog (card I10.6), in the dialog area, as the desktop's MateDialog (freeshape/ui/assembly_ui.py): a row of the eight type
  * buttons, the type's help line, the First and Second mate connector fields (the active one highlighted, each with a clear button), the
- * pick hint, Flip and Rotate 90, Offset and Angle, the Mate values (read-only) and Limits (off: the desktop sets them). Numbers are typed in
+ * pick hint, Flip and Rotate 90, Offset and Angle, the Mate values (read-only) and Limits (a switch: on, a min and a max row per free freedom, empty for no bound). Numbers are typed in
  * Desktop mode and set on the pad in Tablet mode. Cancel and Accept are in the header; Enter and Esc reach them through `mateDialogKeys`.
  */
 export function MateDialog({ store, documentId, documentName, tab, start, types, outputs, selection, onView, onDone }: MateDialogProps) {
   const dlg = useMateDialog({ store, documentId, documentName, tab, start, outputs, selection, onView, onDone })
   const desktop = useMode() === 'desktop'
   const view = dlg.view
-  const [padKey, setPadKey] = useState<'offset' | 'angle' | null>(null)
+  const [padKey, setPadKey] = useState<NumberKey | null>(null)
+  const [limitsOn, setLimitsOn] = useState<boolean | null>(null)
   const [typed, setTyped] = useState<{ key: string; text: string } | null>(null)
   const { set, accept, cancel } = dlg
   const type = (dlg.sent['type'] as string | undefined) ?? view?.type ?? null
@@ -323,7 +328,7 @@ export function MateDialog({ store, documentId, documentName, tab, start, types,
   const freedoms = info?.freedoms ?? []
   const numberText = (key: 'offset' | 'angle'): { value: { value: number } | undefined; sent: unknown } => ({ value: view === null ? undefined : { value: view[key] }, sent: dlg.sent[key] })
   // a typed number: read as the pad's text is read; text that is no number is shown as the problem and nothing is sent
-  const commit = (key: 'offset' | 'angle') => (text: string) => {
+  const commit = (key: NumberKey) => (text: string) => {
     const r = evaluateNumber(text)
     if (!r.ok) return setTyped({ key, text: r.error })
     setTyped(null)
@@ -357,6 +362,24 @@ export function MateDialog({ store, documentId, documentName, tab, start, types,
     )
   }
   const flipOn = (dlg.sent['flip'] ?? view?.flip) === true
+  const limits = view?.limits ?? []
+  const anyBound = limits.some((l) => l.min !== null || l.max !== null)
+  const limitsShown = limitsOn ?? anyBound
+  // off sends no bound for every freedom (the server drops a limit whose two ends are null)
+  const toggleLimits = () => {
+    if (limitsShown) {
+      setLimitsOn(false)
+      setTyped(null)
+      set(Object.fromEntries(limits.flatMap((l) => [[limitKey(l.dof, 'min'), null], [limitKey(l.dof, 'max'), null]])) as MateUpdate)
+    } else setLimitsOn(true)
+  }
+  const heldAt = (dof: string, bound: number | null): boolean => {
+    if (bound === null || view === null) return false
+    // the server names the held bound in limit_holds; the engine clears that map once the solve ends, so a preview that
+    // reports a limit held (limits_active) is read from the Mate value sitting on the bound as well
+    const at = view.limit_holds[dof] ?? (view.limits_active ? view.values.find((v) => v.dof === dof)?.value : undefined)
+    return at !== undefined && Math.abs(at - bound) < 1e-3
+  }
 
   const actions = (
     <>
@@ -461,10 +484,48 @@ export function MateDialog({ store, documentId, documentName, tab, start, types,
             </div>
           )}
           {freedoms.length > 0 && (
-            <button type="button" role="switch" aria-checked={false} className="dlg-switch mate-limits" disabled title={LIMITS_NOTE} data-testid="mate-limits">
+            <button type="button" role="switch" aria-checked={limitsShown} className="dlg-switch mate-limits" data-testid="mate-limits" data-dlg-field="" onClick={toggleLimits}>
               <span>Limits</span>
-              <span className="mate-limits-note">{LIMITS_NOTE}</span>
+              <span className="dlg-track" aria-hidden="true">
+                <span className="dlg-thumb" />
+              </span>
             </button>
+          )}
+          {freedoms.length > 0 && limitsShown && (
+            <div className="mate-limit-rows" data-testid="mate-limit-rows" role="group" aria-label="Limits">
+              {limits.flatMap((l) =>
+                (['min', 'max'] as const).map((end) => {
+                  const field = limitKey(l.dof, end)
+                  return (
+                    <LimitRow
+                      key={field}
+                      limit={l}
+                      end={end}
+                      field={field}
+                      sent={dlg.sent[field]}
+                      held={heldAt(l.dof, l[end])}
+                      desktop={desktop && padKey !== field}
+                      editing={padKey === field}
+                      error={typed?.key === field ? typed.text : null}
+                      keys={keys}
+                      onEdit={() => setPadKey(field)}
+                      onDone={() => setPadKey(null)}
+                      onCommit={commit(field)}
+                      onClear={() => {
+                        setTyped(null)
+                        setPadKey(null)
+                        set({ [field]: null })
+                      }}
+                    />
+                  )
+                }),
+              )}
+              {view.limit_failed && (
+                <div className="dlg-banner" role="alert" data-testid="mate-limit-failed">
+                  {LIMITS_FAILED}
+                </div>
+              )}
+            </div>
           )}
         </div>
       )}

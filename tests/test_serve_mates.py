@@ -179,3 +179,23 @@ def test_an_existing_mate_is_edited_in_place(tmp_path):
         assert next(m for m in after.mates if m.id == rev.id).params["offset"] == 3.0
     finally:
         r.close()
+
+
+def test_limit_keys_are_stored_and_a_refused_one_is_a_400_that_changes_nothing(served):
+    r, doc_id = served
+    did = r.ok("POST", _mates(doc_id), {"type": "revolute", "picks": [PLATE_EDGE, ARM_EDGE]}, expect=201)["dialog"]
+    got = r.ok("POST", _mates(doc_id, did, "update"), {"limit.rz.min": 0, "limit.rz.max": 90})
+    assert [(x["dof"], x["min"], x["max"]) for x in got["limits"]] == [("rz", 0, 90)]
+    for body, word in (
+        ({"limit.tx.min": 1}, "limit.tx.min"),                                  # a freedom a revolute does not have
+        ({"limit.rz.min": 120}, "limit.rz.min"),                                # a minimum above the stored maximum
+        ({"limit.rz.max": "high"}, "limit.rz.max"),                             # not a number
+        ({"limit.rz.mid": 1}, "limit.rz.mid"),                                  # not an end
+    ):
+        status, payload = r.request("POST", _mates(doc_id, did, "update"), body)
+        assert status == 400 and word in payload["error"], (body, status, payload)
+    # none of the refusals applied anything, and null takes the bounds off
+    got = r.ok("POST", _mates(doc_id, did, "update"), {})
+    assert [(x["min"], x["max"]) for x in got["limits"]] == [(0, 90)]
+    got = r.ok("POST", _mates(doc_id, did, "update"), {"limit.rz.min": None, "limit.rz.max": None})
+    assert [(x["min"], x["max"]) for x in got["limits"]] == [(None, None)]

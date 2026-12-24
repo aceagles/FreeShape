@@ -688,6 +688,7 @@ MAX_PICKS_QUERY = 8000          # longest query string of GET .../features/types
 MAX_DIALOGS = 8                 # open dialogs one client may hold (feature and mate dialogs together)
 MATE_UPDATE_KEYS = ("type", "name", "a", "b", "flip", "offset", "angle", "turn90")
 RELATION_UPDATE_KEYS = ("type", "name", "mate_a", "mate_b", "dof_a", "dof_b", "ratio", "reverse")
+MATE_LIMIT_KEY = re.compile(r"^limit\.[a-z]+\.(min|max)$")   # an update's limit keys; parse_changes checks the freedom
 MAX_DIALOGS_TOTAL = 256         # and all clients together
 _FIXED = {"/health": ("GET",), "/tabs": ("GET",), "/save": ("POST",)}
 _EDGE_METHODS = {"outputs": "GET", "mesh.json": "GET", "edit": "POST", "rename": "POST", "refs": "POST",
@@ -2905,7 +2906,8 @@ class _Server:
         """The mate dialog routes; see "Mate dialogs" in the module docstring."""
         client = self._dialog_client(request)
         allowed = {"open": ("type", "picks", "mate"), "update": MATE_UPDATE_KEYS}.get(verb, ())
-        extra = sorted(str(k) for k in body if k not in allowed)
+        extra = sorted(str(k) for k in body if k not in allowed
+                       and not (verb == "update" and MATE_LIMIT_KEY.match(str(k))))
         if extra:
             return self._fail(400, f"{extra[0][:40]}: unknown field")
         if verb == "open":

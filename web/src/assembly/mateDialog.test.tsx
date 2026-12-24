@@ -84,6 +84,10 @@ function scripted(stored?: { id: string; type: string; a: Side; b: Side }) {
     a: (stored?.a ?? null) as Side | null,
     b: (stored?.b ?? null) as Side | null,
   }
+  // the stored limits by freedom, [min, max] (I2.1)
+  const limits: Record<string, [number | null, number | null]> = {}
+  const holds: Record<string, number> = {}
+  const freedomsOf = (type: string): readonly string[] => MATES.find(([id]) => id === type)![2]
   const side = (p: Record<string, unknown> | null): Side | null =>
     p === null ? null : 'connector' in p ? { instance: p['instance'] as string, kind: 'named', index: null, connector: p['connector'] as string, what: 'connector', world: FRAME } : { instance: p['instance'] as string, kind: p['kind'] as string, index: p['index'] as number, connector: null, what: p['kind'] === 'edge' ? 'circular edge' : 'flat face', world: FRAME }
   const view = () => ({
@@ -96,6 +100,10 @@ function scripted(stored?: { id: string; type: string; a: Side; b: Side }) {
     values: state.type === 'revolute' ? [{ dof: 'rz', label: 'Rotation', value: 0, unit: '°' }] : [],
     error: null,
     dof: 1,
+    limits: freedomsOf(state.type).map((dof) => ({ dof, label: dof === 'rz' ? 'Rotation' : `Move ${dof}`, unit: dof === 'rz' ? '°' : 'mm', min: limits[dof]?.[0] ?? null, max: limits[dof]?.[1] ?? null })),
+    limit_failed: false,
+    limits_active: Object.keys(holds).length > 0,
+    limit_holds: holds,
   })
   const handler = (c: Call) => {
     if (c.method === 'GET' && c.url.endsWith('/outputs')) return { bytes: raw() }
@@ -114,6 +122,11 @@ function scripted(stored?: { id: string; type: string; a: Side; b: Side }) {
       for (const [k, v] of Object.entries(body)) {
         if (k === 'a' || k === 'b') state[k] = side(v as Record<string, unknown> | null)
         else if (k === 'turn90') state.angle = (state.angle + 90) % 360
+        else if (k.startsWith('limit.')) {
+          const [, dof, end] = k.split('.') as [string, string, 'min' | 'max']
+          const was = limits[dof!] ?? [null, null]
+          limits[dof!] = end === 'min' ? [v as number | null, was[1]] : [was[0], v as number | null]
+        }
         else (state as Record<string, unknown>)[k] = v
       }
       return { json: view() }
@@ -122,7 +135,7 @@ function scripted(stored?: { id: string; type: string; a: Side; b: Side }) {
     if (c.url.endsWith('/md1/cancel')) return { json: { cancelled: true } }
     return undefined
   }
-  return { handler, state }
+  return { handler, state, limits, holds }
 }
 
 async function open(mode: 'desktop' | 'tablet', stored?: Parameters<typeof scripted>[0]) {
@@ -140,7 +153,7 @@ async function open(mode: 'desktop' | 'tablet', stored?: Parameters<typeof scrip
   await waitFor(() => expect(window.__freeshapeAssembly?.revision).toBe(hinge().revision))
   const post = (suffix: string) => calls.filter((c: Call) => c.method === 'POST' && c.url.endsWith(suffix))
   const selection = () => window.__freeshape!.shell.selection
-  return { store, calls, post, selection, state: server.state }
+  return { store, calls, post, selection, state: server.state, limits: server.limits, holds: server.holds }
 }
 
 const desk = (id: string) => document.querySelector(`.desktop-toolbar [data-tool="${id}"]`) as HTMLButtonElement
@@ -352,7 +365,7 @@ it('pure helpers: a selection becomes picks (a connector comes later), a click p
 it('the preview draws each instance where the session put it, with the two ends of the mate; the stored mate is replaced by it', () => {
   const out = hinge()
   const T = out.instances[1]!.T.map((r, k) => (k === 0 ? [r[0]!, r[1]!, r[2]!, r[3]! + 5] : [...r]))
-  const view: MateView = { mate: out.mates[0]!.id, new: false, type: 'revolute', name: 'R', flip: false, offset: 0, angle: 0, a: { instance: 'I1', kind: 'edge', index: 1, connector: null, what: 'circular edge', world: FRAME }, b: null, placements: { [out.instances[1]!.id]: T }, values: [], error: null, dof: 3 }
+  const view: MateView = { mate: out.mates[0]!.id, new: false, type: 'revolute', name: 'R', flip: false, offset: 0, angle: 0, a: { instance: 'I1', kind: 'edge', index: 1, connector: null, what: 'circular edge', world: FRAME }, b: null, placements: { [out.instances[1]!.id]: T }, values: [], error: null, dof: 3, limits: [], limit_failed: false, limits_active: false, limit_holds: {} }
   const drawn = previewOutputs(out, view)
   expect(drawn.instances[1]!.T).toEqual(T)
   expect(drawn.instances[0]).toBe(out.instances[0])
@@ -383,4 +396,90 @@ it('a pick made the moment the mate form is drawn goes to the First field', asyn
   } finally {
     watcher.disconnect()
   }
+})
+
+// Card I2.2: the Limits switch. Off sends nulls; on, a min and a max row per free freedom of the type, empty for no bound; a held limit is marked.
+const limitBody = (post: (s: string) => Call[]) => post('/update').map((c) => c.body as Record<string, unknown>)
+
+it('Desktop: the Limits switch has no "Desktop only" note, shows a min and max row for each free freedom, and a typed number sends the I2.1 key', async () => {
+  const { post } = await open('desktop')
+  keyDown('Shift+R')
+  const form = await screen.findByTestId('mate-form')
+  const sw = within(form).getByTestId('mate-limits')
+  expect(sw.getAttribute('aria-checked')).toBe('false')
+  expect(sw.hasAttribute('disabled')).toBe(false)
+  expect(form.textContent).not.toContain('Desktop only for now')
+  expect(within(form).queryByTestId('mate-limit-rows')).toBeNull()
+  fireEvent.click(sw)
+  expect(sw.getAttribute('aria-checked')).toBe('true')
+  const rows = within(form).getByTestId('mate-limit-rows')
+  // Revolute has one free freedom, Rotation: two rows, empty
+  expect([...rows.querySelectorAll('[data-limit]')].map((r) => r.getAttribute('data-limit'))).toEqual(['limit.rz.min', 'limit.rz.max'])
+  expect((within(rows).getByRole('textbox', { name: 'Rotation min' }) as HTMLInputElement).value).toBe('')
+  expect(post('/update').length).toBe(0)
+  const max = within(rows).getByRole('textbox', { name: 'Rotation max' })
+  fireEvent.change(max, { target: { value: '90' } })
+  fireEvent.keyDown(max, { key: 'Tab' })
+  await waitFor(() => expect(limitBody(post)).toEqual([{ 'limit.rz.max': 90 }]))
+  await waitFor(() => expect((within(rows).getByRole('textbox', { name: 'Rotation max' }) as HTMLInputElement).value).toBe('90'))
+  // the clear button takes the bound off: null
+  fireEvent.click(within(rows).getByRole('button', { name: 'No limit: Rotation max' }))
+  await waitFor(() => expect(limitBody(post).at(-1)).toEqual({ 'limit.rz.max': null }))
+})
+
+it('the switch off sends a null for each end of each free freedom; a type with no freedoms has no switch', async () => {
+  const { post, limits } = await open('desktop')
+  limits['tz'] = [0, 25]
+  keyDown('Shift+L')
+  const form = await screen.findByTestId('mate-form')
+  expect(document.querySelector('[data-mate-type-button="slider"]')!.getAttribute('aria-checked')).toBe('true')
+  expect(within(form).getByTestId('mate-limits').getAttribute('aria-checked')).toBe('true')
+  const before = post('/update').length
+  fireEvent.click(within(form).getByTestId('mate-limits'))
+  expect(within(form).getByTestId('mate-limits').getAttribute('aria-checked')).toBe('false')
+  await waitFor(() => expect(post('/update').length).toBe(before + 1))
+  expect(post('/update').at(-1)!.body).toEqual({ 'limit.tz.min': null, 'limit.tz.max': null })
+  await waitFor(() => expect(within(form).queryByTestId('mate-limit-rows')).toBeNull())
+  fireEvent.click(document.querySelector('[data-mate-type-button="fastened"]')!)
+  await waitFor(() => expect(within(form).queryByTestId('mate-limits')).toBeNull())
+})
+
+it('the rows follow the type: Planar shows min and max for tx, ty and rz', async () => {
+  await open('desktop')
+  keyDown('Shift+R')
+  const form = await screen.findByTestId('mate-form')
+  fireEvent.click(document.querySelector('[data-mate-type-button="planar"]')!)
+  await waitFor(() => expect(form.getAttribute('data-mate-type')).toBe('planar'))
+  fireEvent.click(within(form).getByTestId('mate-limits'))
+  const rows = within(form).getByTestId('mate-limit-rows')
+  expect([...rows.querySelectorAll('[data-limit]')].map((r) => r.getAttribute('data-limit'))).toEqual(['limit.tx.min', 'limit.tx.max', 'limit.ty.min', 'limit.ty.max', 'limit.rz.min', 'limit.rz.max'])
+})
+
+it('Tablet: a limit is set on the pad and cleared with its No limit button', async () => {
+  const { post, limits } = await open('tablet')
+  fireEvent.click(document.querySelector('[data-group="mate"]') as HTMLButtonElement, { detail: 0 })
+  fireEvent.click(within(await screen.findByRole('menu', { name: 'Mate' })).getByRole('menuitem', { name: /Revolute/ }), { detail: 0 })
+  const form = await screen.findByTestId('mate-form')
+  fireEvent.click(within(form).getByTestId('mate-limits'))
+  fireEvent.click(within(form).getByRole('button', { name: /^Rotation min, .*Tap to edit on the pad/ }))
+  const pad = await screen.findByTestId('pad')
+  for (const k of ['9', '0', 'Enter']) fireEvent.click(within(pad).getByRole('button', { name: new RegExp(`^${k}$`) }))
+  await waitFor(() => expect(limitBody(post)).toEqual([{ 'limit.rz.min': 90 }]))
+  expect(limits['rz']).toEqual([90, null])
+  await waitFor(() => expect(within(form).getByRole('button', { name: /^Rotation min, 90 °/ })).toBeTruthy())
+  fireEvent.click(within(form).getByRole('button', { name: 'No limit: Rotation min' }))
+  await waitFor(() => expect(limitBody(post).at(-1)).toEqual({ 'limit.rz.min': null }))
+  await waitFor(() => expect(limits['rz']).toEqual([null, null]))
+})
+
+it('Desktop: a dialog that opens with limits has the switch on and marks the bound the preview holds', async () => {
+  const { limits, holds } = await open('desktop')
+  limits['rz'] = [0, 90]
+  holds['rz'] = 90
+  keyDown('Shift+R')
+  const form = await screen.findByTestId('mate-form')
+  expect(within(form).getByTestId('mate-limits').getAttribute('aria-checked')).toBe('true')
+  const held = within(form).getByTestId('mate-limit-held')
+  expect(held.closest('[data-limit]')!.getAttribute('data-limit')).toBe('limit.rz.max')
+  expect((within(form).getByRole('textbox', { name: 'Rotation min' }) as HTMLInputElement).value).toBe('0')
 })

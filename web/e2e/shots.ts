@@ -3812,3 +3812,27 @@ shots.push(
     after: closeAllDiscard,
   },
 )
+
+// I2.2: the mate dialog with Limits on (Tablet mode), then with a bound set that the preview holds
+const limitStates = async (page: Page, held: boolean) => {
+  const m = await import('./support/mates.ts')
+  await m.hingeWithoutMates(page, 'edit')
+  await page.locator('[data-group="mate"]').click({ position: { x: 20, y: 20 } })
+  await page.getByRole('menuitem', { name: /Revolute/ }).click()
+  await m.pickBothHoles(page)
+  await page.getByTestId('mate-values').waitFor()
+  await m.mateDialog(page).getByTestId('mate-limits').click()
+  await m.mateDialog(page).getByTestId('mate-limit-rows').waitFor()
+  if (held) {
+    await m.mateDialog(page).getByRole('button', { name: /^Rotation min, .*Tap to edit on the pad/ }).click()
+    for (const k of ['2', '0', 'Enter']) await page.getByTestId('pad').getByRole('button', { name: new RegExp(`^${k}$`) }).click()
+    await page.getByTestId('mate-limit-held').waitFor()
+  }
+  await settledAssembly(page)
+  // the rows sit below the fold of the dialog area: scroll the last one into view
+  await m.mateDialog(page).locator('[data-limit]').last().scrollIntoViewIfNeeded()
+}
+shots.push(
+  { name: 'mate-dialog-limits', mock: 'dialog', steps: (page) => limitStates(page, false), after: closeAllDiscard },
+  { name: 'mate-dialog-limit-held', mock: 'dialog', steps: (page) => limitStates(page, true), after: closeAllDiscard },
+)

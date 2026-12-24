@@ -1079,7 +1079,7 @@ def startable_feature_types():
 # in the browser saves the bytes the desktop saves for the same choices. Only a source in this Document: another
 # Document and a Version pin stay on the desktop.
 
-SERVED_TYPES = ("derived", "mate_connector", "variable_studio_ref", "hole", "split")       # hand-built on the desktop, all standard rows in the server's dialog
+SERVED_TYPES = ("derived", "mate_connector", "variable_studio_ref", "hole", "split", "fill")       # hand-built on the desktop, all standard rows in the server's dialog
 
 DESKTOP_ONLY = "Desktop only for now"
 # the desktop's notes, word for word (freeshape/ui/dialogs.py)
@@ -1523,6 +1523,82 @@ def split_arrows(params, base_state):
                     "value": -length if flip0 else length, "symmetric": False, "snap": "", "min": None,
                     "label": f"Keep {i + 1}"})
     return out
+
+
+# ---------------------------------------------------------------------- Fill edges in the Browser client (I3.13)
+# The desktop draws one line per Fill edge (`_fill_rows`): its name and a Tangency tick for a model edge; a sketch curve
+# shows Position and has no tick. The server's dialog describes each edge as a group of standard rows, keys
+# edge<i>_name (info) and, for a model edge, edge<i>_continuity (a choice, Position or Tangency), and writes the
+# `continuity` of that entry of `edges` as `_fill_set` does. The desktop has no row for an edge's `faces`: the support
+# face is found from the part (`_fill_support`), so the browser has none either and a saved `faces` stays as it was.
+
+FILL_CONTINUITY = [("position", "Position"), ("tangency", "Tangency")]
+
+
+def fill_edge_name(i, e):
+    """The name line of edge `i`: its number and what it is; a sketch curve says it meets the fill at Position only."""
+    if (e.get("ref") or {}).get("kind") == "edge":
+        return f"{i + 1}. Edge"
+    return f"{i + 1}. " + ("Sketch curves" if (e.get("ref") or {}).get("kind") == "sketch_chain" else "Edge") + " (Position only)"
+
+
+def fill_edge_specs(params):
+    """The schema rows of the Fill edges of `params`, in dialog order: a group per edge."""
+    out = []
+    for i, e in enumerate(params.get("edges") or []):
+        group = f"fill_edge_{i}"
+        rows = [{"t": "info", "key": f"edge{i}_name", "text": fill_edge_name(i, e)}]
+        if (e.get("ref") or {}).get("kind") == "edge":
+            rows.append(_choice(f"edge{i}_continuity", "Continuity", FILL_CONTINUITY))
+        out += [dict(r, group=group) for r in rows]
+    return out
+
+
+def fill_schema(rows, params):
+    """`rows` (SCHEMAS["fill"]) with the fill_rows row replaced by the edge groups of `params`."""
+    out = []
+    for r in rows:
+        out += fill_edge_specs(params) if r["t"] == "fill_rows" else [r]
+    return out
+
+
+def fill_describe(params):
+    """describe("fill", params) with the edges line as groups of standard rows."""
+    p = dict(params or {})
+    fields = []
+    for s in fill_schema(_schema_for("fill", p), p):
+        f = _describe_field(s, p)
+        if "group" in s:
+            f["group"] = s["group"]
+        fields.append(f)
+    return {"type": "fill", "fields": fields, "custom": [f["key"] for f in fields if not f["standard"]]}
+
+
+def fill_edge_of(key):
+    """(index, what) of a Fill edge row key such as "edge1_continuity", or None."""
+    import re
+    m = re.fullmatch(r"edge(\d+)_(name|continuity)", str(key))
+    return (int(m.group(1)), m.group(2)) if m else None
+
+
+def fill_value(key, params):
+    """What a continuity row shows now, or None when `key` names no such row of `params`."""
+    got = fill_edge_of(key)
+    edges = params.get("edges") or []
+    if got is None or got[1] != "continuity" or got[0] >= len(edges) or (edges[got[0]].get("ref") or {}).get("kind") != "edge":
+        return None
+    return "tangency" if edges[got[0]].get("continuity") == "tangency" else "position"
+
+
+def fill_set(key, value, params):
+    """A continuity row changed, as the desktop's `_fill_set` writes it: Tangency or Position on that edge, its
+    `faces` untouched. Writes `edges` (a copy)."""
+    got = fill_edge_of(key)
+    edges = [dict(e) for e in params.get("edges") or []]
+    if got is None or got[1] != "continuity" or got[0] >= len(edges):
+        return
+    edges[got[0]]["continuity"] = "tangency" if value == "tangency" else "position"
+    params["edges"] = edges
 
 
 def mate_owner_value(params, owners):

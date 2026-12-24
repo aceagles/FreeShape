@@ -427,6 +427,16 @@ def case_split(s):
     assert len(s.outputs().parts) == 2 and near(s.total(), BOX)            # a plane through the middle: two halves
 
 
+def case_fill(s):
+    pid = s.box()
+    s.drive("delete_face", [pick(pid, "face", s.face(pid, Z))], {"mode": "open"})       # a box open at the top
+    rim = [s.item(pick(pid, "edge", i), ["edge"]) for i in s.edges_where(pid, (1, 0, 0), lambda c: c[2] > 19)
+           + s.edges_where(pid, (0, 1, 0), lambda c: c[2] > 19)]
+    assert len(rim) == 4
+    s.drive("fill", None, {}, {"edges": rim})
+    assert len(s.outputs().parts) == 2 and near(s.total(), 0)               # the open box and a flat face over it: no volume
+
+
 def case_move(s):
     pid = s.box()
     s.drive("move", [{"part": pid, "kind": "part"}], {"dx": 25})

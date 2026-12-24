@@ -173,7 +173,7 @@ def desktop_frame(part, kind, index, click):
 def test_types_reports_mate_connector_standard(bracket):
     types = {t["type"]: t for t in bracket.call("GET", bracket.tab("T1", "features/types"))["types"]}
     assert types["mate_connector"]["standard"] is True and types["mate_connector"]["can_start"] is True
-    assert types["fill"]["standard"] is False            # the others that have a hand-built row are as before
+    assert types["fill"]["standard"] is True             # the last hand-built row went in I3.13: every type is standard
     assert "mate_connector" not in DSC.custom_feature_types()
 
 

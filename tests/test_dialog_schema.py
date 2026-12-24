@@ -71,7 +71,7 @@ def test_every_feature_type_round_trips_its_default_params():
 
 def test_describe_marks_hand_built_rows_custom():
     custom = DS.custom_feature_types()
-    assert custom and "fill" in custom and "split" not in custom and "extrude" not in custom   # split: served, I3.12
+    assert not {"fill", "split", "hole"} & set(custom) and "extrude" not in custom   # served: I3.11, I3.12, I3.13 (the last one)
     d = describe("split", F.default_params("split"))
     assert d["custom"] == [f["key"] for f in d["fields"] if not f["standard"]] and d["custom"]
     assert any(f["kind"] == "split_tools" and not f["standard"] for f in d["fields"])

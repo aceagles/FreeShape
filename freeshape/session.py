@@ -194,16 +194,21 @@ class FeatureDialog:
                 self.derived = self.context(p)
 
     def _read_specs(self):
-        """The rows by key. A Split's tool rows (I3.12) follow its tools, so this is read again when they change."""
+        """The rows by key. A Split's tool rows (I3.12) and a Fill's edge rows (I3.13) follow its tools and edges, so
+        this is read again when they change."""
         schema = DSC._schema_for(self.type, self.params)
         if self.type == "split":
             schema = DSC.split_schema(schema, self.params)
+        if self.type == "fill":
+            schema = DSC.fill_schema(schema, self.params)
         self.specs = {s["key"]: s for s in schema if s.get("key")}
 
     # ---------------------------------------------------------------- reading
     def description(self):
         if self.type == "split":
             return DSC.split_describe(self.params)
+        if self.type == "fill":
+            return DSC.fill_describe(self.params)
         if self.derived is not None and self.type == "variable_studio_ref":
             return DSC.vsref_describe(self.params, self.derived)
         if self.derived is not None:
@@ -235,6 +240,10 @@ class FeatureDialog:
             if self.type == "split" and DSC.split_tool_of(key):          # I3.12: a tool's tick
                 if DSC.split_value(key, self.params) is not None:
                     out[key] = {"value": DSC.split_value(key, self.params)}
+                continue
+            if self.type == "fill" and DSC.fill_edge_of(key):            # I3.13: an edge's continuity
+                if DSC.fill_value(key, self.params) is not None:
+                    out[key] = {"value": DSC.fill_value(key, self.params)}
                 continue
             raw = self.params.get(key)
             if kind == "num":
@@ -405,12 +414,15 @@ class FeatureDialog:
                 DSC.split_set(key, value, self.params)
                 self._read_specs()
                 continue
+            if self.type == "fill" and DSC.fill_edge_of(key):            # I3.13: an edge's continuity
+                DSC.fill_set(key, value, self.params)
+                continue
             if spec["t"] == "sel":
                 was = list(self.fields_.get(key, []))
                 self.fields_[key] = value
                 DSC.fields_to_params(self.type, self._field_dict(), self.params)
-                if self.type == "split":
-                    self._read_specs()                                # the tools changed: their rows follow
+                if self.type in ("split", "fill"):
+                    self._read_specs()                                # the tools or edges changed: their rows follow
                 stamp = getattr(value, "stamp", None)
                 if self.type == "mate_connector" and key == "element" and value and (stamp or list(value) != was):
                     # I10.4: the stamp of the pick (or none: a stale click and X reference belong to the old element)

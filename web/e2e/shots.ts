@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test'
 import { openApp } from './support/app.ts'
 import { dropFixture, FIXTURE, makeFixture } from './support/create.ts'
+import { addFill, makeHoleFixture } from './support/fill.ts'
 import { closeAll, discardAutosaveOf, holdLockClosed, idOf, releaseLock } from './support/docs.ts'
 import { longPressTab } from './support/tabs.ts'
 import { dragRollbackTo, featureMenu, featureRow, longPressFeature } from './support/features.ts'
@@ -4014,3 +4015,22 @@ shots.push(
   { name: 'standard-onto-holes', mock: null, mode: 'desktop', steps: (page) => standardOntoHoles(page, true, 'summary'), after: (page) => dropStandardFixture(page.request) },
   { name: 'standard-edit', mock: null, mode: 'desktop', steps: (page) => standardOntoHoles(page, true, 'edit'), after: (page) => dropStandardFixture(page.request) },
 )
+
+
+/** A block with a rectangular hole and a Fill over the four edges of its top, the first tangent, its dialog open (card I3.13). */
+async function fillFourEdges(page: Page): Promise<void> {
+  await makeHoleFixture(page.request)
+  await openApp(page, { document: FIXTURE })
+  await addFill(page, { tangent: 0 })
+  await featureRow(page, /^Fill 1/).waitFor()
+  await featureMenu(page, /^Fill 1/, 'Edit')
+  await page.getByRole('dialog').getByTestId('dialog-form').waitFor()
+  await settled(page)
+}
+
+shots.push({
+  name: 'fill-continuity-rows',
+  mock: 'dialog',
+  steps: fillFourEdges,
+  after: (page) => dropFixture(page.request),
+})

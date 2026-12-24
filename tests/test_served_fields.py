@@ -297,3 +297,114 @@ def test_a_split_made_in_the_browser_saves_the_bytes_the_desktop_saves(tmp_path)
     made, want = _tab_text(web_path)["features"][-1], _tab_text(desk_path)["features"][-1]
     assert made["type"] == "split" and made["params"]["tools"][0] == {"kind": "plane", "ref": RIGHT, "both": False, "flip": True}
     assert json.dumps(made, indent=1) == json.dumps(want, indent=1)
+
+
+# ---------------------------------------------------------------------- I3.13: the Fill edges row
+
+def open_box(s):
+    """A box with its top face removed (a surface part), and the four edges of the opening as selection items."""
+    pid = s.box()
+    s.drive("delete_face", [pick(pid, "face", s.face(pid, (0, 0, 1)))], {"mode": "open"})
+    rim = [s.item(pick(pid, "edge", i), ["edge"]) for i in s.edges_where(pid, (1, 0, 0), lambda c: c[2] > 19)
+           + s.edges_where(pid, (0, 1, 0), lambda c: c[2] > 19)]
+    assert len(rim) == 4
+    return pid, rim
+
+
+def fill_dialog(s, rim):
+    got = s.start("fill")
+    up = s.call("POST", s.tab(f"dialog/{got['dialog']}/update"), {"values": {"edges": rim}})
+    assert not up["errors"]
+    return got["dialog"], up
+
+
+def test_a_fill_over_a_four_edge_hole_describes_four_continuity_choices(studio):
+    s = studio
+    _pid, rim = open_box(s)
+    dialog, up = fill_dialog(s, rim)
+    d = up["description"]
+    assert d["custom"] == [] and all(f["standard"] and f["kind"] in PLAIN for f in d["fields"])
+    for i in range(4):
+        rows = rows_of(up, f"fill_edge_{i}")
+        assert [(f["key"], f["kind"]) for f in rows] == [(f"edge{i}_name", "info"), (f"edge{i}_continuity", "choice")]
+        assert rows[0]["text"] == f"{i + 1}. Edge" and rows[1]["options"] == [["position", "Position"], ["tangency", "Tangency"]]
+        assert up["values"][f"edge{i}_continuity"]["value"] == "position"
+    types = {t["type"]: t for t in s.types()}
+    assert types["fill"]["standard"] is True and not {"fill", "hole", "split"} & set(DSC.custom_feature_types())
+    up = s.call("POST", s.tab(f"dialog/{dialog}/update"), {"values": {"edge1_continuity": "tangency"}})
+    assert [up["values"][f"edge{i}_continuity"]["value"] for i in range(4)] == ["position", "tangency", "position", "position"]
+    s.call("POST", s.tab(f"dialog/{dialog}/update"), {"values": {"edge0_continuity": "curvature"}}, expect=400)
+    s.call("POST", s.tab(f"dialog/{dialog}/update"), {"values": {"edge4_continuity": "tangency"}}, expect=400)
+    up = s.call("POST", s.tab(f"dialog/{dialog}/update"), {"values": {"edges": rim[1:]}})       # the rows follow the edges
+    assert [f["key"] for f in up["description"]["fields"] if re.fullmatch(r"edge\d+_.*", f["key"])] == \
+        [f"edge{i}_{w}" for i in range(3) for w in ("name", "continuity")]
+    assert [up["values"][f"edge{i}_continuity"]["value"] for i in range(3)] == ["tangency", "position", "position"]
+    s.call("POST", s.tab(f"dialog/{dialog}/update"), {"values": {"edge3_continuity": "tangency"}}, expect=400)
+
+
+def _desktop_fill(tmp_path, path, items, ticks):
+    """Make the Fill with the desktop's own dialog in MainWindow(engine=True), then save."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6.QtWidgets")
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication, QMessageBox
+    from freeshape.ui import home as H
+    from freeshape.ui import mainwindow as MW
+    mp = pytest.MonkeyPatch()
+    root = tmp_path / "desk"
+    for d in ("autosave", "thumbs", "appdata"):
+        os.makedirs(root / d, exist_ok=True)
+    mp.setenv("FREESHAPE_DATA_DIR", str(root / "appdata"))
+    mp.setenv("FREESHAPE_NO_RECOVERY", "1")
+    mp.setenv("FREESHAPE_NO_HOME", "1")
+    app = QApplication.instance() or QApplication([])
+    mp.setattr(MW.MainWindow, "autosave_root", staticmethod(lambda: str(root / "autosave")))
+    mp.setattr(MW.MainWindow, "autosave_dir", classmethod(lambda cls: str(root / "autosave")))
+    mp.setattr(H, "thumbs_dir", lambda: str(root / "thumbs"))
+    for n in ("warning", "critical", "information"):
+        mp.setattr(QMessageBox, n, lambda *a, **k: QMessageBox.Ok)
+    w = MW.MainWindow(engine=True)
+    try:
+        w.settings = QSettings(str(root / "settings.ini"), QSettings.IniFormat)
+        w.open_document(path)
+        assert w.studio_engine.settle(240)
+        w.start_feature("fill")
+        d = w.dialog
+        d.fields["edges"].items = [(k, r) for k, r in items]
+        d._fields_changed()
+        for i, on in ticks:
+            d._fill_set(i, on)
+        app.processEvents()
+        d.accept()
+        assert w.studio_engine.settle(120)
+        assert [f["type"] for f in w.doc.features][-1] == "fill"
+        app.processEvents()
+        assert w.save()
+        app.processEvents()
+        return w.folder.path
+    finally:
+        w.studio_engine.shutdown()
+        w.close()
+        P.SPARES.clear()
+        mp.undo()
+
+
+def test_a_fill_made_in_the_browser_saves_the_bytes_the_desktop_saves(tmp_path):
+    s = Studio(tmp_path / "web")
+    try:
+        _pid, rim = open_box(s)
+        s.call("POST", f"/documents/{s.doc}/save")
+        shutil.copytree(os.path.join(s.root, "Doc"), str(tmp_path / "desk0"),
+                        ignore=shutil.ignore_patterns(".freeshape-lock*"))       # the server holds the lock
+        dialog, _up = fill_dialog(s, rim)
+        s.call("POST", s.tab(f"dialog/{dialog}/update"), {"values": {"edge0_continuity": "tangency"}})
+        s.call("POST", s.tab(f"dialog/{dialog}/accept"))
+        s.call("POST", f"/documents/{s.doc}/save")
+        web_path = os.path.join(s.root, "Doc")
+    finally:
+        s.close()
+    desk_path = _desktop_fill(tmp_path, str(tmp_path / "desk0"), [(i["kind"], i["ref"]) for i in rim], [(0, True)])
+    made, want = _tab_text(web_path)["features"][-1], _tab_text(desk_path)["features"][-1]
+    assert made["type"] == "fill" and made["params"]["edges"][0]["continuity"] == "tangency"
+    assert [e["continuity"] for e in made["params"]["edges"]] == ["tangency", "position", "position", "position"]
+    assert json.dumps(made, indent=1) == json.dumps(want, indent=1)

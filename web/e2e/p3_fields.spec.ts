@@ -1,8 +1,10 @@
 import type { Page } from '@playwright/test'
 import { expect, test } from '@playwright/test'
 import { openApp } from './support/app.ts'
+import { dropFixture } from './support/create.ts'
 import { closeAll, idOf } from './support/docs.ts'
 import { dragRollbackTo, featureMenu } from './support/features.ts'
+import { addFill, FIXTURE, makeHoleFixture } from './support/fill.ts'
 import { partRow } from './support/parts.ts'
 import { readViewport, settled } from './support/viewport.ts'
 
@@ -106,4 +108,35 @@ test('a Split of the bracket by a plane keeps one side and builds into one part'
   await accept(page)
   await expect.poll(async () => (await readViewport(page)).parts).toBe(1) // one side kept: one part
   await expect(page.locator('.panel-row[data-feature][data-state="failed"]')).toHaveCount(0)
+})
+
+// card I3.13: each edge of a Fill is a group of standard rows (its name, and a Continuity choice for a model edge). A Fill of a
+// rectangular hole the test cuts builds with its first edge tangent; the dialog has no desktop-only notice, and changing one
+// edge to Position and back keeps the Fill building.
+test('a Fill over a hole with one edge tangent builds, and its dialog shows one continuity choice per edge', async ({ page }) => {
+  try {
+    await makeHoleFixture(page.request)
+    await openApp(page, { document: FIXTURE })
+    await addFill(page, { tangent: 0 })
+    await expect(page.locator('.panel-row[data-feature]', { hasText: 'Fill 1' })).toBeVisible()
+    await expect(page.locator('.panel-row[data-feature][data-state="failed"]')).toHaveCount(0)
+    await expect.poll(async () => (await readViewport(page)).parts).toBe(2) // the block and the surface over the hole
+    await featureMenu(page, /^Fill 1/, 'Edit')
+    await expect(page.getByRole('dialog')).toBeVisible()
+    await expect(page.locator('.dlg-desktop-only')).toHaveCount(0)
+    const form = page.getByRole('dialog').getByTestId('dialog-form')
+    await expect(form).toContainText('4. Edge')
+    const choices = form.getByRole('radiogroup', { name: 'Continuity' })
+    await expect(choices).toHaveCount(4)
+    await expect(choices.nth(0).getByRole('radio', { name: 'Tangency' })).toHaveAttribute('aria-checked', 'true')
+    await expect(choices.nth(1).getByRole('radio', { name: 'Position' })).toHaveAttribute('aria-checked', 'true')
+    await choices.nth(1).getByRole('radio', { name: 'Tangency' }).click()
+    await expect(choices.nth(1).getByRole('radio', { name: 'Tangency' })).toHaveAttribute('aria-checked', 'true')
+    await expect(page.locator('.dlg-desktop-only')).toHaveCount(0)
+    await accept(page)
+    await expect(page.locator('.panel-row[data-feature][data-state="failed"]')).toHaveCount(0)
+    await expect.poll(async () => (await readViewport(page)).parts).toBe(2)
+  } finally {
+    await dropFixture(page.request)
+  }
 })

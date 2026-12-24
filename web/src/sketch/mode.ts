@@ -14,7 +14,7 @@ import type { ScreenLayout } from './layout'
 import { pickSketch } from './pick'
 import type { SketchHit } from './pick'
 import type { SnapContext } from './tools/snap'
-import type { SketchPreview, SketchStore } from './store'
+import type { SketchPreview, SketchStore, ViewAim } from './store'
 import { sketchMarkup } from './svg'
 import type { DrawStats } from './draw'
 import type { Uv } from './wire'
@@ -52,6 +52,8 @@ export interface SketchReport {
   pickAt(x: number, y: number, pointer: PickPointer): SketchHit | null
   /** The sketch point under a view position (the ray of the view meets the sketch plane), or null. */
   uvAt(x: number, y: number): Uv | null
+  /** Where the view draws a sketch point lifted `height` mm off the plane along its normal (a point of a model edge). */
+  viewOf(uv: Uv, height?: number): { x: number; y: number }
   /** The angle on screen, in radians, of the sketch's x axis (0 = pointing right). */
   xAxisAngle: number
   /** The angle between the view direction and the plane's normal, radians: 0 when the view is square to the plane. */
@@ -144,7 +146,7 @@ export class SketchMode {
       press: (pt: PenPoint) => {
         const hit = itemAt(pt.x, pt.y, kind)
         const view = this.store.getState().view
-        if (kind === 'mouse') this.store.pressTools(hit, this.uvAt(pt.x, pt.y), kind, this.mmPerPx())
+        if (kind === 'mouse') this.store.pressTools(hit, this.uvAt(pt.x, pt.y), kind, this.mmPerPx(), this.viewAim(pt.x, pt.y))
         if (view && this.selecting && isMovable(view.sketch, hit)) this.penDrag.arm(hit, pt.x, pt.y)
       },
       aim: (pt: PenPoint) => {
@@ -166,7 +168,7 @@ export class SketchMode {
         }
         const hit = itemAt(pt.x, pt.y, kind)
         this.store.aim(hit)
-        this.store.aimTools(hit, this.uvAt(pt.x, pt.y), kind, this.mmPerPx())
+        this.store.aimTools(hit, this.uvAt(pt.x, pt.y), kind, this.mmPerPx(), this.viewAim(pt.x, pt.y))
       },
       commit: (pt: PenPoint) => {
         if (kind === 'pen') {
@@ -176,7 +178,7 @@ export class SketchMode {
         if (kind === 'mouse' && this.penDrag.release(pt.x, pt.y)) return
         if (kind === 'mouse') this.store.aim(itemAt(pt.x, pt.y, kind))
         const hit = this.store.getState().aimed
-        if (this.store.commitTools(hit, this.uvAt(pt.x, pt.y), kind, this.mmPerPx())) {
+        if (this.store.commitTools(hit, this.uvAt(pt.x, pt.y), kind, this.mmPerPx(), this.viewAim(pt.x, pt.y))) {
           // the tool took it
         } else if (kind === 'mouse' && p.desktop) this.store.setSelection(clickSelection(this.store.getState().selected, hit, pt.shift === true || pt.ctrl === true))
         else this.store.select(hit)
@@ -206,7 +208,7 @@ export class SketchMode {
       tap: (x, y) => {
         if (this.draw.active) return this.draw.tap(x, y) // a finger places nothing with a drawing tool; a tap on the last point ends the shape
         const hit = itemAt(x, y, 'touch')
-        if (this.store.commitTools(hit, this.uvAt(x, y), 'touch', this.mmPerPx())) {
+        if (this.store.commitTools(hit, this.uvAt(x, y), 'touch', this.mmPerPx(), this.viewAim(x, y))) {
           this.before = null
           return
         }
@@ -252,6 +254,14 @@ export class SketchMode {
   private uvAt(x: number, y: number): Uv | null {
     const f = this.store.getState().view?.frame
     return f ? viewToUv(this.host.view, f, x, y) : null
+  }
+
+  /** A view position with how the view draws a point lifted off the plane, for a tool that measures on screen (Use edge). */
+  private viewAim(x: number, y: number): ViewAim | undefined {
+    const f = this.store.getState().view?.frame
+    if (!f) return undefined
+    const { view } = this.host
+    return { x, y, toView: (uv, height = 0) => uvToView(view, f, uv, height) }
   }
 
   /** What the drawing tools snap against, for the view as it is now. */
@@ -458,6 +468,7 @@ export class SketchMode {
       },
       pickAt: (px, py, pointer) => pickSketch(layout(), px, py, pointer),
       uvAt: (px, py) => viewToUv(view, f, px, py),
+      viewOf: (uv, height = 0) => uvToView(view, f, uv, height),
       xAxisAngle: Math.atan2(x.y - o.y, x.x - o.x),
       tilt: Math.acos(Math.min(1, Math.abs(dotN))),
       paints: this.paints,

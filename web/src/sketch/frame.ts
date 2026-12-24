@@ -30,8 +30,12 @@ export function viewToUv(view: ViewCamera, f: Frame, x: number, y: number): Uv |
   return worldToUv(f, origin.addScaledVector(back, -t))
 }
 
-/** Where a sketch point lands in the view (CSS pixels from the top left). */
-export function uvToView(view: ViewCamera, f: Frame, uv: Uv): { x: number; y: number } {
+/**
+ * Where a sketch point lands in the view (CSS pixels from the top left). `height` lifts the point off the plane along its
+ * normal (mm): a model edge is drawn at its height, which in a tipped view is not where it lands on the plane.
+ */
+export function uvToView(view: ViewCamera, f: Frame, uv: Uv, height = 0): { x: number; y: number } {
   const w = uvToWorld(f, uv)
+  if (height !== 0) w.addScaledVector(v3(f.normal), height)
   return view.project([w.x, w.y, w.z])
 }

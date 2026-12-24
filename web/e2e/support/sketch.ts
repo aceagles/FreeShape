@@ -7,7 +7,7 @@ import { readViewport } from './viewport.ts'
 import { featureRow } from './features.ts'
 
 /** What the hook reports of sketch mode that survives a trip out of the page (its three functions are the helpers below). */
-export type SketchState = Omit<SketchReport, 'screenOf' | 'pickAt' | 'uvAt' | 'handleOf'>
+export type SketchState = Omit<SketchReport, 'screenOf' | 'pickAt' | 'uvAt' | 'viewOf' | 'handleOf'>
 
 /** The sketch mode of the view, as the hook reports it; throws when no sketch is open in the view. */
 export async function readSketch(page: Page): Promise<SketchState> {
@@ -34,6 +34,13 @@ export const pickSketchAt = (page: Page, x: number, y: number, pointer: 'pen' | 
 
 /** The sketch point under a view position: where the ray of the view meets the sketch plane. */
 export const uvAt = (page: Page, x: number, y: number): Promise<Uv | null> => page.evaluate(([px, py]) => window.__freeshapeViewport?.sketch?.uvAt(px, py) ?? null, [x, y] as const)
+
+/** Where the view draws a sketch point lifted `height` mm off the plane along its normal (a point of a model edge). */
+export async function viewOf(page: Page, uv: Uv, height = 0): Promise<{ x: number; y: number }> {
+  const at = await page.evaluate(([p, h]) => window.__freeshapeViewport?.sketch?.viewOf(p, h) ?? null, [uv, height] as const)
+  if (at === null) throw new Error('no sketch is open in the view')
+  return at
+}
 
 /** Opens the Part Studio's sketch feature `name` through the test hook (the way in from the screen is card I7.13) and waits for the sketch strip and the drawn sketch. */
 export async function openSketchFeature(page: Page, name: string | RegExp): Promise<void> {

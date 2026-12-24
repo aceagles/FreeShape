@@ -630,6 +630,7 @@ class StudioTab(_Tab):
                 d = (poly - pl.origin) @ pl.normal
                 edges.append({"pick": {"part": pid, "kind": "edge", "index": i + 1, "want": ["edge"]},
                               "points": [list(pl.to_local(q)) for q in poly],
+                              "heights": [float(h) for h in d],
                               "height": float(np.abs(d).max())})
         return plain({"origin": pl.origin, "xdir": pl.xdir, "ydir": pl.ydir, "normal": pl.normal, "edges": edges,
                       "variables": dict(base.vars)})

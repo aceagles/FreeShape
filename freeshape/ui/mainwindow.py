@@ -1371,12 +1371,14 @@ class MainWindow(QMainWindow):
                             "change values and names in place", self.show_variables),
                            ("variable_studio_ref", "Variable Studio reference — use the variables of a Variable "
                             "Studio tab", F_("variable_studio_ref"))])
-        self._tb(h, "configs", "Configurations — sizes / versions of this part from a table of variable values",
-                 self.edit_configs)
-        self._tb(h, "derived", "Derived — parts and sketches from another Part Studio of this Document",
-                 self._start_derived)
-        self._tb(h, "history", "Compare Versions — what changed between two Versions of this Document",
-                 lambda: self.versions_ui.compare())
+        # one ▾ for the tools about this Part Studio as a whole (three buttons made the toolbar wider than a 1920
+        # screen): Configurations on the button, the fork's Derived and Compare Versions under it
+        self._tb_group(h, [("configs", "Configurations — sizes / versions of this part from a table of variable "
+                            "values", self.edit_configs),
+                           ("derived", "Derived — parts and sketches from another Part Studio of this Document",
+                            self._start_derived),
+                           ("history", "Compare Versions — what changed between two Versions of this Document",
+                            lambda: self.versions_ui.compare())])
         self.plugin_btn = self._tb(h, "plugin", "Plugins — features and commands added by Python plugins",
                                    lambda: None)
         self.plugin_btn.setPopupMode(QToolButton.InstantPopup)

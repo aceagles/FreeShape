@@ -37,7 +37,8 @@ def test_sketch_comes_first_with_its_name_and_tools_are_grouped():
     assert started == ["circular_pattern"]
     assert {"circular_pattern", "enclose", "sm_hem"} <= set(w.icon_names())
     for page in range(w.tool_stack.count()):
-        assert w.tool_stack.widget(page).inner.sizeHint().width() < 1900       # fits a 1920 screen
+        strip = w.tool_stack.widget(page)               # (the fork's Variable Studio page is an empty widget)
+        assert getattr(strip, "inner", strip).sizeHint().width() < 1900          # fits a 1920 screen
 
 
 def test_help_menu_holds_shortcuts_updates_and_about(tmp_path):

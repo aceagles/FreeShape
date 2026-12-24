@@ -178,9 +178,10 @@ def test_panel_opens_from_the_versions_list_toolbar_and_palette(window, tmp_path
         QApplication.processEvents()
     assert "Radius: 2 mm → 3 mm" in panel.text.toPlainText()
 
-    # the toolbar's history button toggles the panel
-    btn = next(b for b in w.findChildren(QToolButton) if b.property("icon_name") == "history")
-    btn.click()
+    # the toolbar's Compare Versions tool toggles the panel
+    # (it is under the Configurations ▾: picking it there runs it and puts it on the button)
+    btn = next(b for b in w.findChildren(QToolButton) if "history" in (b.property("group") or []))
+    next(a for a in btn.menu().actions() if a.property("icon_name") == "history").trigger()
     assert w.versions_ui.compare_panel is None
     btn.click()
     assert w.versions_ui.compare_panel is not None

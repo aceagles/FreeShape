@@ -354,6 +354,14 @@ def case_mate_connector(s):
     assert c.name == "Top pin" and c.part == pid and near(c.frame["o"][2], 20)     # on the top face, owned by the box
 
 
+def case_hole(s):
+    pid = s.box()
+    s.sketch("S2", lambda sk: sk.add_point_entity(sk.add_point(10, 0)))
+    s.drive("hole", None, {"sketch": "S2", "standard": "custom", "diameter": 6, "end": "through"})
+    (p,) = s.outputs().parts
+    assert near(s.volume(p), BOX - math.pi * 3 ** 2 * 20) and p.id == pid          # a 6 mm hole through the 20 mm box
+
+
 def case_draft(s):
     pid = s.box()
     side = s.face(pid, (1, 0, 0))

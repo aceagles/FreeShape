@@ -305,12 +305,12 @@ def test_types_marks_the_types_with_custom_fields_as_not_all_standard(root):
     rows = {t["type"]: t for t in got["types"]}
     assert [t["type"] for t in got["types"]] == sorted(rows) and set(rows) == set(DSC.startable_feature_types())
     custom = set(DSC.custom_feature_types())
-    assert custom >= {"hole", "split"} and "mate_connector" not in custom       # served since I10.4
+    assert "split" in custom and not {"mate_connector", "hole"} & custom       # served since I10.4, I3.11
     for t, row in rows.items():
         assert set(row) == {"type", "label", "standard", "can_start"} and row["label"]
         assert row["standard"] is (t not in custom) and row["can_start"] is True        # no selection: all start
     assert rows["extrude"]["label"] == "Extrude" and rows["extrude"]["standard"] is True
-    assert rows["hole"]["standard"] is False and "boundary_surface" not in rows
+    assert rows["hole"]["standard"] is True and rows["split"]["standard"] is False and "boundary_surface" not in rows
 
 
 def test_python_feature_and_plugin_types_are_never_listed_whatever_the_process_has_loaded(root, monkeypatch):

@@ -145,7 +145,7 @@ class FeatureDialog:
     rejected input, else absent) and {key: {"value"}} for the other single-value rows. `fields()` is {key: [item]}
     for the selection rows; an item is {"ok": true, "kind", "ref", "name"}, as the refs route answers."""
 
-    def __init__(self, tab, feature, variables, defaults, fields=None, extra=None, context=None, owners=None):
+    def __init__(self, tab, feature, variables, defaults, fields=None, extra=None, context=None, owners=None, sketches=None):
         """`feature` without an "id" is a NEW feature (I6.1, create mode): `fid` is None, the engine gives it its id
         when it is added, and a preview asks for a new feature. `fields` ({key: [(kind, ref)]}) and `extra` (params)
         are what the picks it was started with chose (apply_preselection). `context` (a Derived, I10.2) is a
@@ -177,6 +177,9 @@ class FeatureDialog:
         self.specs = {s["key"]: s for s in DSC._schema_for(self.type, p) if s.get("key")}
         self.preview = None      # the newest preview answered (I5.4): {"n", "data": wire bytes or None, "error"}
         self.owners = owners if self.type == "mate_connector" else None      # I10.4: (parts, sketches) of the model
+        self.sketches = sketches if self.type == "hole" else None      # I3.11: (id, name, from circles) the Sketch row lists
+        if self.sketches is not None:
+            DSC.hole_default_sketch(p, self.sketches, self.is_new)
         self.context = context if self.type in ("derived", "variable_studio_ref") else None
         self.derived = None      # the DerivedContext the rows show (I10.2); read again when the source changes
         self.note = None         # the Derived's note after an untick (None: the standing note)
@@ -196,6 +199,8 @@ class FeatureDialog:
             return DSC.derived_describe(self.params, self.derived, self.note)
         if self.owners is not None:
             return DSC.mate_describe(self.params, DSC.mate_owner_options(self.params, *self.owners))
+        if self.sketches is not None:
+            return DSC.hole_describe(self.params, self.sketches)
         return DSC.describe(self.type, self.params)
 
     def values(self):
@@ -210,6 +215,9 @@ class FeatureDialog:
             kind = spec["t"]
             if kind == "owner_part" and self.owners is not None:           # I10.4: a choice in the server's dialog
                 out[key] = {"value": DSC.mate_owner_value(self.params, DSC.mate_owner_options(self.params, *self.owners))}
+                continue
+            if kind == "sketch_choice" and self.sketches is not None:         # I3.11: a choice in the server's dialog
+                out[key] = {"value": DSC.hole_sketch_value(self.params, self.sketches)}
                 continue
             if kind not in ("num", "choice", "ops", "check", "text"):
                 continue
@@ -290,6 +298,9 @@ class FeatureDialog:
                     raise SessionError(f"{at}: must be text of at most {MAX_DIALOG_TEXT} characters")
             elif kind == "owner_part" and self.owners is not None:        # I10.4
                 if not isinstance(value, str) or value not in [o[0] for o in DSC.mate_owner_options(self.params, *self.owners)]:
+                    raise SessionError(f"{at}: not one of the options")
+            elif kind == "sketch_choice" and self.sketches is not None:     # I3.11
+                if not isinstance(value, str) or value not in [o[0] for o in DSC.hole_sketch_options(self.sketches)]:
                     raise SessionError(f"{at}: not one of the options")
             elif kind == "sel":
                 if spec.get("number"):
@@ -382,6 +393,9 @@ class FeatureDialog:
                 continue
             if spec["t"] == "owner_part" and self.owners is not None:     # I10.4
                 DSC.mate_set_owner(value, self.params)
+                continue
+            if spec["t"] == "sketch_choice" and self.sketches is not None:   # I3.11
+                DSC.hole_set_sketch(value, self.params, self.sketches, self.is_new)
                 continue
             if spec["t"] == "num":
                 try:
@@ -745,7 +759,8 @@ class DocumentSession:
             raise SessionError(f"tab {tab!r}: {e}") from e
         return FeatureDialog(tab, got["feature"], got["variables"], got.get("defaults"),
                              context=self._derived_context(tab, fid, got["feature"]["type"]),
-                             owners=self._mate_owners(tab, fid, got["feature"]["type"]))
+                             owners=self._mate_owners(tab, fid, got["feature"]["type"]),
+                             sketches=self._hole_sketches(tab, fid, got["feature"]["type"]))
 
     def start_dialog(self, tab, ftype, picks=(), image=None):
         """A FeatureDialog in create mode for a new feature of `ftype` at the rollback position, its selection
@@ -763,7 +778,8 @@ class DocumentSession:
         dialog = FeatureDialog(tab, got["feature"], got["variables"], got.get("defaults"),
                                {k: [tuple(i) for i in v] for k, v in got["fields"].items()}, got["params"],
                                context=self._derived_context(tab, None, got["feature"]["type"]),
-                               owners=self._mate_owners(tab, None, got["feature"]["type"]))
+                               owners=self._mate_owners(tab, None, got["feature"]["type"]),
+                               sketches=self._hole_sketches(tab, None, got["feature"]["type"]))
         if image is not None:
             dialog.set_image(image["blob"], image["filename"], image["width"], image["height"])
         return dialog
@@ -798,6 +814,23 @@ class DocumentSession:
         except (EngineError, SessionError):
             return [], []
         return [(p.id, p.name) for p in base.parts], [(s.id, s.name) for s in base.sketches]
+
+    def _hole_sketches(self, tab, fid, ftype):
+        """For a Hole dialog (I3.11), [(sketch id, name, sizes from circles)] of the sketches before the feature that
+        hold a point or a circle, in the model's order (the desktop's Sketch row); None for any other type. A model that
+        cannot be read lists none."""
+        if ftype != "hole":
+            return None
+        try:
+            base = self._retry(tab, lambda: self._eng.base_outputs(tab, fid))
+        except (EngineError, SessionError):
+            return []
+        out = []
+        for s in base.sketches:
+            has, circles = DSC.hole_sketch_info(s.sketch)
+            if has:
+                out.append((s.id, s.name, circles))
+        return out
 
     def _derived_context(self, tab, fid, ftype):
         """For a Derived dialog on `tab` (the feature `fid`, None for a new one), a callable params ->

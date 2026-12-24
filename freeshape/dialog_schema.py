@@ -1079,7 +1079,7 @@ def startable_feature_types():
 # in the browser saves the bytes the desktop saves for the same choices. Only a source in this Document: another
 # Document and a Version pin stay on the desktop.
 
-SERVED_TYPES = ("derived", "mate_connector", "variable_studio_ref")         # hand-built on the desktop, all standard rows in the server's dialog
+SERVED_TYPES = ("derived", "mate_connector", "variable_studio_ref", "hole")       # hand-built on the desktop, all standard rows in the server's dialog
 
 DESKTOP_ONLY = "Desktop only for now"
 # the desktop's notes, word for word (freeshape/ui/dialogs.py)
@@ -1346,6 +1346,58 @@ def mate_describe(params, owners):
             f = dict(f, label=MATE_ELEMENT_LABEL)
         fields.append(f)
     return {"type": "mate_connector", "fields": fields, "custom": [f["key"] for f in fields if not f["standard"]]}
+
+
+# ---------------------------------------------------------------------- Hole in the Browser client (I3.11)
+# The Sketch row of a Hole is a combo of the desktop's (freeshape/ui/dialogs.py "sketch_choice"): "— select —", then the
+# sketches above the Hole that hold a point or a circle, in the model's order. The server's dialog describes it as a
+# standard choice and sets the sketch with the desktop's rules.
+
+HOLE_NO_SKETCH = "— select —"
+
+
+def hole_sketch_options(sketches):
+    """[[id, label]] for the Sketch row: "" is no sketch chosen, then each of `sketches` ((id, name, from_circles))."""
+    return [["", HOLE_NO_SKETCH]] + [[str(i), str(n)] for i, n, _c in sketches]
+
+
+def hole_sketch_info(sketch):
+    """(has points, sizes from circles) of one sketch dict (Sketch.to_dict): has a point or a circle to hold a hole,
+    and every hole in it has a size (the desktop's `_default_hole_size` test)."""
+    from .sketch import Sketch
+    sk = Sketch.from_dict(sketch)
+    if not any(e["type"] in ("point", "circle") for e in sk.entities.values()):
+        return False, False
+    _c, sizes = F.hole_centres(sk)
+    return True, bool(sizes and all(sizes))
+
+
+def hole_describe(params, sketches):
+    """describe("hole", params) with the Sketch row a standard choice over `sketches` (hole_sketch_options)."""
+    out = describe("hole", params)
+    options = hole_sketch_options(sketches)
+    fields = [dict(f, kind="choice", standard=True, options=[list(o) for o in options]) if f["key"] == "sketch" else f
+              for f in out["fields"]]
+    return {"type": "hole", "fields": fields, "custom": [f["key"] for f in fields if not f["standard"]]}
+
+
+def hole_sketch_value(params, sketches):
+    """What the Sketch row shows: the stored sketch if the dialog lists it, else "" (no sketch chosen)."""
+    return params.get("sketch") if params.get("sketch") in [str(s[0]) for s in sketches] else ""
+
+
+def hole_set_sketch(value, params, sketches, is_new):
+    """The Sketch row changed (the desktop's `_choose_sketch`): "" is none, stored as None. A new Hole on a sketch whose
+    holes all have a circle's size takes that size ("standard": "sketch")."""
+    params["sketch"] = value or None
+    if is_new and value and dict((str(i), c) for i, _n, c in sketches).get(value):
+        params["standard"] = "sketch"
+
+
+def hole_default_sketch(params, sketches, is_new):
+    """A Hole opened with no sketch takes the last one the row lists, as the desktop's combo does on opening."""
+    if params.get("sketch") is None and sketches:
+        hole_set_sketch(str(sketches[-1][0]), params, sketches, is_new)
 
 
 def mate_owner_value(params, owners):

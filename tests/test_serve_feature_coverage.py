@@ -625,7 +625,7 @@ def case_sm_tab(s):
 CASES = {name[len("case_"):]: fn for name, fn in sorted(globals().items()) if name.startswith("case_")}
 
 # A type whose case cannot pass because the server cannot drive it: {type: why}. Its case still runs, as a strict
-# xfail with this reason, so the suite says so the day it works. Empty: all 30 types are driven.
+# xfail with this reason, so the suite says so the day it works. Empty: every standard type is driven.
 UNDRIVEN = {}
 
 

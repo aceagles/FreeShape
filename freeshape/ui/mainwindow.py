@@ -5766,9 +5766,12 @@ class MainWindow(QMainWindow):
             prog.setValue(n)
             QApplication.processEvents()
         try:
-            res = overlaps({p: parts[p].shape for p in pids}, step)
+            # strict=False: a pair whose boolean failed comes back in res.failed, and is reported as not checked
+            res = overlaps({p: parts[p].shape for p in pids}, step, strict=False)
         finally:
             prog.close()
+        unchecked = [tr("• could not check {a}  ×  {b}").format(a=parts[c.a].name, b=parts[c.b].name)
+                     for c in getattr(res, "failed", ())]
         ghosts = []
         for _a, _b, _v, ov in res:
             try:
@@ -5779,14 +5782,23 @@ class MainWindow(QMainWindow):
         self._interference_state = self.doc.state if ghosts else None
         self.viewport.update()
         n = len(pids)
+        title = tr("Check interference")
+        if unchecked and not res:                           # never "No interference" for a pair that was not checked
+            self.status.showMessage(tr("Interference could not be checked for {k} pair(s).").format(k=len(unchecked)),
+                                    8000)
+            QMessageBox.warning(self, title, tr("Interference could not be checked for {k} pair(s) of parts:")
+                                .format(k=len(unchecked)) + "\n\n" + "\n".join(unchecked[:30]))
+            return res
         if not res:
             self.status.showMessage(f"No interference between the {n} parts.", 6000)
-            QMessageBox.information(self, "Check interference", f"No interference — none of the {n} parts overlap.")
+            QMessageBox.information(self, title, f"No interference — none of the {n} parts overlap.")
             return res
         lines = [f"• {parts[a].name}  ×  {parts[b].name}:  {fmt(v, 2)} mm³" for a, b, v, _ov in res]
         self.status.showMessage(f"{len(res)} interference(s) found — shown in red until the model changes.", 8000)
-        QMessageBox.information(self, "Check interference", f"{len(res)} pair(s) of parts overlap (shown in red):\n\n"
-                                + "\n".join(lines[:30]))
+        text = f"{len(res)} pair(s) of parts overlap (shown in red):\n\n" + "\n".join(lines[:30])
+        if unchecked:
+            text += "\n\n" + tr("Not checked:") + "\n" + "\n".join(unchecked[:30])
+        (QMessageBox.warning if unchecked else QMessageBox.information)(self, title, text)
         return res
 
     def _add_hide_actions(self, m, pids):

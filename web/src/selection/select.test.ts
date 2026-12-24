@@ -216,10 +216,12 @@ describe('a finger', () => {
     r.fire('pointermove', finger(2, a.x + 12, a.y, 3020))
     r.fire('pointerup', finger(2, a.x, a.y, 3050))
     expect(names(r)).toEqual([])
-    r.fire('pointerdown', finger(3, a.x, a.y, 5000))
-    r.fire('pointermove', finger(3, a.x + 9, a.y, 5020))
-    r.fire('pointerup', finger(3, a.x + 9, a.y, 5100))
-    expect(names(r)).toEqual([a.hit.name])
+    // the 12 px move turned the view: find a face where it is now
+    const b = spots(r, 'touch').faces[0]!
+    r.fire('pointerdown', finger(3, b.x, b.y, 5000))
+    r.fire('pointermove', finger(3, b.x + 9, b.y, 5020))
+    r.fire('pointerup', finger(3, b.x + 9, b.y, 5100))
+    expect(names(r)).toEqual([b.hit.name])
   })
 
   it('two fingers select nothing', () => {

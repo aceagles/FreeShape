@@ -40,6 +40,7 @@ import itertools
 import multiprocessing
 import multiprocessing.connection
 import os
+import secrets
 import sys
 import threading
 import time
@@ -48,6 +49,7 @@ from concurrent.futures import wait as wait_futures
 from concurrent.futures.process import BrokenProcessPool
 
 from .. import blobstore
+from .. import document as D
 from .. import gui_gc
 from .. import links
 from .. import migrations as M
@@ -195,6 +197,7 @@ class _Tab:
         self.lookup = None       # the blob lookup open_tab_data was given
         self.blobs = {}          # {key: bytes} the worker holds: sent from `lookup`, or returned by it (`tab_data`)
         self.previews = 0        # preview numbers handed out (I5.4)
+        self.id_seed = secrets.token_hex(8)     # seeds the worker's id suffixes, so a restart mints the same ids
         self.preview_busy = False    # a preview is with the worker (submitted to its pool, not yet answered)
         self.preview_wait = None     # (arg, Future) of the one preview waiting behind it, or None
         self.lock = threading.Lock()
@@ -251,9 +254,11 @@ def _wait_exit(proc, timeout):
 
 
 class ProcessEngine(Engine):
-    """`spares`: how many warm workers to keep ready for the next tab (0: start each worker on demand)."""
+    """`spares`: how many warm workers to keep ready for the next tab (0: start each worker on demand).
+    `id_policy`: how the workers make new feature ids (document.set_id_policy: None or "hosted")."""
 
-    def __init__(self, meshes=True, spares=1, placed=False, stall_s=STALL_S):
+    def __init__(self, meshes=True, spares=1, placed=False, stall_s=STALL_S, id_policy=None):
+        self.id_policy = id_policy
         self.meshes = meshes
         self.stall_s = stall_s                 # None: wait on a worker for as long as it takes (`_watch`)
         self.placed = placed                   # Part Studio parts may come as placed copies (contract.PartOut.loc)
@@ -274,7 +279,7 @@ class ProcessEngine(Engine):
                 "edits": copy.deepcopy(t.edits), "revision": t.revision, "meshes": self.meshes, "placed": self.placed,
                 "upstream": upstream, "upstream_key": key, "document_id": self.document_id,
                 "open_name": t.open_name, "blobs": None if t.lookup is None else dict(t.blobs),
-                "by_tab_id": self.by_tab_id}
+                "by_tab_id": self.by_tab_id, "id_policy": self.id_policy, "id_seed": t.id_seed}
         t.epoch += 1
         t.error, t.lean, t.sent = None, {}, key
         timing.mark(f"engine: tab {t.tab} needs a worker")

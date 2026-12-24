@@ -22,6 +22,7 @@ from dataclasses import asdict
 from types import SimpleNamespace
 
 from .. import blobstore
+from .. import document as D
 from .. import kernel as K
 from .. import links
 from .. import naming as N
@@ -237,6 +238,7 @@ class _SentBlobs:
 class _Worker:
     def __init__(self, spec):
         self.tab = spec["tab"]
+        D.set_id_policy(spec.get("id_policy"), spec.get("id_seed"))   # before the tab loads or mints any id
         self.engine = _WorkerEngine(meshes=spec["meshes"], placed=bool(spec.get("placed")))
         self.engine.use_document(spec.get("document_id"))     # whose tab ids the sources name: see CrossTabInputs
         self.engine.install(spec.get("upstream"), spec.get("upstream_key"))

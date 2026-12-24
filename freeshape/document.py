@@ -5,6 +5,7 @@ import copy
 import hashlib
 import json
 import os
+import random
 import traceback
 
 import numpy as np
@@ -17,6 +18,42 @@ from .features import (RUNNERS, FEATURE_LABELS, ModelState, PartMap, default_par
                        saved_copy_key, saved_copy_record, saved_copy_notice)
 from .expr import parse_number
 from . import pyfeature   # registers the bundled Python-feature plugins in any process that rebuilds
+
+
+# ------------------------------------------------------------------ id policy (hosted mode, ADR 0018)
+_SUFFIX_CHARS = "abcdefghijklmnopqrstuvwxyz234567"     # lowercase base32
+_id_policy = None
+
+
+class HostedIds:
+    """The hosted id policy: a new id gets a `-<4 base32 characters>` suffix, so two Workspaces do not mint the
+    same ids. With a `seed` the suffixes are a repeatable stream (an engine worker replaying its edit log mints
+    the same ids again); without one they come from the system's random source."""
+
+    def __init__(self, seed=None):
+        self._rng = random.SystemRandom() if seed is None else random.Random(seed)
+
+    def __call__(self, base):
+        return base + "-" + "".join(self._rng.choice(_SUFFIX_CHARS) for _ in range(4))
+
+
+def set_id_policy(policy, seed=None):
+    """How new feature and tab ids are made, for this process. None (the default): F<n> / T<n>. "hosted":
+    F<n>-<suffix> (HostedIds, seeded with `seed`). Or any callable that takes the base id and returns the id."""
+    global _id_policy
+    if isinstance(policy, str) and policy != "hosted":
+        raise ValueError(f"unknown id policy {policy!r}")
+    _id_policy = HostedIds(seed) if policy == "hosted" else policy
+
+
+def policy_id(base):
+    """`base` (F<n>, T<n>) as the current id policy makes it."""
+    return base if _id_policy is None else _id_policy(base)
+
+
+def id_number(i):
+    """The counter number in an id: F12 -> 12, F12-ab3c -> 12 (the policy suffix is not part of it)."""
+    return int("".join(c for c in (i or "").split("-")[0] if c.isdigit()) or 0)
 
 
 def _rewrite_part_ids(x, alias):
@@ -269,11 +306,12 @@ class PartStudioDoc:
 
     # ------------------------------------------------------------------ ids / names
     def new_id(self, prefix="F"):
-        self._counter += 1
         ids = {f["id"] for f in self.features}
-        while f"{prefix}{self._counter}" in ids:
+        while True:
             self._counter += 1
-        return f"{prefix}{self._counter}"
+            fid = policy_id(f"{prefix}{self._counter}")
+            if fid not in ids:
+                return fid
 
     def next_name(self, ftype):
         label = FEATURE_LABELS.get(ftype, ftype.title())
@@ -1316,8 +1354,7 @@ class PartStudioDoc:
                     doc.python_builds[fid] = entry
         doc.path = path
         doc.blob_view = blobs
-        nums = [int("".join(c for c in f["id"] if c.isdigit()) or 0) for f in doc.features]
-        doc._counter = max(nums + [0])
+        doc._counter = max([id_number(f["id"]) for f in doc.features] + [0])
         if build:
             doc.rebuild()
         else:

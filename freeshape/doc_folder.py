@@ -36,6 +36,7 @@ import uuid
 import weakref
 
 from . import doc_lock
+from . import document as D
 from . import doc_registry as R
 from . import docstore as DS
 from . import gitstore as G
@@ -281,11 +282,12 @@ class FolderDocument:
 
     # ------------------------------------------------------------------ ids / tabs
     def new_tab_id(self):
-        self._counter += 1
         ids = {t.id for t in self.tabs}
-        while f"T{self._counter}" in ids:
+        while True:
             self._counter += 1
-        return f"T{self._counter}"
+            tid = D.policy_id(f"T{self._counter}")
+            if tid not in ids:
+                return tid
 
     def _unique_filename(self, stem, ext):
         used = {t.file for t in self.tabs}
@@ -593,8 +595,7 @@ class FolderDocument:
                 doc.errors[tab_id] = str(e)
             except Exception as e:      # a damaged tab file (bad JSON, a missing key...) must not stop the rest
                 doc.errors[tab_id] = f"{label}: could not be read ({type(e).__name__}: {e})"
-        nums = [int("".join(c for c in (t.id or "") if c.isdigit()) or 0) for t in doc.tabs]
-        doc._counter = max(nums + [0])
+        doc._counter = max([D.id_number(t.id) for t in doc.tabs] + [0])
         for tab in doc.tabs:
             doc._attach(tab)
         # the uid + path -> tab id step of the link-format migration (see links.py), once every tab is loaded

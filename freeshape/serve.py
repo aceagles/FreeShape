@@ -565,6 +565,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import contextvars
 import errno
 import gzip
 import json
@@ -696,8 +697,22 @@ def _clean(text, limit=200):
     return "".join(c for c in text if c.isprintable())[:limit]
 
 
-def _log(line):
+_JSON_LOG = False                                        # I7.3: `serve --hosted` sets it; log lines are then JSON
+_CTX = contextvars.ContextVar("freeshape_request_ctx", default=None)   # the request's {person, document, route} (hosted)
+
+
+def _log(line, level="info", **fields):
+    """One log line on stderr: `[serve] <line>` in folder mode, a JSON object (hosted/metrics.py) under --hosted."""
     try:
+        if _JSON_LOG:
+            from .hosted.metrics import log_line
+            ctx = _CTX.get() or {}
+            for k in ("person", "document", "route"):
+                if fields.get(k) is None and ctx.get(k) is not None:
+                    fields[k] = ctx[k]
+            sys.stderr.write(log_line(level, line, **fields) + "\n")
+            sys.stderr.flush()
+            return
         sys.stderr.write(f"[serve] {line}\n")
         sys.stderr.flush()
     except Exception:                                    # noqa: BLE001
@@ -962,11 +977,13 @@ class _HostedBackend:
     """The store factory of `serve --hosted` (I1.8): a Document is a row of the hosted database, opened by id as a
     HostedSession on a PostgresStore. `freeshape.hosted` is imported here, when one is made, never at module load."""
 
-    def __init__(self, dsn, blobs):
+    def __init__(self, dsn, blobs, admins=(), metrics_token=None):
         import functools
         from .hosted import db
         from .hosted.blobs import ObjectBlobStore
         self._db = db
+        self.admins = frozenset(admins)                          # I7.3: emails that may read /metrics
+        self.metrics_token = metrics_token or None               # I7.3: the bearer token for /metrics, or None
         self._connect = functools.partial(db.connect, dsn)
         self._blobs = ObjectBlobStore(blobs.url, blobs.bucket, blobs.access_key, blobs.secret_key)
 
@@ -1136,9 +1153,14 @@ class _Server:
         self.hosted = hosted                                     # a _HostedBackend: Documents are database rows
         self.session_factory = hosted.session if hosted is not None else _folder_session    # (doc id, folder) -> session
         self.identity = identity                                 # I2.1: a hosted identity.Resolver; None: no check
+        self.edit_seconds = None                                 # I7.3: the hosted edit histogram (hosted/metrics.py)
+        if hosted is not None:
+            from .hosted.metrics import EditHistogram
+            self.edit_seconds = EditHistogram()
         if identity is not None:
-            from .hosted.identity import authenticate
+            from .hosted.identity import REQUEST_KEY, authenticate
             self._authenticate = authenticate
+            self._identity_key = REQUEST_KEY
         self.root = os.path.realpath(root) if root is not None else None
         self.lock_program = lock_program
         self.data_dir = os.fspath(data_dir) if data_dir is not None else None    # None: no autosave
@@ -1635,6 +1657,8 @@ class _Server:
         return hit[1]
 
     async def _handle_timed(self, request):
+        t0 = time.perf_counter()
+        _CTX.set({})                                             # filled by `_respond`; read by `_log` and `_edit`
         try:
             resp = await self._respond(request)
         except DocumentLocked as e:
@@ -1645,10 +1669,13 @@ class _Server:
             resp = self._fail(400, str(e))
         except Exception as e:                                   # noqa: BLE001
             import traceback
-            _log(f"500 {request.method} {_clean(request.raw_path)}: {type(e).__name__}: {_clean(str(e), 500)}")
-            traceback.print_exc(file=sys.stderr)
+            _log(f"500 {request.method} {_clean(request.raw_path)}: {type(e).__name__}: {_clean(str(e), 500)}",
+                 "error", status=500, **({"exc": traceback.format_exc()} if _JSON_LOG else {}))
+            if not _JSON_LOG:
+                traceback.print_exc(file=sys.stderr)
             resp = self._fail(500, "internal error")
-        _log(f"{request.method} {_clean(request.raw_path)} {resp.status}")
+        _log(f"{request.method} {_clean(request.raw_path)} {resp.status}", status=resp.status,
+             ms=round((time.perf_counter() - t0) * 1000, 1))
         return resp
 
     def _match(self, path):
@@ -1707,16 +1734,25 @@ class _Server:
         refused = check_host_origin(request.headers.get("Host"), request.headers.get("Origin"), self.hosts, self.origins)
         if refused is not None:
             return self._fail(*refused)
+        ctx = _CTX.get()
+        raw_path = request.raw_path.split("?", 1)[0]
+        if self.hosted is not None and raw_path == "/metrics":    # I7.3: the bearer token needs no identity
+            return await self._metrics(request)
         if self.identity is not None:                            # I2.1: the person, before any route or WS upgrade
-            refused = await self._authenticate(self.identity, request, request.raw_path.split("?", 1)[0])
+            refused = await self._authenticate(self.identity, request, raw_path)
             if refused is not None:
                 return refused
+            person = request.get(self._identity_key)             # None on /health, which is open
+            if ctx is not None and person is not None:
+                ctx["person"] = person.email
         if method not in ("GET", "POST", "DELETE"):               # PUT, HEAD, OPTIONS, ... are refused
             return self._fail(405, "method not allowed", [("Allow", "GET, POST")])
         # the route comes from the raw request target, never from a decoded or normalised path
         path = request.raw_path.split("?", 1)[0]
         tab = None
         doc_id = None
+        if ctx is not None:
+            ctx["route"] = "ws" if path == "/ws" else None
         if path == "/ws":
             if method != "GET":
                 return self._fail(405, "method not allowed", [("Allow", "GET")])
@@ -1743,6 +1779,8 @@ class _Server:
             tab = _client_files().get(path)                        # (file, content type); None: client not built
         else:
             return self._fail(404, "not found")
+        if ctx is not None:
+            ctx["route"], ctx["document"] = route, doc_id
         if method != want:
             return self._fail(405, "method not allowed", [("Allow", want)])
         body = None
@@ -1783,6 +1821,37 @@ class _Server:
         if not isinstance(obj, dict):
             return self._fail(400, "body must be a JSON object")
         return obj
+
+    async def _metrics(self, request):
+        """GET /metrics (hosted only, I7.3): the Prometheus text for an admin person or a bearer token; 403 for any
+        other person, 401 when there is no identity and no token."""
+        from .hosted import metrics as M
+        ctx = _CTX.get()
+        if ctx is not None:
+            ctx["route"] = "metrics"
+        if request.method != "GET":
+            return self._fail(405, "method not allowed", [("Allow", "GET")])
+        allowed = M.may_read(None, request.headers.get("Authorization"), self.hosted.admins, self.hosted.metrics_token)
+        if not allowed:
+            if self.identity is not None:
+                refused = await self._authenticate(self.identity, request, "/metrics")
+                if refused is not None:
+                    return refused
+                person = request[self._identity_key]
+                if ctx is not None:
+                    ctx["person"] = person.email
+                allowed = M.may_read(person, None, self.hosted.admins, None)
+            if not allowed:
+                return self._fail(403, "metrics are for an admin")
+        workers = []
+        for d in list(self.docs.values()):
+            try:
+                pids = await self._in_session(d, d.session.pids)
+            except Exception:                                    # noqa: BLE001  (a session that is closing)
+                continue
+            workers += [(d.id, tab, M.rss_bytes(pid)) for tab, pid in sorted(pids.items())]
+        text = M.render(self.edit_seconds, len(self.docs), workers, len(self.clients.ids()))
+        return self._send(200, text.encode("utf-8"), "text/plain; version=0.0.4; charset=utf-8")
 
     async def _drag_samples(self, body):
         """POST /diagnostics/drag: one batch of the client's drag timings, appended as a JSON line to
@@ -2242,12 +2311,18 @@ class _Server:
                 reply["placements"] = {k: T for k, T in after.items()
                                        if k not in before or not _same_placement(before[k], T)}
             return rebuilt, self._tab_view(d, rebuilt)
+        t0 = time.perf_counter()
         try:
             rebuilt, tabs = await self._in_session(d, work)
         except DocumentLocked:
             if d.lost:
                 await self._lost(d)
             raise
+        if self.edit_seconds is not None:                        # I7.3: hosted only
+            took = time.perf_counter() - t0
+            self.edit_seconds.observe(took)
+            _log("edit", document=d.id, workspace=getattr(getattr(d.session, "store", None), "workspace", None),
+                 status=200, ms=round(took * 1000, 1))
         self._arm_burst(d)
         revisions = {t["id"]: t["revision"] for t in tabs if t["id"] in rebuilt}
         entry = self.clients.get(client) if client else None
@@ -3941,7 +4016,7 @@ def main(argv=None):
                   file=sys.stderr)
             return 2
         return _main_hosted(args, [*args.allow_origin, *hosted_origins], file_roots, export_roots,
-                            hosted_cfg.identity)
+                            hosted_cfg)
     if args.document is None:
         print("freeshape serve: a Document folder is needed (or --hosted).", file=sys.stderr)
         return 2
@@ -4004,7 +4079,7 @@ def _run(server, session=None):
     return 0
 
 
-def _main_hosted(args, origins, file_roots, export_roots, identity_cfg):
+def _main_hosted(args, origins, file_roots, export_roots, hosted_cfg):
     """`serve --hosted` (I1.8), after the shared checks: build the store factory from --db and --blobs, run the
     migrations (refusing a database newer than this code), and serve Documents by id. Returns the exit status."""
     if args.document is not None:
@@ -4021,8 +4096,10 @@ def _main_hosted(args, origins, file_roots, export_roots, identity_cfg):
         print(f"freeshape serve: {_clean(str(e), 300)}.", file=sys.stderr)
         return 2
     from .hosted import identity as ID
-    resolver = ID.Resolver.from_config(identity_cfg)
-    backend = _HostedBackend(args.db, blobs)
+    resolver = ID.Resolver.from_config(hosted_cfg.identity)
+    global _JSON_LOG
+    _JSON_LOG = True                                             # I7.3: hosted log lines are JSON objects
+    backend = _HostedBackend(args.db, blobs, hosted_cfg.admins, os.environ.get(hosted_cfg.metrics_token_env))
     try:
         backend.migrate()
     except db.SchemaTooNew as e:

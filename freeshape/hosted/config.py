@@ -7,6 +7,8 @@ from the environment, never from the file: `FS_S3_KEY`, `FS_S3_SECRET`, and a DS
 
     # hosted.toml
     allow_origins = ["https://freeshape.example.com"]
+    admins = ["ops@example.com"]                                   # emails that may read /metrics (I7.3)
+    metrics_token_env = "FS_METRICS_TOKEN"                         # env var holding the /metrics bearer token
 
     [identity]
     mode = "jwt"                     # "jwt", "header" or "dev"
@@ -28,7 +30,7 @@ import tomllib
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-KNOWN_KEYS = {"allow_origins", "identity"}
+KNOWN_KEYS = {"allow_origins", "identity", "admins", "metrics_token_env"}
 IDENTITY_MODES = ("jwt", "header", "dev")
 IDENTITY_KEYS = {"jwt": {"mode", "jwks_url", "aud", "iss"}, "header": {"mode"},
                  "dev": {"mode", "dev_email", "dev_name"}}
@@ -54,6 +56,8 @@ class IdentityConfig:
 class HostedConfig:
     allow_origins: tuple = ()
     identity: IdentityConfig | None = None                       # None: no [identity] table; serve --hosted refuses
+    admins: tuple = ()                                           # emails (lower case) that may read /metrics (I7.3)
+    metrics_token_env: str = "FS_METRICS_TOKEN"                  # the environment variable holding the bearer token
 
 
 @dataclass(frozen=True)
@@ -85,7 +89,14 @@ def load(path) -> HostedConfig:
     identity = None
     if "identity" in raw:
         identity = _identity(os.fspath(path), raw["identity"])
-    return HostedConfig(allow_origins=tuple(origins), identity=identity)
+    admins = raw.get("admins", [])
+    if not isinstance(admins, list) or not all(isinstance(a, str) and "@" in a for a in admins):
+        raise ConfigError(f"{os.fspath(path)!r}: admins must be a list of email addresses")
+    env_name = raw.get("metrics_token_env", "FS_METRICS_TOKEN")
+    if not isinstance(env_name, str) or not env_name.isidentifier():
+        raise ConfigError(f"{os.fspath(path)!r}: metrics_token_env must name an environment variable")
+    return HostedConfig(allow_origins=tuple(origins), identity=identity,
+                        admins=tuple(a.strip().lower() for a in admins), metrics_token_env=env_name)
 
 
 def _identity(where, table) -> IdentityConfig:

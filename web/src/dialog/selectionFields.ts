@@ -1,6 +1,7 @@
-import { idOfItem } from '../selection/store'
+import { idOfItem, planeItem } from '../selection/store'
 import type { SelectionItem } from '../selection/store'
 import type { PickKind } from '../viewport/pick'
+import { DEFAULT_PLANES } from '../viewport/scene'
 import type { ElementKind, StudioOutputs } from '../wire'
 import { json, tabPath } from '../net/api'
 import type { SelItem } from './dialogApi'
@@ -16,14 +17,17 @@ import type { SelItem } from './dialogApi'
  * axis field (the route turns it into one), and an edge field: the route answers with the face's edges, as the desktop's
  * fillet and chamfer take a face. A region field takes a sketch's region (card I7.13). A mate connector (card I10.3) fills
  * a field that wants `connector` (the Axis tool) or `axis_connector` (the Plane tool): the route turns it into the connector itself or
- * its Z axis. What the refs route has no pick for (a datum plane or axis) is left out: a field that wants only those cannot be
- * filled from the view, and nothing is pickable.
+ * its Z axis. A datum plane (Top, Front, Right, or a plane feature) fills a plane field too (FS-78): the refs route has no
+ * pick for one, and its reference needs no model, so `planeFieldItem` makes it here. The view's own rule says which of a
+ * plane and a face a tap takes: the plane where it is drawn in front of the part or level with its face, or beside the part;
+ * the face where the part hides the plane. What the refs route has no pick for and nothing here makes (a datum axis) is
+ * left out: a field that wants only that cannot be filled from the view.
  */
 const KINDS_OF_WANT: Record<string, readonly PickKind[]> = {
   face: ['face'],
   edge: ['edge', 'face'],
   vertex: ['vertex'],
-  plane: ['face'],
+  plane: ['face', 'plane'],
   axis: ['face'],
   part: ['part'],
   region: ['region'],
@@ -50,6 +54,19 @@ export function refPick(item: SelectionItem, want: readonly string[]): Record<st
   // a field that takes a face or an edge as a Mate connector's frame (card I10.4) is sent where the face was hit, so the frame lands there
   if (item.kind === 'face' && item.point !== undefined && want.includes('element')) pick['point'] = [...item.point]
   return pick
+}
+
+/**
+ * A datum plane picked for a field that wants a plane (FS-78), as the item the server stores for it (what `pick_to_item` of
+ * freeshape/picking.py makes on the desktop): Top, Front or Right by name, a plane feature by its id. A plane feature must
+ * be in `base`, the model the dialog's feature is built on; null when it is not (the feature that makes it comes later), and
+ * `undefined` when the base has not arrived. A default plane needs no model.
+ */
+export function planeFieldItem(item: SelectionItem, base: StudioOutputs | null): SelItem | null | undefined {
+  if (item.kind !== 'plane' || item.key === null) return null
+  if (DEFAULT_PLANES.some((p) => p.name === item.key)) return { ok: true, kind: 'plane', ref: { kind: 'std', name: item.key }, name: null }
+  if (base === null) return undefined
+  return item.key in base.planes ? { ok: true, kind: 'plane', ref: { kind: 'plane', fid: item.key }, name: null } : null
 }
 
 export const NOT_IN_MODEL = 'That element is not in the model this feature is built on, so it cannot be picked here.'
@@ -199,6 +216,9 @@ export function itemLabel(item: SelItem, outputs: StudioOutputs | null, fallback
     const f = featureName(ref['fid'])
     if (f) return f
   }
+  // a face taken as a plane or an axis reads as the face it is ("Face 3 of Part 1"), so the chip says what was picked (FS-78)
+  const faceRef = (item.kind === 'plane' || item.kind === 'axis') && ref?.['kind'] === 'face' ? asRecord(ref['face']) : null
+  if (faceRef) return itemLabel({ ok: true, kind: 'face', ref: faceRef, name: nameOfRef(faceRef) ?? item.name ?? null }, outputs, fallback)
   const word = KIND_WORD[item.kind ?? ''] ?? item.kind ?? 'Item'
   // an element reads "Edge 7 of Part 1": its 1-based index in the drawn part and the part's name. The Element name is an
   // encoded id for matching and is never shown; an item the drawn model has no such name for is just its kind
@@ -236,7 +256,7 @@ export function nameIndex(outputs: StudioOutputs): NameIndex {
 /**
  * The drawn elements a field's items stand for, to highlight. An item is a reference, not a pick: it is matched to the
  * outputs by Element name within its part (the part is `ref.part`; without one, the first part that has the name). A plane
- * or axis taken from a face highlights that face. A region is matched to its sketch's regions (by name, else by its centroid
+ * or axis taken from a face highlights that face; a datum plane highlights the plane itself. A region is matched to its sketch's regions (by name, else by its centroid
  * and area). An item without a name (a legacy reference, a face's edges, a part) is listed in the chips and not highlighted: nothing in the outputs says which element it is.
  */
 export function highlightItems(items: readonly SelItem[], outputs: StudioOutputs | null): SelectionItem[] {
@@ -253,6 +273,14 @@ export function highlightItems(items: readonly SelItem[], outputs: StudioOutputs
         out.push({ id: idOfItem('region', id, name, at, null), kind: 'region', part: id, index: at, name, key: null })
       }
       continue
+    }
+    if (it.kind === 'plane' && ref) {
+      // a datum plane (FS-78): the default one by its name, a plane feature's when these outputs have it
+      const key = ref['kind'] === 'std' ? ref['name'] : ref['kind'] === 'plane' ? ref['fid'] : null
+      if (typeof key === 'string' && (ref['kind'] === 'std' || key in outputs.planes)) {
+        out.push(planeItem(key))
+        continue
+      }
     }
     const sub = asRecord(ref?.['face']) ?? asRecord(ref?.['edge'])
     const name = it.name ?? (it.kind === 'plane' || it.kind === 'axis' ? nameOfRef(sub) : null)

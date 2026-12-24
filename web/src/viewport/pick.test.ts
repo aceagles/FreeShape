@@ -523,3 +523,61 @@ describe('room for a narrow face and a short edge', () => {
     expect(pick(200, 1.5, 'mouse', ['edge'])).toMatchObject({ kind: 'edge' })
   })
 })
+
+// FS-78: a field that takes a plane hands the view ['face', 'plane']. The rule, for a finger, a pen and a mouse alike: the
+// plane where it is beside the part, in front of it or level with its face; the face where the part hides the plane.
+describe.each(['touch', 'pen', 'mouse'] as const)('a plane field\'s picks with a %s', (pointer) => {
+  const filter: PickKind[] = ['face', 'plane']
+  // a plane feature standing well in front of the bracket in the iso view, beside the three default planes
+  const withPlane = (): StudioOutputs => {
+    const out = studio()
+    const r = rig(1080, 778, 'iso', out)
+    const { back } = r.view.axes()
+    const o = r.view.target.clone().addScaledVector(back, r.view.depthRadius * 2)
+    const x = r.view.axes().right
+    return { ...out, planes: { P1: { o: [o.x, o.y, o.z], x: [x.x, x.y, x.z], n: [back.x, back.y, back.z] } } }
+  }
+
+  it('every tap takes the plane unless the part hides it there, and then the face', () => {
+    const r = rig(1080, 778, 'iso')
+    const slack = r.view.scale * 12
+    const depth = (h: PickHit) => new Vector3(...h.point).sub(r.view.target).dot(r.view.axes().back)
+    const seen = { plane: 0, face: 0, planeOverPart: 0 }
+    for (let sx = 6; sx < 1080; sx += 11) {
+      for (let sy = 6; sy < 778; sy += 11) {
+        const plane = pickAs(r, sx, sy, pointer, ['plane'])
+        const face = pickAs(r, sx, sy, pointer, ['face'])
+        const got = pickAs(r, sx, sy, pointer, filter)
+        const hidden = plane !== null && face !== null && depth(plane) < depth(face) - slack
+        // just at the limit of "level with" either answer is right
+        if (plane !== null && face !== null && Math.abs(depth(plane) - (depth(face) - slack)) < 1e-6) continue
+        if (plane !== null && !hidden) {
+          expect(got).toMatchObject({ kind: 'plane', key: (plane as DatumPick).key })
+          seen.plane++
+          if (face !== null) seen.planeOverPart++
+        } else if (face !== null) {
+          expect(got).toMatchObject({ kind: 'face', index: face.index })
+          seen.face++
+        } else expect(got).toBeNull()
+      }
+    }
+    // the view has all three cases: a plane beside the part, a plane in front of (or level with) a face, a face that hides the planes
+    expect(seen.plane - seen.planeOverPart).toBeGreaterThan(20)
+    expect(seen.planeOverPart).toBeGreaterThan(0)
+    expect(seen.face).toBeGreaterThan(20)
+  })
+
+  it('a plane feature in front of the part is taken wherever it is tapped, over the part too', () => {
+    const r = rig(1080, 778, 'iso', withPlane())
+    let over = 0
+    for (let sx = 400; sx <= 680; sx += 14) {
+      for (let sy = 250; sy <= 530; sy += 14) {
+        if (pickAs(r, sx, sy, pointer, ['plane'])?.kind !== 'plane') continue
+        if ((pickAs(r, sx, sy, pointer, ['plane']) as DatumPick).key !== 'P1') continue
+        if (pickAs(r, sx, sy, pointer, ['face']) !== null) over++
+        expect(pickAs(r, sx, sy, pointer, filter)).toMatchObject({ kind: 'plane', key: 'P1' })
+      }
+    }
+    expect(over).toBeGreaterThan(0)
+  })
+})

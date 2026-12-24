@@ -156,3 +156,11 @@ free port with `--port`.
 `npm --prefix web run build` writes the client to `freeshape/static/app/`, and serve hosts it at `/`. Behind the tunnel
 nothing else is needed: the page reaches the API and the WebSocket on its own origin, which is the name given with
 `--allow-origin`. `sh scripts/web/e2e.sh` runs the browser smoke against a throwaway copy of the example Documents.
+
+A tab or the installed app left open across a restart on a new build keeps running the client it loaded. The client
+notices without help from the server: its build is the set of hashed files under `/assets/` that its own `index.html`
+named. On every reconnect of the WebSocket (a restart always drops it) and whenever the page comes back into view, it
+fetches `/` again, which is `no-store`, and compares the files named there. When they differ it shows "A new version is
+available" in a row above the app, with Reload and Later; it never reloads by itself, and Later hides the row until the
+next check. Nothing is polled, and nothing is checked under `npm run dev`, where the page names no hashed file
+(`web/src/net/buildCheck.ts`, `web/src/shell/UpdateBanner.tsx`).

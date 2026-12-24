@@ -92,8 +92,8 @@ for (const kind of ['touch', 'pen'] as PointerKind[]) {
 }
 
 // F17: with a mouse (Adam's desktop report) the leaf follows the pointer while the button is held, not only after release.
-// The view draws the gizmo's motion at once on each pointer move, so the hook reports the new placement as soon as the move
-// is dispatched, with no waiting for the server.
+// The leaf is held by a revolute mate, so the view draws it where each move_to's reply solved it (FS-78: never the unsolved
+// motion); the hook reports the new placement once the first reply is in, while the button is still down.
 test('a mouse drag on a ring moves the leaf before the button is released', async ({ page }) => {
   await selectLeaf(page)
   const before = await pose(page)

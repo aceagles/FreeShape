@@ -8,6 +8,7 @@ import type { AssemblyOutputs } from '../wire'
 import { GizmoController, livePose, rotationMotion, translationMotion } from './gizmo'
 import type { DragSender, GizmoShape, LiveDrag } from './gizmo'
 import { instanceItem } from './select'
+import { DragPoses, heldByMates } from './live'
 import { AssemblyLoader, makeDragSender } from './useAssembly'
 
 // F17: an Assembly drag shows at once. The dragged instance follows the pointer before the server answers, move_to replies
@@ -128,6 +129,200 @@ describe('the gizmo with a live view', () => {
     r.gizmo.move({ x: from.x + x.dir!.x * 40, y: from.y + x.dir!.y * 40, pressure: 1, pointerId: 1 })
     const after = r.shape()!.origin
     expect(Math.hypot(after.x - before.x, after.y - before.y)).toBeCloseTo(40, 3)
+  })
+})
+
+// FS-78: an instance its mates hold is never drawn off them. The real gizmo, drag sender and DragPoses run against a
+// stand-in server whose every answer lies on the mate (tests/test_assembly_drag_held_served.py shows the real one's do);
+// answers are held back so that the poses drawn between a pointer move and its answer are seen too.
+describe('a drag of an instance its mates hold (FS-78)', () => {
+  type M = readonly (readonly number[])[]
+  const inv = (A: M) => {
+    const R = [0, 1, 2].map((i) => [0, 1, 2].map((j) => A[j]![i]!))
+    const t = [0, 1, 2].map((i) => -(R[i]![0]! * A[0]![3]! + R[i]![1]! * A[1]![3]! + R[i]![2]! * A[2]![3]!))
+    return [[...R[0]!, t[0]!], [...R[1]!, t[1]!], [...R[2]!, t[2]!], [0, 0, 0, 1]]
+  }
+  const apply = (A: M, p: readonly number[], w: 0 | 1) => [0, 1, 2].map((i) => A[i]![0]! * p[0]! + A[i]![1]! * p[1]! + A[i]![2]! * p[2]! + A[i]![3]! * w)
+  const dotv = (a: readonly number[], b: readonly number[]) => a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!
+  const farthest = (A: M, B: M) => Math.max(...A.flatMap((r, i) => r.map((v, j) => Math.abs(v - B[i]![j]!))))
+
+  /** The hinge with its leaf (I2) joined to the fixed base by `type` (the fixture's revolute, or the same ends as a slider), or by nothing. */
+  function rig(type: 'revolute' | 'slider' | null) {
+    const base = hinge()
+    const outputs: AssemblyOutputs = { ...base, mates: type === null ? [] : base.mates.map((m) => (m.id === 'M5' ? { ...m, type } : m)) }
+    const m = base.mates.find((x) => x.id === 'M5')!
+    expect([m.type, m.a, m.b]).toEqual(['revolute', 'I1', 'I2'])
+    const pin = m.ends[0]!
+    const mine = m.ends[1]!
+    const inst = outputs.instances.find((i) => i.id === 'I2')!
+    const start = inst.T.map((r) => [...r])
+    const view = new ViewCamera()
+    view.resize(800, 600)
+    view.setBack(STANDARD_VIEWS.front)
+    view.scale = 0.5
+    view.target.set(0, 0, 0)
+    const selection = new SelectionStore()
+    selection.set([instanceItem(inst.id, inst.part)])
+
+    // the mate's own measure of placement P: how far the leaf's connector is off the pin (mm; a slider's travel along
+    // the axis is free) and how far the leaf has turned in a way the mate forbids (radians)
+    const residual = (P: M) => {
+      const D = mul(P, inv(start))
+      const gap = apply(D, mine.o, 1).map((v, i) => v - pin.o[i]!)
+      const along = dotv(gap, pin.z)
+      const across = Math.hypot(...gap.map((v, i) => v - along * pin.z[i]!))
+      const tilt = Math.acos(Math.min(1, dotv(apply(D, mine.z, 0), mine.z)))
+      const twist = Math.acos(Math.min(1, dotv(apply(D, mine.x, 0), mine.x)))
+      return type === 'slider' ? { mm: across, rad: Math.max(tilt, twist) } : { mm: Math.hypot(across, along), rad: tilt }
+    }
+    // the stand-in solve: a revolute turns the leaf about the pin by 0.02 rad for each mm asked across it, a slider keeps
+    // the part of the motion along its axis, no mate keeps all of it
+    const solve = (T: M): number[][] => {
+      const d = [T[0]![3]!, T[1]![3]!, T[2]![3]!]
+      const along = dotv(d, pin.z)
+      if (type === null) return mul(T, start)
+      if (type === 'slider') return mul(translationMotion(pin.z, along), start)
+      const across = d.map((v, i) => v - along * pin.z[i]!)
+      return mul(rotationMotion(pin.z, 0.02 * (across[0]! + across[1]! + across[2]!), pin.o), start)
+    }
+
+    const poses = new DragPoses()
+    const drawn: number[][][] = []
+    const record = () => void drawn.push(poses.pose('I2') ?? start)
+    const live: LiveDrag = {
+      pose: (id) => poses.pose(id),
+      begin: (id) => poses.begin(id, poses.pose(id) ?? start, heldByMates(outputs, id)),
+      motion: (id, T) => void (poses.motion(id, T) && record()),
+      done: () => (poses.done(), record()),
+    }
+    const waiting: { T: number[][]; d: ReturnType<typeof deferred<unknown>> }[] = []
+    const sender = makeDragSender(
+      (edit) => {
+        if (edit['op'] !== 'move_to') return Promise.resolve({ rebuilt: ['T2'] })
+        const d = deferred<unknown>()
+        waiting.push({ T: edit['T'] as number[][], d })
+        return d.promise
+      },
+      () => {},
+      false,
+    )
+    sender.listen((placements, T) => (poses.answer(placements, T), record()))
+    let served: M = start
+    /** The server answers the move_to in flight, as serve.py does: only the placements its solve changed. */
+    const answer = async (as: (T: M) => number[][] = solve) => {
+      const w = waiting.shift()!
+      const P = as(w.T)
+      const changed = farthest(P, served) > 1e-12
+      served = P
+      w.d.resolve({ rebuilt: ['T2'], placements: changed ? { I2: P } : {} })
+      await flush()
+    }
+    const gizmo = new GizmoController(view, selection, () => {}, live)
+    gizmo.setSender(sender)
+    gizmo.setOutputs(outputs)
+
+    /** Drag the arrow of `axis` six steps of 5 mm, the server answering only every other move, then release. */
+    const dragArrow = async (axis: 0 | 2) => {
+      const a = gizmo.current()!.axes[axis]!
+      const at = (k: number) => ({ x: a.move!.x + a.dir!.x * 10 * k, y: a.move!.y + a.dir!.y * 10 * k, pressure: 1, pointerId: 1 })
+      expect(gizmo.press(at(0), 'pen')).toBe(true)
+      await flush()
+      for (let k = 1; k <= 6; k++) {
+        gizmo.move(at(k))
+        await flush()
+        if (k % 2 === 0) await answer()
+      }
+      gizmo.release(at(6))
+      await flush()
+      while (waiting.length) await answer()
+      await flush()
+      expect(poses.active).toBe(false)
+    }
+    return { outputs, start, drawn, poses, residual, solve, gizmo, answer, waiting, dragArrow, record }
+  }
+
+  // what a drawn pose may add to the solver's own residual: nothing but rounding
+  const MM = 1e-9
+  const RAD = 1e-7
+
+  it('says which instances a mate holds', () => {
+    const out = hinge()
+    expect(heldByMates(out, 'I2')).toBe(true)
+    expect(heldByMates(out, 'I3')).toBe(true)
+    expect(heldByMates({ mates: out.mates.map((m) => ({ ...m, suppressed: true })) }, 'I2')).toBe(false)
+    expect(heldByMates({ mates: out.mates.filter((m) => m.id !== 'M5') }, 'I2')).toBe(false)
+    expect(heldByMates(null, 'I2')).toBe(false)
+  })
+
+  it('revolute: every pose drawn while an arrow is dragged across the pin lies on the mate, and the leaf still swings', async () => {
+    const r = rig('revolute')
+    expect(r.residual(r.start).mm).toBeLessThan(MM)
+    await r.dragArrow(0)
+    expect(r.drawn.length).toBeGreaterThan(8)
+    for (const P of r.drawn) {
+      expect(r.residual(P).mm).toBeLessThan(MM)
+      expect(r.residual(P).rad).toBeLessThan(RAD)
+    }
+    // it ends where the last solve put it: 30 mm asked across the pin
+    close(r.drawn.at(-1)!, r.solve(translationMotion([1, 0, 0], 30)))
+    expect(farthest(r.drawn.at(-1)!, r.start)).toBeGreaterThan(1)
+  })
+
+  it('revolute: dragged along the pin, the way the mate forbids, the leaf is never drawn anywhere but where it began', async () => {
+    const r = rig('revolute')
+    await r.dragArrow(2)
+    expect(r.drawn.length).toBeGreaterThan(8)
+    for (const P of r.drawn) expect(farthest(P, r.start)).toBe(0)
+  })
+
+  it('slider: dragged across its axis the part does not move at all; along it, every pose drawn lies on the axis', async () => {
+    const across = rig('slider')
+    await across.dragArrow(0)
+    expect(across.drawn.length).toBeGreaterThan(8)
+    for (const P of across.drawn) expect(farthest(P, across.start)).toBe(0)
+
+    const along = rig('slider')
+    await along.dragArrow(2)
+    for (const P of along.drawn) {
+      expect(along.residual(P).mm).toBeLessThan(MM)
+      expect(along.residual(P).rad).toBeLessThan(RAD)
+    }
+    close(along.drawn.at(-1)!, mul(translationMotion([0, 0, 1], 30), along.start))
+  })
+
+  it('an instance no mate holds still follows the pointer before the server answers (F17)', async () => {
+    const r = rig(null)
+    const a = r.gizmo.current()!.axes[0]!
+    const at = (k: number) => ({ x: a.move!.x + a.dir!.x * 10 * k, y: a.move!.y + a.dir!.y * 10 * k, pressure: 1, pointerId: 1 })
+    r.gizmo.press(at(0), 'touch')
+    await flush()
+    r.gizmo.move(at(2))
+    close(r.drawn.at(-1)!, mul(translationMotion([1, 0, 0], 10), r.start))
+    await flush()
+    r.gizmo.move(at(3))
+    await r.answer()
+    // answered at 10 mm, the pointer at 15 mm: drawn at the pointer
+    close(r.drawn.at(-1)!, mul(translationMotion([1, 0, 0], 15), r.start))
+  })
+
+  it('an instance no mate is known to hold is drawn only as solved once an answer puts it somewhere else than its motion', async () => {
+    const r = rig(null)
+    const a = r.gizmo.current()!.axes[0]!
+    const at = (k: number) => ({ x: a.move!.x + a.dir!.x * 10 * k, y: a.move!.y + a.dir!.y * 10 * k, pressure: 1, pointerId: 1 })
+    r.gizmo.press(at(0), 'touch')
+    await flush()
+    r.gizmo.move(at(2))
+    await flush()
+    // the server (a group, say) leaves it where it began
+    await r.answer(() => r.start)
+    expect(farthest(r.drawn.at(-1)!, r.start)).toBe(0)
+    r.gizmo.move(at(4))
+    expect(farthest(r.drawn.at(-1)!, r.start)).toBe(0)
+    await flush()
+    const half = mul(translationMotion([1, 0, 0], 3), r.start)
+    await r.answer(() => half)
+    r.gizmo.move(at(6))
+    close(r.drawn.at(-1)!, half)
   })
 })
 

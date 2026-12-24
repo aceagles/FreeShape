@@ -2,7 +2,7 @@ import { postEdit } from './api'
 import type { DocumentReply, Holder } from './api'
 import { getClientId } from './clientId'
 import { RttLog, type RttSummary } from './rtt'
-import { DragLatency, type DragSummary } from '../sketch/latency'
+import { DRAG_POST_EVERY, DragLatency, type DragSample, type DragSummary } from '../sketch/latency'
 
 /** One entry of the server's tab list (session.tabs() plus the tab's revision, null when unknown). */
 export interface TabInfo {
@@ -53,6 +53,28 @@ export interface ConnectionOptions {
   pingMs?: number
   now?: () => number
   visible?: () => boolean
+  /** Post one batch of drag timings (the body of POST /diagnostics/drag); a failure is dropped. Tests pass a fake. */
+  postDragSamples?: (body: DragUpload) => Promise<unknown>
+}
+
+/** The body of POST /diagnostics/drag. */
+export interface DragUpload {
+  session: string
+  client: string
+  ua: string
+  samples: DragSample[]
+}
+
+/** A random id, made once per page load, that groups one page's uploads. */
+const PAGE_SESSION = Math.random().toString(36).slice(2, 12) + Date.now().toString(36)
+
+function defaultPostDragSamples(body: DragUpload): Promise<unknown> {
+  return fetch('/diagnostics/drag', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    keepalive: true,
+  })
 }
 
 const OPEN = 1
@@ -113,6 +135,7 @@ export class ConnectionStore {
   private readonly pingMs: number
   private readonly now: () => number
   private readonly visible: () => boolean
+  private readonly postDrag: (body: DragUpload) => Promise<unknown>
 
   constructor(options: ConnectionOptions = {}) {
     const client = options.clientId ?? getClientId()
@@ -122,6 +145,7 @@ export class ConnectionStore {
     this.pingMs = options.pingMs ?? PING_MS
     this.now = options.now ?? (() => performance.now())
     this.visible = options.visible ?? (() => typeof document === 'undefined' || document.visibilityState !== 'hidden')
+    this.postDrag = options.postDragSamples ?? defaultPostDragSamples
     this.state = {
       connected: false,
       client,
@@ -194,7 +218,25 @@ export class ConnectionStore {
   send(msg: Record<string, unknown>): boolean {
     if (!this.socket || this.socket.readyState !== OPEN) return false
     this.socket.send(JSON.stringify(msg))
+    if (msg.type === 'sketch.drag.end') this.uploadDragSamples()
     return true
+  }
+
+  /** Post the samples recorded since the last post. One try: a failed post is dropped, never retried. */
+  private uploadDragSamples(): void {
+    const samples = this.drag.take()
+    if (samples.length === 0) return
+    const body: DragUpload = {
+      session: PAGE_SESSION,
+      client: this.state.client,
+      ua: typeof navigator === 'undefined' ? '' : navigator.userAgent.slice(0, 250),
+      samples,
+    }
+    try {
+      this.postDrag(body).catch(() => undefined)
+    } catch {
+      // dropped
+    }
   }
 
   /**
@@ -368,7 +410,8 @@ export class ConnectionStore {
       }
       case 'sketch.drag.moved':
         if (typeof m.t === 'number' && typeof m.solve_ms === 'number') {
-          this.drag.record(this.now() - m.t, m.solve_ms)
+          this.drag.record(this.now() - m.t, m.solve_ms, m.t)
+          if (this.drag.pending >= DRAG_POST_EVERY) this.uploadDragSamples()
           this.update({ rttCount: this.state.rttCount + 1 })
         }
         break

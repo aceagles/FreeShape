@@ -522,6 +522,10 @@ see freeshape/export_roots.py. PATH must be an existing folder this user can wri
 is equal to, inside or around the Documents root, a served or registered Document, the data folder, a file root or
 another export root, so a saved export can never replace a Document or a library file. An export root is not listed or
 browsed (GET /files/<export root> is 404) and a file root is never written to.
+  POST /diagnostics/drag  body (application/json, at most 64 KiB): {"session", "client", "ua": text, "samples": [at most 500
+                         {"rtt_ms", "solve_ms", "t"}: finite numbers, not negative]}; needs a data dir (404 without);
+                         appended as one JSON line to <data dir>/diagnostics/drag-rtt.jsonl (a fixed path); 204, else 400
+                         (scripts/hosted/drag_rtt.py summarises the file)
   POST .../tabs/<tab>/export  body (application/json, at most MAX_BODY): {"root": an export root's name, "name": file
                          name (optional; the tab's name), "format": "step" | "stl", "parts", "preset", "defl", "angle",
                          "ascii" (as the GET route; "parts" a list of ids), "replace": true | false (default false)}.
@@ -559,6 +563,7 @@ import base64
 import errno
 import gzip
 import json
+import math
 import os
 import re
 import signal
@@ -579,6 +584,9 @@ from . import file_roots as FR
 
 BIND_HOST = "127.0.0.1"
 MAX_BODY = 1024 * 1024
+DRAG_BODY = 64 * 1024            # POST /diagnostics/drag: the body limit
+DRAG_SAMPLES = 500               # ... and the samples in one batch
+DRAG_FILE = ("diagnostics", "drag-rtt.jsonl")   # under the data dir; the path is fixed, no request value joins it
 MAX_EXPORT_SAVE = 256 * 1024 * 1024     # most bytes an export saved into an export root may hold (I11.13)
 CONNECTION_TIMEOUT = 15.0       # seconds an idle keep-alive connection is kept open
 SESSION_THREADS = 8             # threads for session calls (they queue on the session lock, one runs at a time)
@@ -1625,6 +1633,8 @@ class _Server:
             return await self._socket(request)
         if path == "/health":
             route, want = path, "GET"
+        elif path == "/diagnostics/drag":
+            route, want = "diagnostics.drag", "POST"
         elif (hit := self._match(path)) is not None:
             route, doc_id, tab, want = hit
             if route == "documents":
@@ -1647,7 +1657,7 @@ class _Server:
             return self._fail(405, "method not allowed", [("Allow", want)])
         body = None
         if method == "POST" and route not in ("import", "archive.upload", "images.upload"):
-            body = await self._body(request)
+            body = await self._body(request, DRAG_BODY if route == "diagnostics.drag" else MAX_BODY)
             if not isinstance(body, dict):
                 return body                                        # the refusal response
         elif method == "DELETE" and (request.headers.get("Content-Length", "0").strip() != "0"
@@ -1655,8 +1665,9 @@ class _Server:
             return self._fail(400, "DELETE takes no body")
         return await self._route(route, doc_id, tab, body, request)
 
-    async def _body(self, request):
-        """The JSON object of a POST body, or the refusal response."""
+    async def _body(self, request, limit=MAX_BODY):
+        """The JSON object of a POST body, or the refusal response. A body over `limit` is a 413 (a 400 for the
+        diagnostics route, whose refusals are all 400)."""
         ctype = (request.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
         if ctype != "application/json":
             return self._fail(415, "Content-Type must be application/json")
@@ -1667,8 +1678,8 @@ class _Server:
         if not raw.isascii() or not raw.isdigit():
             return self._fail(400, "Content-Length is not a number")
         n = int(raw)
-        if n > MAX_BODY:
-            return self._fail(413, f"body over {MAX_BODY} bytes")
+        if n > limit:
+            return self._fail(400 if limit != MAX_BODY else 413, f"body over {limit} bytes")
         try:
             data = await asyncio.wait_for(request.content.readexactly(n), BODY_DEADLINE)
         except asyncio.TimeoutError:
@@ -1682,6 +1693,37 @@ class _Server:
         if not isinstance(obj, dict):
             return self._fail(400, "body must be a JSON object")
         return obj
+
+    async def _drag_samples(self, body):
+        """POST /diagnostics/drag: one batch of the client's drag timings, appended as a JSON line to
+        `<data dir>/diagnostics/drag-rtt.jsonl`; 204. Anything malformed is a 400 and nothing is written."""
+        if self.data_dir is None:
+            return self._fail(404, "not found")
+        samples = body.get("samples")
+        if (not isinstance(samples, list) or len(samples) > DRAG_SAMPLES
+                or any(not isinstance(body.get(k), str) or len(body[k]) > 300 for k in ("session", "client", "ua"))):
+            return self._fail(400, "body must be {session, client, ua: text, samples: [at most 500]}")
+        clean = []
+        for x in samples:
+            if not isinstance(x, dict):
+                return self._fail(400, "a sample must be an object")
+            row = {}
+            for k in ("rtt_ms", "solve_ms", "t"):
+                v = x.get(k)
+                if type(v) not in (int, float) or not math.isfinite(v) or v < 0:
+                    return self._fail(400, f"{k} must be a finite number, not negative")
+                row[k] = v
+            clean.append(row)
+        line = json.dumps({"session": body["session"], "client": body["client"], "ua": body["ua"], "samples": clean},
+                          separators=(",", ":")) + "\n"
+        path = os.path.join(self.data_dir, *DRAG_FILE)
+
+        def write():
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(line)
+        await self._off_loop(write)
+        return self._send(204, b"", "application/json")
 
     async def _in_session(self, d, fn):
         """`fn()` on the session thread pool while holding the Document's session lock."""
@@ -1722,6 +1764,8 @@ class _Server:
             from . import __version__
             qt = _qt_modules()
             return self._json(200, {"ok": True, "version": __version__, "qt_imported": bool(qt), "qt_modules": qt})
+        if route == "diagnostics.drag":
+            return await self._drag_samples(body)
         if route == "documents.list":
             return self._json(200, {"documents": await self._off_loop(self._list_documents)})
         if route == "documents.create":

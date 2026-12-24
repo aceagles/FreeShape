@@ -1528,10 +1528,11 @@ class PartStudioDoc:
 
     def export(self, path, part_ids=None, options=None, stl=None):
         """options: the export dialog's mesh settings (kernel.export_stl / meshexport keywords: defl in mm, angle
-        in degrees). stl: upstream's
-        (deviation mm, angle °) for STL files (api.save_stl's resolution); the kernel's default (medium) if neither."""
-        if stl is not None:
-            options = dict(options or {}, defl=float(stl[0]), angle=float(stl[1]))
+        in degrees, ascii). stl: upstream's (deviation mm, angle degrees) for STL files (api.save_stl's
+        resolution), used when `options` is not given: options win, as in AssemblyDoc.export. The kernel's
+        default (medium) if neither."""
+        if options is None and stl is not None:
+            options = {"defl": float(stl[0]), "angle": float(stl[1])}
         parts = [p for p in self.state.parts.values() if (part_ids is None or p.id in part_ids) and not p.reference]
         if not parts:
             raise K.KernelError("Nothing to export")

@@ -9,8 +9,13 @@ other one to one. The version number cannot tell the two apart, so a file is rec
   this fork never writes (Versions are git tags of the Document, ADR 0001). "plugin_copies" and "derived_copies"
   are not enough on their own: upstream 2.0 files, which are version 1, carry them too, and so do upstream's
   scripts (script.py);
-* or it names a part "F4:p1", an id this fork never makes;
-* or it holds a "mate_connector" feature with upstream's fields ("on").
+* or it is at upstream's format number (2, which a script still stamps, and no file this fork saves has had since
+  its version 3) and names a part "F4:p1", an id this fork never makes;
+* or it is at that number and holds a "mate_connector" feature with upstream's fields ("on").
+
+The last two count only at upstream's number because this fork keeps an adopted connector in upstream's form
+(features.adopt_upstream_connector) and makes connectors of that form itself: a file this fork saved (version 3 or
+later) holding one is the fork's, and adopting it again would send it back through the chain from version 2.
 
 `adopt_document` turns such a file into this fork's version 2 shape, so the ordinary migrations chain
 (migrations.py, the steps registered in document.py) takes it from there. Upstream's version 1 files are the
@@ -40,6 +45,10 @@ UPSTREAM_ONLY_KEYS = ("versions", "version_blobs")
 # the fork's document version an adopted upstream file is handed on at: part ids already per feature, imports
 # still inline (the 2 -> 3 step moves them to blobs), upstream feature types as upstream saved them
 ADOPTED_VERSION = 2
+
+# upstream's own number for its Part Studio format (document.FILE_VERSION): the only version at which a part id
+# or a connector in upstream's form says whose file it is
+UPSTREAM_VERSION = 2
 
 _NAME_SEP = ";"     # naming.PREFIX: every name this fork's element map makes holds it; upstream's never do
 
@@ -102,10 +111,18 @@ def _upstream_connector(f) -> bool:
 def is_upstream_document(data) -> bool:
     """Was this Part Studio file dict saved by upstream FreeShape after the two parted (its version 2 or later)?
     Upstream's version 1 is the format both shared, read by the ordinary chain: never this."""
-    if not isinstance(data, dict) or int(data.get("version", 1) or 1) < 2:
+    if not isinstance(data, dict):
+        return False
+    try:
+        version = int(data.get("version", 1) or 1)
+    except (TypeError, ValueError):
+        return False                        # not a version at all: the ordinary loader says so
+    if version < 2:
         return False
     if all(k in data for k in UPSTREAM_ONLY_KEYS):
         return True
+    if version != UPSTREAM_VERSION:
+        return False                        # a file this fork saved: its "on" connectors are its own
     feats = data.get("features")
     if isinstance(feats, list) and any(_upstream_connector(f) for f in feats):
         return True

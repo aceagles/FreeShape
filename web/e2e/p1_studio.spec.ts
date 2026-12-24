@@ -11,6 +11,17 @@ import { closeAll, removeDocument } from './support/docs.ts'
 
 test.afterEach(async ({ page }) => closeAll(page.request))
 
+/** I1.10: the add (+) button is whole (inside the top bar, not scrolled out of it) and at least 44 x 44. */
+async function expectAddWhole(page: import('@playwright/test').Page): Promise<void> {
+  const add = page.getByRole('button', { name: 'Add tab' })
+  const box = (await add.boundingBox())!
+  const bar = (await page.locator('.top-bar').boundingBox())!
+  expect(box.width).toBeGreaterThanOrEqual(44)
+  expect(box.height).toBeGreaterThanOrEqual(44)
+  expect(box.x).toBeGreaterThanOrEqual(bar.x)
+  expect(box.x + box.width).toBeLessThanOrEqual(bar.x + bar.width + 0.5)
+}
+
 test('a Variable Studio is added from the tab menu and shows an empty table; a Drawing says it is not drawn yet', async ({ page }) => {
   await openApp(page)
   const tabs = page.locator('.tab-button')
@@ -20,6 +31,7 @@ test('a Variable Studio is added from the tab menu and shows an empty table; a D
   await page.getByRole('menuitem', { name: 'Variable Studio' }).click()
   await expect(tabs).toHaveCount(before + 1)
   await expect(tabs.last()).toHaveAttribute('aria-current', 'page')
+  await expectAddWhole(page)
   await expect(page.getByTestId('variables-table')).toBeVisible()
   await expect(page.getByRole('columnheader')).toHaveText(['Name', 'Expression', 'Value', 'Error', 'Row actions'])
   await expect(page.getByTestId('variables-row')).toHaveCount(0)
@@ -29,6 +41,7 @@ test('a Variable Studio is added from the tab menu and shows an empty table; a D
   await page.getByRole('menuitem', { name: 'Drawing' }).click()
   await expect(tabs).toHaveCount(before + 2)
   await expect(tabs.last()).toHaveAttribute('aria-current', 'page')
+  await expectAddWhole(page)
   await expect(page.getByTestId('viewport-empty')).toHaveText('Drawings are not drawn here yet.')
   await expect(page.getByTestId('variables-table')).toHaveCount(0)
 })

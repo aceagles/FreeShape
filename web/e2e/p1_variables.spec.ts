@@ -26,7 +26,7 @@ test('a Variable w = 20 sets an Extrude depth through #w; the panel lists it; 25
   // the new Variable goes in at the rollback bar: put the bar above the first feature, so every feature sees it
   await dragRollbackTo(page, /^Bracket profile$/)
   await page.locator('.tool-strip').getByRole('button', { name: /^Create/ }).click()
-  await page.getByRole('menuitem', { name: /^Variable/ }).click()
+  await page.getByRole('menuitem', { name: 'Variable', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: /Variable/ })
   await expect(dialog).toBeVisible()
   await dialog.getByRole('button', { name: /^Name/ }).click()
@@ -131,5 +131,35 @@ test.describe('Variable Studio reference, Desktop mode', () => {
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await dragRollbackTo(page, null)
     await expect.poll(height).toBeCloseTo(12, 3)
+  })
+})
+
+// Card I1.10: the Variable Studio reference is in the tablet strip's Create group, beside Variable and Configurations, so a
+// reference can be added with the pen and fingers only. Tablet mode, 1024 x 768, touch, on the same Document.
+test.describe('Variable Studio reference, Tablet mode', () => {
+  test.beforeEach(async ({ request }) => makeRefFixture(request))
+  test.afterEach(async ({ request }) => {
+    await closeAll(request)
+    removeDocument(REF_FIXTURE)
+  })
+
+  test('the Create group has a Variable Studio reference entry that adds a reference', async ({ page }) => {
+    await openApp(page, { document: REF_FIXTURE })
+    await settled(page)
+    await dragRollbackTo(page, /^Extrude/)
+    await page.locator('.tool-strip').getByRole('button', { name: /^Create/ }).click()
+    await page.getByRole('menuitem', { name: /^Variable Studio reference/ }).click()
+    const dialog = page.getByRole('dialog', { name: /^Variable Studio reference/ })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByRole('checkbox', { name: 'h', exact: true })).toBeChecked()
+    await header(page, 'Accept').click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await dragRollbackTo(page, null)
+    await expect(page.getByRole('list', { name: 'Features' }).getByText(/Variable Studio reference|Variables/).first()).toBeVisible()
+    await expect.poll(async () => {
+      await settled(page)
+      const b = await page.evaluate(() => window.__freeshapeViewport!.modelBounds())
+      return b === null ? NaN : b.hi[2]! - b.lo[2]!
+    }).toBeCloseTo(12, 3)
   })
 })

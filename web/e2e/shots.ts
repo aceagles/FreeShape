@@ -3438,7 +3438,7 @@ async function startVariable(page: Page): Promise<void> {
   await openApp(page)
   await dragRollbackTo(page, /^Bracket profile$/)
   await page.locator('.tool-strip').getByRole('button', { name: /^Create/ }).click()
-  await page.getByRole('menuitem', { name: /^Variable/ }).click()
+  await page.getByRole('menuitem', { name: 'Variable', exact: true }).click()
   await page.getByRole('dialog', { name: /Variable/ }).waitFor()
 }
 

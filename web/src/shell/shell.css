@@ -71,8 +71,20 @@ textarea,
   align-items: center;
   gap: var(--sp-4);
   min-width: 0;
+}
+/* the tabs scroll; the add button stays whole beside them, never scrolled out of the bar */
+.top-bar-tab-list {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
+}
+.top-bar-tabs > .icon-button {
+  flex: none;
+  min-width: var(--touch);
+  min-height: var(--touch);
 }
 .top-bar-gap {
   flex: 1;

@@ -1,0 +1,127 @@
+"""Content-addressed blob store on S3 (SeaweedFS in Hosted Mode): the hosted twin of `blobstore.BlobStore`.
+
+Same three calls, same key rule (64 lowercase hex = sha256 of the bytes), same refusals (`BlobError`):
+a bad key, a missing object, an object over `max_bytes`, and content whose sha256 is not the key. Objects live
+at `<prefix><key>` in one bucket. A body is hostile until its hash is checked, as for the file store.
+
+`put` skips the upload when the key exists. Bodies over the multipart threshold go up in parts (boto3
+`upload_fileobj`) from a `memoryview`, so a large STEP is never copied a second time in memory.
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+
+from ..blobstore import DEFAULT_MAX_BYTES, BlobError, _check_key
+
+_MULTIPART_THRESHOLD = 8 * 2 ** 20
+_PART_SIZE = 8 * 2 ** 20
+_READ_CHUNK = 1 << 20
+
+
+class ObjectBlobStore:
+    def __init__(self, url: str, bucket: str, access_key: str, secret_key: str, prefix: str = "blobs/"):
+        import boto3
+        from botocore.config import Config
+        from boto3.s3.transfer import TransferConfig
+
+        self.bucket = bucket
+        self.prefix = prefix
+        self._client = boto3.client(
+            "s3", endpoint_url=url, aws_access_key_id=access_key, aws_secret_access_key=secret_key,
+            region_name="us-east-1",
+            config=Config(signature_version="s3v4", s3={"addressing_style": "path"}, retries={"max_attempts": 3}))
+        self._transfer = TransferConfig(multipart_threshold=_MULTIPART_THRESHOLD, multipart_chunksize=_PART_SIZE)
+
+    def _name(self, key) -> str:
+        return self.prefix + _check_key(key)
+
+    def _head(self, key):
+        """The object's head, or None when it is absent."""
+        from botocore.exceptions import ClientError
+        try:
+            return self._client.head_object(Bucket=self.bucket, Key=self._name(key))
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+                return None
+            raise BlobError(f"object store error: {e}") from None
+
+    def has(self, key) -> bool:
+        """True when an object of this (valid) key is present. Content is not hashed."""
+        try:
+            return self._head(key) is not None
+        except BlobError:
+            return False
+
+    def put(self, data: bytes) -> str:
+        """Store `data`; returns its sha256 hex. Idempotent: an existing key is not uploaded again."""
+        view = memoryview(data)
+        key = hashlib.sha256(view).hexdigest()
+        if self._head(key) is not None:
+            return key
+        from botocore.exceptions import BotoCoreError, ClientError
+        try:
+            if len(view) <= _MULTIPART_THRESHOLD:
+                self._client.put_object(Bucket=self.bucket, Key=self._name(key), Body=view.tobytes())
+            else:
+                self._client.upload_fileobj(_ViewReader(view), self.bucket, self._name(key), Config=self._transfer)
+        except (ClientError, BotoCoreError) as e:
+            raise BlobError(f"object store error: {e}") from None
+        return key
+
+    def get(self, key, max_bytes: int = DEFAULT_MAX_BYTES) -> bytes:
+        name = self._name(key)
+        head = self._head(key)
+        if head is None:
+            raise BlobError(f"no blob {key}")
+        size = head.get("ContentLength", 0)
+        if size > max_bytes:
+            raise BlobError(f"blob is {size} bytes, over the {max_bytes} byte limit")
+        from botocore.exceptions import BotoCoreError, ClientError
+        try:
+            body = self._client.get_object(Bucket=self.bucket, Key=name)["Body"]
+            try:
+                data = body.read(max_bytes + 1)  # the object may have grown since the head
+            finally:
+                body.close()
+        except (ClientError, BotoCoreError) as e:
+            raise BlobError(f"cannot read blob: {e}") from None
+        if len(data) > max_bytes:
+            raise BlobError(f"blob is over the {max_bytes} byte limit")
+        if hashlib.sha256(data).hexdigest() != key:
+            raise BlobError("blob content does not match its key")
+        return data
+
+
+class _ViewReader(io.RawIOBase):
+    """A read-only file object over a memoryview, so multipart parts are sliced, not copied up front."""
+
+    def __init__(self, view: memoryview):
+        self._view = view.cast("B")
+        self._pos = 0
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        return self._pos
+
+    def seek(self, offset, whence=io.SEEK_SET):
+        base = {io.SEEK_SET: 0, io.SEEK_CUR: self._pos, io.SEEK_END: len(self._view)}[whence]
+        self._pos = max(0, base + offset)
+        return self._pos
+
+    def readinto(self, buf):
+        chunk = self._view[self._pos:self._pos + len(buf)]
+        buf[:len(chunk)] = chunk
+        self._pos += len(chunk)
+        return len(chunk)
+
+    def read(self, size=-1):
+        end = len(self._view) if size is None or size < 0 else self._pos + size
+        chunk = self._view[self._pos:end].tobytes()
+        self._pos += len(chunk)
+        return chunk

@@ -123,6 +123,12 @@ ASSEMBLY_OPS = {
                        "(standard_insert.plan_insert, apply_insert); otherwise `quantity` free instances beside what is "
                        "there (standard_insert.insert_free). One undo step. Refused, changing nothing, for a type that "
                        "is not installed, bad params, length or quantity, or a malformed pick",
+    # I2.8 (one block): edit a Standard part instance
+    "set_standard_params": "ids (Standard part instances), params (the changes: {size, length, ...} as the type takes them): "
+                           "AssemblyDoc.set_standard_params, one undo step. The part is rebuilt, its named connector "
+                           "frames are re-derived and the Mates on it stay (they hold the connector names). Refused, "
+                           "changing nothing, for an instance that is not a Standard part, a value the type refuses "
+                           "(a size it does not have, a length the size does not come in) or empty params",
     "rename": "id (instance or mate), name",
     "delete_instances": "ids",
     "delete_mates": "ids",

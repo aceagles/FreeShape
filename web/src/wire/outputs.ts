@@ -358,15 +358,26 @@ function endFrame(x: unknown, where: string): Frame | null {
   return w === null || w === undefined || Object.keys(record(w, `${where}.world`)).length === 0 ? null : frame(w, `${where}.world`)
 }
 
+/** The type and params of a Standard part instance's source ({kind: "standard", type, params}), or undefined for any other source. */
+function standardOf(source: unknown): InstanceEntry['standard'] {
+  if (typeof source !== 'object' || source === null || Array.isArray(source)) return undefined
+  const s = source as Record<string, unknown>
+  if (s['kind'] !== 'standard' || typeof s['type'] !== 'string') return undefined
+  const params = s['params']
+  return { type: s['type'], params: typeof params === 'object' && params !== null && !Array.isArray(params) ? (params as Record<string, unknown>) : {} }
+}
+
 function instance(x: unknown, where: string): InstanceEntry {
   const f = dc(x, 'InstanceOut', where)
   const part = f['part']
   const rows = list(f['T'], `${where}.T`).map((r, i) => numbers(r, `${where}.T[${i}]`))
   if (rows.length !== 4 || rows.some((r) => r.length !== 4)) fail(`${where}.T: expected a 4 x 4 matrix`)
+  const standard = standardOf(f['source'])
   return {
     id: str(f['id'], `${where}.id`),
     name: str(f['name'], `${where}.name`),
     part: part === null || part === undefined ? null : str(part, `${where}.part`),
+    ...(standard === undefined ? {} : { standard }),
     T: rows,
     hidden: bool(f['hidden'], `${where}.hidden`),
     fixed: bool(f['fixed'], `${where}.fixed`),

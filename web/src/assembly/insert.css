@@ -109,13 +109,31 @@
   color: var(--c-white);
 }
 
-/* The Standard parts pane (card I2.7): its rows are the dialog's (dialog.css), its type list the panel's. */
+/* The Standard parts pane (cards I2.7, I2.8): its rows are the dialog's (dialog.css), its type list the panel's. The choices
+   scroll above a foot that holds Insert (or Apply), so the button is in reach at any list length. */
 .std-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+}
+.std-scroll {
+  flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
   gap: var(--sp-8);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.std-foot {
+  flex: none;
+  /* a floating (Desktop) panel scrolls as a whole: the foot stays at its bottom edge */
+  position: sticky;
+  bottom: 0;
+  background: var(--c-white);
 }
 .std-types {
   flex: none;
@@ -129,6 +147,13 @@
 .std-options {
   max-height: 30vh;
   overflow-y: auto;
+}
+.std-summary {
+  color: var(--c-ink);
+  font-weight: 600;
+}
+.std-onto {
+  align-self: flex-start;
 }
 .insert-button[aria-pressed='true'] {
   border-color: var(--c-accentLine);

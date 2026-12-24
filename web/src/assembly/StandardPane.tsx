@@ -2,10 +2,12 @@ import { useEffect, useMemo, useState } from 'react'
 import type { ConnectionStore } from '../net/connection'
 import { NumberPad, PadField } from '../pad/NumberPad'
 import { usePadEditor } from '../pad/usePadEditor'
+import type { SelectionStore } from '../selection/store'
+import { useSelection } from '../selection/useSelection'
 import { explainError } from '../shell/errors'
-import { Icon, paths } from '../shell/icons'
-import { fetchStandardParts, insertStandardEdit, lengthFor, parseQuantity } from './standardApi'
-import type { StandardType } from './standardApi'
+import { fetchStandardParts, holePicks, mm, insertOntoHolesEdit, insertStandardEdit, lengthFor, parseQuantity, planStandard, planSummary } from './standardApi'
+import type { StandardPlan, StandardType } from './standardApi'
+import { StandardChoice } from './StandardChoice'
 import '../dialog/dialog.css'
 import '../features/features.css'
 import './insert.css'
@@ -20,65 +22,10 @@ interface Props {
   disabled: boolean
   /** What the pane says after an insert (the panel keeps it for when the pane is left). */
   onSaid: (text: string) => void
+  /** The view's selection: with "Onto holes" on, its faces and edges are the holes to insert onto. */
+  selection: SelectionStore
 }
 
-const mm = (n: number): string => `${Number.isInteger(n) ? n : n.toFixed(1)} mm`
-
-/** A choice that opens a list under it, as the feature dialog's choice rows do. */
-function Choice({
-  name,
-  label,
-  value,
-  options,
-  onPick,
-}: {
-  name: string
-  label: string
-  value: string
-  options: ReadonlyArray<readonly [string, string]>
-  onPick: (v: string) => void
-}) {
-  const [open, setOpen] = useState(false)
-  const shown = options.find(([v]) => v === value)?.[1] ?? value
-  return (
-    <div className="dlg-row" data-std-row={name}>
-      <div className="dlg-label">{label}</div>
-      <button
-        type="button"
-        className="dlg-field dlg-field-choice"
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-label={`${label}, ${shown}`}
-        data-std-field={name}
-        onClick={() => setOpen(!open)}
-      >
-        <span>{shown}</span>
-        <Icon d={open ? paths.chevronDown : paths.chevronRight} px={20} stroke="var(--c-muted)" />
-      </button>
-      {open && (
-        <div className="dlg-list std-options" role="radiogroup" aria-label={label}>
-          {options.map(([v, text]) => (
-            <button
-              key={v}
-              type="button"
-              role="radio"
-              aria-checked={v === value}
-              className="dlg-list-item"
-              data-std-option={v}
-              onClick={() => {
-                setOpen(false)
-                if (v !== value) onPick(v)
-              }}
-            >
-              <span>{text}</span>
-              {v === value && <Icon d={paths.check} px={20} sw={2.2} />}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  )
-}
 
 /** The quantity row: a button with the number that opens the pad; Enter keeps it, Cancel puts the old one back. */
 function QuantityRow({ text, onChange }: { text: string; onChange: (text: string) => void }) {
@@ -136,11 +83,13 @@ function QuantityRow({ text, onChange }: { text: string; onChange: (text: string
 }
 
 /**
- * The Standard parts pane (card I2.7): the Standard part types of the installed Plugins from the catalogue route, with a size
- * (and, for a screw, a length) and a quantity on the pad. Insert sends `insert_standard` with no picks, so the parts go in free
- * (the hole-picking insert is another card). The Insert panel shows it in place of the Part Studio list.
+ * The Standard parts pane (cards I2.7, I2.8): the Standard part types of the installed Plugins from the catalogue route, with a size
+ * (and, for a screw, a length) and a quantity on the pad. Insert sends `insert_standard` with no picks, so the parts go in free.
+ * "Onto holes" turns Multi mode on for hole edges and faces: each pick asks the server's plan for the holes found and the size
+ * matched (the summary), and Insert sends the picks, one instance and one Mate per hole. The Insert panel shows the pane in place
+ * of the Part Studio list.
  */
-export function StandardPane({ store, documentId, tab, documentName, disabled, onSaid }: Props) {
+export function StandardPane({ store, documentId, tab, documentName, disabled, onSaid, selection }: Props) {
   const [types, setTypes] = useState<StandardType[] | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [typeId, setTypeId] = useState<string | null>(null)
@@ -149,6 +98,43 @@ export function StandardPane({ store, documentId, tab, documentName, disabled, o
   const [quantity, setQuantity] = useState('1')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Onto holes: the plan for the picks of the view, and the length chosen for the one size found
+  const [onto, setOnto] = useState(false)
+  // the answer for one request (`key`): an answer to an older request is not the current one
+  const [answer, setAnswer] = useState<{ key: string; plan: StandardPlan | null; error: string | null } | null>(null)
+  const [holeLength, setHoleLength] = useState<number | null>(null)
+  const picked = useSelection(selection)
+  const picks = useMemo(() => (onto ? holePicks(picked.items) : []), [onto, picked.items])
+  const planKey = typeId === null || picks.length === 0 ? null : `${typeId}|${JSON.stringify(picks)}`
+  const current = answer !== null && answer.key === planKey ? answer : null
+  const plan = current?.plan ?? null
+  const planError = current?.error ?? null
+
+  // the view picks faces and edges, several, while the pane is set to holes; leaving puts it back and drops the picks
+  useEffect(() => {
+    if (!onto) return
+    selection.clear()
+    selection.setPickFilter(['face', 'edge'])
+    selection.setMulti(true)
+    return () => {
+      selection.setPickFilter(undefined)
+      selection.setMulti(false)
+      selection.clear()
+    }
+  }, [onto, selection])
+
+  useEffect(() => {
+    if (!onto || planKey === null || typeId === null) return
+    const ctl = new AbortController()
+    planStandard(documentId, tab, typeId, picks, ctl.signal).then(
+      (p) => setAnswer({ key: planKey, plan: p, error: null }),
+      (e: unknown) => {
+        if (!ctl.signal.aborted) setAnswer({ key: planKey, plan: null, error: explainError(e, documentName) })
+      },
+    )
+    return () => ctl.abort()
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `planKey` stands for the type and the picks
+  }, [onto, planKey, documentId, tab])
 
   useEffect(() => {
     const ctl = new AbortController()
@@ -185,14 +171,25 @@ export function StandardPane({ store, documentId, tab, documentName, disabled, o
   }
 
   const qty = parseQuantity(quantity)
-  const ready = type !== null && size !== null && qty !== null && !disabled && !pending
+  const found = plan?.groups.reduce((n, g) => n + g.targets.length, 0) ?? 0
+  // the holes found are of one size or several: the length is chosen when there is one size, else each takes the plan's default
+  const holeGroup = plan !== null && plan.groups.length === 1 ? plan.groups[0]! : null
+  const shownHoleLength = holeGroup === null ? null : holeLength !== null && holeGroup.lengths.includes(holeLength) ? holeLength : length !== null && holeGroup.lengths.includes(length) ? length : holeGroup.defaultLength
+  const ready = type !== null && !disabled && !pending && (onto ? found > 0 : size !== null && qty !== null)
   const insert = async (): Promise<void> => {
-    if (!ready || type === null || size === null || qty === null) return
+    if (!ready || type === null) return
     setPending(true)
     setError(null)
     try {
-      await store.edit(tab, insertStandardEdit(type.type, size, length, qty))
-      onSaid(`Inserted ${qty === 1 ? '' : `${qty} × `}${type.label} ${size}${length === null ? '' : ` × ${length}`}`)
+      if (onto) {
+        const lengths = holeGroup !== null && shownHoleLength !== null ? { [holeGroup.size]: shownHoleLength } : {}
+        await store.edit(tab, insertOntoHolesEdit(type.type, picks, lengths))
+        onSaid(`Inserted ${type.label} onto ${found === 1 ? '1 hole' : `${found} holes`}`)
+        selection.clear()
+      } else if (size !== null && qty !== null) {
+        await store.edit(tab, insertStandardEdit(type.type, size, length, qty))
+        onSaid(`Inserted ${qty === 1 ? '' : `${qty} × `}${type.label} ${size}${length === null ? '' : ` × ${length}`}`)
+      }
     } catch (e) {
       setError(explainError(e, documentName))
     } finally {
@@ -223,45 +220,57 @@ export function StandardPane({ store, documentId, tab, documentName, disabled, o
   const categories = [...new Set(types.map((t) => t.category))]
   return (
     <div className="std-pane" data-testid="standard-pane">
-      <div className="insert-list std-types" role="listbox" aria-label="Standard part types">
-        {categories.map((c) => (
-          <div key={c}>
-            <div className="picker-note std-category">{c}</div>
-            {types
-              .filter((t) => t.category === c)
-              .map((t) => (
-                <button
-                  key={t.type}
-                  type="button"
-                  role="option"
-                  aria-selected={t.type === typeId}
-                  aria-current={t.type === typeId ? 'true' : undefined}
-                  className="panel-row std-type"
-                  data-std-type={t.type}
-                  onClick={() => choose(t, size)}
-                >
-                  <span className="row-text">
-                    <span className="row-name">{t.label}</span>
-                  </span>
-                </button>
-              ))}
-          </div>
-        ))}
+      <div className="std-scroll">
+        <div className="insert-list std-types" role="listbox" aria-label="Standard part types">
+          {categories.map((c) => (
+            <div key={c}>
+              <div className="picker-note std-category">{c}</div>
+              {types
+                .filter((t) => t.category === c)
+                .map((t) => (
+                  <button
+                    key={t.type}
+                    type="button"
+                    role="option"
+                    aria-selected={t.type === typeId}
+                    aria-current={t.type === typeId ? 'true' : undefined}
+                    className="panel-row std-type"
+                    data-std-type={t.type}
+                    onClick={() => choose(t, size)}
+                  >
+                    <span className="row-text">
+                      <span className="row-name">{t.label}</span>
+                    </span>
+                  </button>
+                ))}
+            </div>
+          ))}
+        </div>
+        <button type="button" className="insert-button std-onto" data-std-onto="" aria-pressed={onto} disabled={disabled} onClick={() => setOnto(!onto)}>
+          Onto holes
+        </button>
+        {onto ? (
+          <>
+            <p className="insert-hint std-summary" role="status" data-testid="standard-summary">
+              {planError ?? planSummary(plan, picks.length)}
+            </p>
+            {holeGroup !== null && holeGroup.lengths.length > 0 && shownHoleLength !== null && (
+              <StandardChoice name="length" label="Length" value={String(shownHoleLength)} options={holeGroup.lengths.map((n) => [String(n), mm(n)] as const)} onPick={(v) => setHoleLength(Number(v))} />
+            )}
+          </>
+        ) : (
+          <>
+            {type !== null && type.sizes.length > 0 && (
+              <StandardChoice name="size" label="Size" value={size ?? ''} options={type.sizes.map((s) => [s.size, s.size] as const)} onPick={pickSize} />
+            )}
+            {sizeRow !== null && sizeRow.lengths.length > 0 && (
+              <StandardChoice name="length" label="Length" value={String(length)} options={sizeRow.lengths.map((n) => [String(n), mm(n)] as const)} onPick={(v) => setLength(Number(v))} />
+            )}
+            <QuantityRow text={quantity} onChange={setQuantity} />
+          </>
+        )}
       </div>
-      {type !== null && type.sizes.length > 0 && (
-        <Choice name="size" label="Size" value={size ?? ''} options={type.sizes.map((s) => [s.size, s.size] as const)} onPick={pickSize} />
-      )}
-      {sizeRow !== null && sizeRow.lengths.length > 0 && (
-        <Choice
-          name="length"
-          label="Length"
-          value={String(length)}
-          options={sizeRow.lengths.map((n) => [String(n), mm(n)] as const)}
-          onPick={(v) => setLength(Number(v))}
-        />
-      )}
-      <QuantityRow text={quantity} onChange={setQuantity} />
-      <div className="insert-actions">
+      <div className="insert-actions std-foot">
         <button type="button" className="insert-button insert-primary" data-std-insert="" disabled={!ready} onClick={() => void insert()}>
           Insert
         </button>

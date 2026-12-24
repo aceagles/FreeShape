@@ -49,6 +49,8 @@ interface Props {
   /** A click on a mate row while a relation is being made: the mate goes to the dialog's active field. Without it a click does nothing. */
   onMate?: (mate: MateEntry) => void
   onSelect: (instance: InstanceEntry) => void
+  /** Edit of the selected Standard part instance (card I2.8): its size and length. Without it the panel offers no Edit. */
+  onEditStandard?: (instance: InstanceEntry) => void
   /**
    * A mate connector row under an instance (FS-78, as the desktop's Instances list): while a mate is being made the
    * connector is one end of it, else its instance is selected. Without it a connector row selects its instance.
@@ -183,7 +185,7 @@ function RelationRow({ relation, names, error, canEdit, onEdit, onMenu, onContex
  * Desktop mode (card F18), as the desktop's panel: "Instances (n)" is the title row itself, Delete is a small icon in it
  * (and the Delete key), and a mate row shows its name only.
  */
-export function AssemblyPanel({ collapsed, locked, outputs, failed = false, selected, edits, mates, relations, onMate, onSelect, onConnector, onContext, onCollapsedChange }: Props) {
+export function AssemblyPanel({ collapsed, locked, outputs, failed = false, selected, edits, mates, relations, onMate, onSelect, onEditStandard, onConnector, onContext, onCollapsedChange }: Props) {
   const [deleting, setDeleting] = useState<InstanceEntry | null>(null)
   // the instances whose mate connectors are listed under them (FS-78); all shut at first, as on the desktop
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set())
@@ -210,6 +212,8 @@ export function AssemblyPanel({ collapsed, locked, outputs, failed = false, sele
   const mateNames = new Map(outputs?.mates.map((m) => [m.id, m.name]) ?? [])
   const canDelete = outputs !== null && selected !== null && !edits.disabled
   const askDelete = () => setDeleting(outputs?.instances.find((i) => i.id === selected) ?? null)
+  const standard = onEditStandard !== undefined && canDelete ? outputs?.instances.find((i) => i.id === selected && i.standard !== undefined) : undefined
+  const editLabel = standard === undefined ? '' : `Edit Standard part ${standard.name}`
   const deleteLabel = `Delete ${(selected !== null && names.get(selected)) || selected}`
   const relationRow = (r: RelationEntry) => (
     <RelationRow key={r.id} relation={r} names={mateNames} error={errors[r.id]} canEdit={relations !== undefined && !edits.disabled} onEdit={() => relations?.edit(r)} onMenu={(el) => setRelationMenu({ relation: r, anchor: anchorOf(el) })} onContext={(x, y) => onContext?.({ kind: 'relation', relation: r }, x, y)} />
@@ -230,6 +234,11 @@ export function AssemblyPanel({ collapsed, locked, outputs, failed = false, sele
           </div>
         ) : (
           <div className="panel-title">Assembly</div>
+        )}
+        {desktop && standard !== undefined && (
+          <button type="button" className="icon-button instance-edit-icon" aria-label={editLabel} title="Edit Standard part" data-std-edit="" disabled={edits.busy} onClick={() => onEditStandard?.(standard)}>
+            <Icon d={paths.sketch} />
+          </button>
         )}
         {desktop && canDelete && (
           <button type="button" className="icon-button instance-delete-icon" aria-label={deleteLabel} title="Delete (Del)" disabled={edits.busy} onClick={askDelete}>
@@ -265,6 +274,12 @@ export function AssemblyPanel({ collapsed, locked, outputs, failed = false, sele
             </ul>
             {!desktop && canDelete && (
               <div className="instance-actions">
+                {standard !== undefined && (
+                  <button type="button" className="instance-edit" data-std-edit="" aria-label={editLabel} disabled={edits.busy} onClick={() => onEditStandard?.(standard)}>
+                    <Icon d={paths.sketch} px={size.iconSmall} />
+                    Edit
+                  </button>
+                )}
                 <button
                   type="button"
                   className="instance-delete"

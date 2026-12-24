@@ -321,6 +321,8 @@ export interface InstanceEntry {
   readonly color: readonly number[]
   /** The mate connectors the instance's part offers, placed by `T` (an older payload has none). */
   readonly connectors: readonly InstanceConnector[]
+  /** A Standard part instance (its source is `kind: "standard"`): the type id and its params ("size", "length", ...); absent for any other. */
+  readonly standard?: { readonly type: string; readonly params: Readonly<Record<string, unknown>> }
 }
 
 /** One mate of an Assembly, as the read-only list shows it. */

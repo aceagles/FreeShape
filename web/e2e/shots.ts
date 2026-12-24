@@ -14,6 +14,7 @@ import { openNewSketch, openSketchFeature, screenOf, settledSketch, uvAt } from 
 import { readViewport, settled } from './support/viewport.ts'
 import { CONFIG_FIXTURE, CONFIG_TABLE_FIXTURE, dropConfigFixture, dropConfigTableFixture, makeConfigFixture, makeConfigTableFixture } from './support/configs.ts'
 import { gizmoOf, openAssemblyTab, readAssembly, settledAssembly } from './support/assembly.ts'
+import { dropStandardFixture, makeStandardFixture, openPlateAssembly, openScrewPane, pickBothRims } from './support/standard.ts'
 
 /**
  * The states `sh scripts/web/shots.sh` captures: a name and the steps that reach the state from a fresh page.
@@ -3986,4 +3987,30 @@ shots.push(
     },
     after: closeAllDiscard,
   },
+)
+
+/** The plate with two holes in its Assembly, the Standard parts pane on the screw with Onto holes on and both rims picked (card I2.8); `insert` then inserts and leaves the panel. */
+async function standardOntoHoles(page: Page, desktop: boolean, then: 'summary' | 'edit'): Promise<void> {
+  await makeStandardFixture(page.request)
+  await openPlateAssembly(page)
+  await openScrewPane(page, desktop)
+  await page.locator('[data-std-onto]').click()
+  await pickBothRims(page)
+  await page.getByTestId('standard-summary').filter({ hasText: '2 holes' }).waitFor()
+  if (then === 'summary') return
+  await page.locator('[data-std-insert]').click()
+  await page.locator('[data-instance-row]').nth(2).waitFor()
+  if (desktop) await page.keyboard.press('i')
+  else await page.locator('[data-strip="assembly"] [data-tool="insert"]').click()
+  await page.locator('[data-instance="I2"]').click()
+  await page.locator('[data-std-edit]').click()
+  await page.getByTestId('standard-edit').waitFor()
+  await page.locator('[data-std-field="length"]').click()
+}
+
+shots.push(
+  { name: 'standard-onto-holes-tablet', mock: null, steps: (page) => standardOntoHoles(page, false, 'summary'), after: (page) => dropStandardFixture(page.request) },
+  { name: 'standard-edit-tablet', mock: null, steps: (page) => standardOntoHoles(page, false, 'edit'), after: (page) => dropStandardFixture(page.request) },
+  { name: 'standard-onto-holes', mock: null, mode: 'desktop', steps: (page) => standardOntoHoles(page, true, 'summary'), after: (page) => dropStandardFixture(page.request) },
+  { name: 'standard-edit', mock: null, mode: 'desktop', steps: (page) => standardOntoHoles(page, true, 'edit'), after: (page) => dropStandardFixture(page.request) },
 )

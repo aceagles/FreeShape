@@ -29,6 +29,7 @@ import { useAssembly } from '../assembly/useAssembly'
 import { StudioTable } from '../variables/StudioTable'
 import { useVariablesOutputs } from '../variables/useVariables'
 import { InsertPanel } from '../assembly/InsertPanel'
+import { StandardEdit } from '../assembly/StandardEdit'
 import { MateDialog, mateDialogKeys } from '../assembly/MateDialog'
 import { RelationDialog, relationDialogKeys } from '../assembly/RelationDialog'
 import type { RelationDone, RelationStart } from '../assembly/RelationDialog'
@@ -211,6 +212,8 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const [inserting, setInserting] = useState<string | null>(null)
   // the mate dialog (card I10.6): what opened it, the preview it draws, and the last preview kept until an accepted mate's revision arrives
   const [mateStart, setMateStart] = useState<MateStart | null>(null)
+  // the Edit dialog of a Standard part instance (I2.8): its tab and id
+  const [editStandard, setEditStandard] = useState<{ tab: string; id: string } | null>(null)
   const [mateView, setMateView] = useState<MateView | null>(null)
   const [mateHold, setMateHold] = useState<{ view: MateView; until: number } | null>(null)
   // the relation dialog (card I2.5): the same three
@@ -797,10 +800,11 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     setInsertNote(null)
     setInserting(currentTab)
   }
+  const standardEdited = editStandard !== null && editStandard.tab === currentTab && tabKind === 'assembly' ? (assembly.outputs?.instances.find((i) => i.id === editStandard.id && i.standard !== undefined) ?? null) : null
   // FS-78: the left column on a phone held upright (Tablet mode). Something open in the column puts it back in the row
   // (layout.ts drawerState); that, and a sketch opening, shut the drawer, so the view has its width when they are done.
   const phone = !desktop && phoneUpright(width, height)
-  const columnBusy = dialog !== null || editingHere !== null || (exporting !== null && exporting.tab === currentTab) || mating || insertOpen || exploring !== null
+  const columnBusy = dialog !== null || editingHere !== null || (exporting !== null && exporting.tab === currentTab) || mating || insertOpen || standardEdited !== null || exploring !== null
   const drawer = drawerState(phone, drawerOpen, columnBusy)
   const shutDrawer = columnBusy || sketchHere
   if (shutDrawer !== drawerShut) {
@@ -1063,7 +1067,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
         sketch: sketchHere ? sketchStore : null,
         constraints,
         dialog: () => (editingHere !== null ? featureDialogKeys() : mateOpen ? mateDialogKeys() : relating ? relationDialogKeys() : null),
-        closeArea: dialog !== null ? () => setDialog(null) : mating ? () => (mateOpen ? setMateStart(null) : setRelStart(null)) : exporting !== null ? () => setExporting(null) : exploring !== null ? () => setExploring(null) : insertOpen ? () => setInserting(null) : null,
+        closeArea: dialog !== null ? () => setDialog(null) : mating ? () => (mateOpen ? setMateStart(null) : setRelStart(null)) : exporting !== null ? () => setExporting(null) : exploring !== null ? () => setExploring(null) : insertOpen ? () => setInserting(null) : standardEdited !== null ? () => setEditStandard(null) : null,
         modalOpen: modal !== null,
         selection,
         selectedFeature: featureNow && { id: featureNow.id, name: featureNow.name },
@@ -1212,6 +1216,14 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
                 relations={relationActions}
                 onMate={relating ? (m) => relationDialogKeys()?.pickMate(m.id) : undefined}
                 onSelect={(i) => selection.set([instanceItem(i.id, i.part)])}
+                onEditStandard={
+                  readOnly || mating || dialog !== null || currentTab === null
+                    ? undefined
+                    : (i) => {
+                        setInserting(null)
+                        setEditStandard({ tab: currentTab, id: i.id })
+                      }
+                }
                 // a connector row (FS-78): one end of the mate being made, else its instance, as the desktop's list does
                 onConnector={(i, c) => (mateOpen ? selection.commit(connectorItem(i.id, c.id)) : selection.set([instanceItem(i.id, i.part)]))}
                 onContext={onAssemblyRowContext}
@@ -1332,7 +1344,20 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
                 onInserted={insertedStep}
                 note={insertNote}
                 edits={assembly.edits}
+                selection={selection}
                 onClose={() => setInserting(null)}
+              />
+            )}
+            {standardEdited !== null && !insertOpen && exploring === null && doc && (
+              <StandardEdit
+                key={standardEdited.id}
+                store={store}
+                documentId={doc.id}
+                documentName={name}
+                tab={editStandard!.tab}
+                instance={standardEdited}
+                disabled={assembly.edits.disabled || assembly.edits.busy}
+                onClose={() => setEditStandard(null)}
               />
             )}
             {exploring !== null && doc && (

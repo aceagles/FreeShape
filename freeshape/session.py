@@ -764,6 +764,19 @@ class DocumentSession:
         except EngineError as e:
             raise SessionError(f"tab {tab!r}: {e}") from e
 
+    def plan_standard(self, tab, type_id, picks, params=None):
+        """What inserting the Standard part `type_id` onto the picked hole edges or faces would do (`engine.Engine.plan_standard`,
+        I2.8): {"type", "groups": [{"size", "targets", "lengths", "default_length"}], "unmatched": [...]}. A query: it
+        changes nothing. Raises SessionError for an unknown tab, a tab that is not an Assembly, a type that is not installed or a
+        pick that is malformed or names an instance or element the tab does not have ("picks[1].index: ...")."""
+        self._need_open(tab)
+        try:
+            return self._retry(tab, lambda: self._eng.plan_standard(tab, type_id, picks, params))
+        except BadPick as e:
+            raise SessionError(str(e)) from e
+        except EngineError as e:
+            raise SessionError(f"tab {tab!r}: {e}") from e
+
     def export(self, tab, fmt, parts=None, options=None):
         """The tab as it is now (unsaved edits included) as STEP or STL: {"data": bytes, "skipped": [part names left
         out]} (`engine.Engine.export`). A query: nothing changes. Raises SessionError for an unknown tab, an unknown part

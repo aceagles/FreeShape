@@ -4,6 +4,7 @@ import type { StepInsertReply } from '../files/filesApi'
 import type { ConnectionStore } from '../net/connection'
 import { useConnection } from '../net/react'
 import type { TabInfo } from '../net/connection'
+import type { SelectionStore } from '../selection/store'
 import { DialogArea } from '../shell/DialogArea'
 import { useMode } from '../shell/mode'
 import { PartPicker, useStudioParts } from './PartPicker'
@@ -30,6 +31,8 @@ interface Props {
   /** What the last insert from the explorer said, shown until the next action. */
   note?: string | null
   edits: AssemblyEdits
+  /** The view's selection: the Standard parts pane's "Onto holes" takes its picks from it. */
+  selection: SelectionStore
   onClose: () => void
 }
 
@@ -46,7 +49,7 @@ export function insertedName(studio: PickerStudio | undefined, choice: PickerCho
  * what went in. A double-click inserts (Desktop mode); a tap selects and Insert inserts (both modes). The desktop's other sources
  * are shown off. In the dialog area: floating over the view in Desktop mode, over the left column in Tablet mode.
  */
-export function InsertPanel({ store, documentId, tabs, tab, onLibrary, onInserted, note = null, edits, onClose }: Props) {
+export function InsertPanel({ store, documentId, tabs, tab, onLibrary, onInserted, note = null, edits, selection, onClose }: Props) {
   const desktop = useMode() === 'desktop'
   const documentName = useConnection(store).document?.name ?? 'This Document'
   const studios = useStudioParts(store, documentId, tabs)
@@ -122,7 +125,7 @@ export function InsertPanel({ store, documentId, tabs, tab, onLibrary, onInserte
     <DialogArea title="Insert parts" onClose={onClose}>
       <div className="insert-body" data-testid="insert-panel">
         {standard ? (
-          <StandardPane store={store} documentId={documentId} tab={tab} documentName={documentName} disabled={edits.disabled || edits.busy} onSaid={setSaid} />
+          <StandardPane store={store} documentId={documentId} tab={tab} documentName={documentName} disabled={edits.disabled || edits.busy} onSaid={setSaid} selection={selection} />
         ) : (
           <>
             <p className="insert-hint">
@@ -150,32 +153,37 @@ export function InsertPanel({ store, documentId, tabs, tab, onLibrary, onInserte
             )}
           </>
         )}
-        <div className="insert-actions">
-          {standard ? (
+        {standard ? (
+          // the pane has its own Insert and needs the room: the other sources are one tap away, behind the way back
+          <div className="insert-actions">
             <button type="button" className="insert-button" data-insert-source="Part Studios" onClick={() => setStandard(false)}>
               Part Studios
             </button>
-          ) : (
-            <button type="button" className="insert-button insert-primary" data-insert-go="" disabled={!insertable} onClick={() => void insert(choice)}>
-              Insert
-            </button>
-          )}
-          <button type="button" className="insert-button" data-insert-source="From file…" disabled={edits.disabled || edits.busy || busyFile !== null} onClick={pickFile}>
-            From file…
-          </button>
-          <button type="button" className="insert-button" data-insert-source="Component library…" disabled={edits.disabled || edits.busy || busyFile !== null} onClick={onLibrary}>
-            Component library…
-          </button>
-          <button type="button" className="insert-button" data-insert-source="Standard parts" aria-pressed={standard} disabled={edits.disabled} onClick={() => setStandard(true)}>
-            Standard parts
-          </button>
-          {DESKTOP_ONLY_SOURCES.map((label) => (
-            <button key={label} type="button" className="insert-button" data-insert-source={label} disabled title={DESKTOP_ONLY_NOTE}>
-              {label}
-            </button>
-          ))}
-        </div>
-        <p className="insert-note">{DESKTOP_ONLY_NOTE}: the other Document. From file… takes a STEP; Component library… opens the Files panel.</p>
+          </div>
+        ) : (
+          <>
+            <div className="insert-actions">
+              <button type="button" className="insert-button insert-primary" data-insert-go="" disabled={!insertable} onClick={() => void insert(choice)}>
+                Insert
+              </button>
+              <button type="button" className="insert-button" data-insert-source="From file…" disabled={edits.disabled || edits.busy || busyFile !== null} onClick={pickFile}>
+                From file…
+              </button>
+              <button type="button" className="insert-button" data-insert-source="Component library…" disabled={edits.disabled || edits.busy || busyFile !== null} onClick={onLibrary}>
+                Component library…
+              </button>
+              <button type="button" className="insert-button" data-insert-source="Standard parts" aria-pressed={standard} disabled={edits.disabled} onClick={() => setStandard(true)}>
+                Standard parts
+              </button>
+              {DESKTOP_ONLY_SOURCES.map((label) => (
+                <button key={label} type="button" className="insert-button" data-insert-source={label} disabled title={DESKTOP_ONLY_NOTE}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            <p className="insert-note">{DESKTOP_ONLY_NOTE}: the other Document. From file… takes a STEP; Component library… opens the Files panel.</p>
+          </>
+        )}
         <p className="dlg-status insert-said" role="status" data-testid="insert-said">
           {busyFile !== null ? `Inserting ${busyFile}…` : (said ?? '')}
         </p>

@@ -115,16 +115,17 @@ class _Served:
         self.registry.register_created(doc_id, path)
         return doc_id
 
-    def request(self, method, path):
+    def request(self, method, path, body=None):
         port = self.server.port
         c = http.client.HTTPConnection("127.0.0.1", port, timeout=90)
         try:
             c.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
             c.putheader("Host", f"127.0.0.1:{port}")
             if method == "POST":
+                data = json.dumps(body if body is not None else {}).encode()
                 c.putheader("Content-Type", "application/json")
-                c.putheader("Content-Length", "2")
-                c.endheaders(b"{}")
+                c.putheader("Content-Length", str(len(data)))
+                c.endheaders(data)
             else:
                 c.endheaders()
             r = c.getresponse()
@@ -243,3 +244,95 @@ def test_plan_standard_plans_both_holes_and_changes_nothing(tmp_path, kind):
         assert e.outputs(asm).revision == before.revision
     finally:
         e.close()
+
+
+# =========================================================================== I2.8: set_standard_params and standard-plan
+
+def _extent(out, inst):
+    """The longest side of the instance's part, in mm (a screw's length plus its head, whatever way it lies)."""
+    lo, hi = K.bbox(K.shape_from_brep(out.parts[inst.part].brep))[:2]
+    return max(h - l for l, h in zip(lo, hi))
+
+
+@pytest.mark.parametrize("kind", sorted(ENGINES))
+def test_set_standard_params_changes_the_length_and_keeps_the_mates(tmp_path, kind):
+    w = Project(tmp_path)
+    e = ENGINES[kind]()
+    try:
+        _st, asm = w.open(e)
+        plate, picks = _picks(e, asm)
+        e.submit_edit(asm, {"op": "insert_standard", "type": SCREW, "params": {"size": "M5", "length": 16},
+                            "picks": picks})
+        before = e.outputs(asm)
+        screws = [i for i in before.instances if i.id != plate]
+        assert len(screws) == 2 and len(before.mates) == 2
+        one = screws[0]
+        e.submit_edit(asm, {"op": "set_standard_params", "ids": [one.id], "params": {"length": 20}})
+        after = e.outputs(asm)
+        assert after.revision == before.revision + 1 and not after.errors, after.errors
+        changed = next(i for i in after.instances if i.id == one.id)
+        other = next(i for i in after.instances if i.id == screws[1].id)
+        assert changed.source["params"]["length"] == 20 and other.source["params"]["length"] == 16
+        assert abs(_extent(after, changed) - _extent(before, one) - 4) < 1e-3
+        assert len(after.mates) == 2 and [(m.id, m.type) for m in after.mates] == [(m.id, m.type) for m in before.mates]
+        assert all(not m.suppressed for m in after.mates)
+        # the mates still hold the screw in its hole: its placed origin is where it was
+        moved = next(i for i in before.instances if i.id == one.id)
+        assert [round(v, 6) for v in (r[3] for r in changed.T[:3])] == [round(v, 6) for v in (r[3] for r in moved.T[:3])]
+        e.submit_edit(asm, {"op": "undo"})                                         # one undo step
+        back = e.outputs(asm)
+        assert next(i for i in back.instances if i.id == one.id).source["params"]["length"] == 16
+    finally:
+        e.close()
+
+
+@pytest.mark.parametrize("kind", sorted(ENGINES))
+def test_set_standard_params_refuses_what_the_type_refuses_and_changes_nothing(tmp_path, kind):
+    w = Project(tmp_path)
+    e = ENGINES[kind]()
+    try:
+        _st, asm = w.open(e)
+        plate, _picks_ = _picks(e, asm)
+        e.submit_edit(asm, {"op": "insert_standard", "type": SCREW, "params": {"size": "M5", "length": 16}})
+        out = e.outputs(asm)
+        screw = next(i for i in out.instances if i.id != plate)
+        for bad in ({"ids": [screw.id], "params": {"length": 7777}}, {"ids": [screw.id], "params": {"size": "M999"}},
+                    {"ids": [plate], "params": {"length": 20}}, {"ids": ["nope"], "params": {"length": 20}},
+                    {"ids": [screw.id], "params": {}}, {"ids": [], "params": {"length": 20}},
+                    {"ids": [screw.id, plate], "params": {"length": 20}}):
+            with pytest.raises(EngineError):
+                e.submit_edit(asm, {"op": "set_standard_params", **bad})
+        again = e.outputs(asm)
+        assert again.revision == out.revision
+        assert next(i for i in again.instances if i.id == screw.id).source["params"] == screw.source["params"]
+    finally:
+        e.close()
+
+
+def test_standard_plan_route_plans_the_holes_and_changes_nothing(tmp_path):
+    s = _Served(tmp_path)
+    try:
+        doc_id = s.copy(HINGE, "Hinge")
+        assert s.request("POST", f"/documents/{doc_id}/open")[0] == 200
+        status, tabs = s.request("GET", f"/documents/{doc_id}/tabs")
+        asm = next(t["id"] for t in tabs["tabs"] if t["kind"] == "assembly")
+        studio = next(t["id"] for t in tabs["tabs"] if t["kind"] == "studio")
+        path = f"/documents/{doc_id}/tabs/{asm}/assembly/standard-plan"
+        status, got = s.request("GET", path)
+        assert status == 405
+        status, got = s.request("POST", path, {"type": SCREW, "picks": []})
+        assert status == 200, got
+        assert got["groups"] == [] and got["unmatched"] == [] and got["type"] == SCREW and got["tab"] == asm
+        status, got = s.request("POST", path, {"type": SCREW, "picks": [{"instance": "nope", "kind": "edge", "index": 1}]})
+        assert status == 400 and "picks[0].instance" in got["error"]
+        status, got = s.request("POST", path, {"type": "sp:nobody/nothing", "picks": []})
+        assert status == 400 and "no Standard part" in got["error"]
+        for body in ({"picks": []}, {"type": SCREW}, {"type": SCREW, "picks": [], "params": 3},
+                     {"type": SCREW, "picks": [], "stray": 1}):
+            assert s.request("POST", path, body)[0] == 400
+        status, got = s.request("POST", f"/documents/{doc_id}/tabs/{studio}/assembly/standard-plan",
+                                {"type": SCREW, "picks": []})
+        assert status == 400
+        assert s.request("GET", f"/documents/{doc_id}/tabs")[0] == 200
+    finally:
+        s.close()

@@ -1234,6 +1234,24 @@ class AssemblyTab(_ConsumerTab):
         except K.KernelError as e:
             raise EngineError(str(e)) from e
 
+    def _set_standard_params(self, edit):
+        """Change Standard part instances' params (AssemblyDoc.set_standard_params, which the desktop's Standard parts
+        dialog runs): one undo step. All or nothing: when any instance refuses, the ones that took it are put back."""
+        ids = _need(edit, "ids")
+        if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids):
+            raise EngineError("ids must be a list of instance ids")
+        changes = _need(edit, "params")
+        if not isinstance(changes, dict) or not changes:
+            raise EngineError("params must be an object with at least one param")
+        res = self.doc.set_standard_params(ids, copy.deepcopy(changes))
+        if res["rejected"]:
+            if res["changed"]:
+                self.doc.undo()
+                self.doc._redo.clear()
+            iid, why = next(iter(res["rejected"].items()))
+            inst = self.doc.instance(iid)
+            raise EngineError(f"{inst['name'] if inst else iid}: {why}")
+
     def plan_standard(self, type_id, picks, params=None):
         """`Engine.plan_standard`: standard_insert.plan_insert on the tab as it is, its targets in the edit's terms
         (instance ids, 1-based edge indices). Changes nothing."""

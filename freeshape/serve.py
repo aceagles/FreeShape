@@ -169,6 +169,12 @@ a type without a length), "default_length": mm or None}]}]}, sorted by category 
 tapping screw lists its default standard's lengths). The engine's `insert_standard` edit inserts them and
 `plan_standard` plans a hole insert. A query: no X-Client-Id, allowed read-only. A tab that is not an Assembly is a
 400 naming its kind.
+POST .../tabs/<tab>/assembly/standard-plan (I2.8) is `plan_standard` over HTTP, for the pane's "Onto holes" summary: body
+{"type": "sp:<plugin>/<part>", "picks": [{"instance", "kind": "face" | "edge", "index" (1-based), "point"?: [x, y, z]}],
+"params"?: {...}}; reply 200 {"document", "tab", "revision", "type", "groups": [{"size", "targets": [{"instance", "edge"
+(1-based), "diameter" (mm), "centre": [x, y, z]}], "lengths": [mm, ...], "default_length": mm or None}], "unmatched":
+[target, ...]}. Both lists are empty when no pick finds a hole. A query: nothing changes, allowed read-only; 400 for a bad
+body, an uninstalled type, a pick naming an instance or element the tab does not have, or a tab that is not an Assembly.
 
 Refs (I4.3, freeshape/picking.py). A pick in the Browser client's viewport is turned into the stored reference a
 feature's params hold (an Element name plus a geometric signature), by the same code the desktop uses. It is a
@@ -674,7 +680,7 @@ _TAB_PATH = re.compile(r"^/tabs/([A-Za-z0-9_-]{1,64})/(outputs|mesh\.json|edit)$
 _DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})"
                        r"(?:/(open|close|take-over|save|tabs|recover|discard-autosave|archive)"
                        r"|/tabs/([A-Za-z0-9_-]{1,64})(?:/(outputs|mesh\.json|edit|rename|refs|measure|assembly/types"
-                       r"|assembly/standard-parts))?)$")
+                       r"|assembly/standard-parts|assembly/standard-plan))?)$")
 _DOC_VERBS = {"open": "POST", "close": "POST", "take-over": "POST", "save": "POST", "tabs": "GET", "recover": "POST",
               "discard-autosave": "POST", "archive": "GET"}
 _DIALOG_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/tabs/([A-Za-z0-9_-]{1,64})"
@@ -693,7 +699,7 @@ MAX_DIALOGS_TOTAL = 256         # and all clients together
 _FIXED = {"/health": ("GET",), "/tabs": ("GET",), "/save": ("POST",)}
 _EDGE_METHODS = {"outputs": "GET", "mesh.json": "GET", "edit": "POST", "rename": "POST", "refs": "POST",
                  "measure": "POST",
-                 "assembly/types": "GET", "assembly/standard-parts": "GET"}
+                 "assembly/types": "GET", "assembly/standard-parts": "GET", "assembly/standard-plan": "POST"}
 MAX_TABS = 200                  # tabs one Document may hold through POST /documents/<id>/tabs
 _CLIENT_CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; "
                "manifest-src 'self'; img-src 'self' data: blob:; font-src 'self'; worker-src 'self' blob:; "
@@ -1894,6 +1900,8 @@ class _Server:
             return await self._assembly_types(d, tab)
         if route == "assembly/standard-parts":
             return await self._standard_parts(d, tab)
+        if route == "assembly/standard-plan":
+            return await self._standard_plan(d, tab, body)
         if route.startswith("dialog."):
             return await self._dialog(d, tab, route[7:], body, request)
         if route.startswith("mates."):
@@ -3125,6 +3133,25 @@ class _Server:
         if kind != "assembly":
             return self._fail(400, f"tab {tab!r} is a {kind}, not an assembly")
         return self._json(200, {"document": d.id, "tab": tab, "types": standard_catalogue()})
+
+    async def _standard_plan(self, d, tab, body):
+        """POST .../tabs/<tab>/assembly/standard-plan {"type", "picks": [{instance, kind, index, point?}], "params"?}: what
+        `insert_standard` would do with those hole picks (see "Standard parts" in the module docstring). A query: no
+        edit, no revision, allowed on a read-only Document. 400 for a bad body, a type that is not installed, a bad pick
+        or a tab that is not an Assembly."""
+        extra = sorted(str(k) for k in body if k not in ("type", "picks", "params"))
+        if extra:
+            return self._fail(400, f"{extra[0][:40]}: unknown field")
+        type_id, picks, params = body.get("type"), body.get("picks"), body.get("params")
+        if not isinstance(type_id, str) or not type_id:
+            return self._fail(400, "type: must be a Standard part type id")
+        if not isinstance(picks, list):
+            return self._fail(400, "picks: must be a list")
+        if params is not None and not isinstance(params, dict):
+            return self._fail(400, "params: must be an object")
+        plan, revision = await self._in_session(
+            d, lambda: (d.session.plan_standard(tab, type_id, picks, params), d.revisions.get(tab)))
+        return self._json(200, {"document": d.id, "tab": tab, "revision": revision, **plan})
 
     async def _rename_tab(self, d, tab, body):
         """POST /documents/<id>/tabs/<tab>/rename {"name": ...}: 200 {"tab": <tab>, "tabs": [...]}."""

@@ -240,3 +240,21 @@ it('Tablet mode: with the pad open on a number, a tap in the sketch still goes i
   expect(chips(centre())).toEqual(['Point (60, 0)'])
   expect(r.of(true).at(-1)).toMatchObject({ ids: ['e1', 'e2'], centre: { at: [60, 0], point: 'p2' }, count: 8 })
 })
+
+it('the click that follows the tap which chose the tool (no press on the panel before it) does nothing: no pad, no box change, no Cancel; after a press the panel takes clicks', () => {
+  const r = circular('tablet')
+  // the browser's click for the tap on the Draw list's row, landing on what the panel put under the finger
+  fireEvent.click(within(panel()).getByRole('button', { name: /^Instances, 6/ }), { detail: 1 })
+  expect(screen.queryByTestId('pad')).toBeNull()
+  fireEvent.click(boxButton(centre()), { detail: 1 })
+  expect(r.tool.getState().panel!.active).toBe('ids')
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }), { detail: 1 })
+  expect(r.tool.getState().panel).not.toBeNull()
+  // a real tap: the press, then its click
+  fireEvent.pointerDown(boxButton(centre()))
+  fireEvent.click(boxButton(centre()), { detail: 1 })
+  expect(r.tool.getState().panel!.active).toBe('target')
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'Cancel' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }), { detail: 1 })
+  expect(r.tool.getState().panel).toBeNull()
+})

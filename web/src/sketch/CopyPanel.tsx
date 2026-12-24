@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import type { MouseEvent } from 'react'
 import type { FieldSpec, SelItem } from '../dialog/dialogApi'
 import { DesktopNumberRow, SelectionRow } from '../dialog/fields'
 import type { RowKeys } from '../dialog/fields'
@@ -22,6 +23,25 @@ import './sketch.css'
  * typed fields, one data-dlg-fields group (Tab moves between them), Enter in Instances moves to the second row and Enter
  * there accepts; a pen tap opens the pad.
  */
+
+/**
+ * The panel opens the moment its tool is chosen, and the Draw list's rows choose on the pointer's lift: the list closes and
+ * the browser's click for that same tap then lands on whatever of the panel is under the finger (a number, a box, Cancel).
+ * So a pointer's click counts only after a press on the panel itself; a click from the keyboard (detail 0) always counts.
+ */
+function usePressGuard() {
+  const pressed = useRef(false)
+  return {
+    onPointerDownCapture: () => {
+      pressed.current = true
+    },
+    onClickCapture: (e: MouseEvent) => {
+      if (pressed.current || e.detail === 0) return
+      e.stopPropagation()
+      e.preventDefault()
+    },
+  }
+}
 
 interface RowLook {
   key: PatternRowKey
@@ -92,6 +112,7 @@ function PanelRows({ tool, panel, variables }: { tool: CopyTools; panel: Pattern
   // the picks come first, and the pad would push the boxes out of a short screen (FS-78)
   const [padKey, setPadKey] = useState<PatternRowKey | null>(null)
   const form = useRef<HTMLDivElement>(null)
+  const guard = usePressGuard()
   const look = PATTERN_PANEL[panel.tool]
   const rows: RowLook[] = [
     { key: 'count', label: 'Instances', unit: null },
@@ -152,7 +173,7 @@ function PanelRows({ tool, panel, variables }: { tool: CopyTools; panel: Pattern
   const targetName = tool.targetLabel()
   const need = patternNeed(panel)
   return (
-    <div ref={form} className="dlg-form copy-panel" data-testid="copy-panel" data-dlg-fields="" data-desktop={desktop ? '' : undefined}>
+    <div ref={form} className="dlg-form copy-panel" data-testid="copy-panel" data-dlg-fields="" data-desktop={desktop ? '' : undefined} {...guard}>
       {box('ids', PATTERN_IDS_LABEL, true, tool.idLabels(), (i) => tool.removeId(panel.ids[i]!))}
       {box('target', look.target, false, targetName === null ? [] : [targetName], () => tool.clearTarget())}
       {need !== null && (
@@ -200,16 +221,17 @@ export function CopyPanel({ tool, variables }: { tool: CopyTools; variables: rea
 /** Cancel and Accept in the dialog header, as a feature dialog has them. */
 export function CopyActions({ tool }: { tool: CopyTools }) {
   const state = useSyncExternalStore(tool.subscribe, tool.getState)
+  const guard = usePressGuard()
   if (state.panel === null) return null
   return (
-    <>
+    <span style={{ display: 'contents' }} {...guard}>
       <button type="button" className="dlg-action" aria-label="Cancel" disabled={state.panel.pending} onClick={tool.cancel}>
         <Icon d={paths.close} />
       </button>
       <button type="button" className="dlg-action dlg-accept" aria-label="Accept" disabled={!tool.canAccept()} onClick={() => void tool.accept()}>
         <Icon d={paths.check} sw={2.2} />
       </button>
-    </>
+    </span>
   )
 }
 

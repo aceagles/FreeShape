@@ -17,6 +17,25 @@ export interface ToolSession {
   send(edit: Record<string, unknown>): Promise<void>
   /** Leave the tool (back to Select). */
   done(): void
+  /** The zoom, screen pixels per paper mm (a touch radius in pixels is this many times fewer mm). */
+  scale(): number
+}
+
+/** Something a tool lights up on the sheet (card I4.8): a picked end in the accent, the target under the pen in the hover colour. */
+export type Mark = { state: 'picked' | 'aim' } & (
+  | { kind: 'point'; at: Paper; centre: boolean }
+  | { kind: 'line'; a: Paper; b: Paper }
+  | { kind: 'circle'; c: Paper; r: number }
+)
+
+/** A choice a pen tool offers while it is on (a dimension's kind), shown over the hint; `current` is what a lift would make. */
+export interface ToolOptions {
+  label: string
+  items: readonly ToolChoice[]
+  current: string | null
+  pick(id: string): void
+  /** Drop what has been picked so far. */
+  clear(): void
 }
 
 /** The mark that follows the pen while a tool aims: a cross at `at`, a line to it from `from`, and what lifting here will do. */
@@ -39,6 +58,12 @@ export interface PenTool {
   ghost(): Ghost | null
   /** A view being dragged and how far it has gone, so the sheet draws it there before the engine has moved it. */
   drag(): { owner: string; delta: Paper } | null
+  /** What is lit up on the sheet now (card I4.8). */
+  marks?(): readonly Mark[]
+  /** What the person is asked next, when it depends on what the pen has done (it replaces the tool's hint); null for the tool's. */
+  hint?(): string | null
+  /** A choice to show over the hint, or null. */
+  options?(): ToolOptions | null
 }
 
 /** One entry of a tool's list in the strip (a base view's orientations). */

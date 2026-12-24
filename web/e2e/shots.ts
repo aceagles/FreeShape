@@ -3867,3 +3867,78 @@ shots.push(
     after: (page) => closeAll(page.request),
   },
 )
+
+/** I4.8: with a Front base view placed, the Dimension tool on and its view's corners on screen (not hole centres). */
+async function dimensionCorners(page: Page): Promise<{ view: string; corners: { x: number; y: number }[] }> {
+  const base = await placeBaseView(page)
+  await page.locator('[data-region="tool-strip"] button[data-tool="dimension"]').click()
+  const snap = (await page.evaluate((v) => window.__freeshapeSheet!.snapOf(v), base.id))!
+  return { view: base.id, corners: snap.points.filter((p) => !p.centre) }
+}
+
+/** I4.8: a pen pick (down, aim, lift on the spot). */
+const dimPick = (page: Page, at: { x: number; y: number }) => penStroke(page, { x: at.x + 3, y: at.y - 3 }, at, { moves: 3 })
+
+shots.push(
+  // I4.8: a dimension in progress (one corner picked, the pen down on a second, lit in the hover colour) and the kind
+  // chooser (two corners on a slant picked: Horizontal, Vertical or Aligned, the pen aiming where the text goes)
+  {
+    name: 'drawing-dimension',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      const { corners } = await dimensionCorners(page)
+      // the foot's bottom row: its left corner picked, the pen down on its right one
+      const low = Math.max(...corners.map((p) => p.y))
+      const row = corners.filter((p) => Math.abs(p.y - low) < 0.5)
+      const a = row.reduce((m, p) => (p.x < m.x ? p : m))
+      const b = row.reduce((m, p) => (p.x > m.x ? p : m))
+      await dimPick(page, a)
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 10, x: b.x + 4, y: b.y + 4 },
+        { phase: 'move', kind: 'pen', id: 10, x: b.x + 1, y: b.y + 1 },
+      ])
+      await page.waitForTimeout(150)
+    },
+    after: (page) => closeAll(page.request),
+  },
+  {
+    name: 'drawing-dim-kinds',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      const { corners } = await dimensionCorners(page)
+      const a = corners.reduce((m, p) => (p.x + p.y > m.x + m.y ? p : m))
+      const b = corners.reduce((m, p) => (p.x + p.y < m.x + m.y ? p : m))
+      await dimPick(page, a)
+      await dimPick(page, b)
+      await page.getByTestId('sheet-options-kinds').waitFor()
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 10, x: Math.max(a.x, b.x) + 60, y: (a.y + b.y) / 2 },
+        { phase: 'move', kind: 'pen', id: 10, x: Math.max(a.x, b.x) + 70, y: (a.y + b.y) / 2 + 4 },
+      ])
+      await page.waitForTimeout(150)
+    },
+    after: (page) => closeAll(page.request),
+  },
+  // I4.8: a selected dimension with its text's Drag handle, and its value override open on the pad
+  {
+    name: 'drawing-dim-value',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      const { view, corners } = await dimensionCorners(page)
+      let pair = [corners[0]!, corners[0]!]
+      for (const a of corners) for (const b of corners) if (Math.abs(a.y - b.y) < 0.5 && Math.abs(a.x - b.x) > Math.abs(pair[0]!.x - pair[1]!.x)) pair = [a, b]
+      await dimPick(page, pair[0]!)
+      await dimPick(page, pair[1]!)
+      await dimPick(page, { x: (pair[0]!.x + pair[1]!.x) / 2, y: Math.max(pair[0]!.y, pair[1]!.y) + 45 })
+      await page.waitForFunction((v) => window.__freeshapeSheet!.counts.some((c) => c.owner !== null && c.owner !== v && c.items > 0), view)
+      const dim = await page.evaluate((v) => window.__freeshapeSheet!.counts.find((c) => c.owner !== null && c.owner !== v)!.owner!, view)
+      await page.locator('[data-region="tool-strip"] button[data-tool="dimension"]').click()
+      const at = (await page.evaluate((o) => window.__freeshapeSheet!.screenOf(o), dim))!
+      await fingerTap(page, { x: at.x, y: at.y + 6 })
+      await page.getByTestId('drag-handle').waitFor()
+      await page.getByTestId('sheet-dim-value').click()
+      await page.getByTestId('pad').waitFor()
+    },
+    after: (page) => closeAll(page.request),
+  },
+)

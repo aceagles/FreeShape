@@ -1,14 +1,18 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { ShellContext } from '../shell/ShellContext'
 import type { DrawingOutputs } from '../wire'
 import { ownerLabel } from './sheet'
 import { SheetController } from './sheetController'
 import type { HandleSpot } from './sheetController'
 import { parseToolId } from './tools'
+import { dimensionTextEdit, dimensionValueEdit, DIM_TYPES } from './tools/dimension'
+import { DimensionValuePad } from './tools/DimensionValuePad'
 import { DragHandle } from './tools/DragHandle'
 import { moveViewEdit, MOVE_MIN } from './tools/move'
 import { useDrawingTools } from './tools/store'
 import type { DrawingTools } from './tools/store'
-import type { Paper, ToolSession } from './tools/types'
+import { ToolOptionsBar } from './tools/ToolOptionsBar'
+import type { Paper, PenTool, ToolOptions, ToolSession } from './tools/types'
 import './sheetView.css'
 
 /**
@@ -28,6 +32,11 @@ export function SheetView({ outputs, tools, send }: { outputs: DrawingOutputs | 
   const [failed, setFailed] = useState<string | null>(null)
   const [handle, setHandle] = useState<HandleSpot | null>(null)
   const state = useDrawingTools(tools)
+  // the pen tool that is on, read again after each thing the pen does (its hint and options follow its picks)
+  const pen = useRef<PenTool | null>(null)
+  const [penSays, setPenSays] = useState<{ hint: string | null; options: ToolOptions | null }>({ hint: null, options: null })
+  const penChanged = useCallback(() => setPenSays({ hint: pen.current?.hint?.() ?? null, options: pen.current?.options?.() ?? null }), [])
+  const shell = useContext(ShellContext)
 
   useEffect(() => {
     latest.current = { outputs, send }
@@ -46,6 +55,7 @@ export function SheetView({ outputs, tools, send }: { outputs: DrawingOutputs | 
           tools.setSelected(owner, owner !== null && (latest.current.outputs?.views.some((v) => v.id === owner) ?? false))
         },
         setHandle,
+        penChanged,
       )
     } catch (e) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -68,6 +78,7 @@ export function SheetView({ outputs, tools, send }: { outputs: DrawingOutputs | 
           },
         ),
       done: () => tools.choose(tools.getState().tool),
+      scale: () => c.scale,
     }
     tools.setAction((id) => {
       const def = parseToolId(id)?.tool
@@ -84,7 +95,7 @@ export function SheetView({ outputs, tools, send }: { outputs: DrawingOutputs | 
       session.current = null
       tools.setAction(null)
     }
-  }, [tools])
+  }, [tools, penChanged])
 
   useEffect(() => {
     controller.current?.setOutputs(outputs)
@@ -100,13 +111,35 @@ export function SheetView({ outputs, tools, send }: { outputs: DrawingOutputs | 
   useEffect(() => {
     const parsed = state.tool === null ? null : parseToolId(state.tool)
     const s = session.current
-    controller.current?.setPenTool(parsed?.tool.pen && s ? parsed.tool.pen(s, parsed.choice) : null, state.tool)
+    pen.current = parsed?.tool.pen && s ? parsed.tool.pen(s, parsed.choice) : null
+    controller.current?.setPenTool(pen.current, state.tool)
   }, [state.tool, failed])
 
   const error = outputs?.errors[''] ?? null
   const label = selected !== null && outputs !== null ? ownerLabel(selected, outputs.views, outputs.annots) : null
   const parsed = state.tool === null ? null : parseToolId(state.tool)
-  const hint = parsed?.tool.hint?.({ choice: parsed.choice, selected: state.selected, selectedView: state.selectedView }) ?? null
+  const hint = penSays.hint ?? parsed?.tool.hint?.({ choice: parsed.choice, selected: state.selected, selectedView: state.selectedView }) ?? null
+  const options = penSays.options
+  const dimension = selected !== null ? (outputs?.annots.find((a) => a.id === selected && DIM_TYPES.includes(a.type)) ?? null) : null
+  const openValuePad = () => {
+    if (dimension === null || shell === null || window.__freeshapeSheet === undefined) return
+    const shown = dimension.text ?? window.__freeshapeSheet.texts(dimension.id)[0] ?? ''
+    const id = dimension.id
+    shell.openDialog(
+      'Dimension value',
+      <DimensionValuePad
+        value={shown}
+        label={`Dimension ${id}`}
+        onCommit={(text) => {
+          shell.closeDialog()
+          // the value as shown, untouched, is no override
+          if (dimension.text === undefined && text === shown) return
+          session.current?.send(dimensionValueEdit(id, text.trim())).catch(() => undefined)
+        }}
+        onCancel={() => shell.closeDialog()}
+      />,
+    )
+  }
   const dragBy = (dx: number, dy: number): Paper => {
     const k = controller.current?.scale ?? 1
     return [dx / k, -dy / k]
@@ -120,6 +153,11 @@ export function SheetView({ outputs, tools, send }: { outputs: DrawingOutputs | 
           <span className="sheet-chip-text" data-testid="sheet-selection">
             {label ?? 'Nothing selected'}
           </span>
+          {dimension !== null && shell !== null && (
+            <button type="button" className="sheet-chip-clear" data-testid="sheet-dim-value" onClick={openValuePad}>
+              Value
+            </button>
+          )}
           <button type="button" className="sheet-chip-clear" data-testid="sheet-clear" disabled={label === null} onClick={() => controller.current?.select(null)}>
             Clear
           </button>
@@ -129,16 +167,32 @@ export function SheetView({ outputs, tools, send }: { outputs: DrawingOutputs | 
         <DragHandle
           x={handle.x}
           y={handle.y}
-          onDrag={(dx, dy) => controller.current?.setHandleDrag({ owner: handle.owner, delta: dragBy(dx, dy) })}
+          label={handle.kind === 'text' ? 'Drag to move the dimension text' : undefined}
+          onDrag={(dx, dy) => controller.current?.setHandleDrag({ owner: handle.owner, delta: dragBy(dx, dy), textOnly: handle.kind === 'text' })}
           onEnd={(dx, dy, cancelled) => {
             controller.current?.setHandleDrag(null)
             const delta = dragBy(dx, dy)
             if (cancelled || Math.hypot(delta[0], delta[1]) < MOVE_MIN) return
-            session.current?.send(moveViewEdit(handle.owner, delta)).catch(() => undefined)
+            if (handle.kind === 'view') {
+              session.current?.send(moveViewEdit(handle.owner, delta)).catch(() => undefined)
+              return
+            }
+            // a dimension's text: its stored position moves by the drag
+            const pos = latest.current.outputs?.annots.find((a) => a.id === handle.owner)?.pos
+            if (pos) session.current?.send(dimensionTextEdit(handle.owner, [pos[0] + delta[0], pos[1] + delta[1]])).catch(() => undefined)
           }}
         />
       )}
       <div className="sheet-bottom">
+        {options !== null && (
+          <ToolOptionsBar
+            options={options}
+            onChange={() => {
+              penChanged()
+              controller.current?.redraw()
+            }}
+          />
+        )}
         {hint !== null && (
           <p className="sheet-hint" data-testid="sheet-hint">
             {hint}

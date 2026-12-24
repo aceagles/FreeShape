@@ -2,7 +2,8 @@ import type { DrawingOutputs, SheetItem, SheetPoint } from '../wire'
 import { FIT_TOP, fitCamera, LAYER_COLOUR, LAYER_PEN, ownerAt, ownerBoxes, panCamera, SELECTED_COLOUR, toPaper, toScreen, ZOOM_IN, ZOOM_OUT, zoomCamera } from './sheet'
 import type { PaperBox, SheetCamera } from './sheet'
 import { SheetGestures } from './sheetGestures'
-import type { Ghost, Paper, PenTool } from './tools/types'
+import { DIM_TYPES } from './tools/dimension'
+import type { Ghost, Mark, Paper, PenTool } from './tools/types'
 
 /** What `window.__freeshapeSheet` reports, for tests that look at the page from outside. */
 export interface SheetReport {
@@ -26,6 +27,12 @@ export interface SheetReport {
   frames: number
   /** The middle of an owner's items on screen (CSS pixels from the view's top left), or null when it has none. */
   screenOf(owner: string): { x: number; y: number } | null
+  /** What the tool that is on lights up (card I4.8). */
+  marks: readonly Mark[]
+  /** A view's snap data on screen (card I4.8): its corners and hole centres, and its circles (centre and radius in pixels); null for no such view. */
+  snapOf(view: string): { points: { x: number; y: number; centre: boolean }[]; circles: { x: number; y: number; r: number }[] } | null
+  /** The texts of an owner's items, in order (card I4.8). */
+  texts(owner: string): string[]
 }
 
 declare global {
@@ -40,11 +47,21 @@ const BACKGROUND = 'rgb(236,238,241)'
 /** Where a Drag handle sits from the top right corner of its view's box, pixels (right and up), kept this far inside the sheet view. */
 const HANDLE_OFFSET = 30
 const HANDLE_EDGE = 28
+/** Where a dimension's text handle sits from the right end of its text, pixels (right and down). */
+const TEXT_HANDLE = [20, 36] as const
 export interface HandleSpot {
   owner: string
   x: number
   y: number
+  /** What the handle moves: a view, or a dimension's text (card I4.8). */
+  kind: 'view' | 'text'
 }
+/** A drag in progress: the owner, how far (mm) and whether only its text moves (a dimension's, card I4.8). */
+type Drag = { owner: string; delta: Paper; textOnly?: boolean }
+/** The desktop's hover colour (drawing_ui HOVER): what a lift of the pen would pick. */
+const HOVER_COLOUR = 'rgb(240,138,36)'
+/** Text is about this wide per character, a fraction of its height (as sheet.ts estimates it). */
+const TEXT_CHAR_W = 0.62
 /** Cap height and descent of the sans-serif face as a fraction of its em (Arial's), to put text where the desktop does. */
 const CAP_EM = 0.716
 const DESCENT_EM = 0.212
@@ -69,13 +86,15 @@ export class SheetController {
   private pen: PenTool | null = null
   private toolId: string | null = null
   /** A view dragged by its handle (a finger), drawn where it is going before the engine has moved it. */
-  private handleDrag: { owner: string; delta: Paper } | null = null
+  private handleDrag: Drag | null = null
   private spot: HandleSpot | null = null
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly onSelect: (owner: string | null) => void,
     private readonly onHandle: (spot: HandleSpot | null) => void = () => undefined,
+    /** Called after the pen has done something with the tool that is on, so the host can read its hint and options again. */
+    private readonly onPen: () => void = () => undefined,
   ) {
     const ctx = canvas.getContext('2d')
     if (!ctx) throw new Error('the 2D canvas is not available')
@@ -93,6 +112,7 @@ export class SheetController {
         cancel: () => {
           this.pen?.cancel()
           this.request()
+          this.onPen()
         },
       },
     })
@@ -125,6 +145,12 @@ export class SheetController {
     this.pen = tool
     this.toolId = id
     this.request()
+    this.onPen()
+  }
+
+  /** Paint again: the tool that is on changed outside the pen (a choice tapped). */
+  redraw(): void {
+    this.request()
   }
 
   /** The paper box of an owner's items, or null. */
@@ -148,7 +174,7 @@ export class SheetController {
   }
 
   /** Draw a view as if it were moved by `delta` mm (a handle drag in progress); null for none. */
-  setHandleDrag(drag: { owner: string; delta: Paper } | null): void {
+  setHandleDrag(drag: Drag | null): void {
     this.handleDrag = drag
     this.request()
   }
@@ -157,6 +183,7 @@ export class SheetController {
     const p = toPaper(this.camera, this.width, this.height, x, y)
     this.pen?.[phase](p)
     this.request()
+    this.onPen()
   }
 
   /** Select an owner (null: none), as a tap does. */
@@ -221,15 +248,20 @@ export class SheetController {
       const [x0, y0] = toScreen(this.camera, this.width, this.height, [0, out.paper[1]])
       c.fillStyle = 'white'
       c.fillRect(x0, y0, out.paper[0] * this.camera.k, out.paper[1] * this.camera.k)
-      const drag = this.pen?.drag() ?? this.handleDrag
+      const drag: Drag | null = this.pen?.drag() ?? this.handleDrag
       for (const g of out.groups) {
         const sel = g.owner !== null && g.owner === this.selected
-        this.shift = drag !== null && g.owner === drag.owner ? drag.delta : [0, 0]
-        for (const it of g.items) this.item(it, sel)
+        const moved = drag !== null && g.owner === drag.owner
+        for (const it of g.items) {
+          this.shift = moved && (drag.textOnly !== true || it.kind === 'text') ? drag.delta : [0, 0]
+          this.item(it, sel)
+        }
       }
       this.shift = [0, 0]
       const ghost = this.pen?.ghost()
       if (ghost) this.paintGhost(ghost)
+      // over the ghost's cross, so the target under the pen shows in the hover colour
+      for (const m of this.pen?.marks?.() ?? []) this.paintMark(m)
     }
     this.placeHandle()
     this.frames++
@@ -280,22 +312,83 @@ export class SheetController {
     c.restore()
   }
 
+  /** Light up a picked end (accent) or the target under the pen (the desktop's hover orange), drawing_ui `_draw_pick`. */
+  private paintMark(m: Mark): void {
+    const c = this.ctx
+    const S = (p: Paper) => toScreen(this.camera, this.width, this.height, [p[0], p[1]])
+    const colour = m.state === 'picked' ? SELECTED_COLOUR : HOVER_COLOUR
+    c.save()
+    c.strokeStyle = colour
+    c.setLineDash([])
+    c.lineCap = 'round'
+    if (m.kind === 'point') {
+      const [x, y] = S(m.at)
+      const r = 7
+      c.lineWidth = 2
+      c.fillStyle = m.state === 'picked' ? 'rgba(31,111,209,0.25)' : 'rgba(240,138,36,0.25)'
+      c.beginPath()
+      if (m.centre) {
+        c.arc(x, y, r, 0, Math.PI * 2)
+        c.moveTo(x - r * 1.6, y)
+        c.lineTo(x + r * 1.6, y)
+        c.moveTo(x, y - r * 1.6)
+        c.lineTo(x, y + r * 1.6)
+      } else c.rect(x - r, y - r, 2 * r, 2 * r)
+      c.fill()
+      c.stroke()
+    } else if (m.kind === 'line') {
+      const [a, b] = [S(m.a), S(m.b)]
+      c.lineWidth = 4
+      c.beginPath()
+      c.moveTo(a[0], a[1])
+      c.lineTo(b[0], b[1])
+      c.stroke()
+    } else {
+      const [x, y] = S(m.c)
+      c.lineWidth = 4
+      c.beginPath()
+      c.arc(x, y, Math.max(m.r * this.camera.k, 2), 0, Math.PI * 2)
+      c.stroke()
+    }
+    c.restore()
+  }
+
+  /** The selected dimension, when it is one, and the paper point its text is drawn at (the first text item). */
+  private selectedDimension(): { owner: string; at: Paper; width: number } | null {
+    const sel = this.selected
+    const out = this.outputs
+    if (sel === null || out === null || !out.annots.some((a) => a.id === sel && DIM_TYPES.includes(a.type))) return null
+    const text = out.groups.find((g) => g.owner === sel)?.items.find((it) => it.kind === 'text')
+    if (text?.kind !== 'text') return null
+    return { owner: sel, at: text.at, width: Math.max(text.text.length, 1) * text.height * TEXT_CHAR_W }
+  }
+
   /** Tell the host where the selected view's Drag handle goes (when a view is selected and no placing tool is on), if that changed. */
   private placeHandle(): void {
     let spot: HandleSpot | null = null
     const sel = this.selected
     const box = sel !== null && (this.toolId === null || this.toolId === 'move') && this.outputs?.views.some((v) => v.id === sel) ? this.boxes.get(sel) : undefined
+    const clamp = (owner: string, x: number, y: number, kind: HandleSpot['kind']): HandleSpot => ({
+      owner,
+      kind,
+      x: Math.round(Math.max(HANDLE_EDGE, Math.min(this.width - HANDLE_EDGE, x + HANDLE_OFFSET))),
+      y: Math.round(Math.max(HANDLE_EDGE + 60, Math.min(this.height - HANDLE_EDGE, y - HANDLE_OFFSET))),
+    })
     if (sel !== null && box) {
       const d = this.pen?.drag() ?? this.handleDrag
       const sh = d !== null && d.owner === sel ? d.delta : ([0, 0] as const)
       const [x, y] = toScreen(this.camera, this.width, this.height, [box[2] + sh[0], box[3] + sh[1]])
-      spot = {
-        owner: sel,
-        x: Math.round(Math.max(HANDLE_EDGE, Math.min(this.width - HANDLE_EDGE, x + HANDLE_OFFSET))),
-        y: Math.round(Math.max(HANDLE_EDGE + 60, Math.min(this.height - HANDLE_EDGE, y - HANDLE_OFFSET))),
-      }
+      spot = clamp(sel, x, y, 'view')
     }
-    if (spot?.owner !== this.spot?.owner || spot?.x !== this.spot?.x || spot?.y !== this.spot?.y) {
+    // a selected dimension's text has a handle just right of it, with Select or the Dimension tool on (card I4.8)
+    const dim = this.toolId === null || this.toolId === 'dimension' ? this.selectedDimension() : null
+    if (dim !== null) {
+      const sh = this.handleDrag !== null && this.handleDrag.owner === dim.owner ? this.handleDrag.delta : ([0, 0] as const)
+      const [x, y] = toScreen(this.camera, this.width, this.height, [dim.at[0] + sh[0] + dim.width / 2, dim.at[1] + sh[1]])
+      // below and right of the text, clear of the dimension line above it and of the view it measures
+      spot = clamp(dim.owner, x + TEXT_HANDLE[0] - HANDLE_OFFSET, y + TEXT_HANDLE[1] + HANDLE_OFFSET, 'text')
+    }
+    if (spot?.owner !== this.spot?.owner || spot?.x !== this.spot?.x || spot?.y !== this.spot?.y || spot?.kind !== this.spot?.kind) {
       this.spot = spot
       this.onHandle(spot)
     }
@@ -382,6 +475,23 @@ export class SheetController {
         const [x, y] = toScreen(this.camera, this.width, this.height, [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2])
         return { x, y }
       },
+      marks: this.pen?.marks?.() ?? [],
+      snapOf: (view) => {
+        const s = this.outputs?.snap[view]
+        if (!s) return null
+        const S = (p: Paper) => toScreen(this.camera, this.width, this.height, p)
+        return {
+          points: s.points.map((p, k) => {
+            const [x, y] = S(p)
+            return { x, y, centre: s.centre[k] === true }
+          }),
+          circles: s.circles.map(([cx, cy, r]) => {
+            const [x, y] = S([cx, cy])
+            return { x, y, r: r * this.camera.k }
+          }),
+        }
+      },
+      texts: (owner) => (this.outputs?.groups ?? []).filter((g) => g.owner === owner).flatMap((g) => g.items.flatMap((it) => (it.kind === 'text' ? [it.text] : []))),
     }
   }
 }

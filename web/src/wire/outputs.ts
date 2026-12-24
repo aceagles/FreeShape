@@ -30,6 +30,7 @@ import type {
   TabOutputs,
   Vec3,
   VariablesOutputs,
+  ViewSnap,
 } from './types'
 
 type Fields = Readonly<Record<string, unknown>>
@@ -462,7 +463,9 @@ function sheetItem(x: unknown, where: string): SheetItem | null {
 function drawingParts(x: unknown, where: string): DrawingPart[] {
   return list(x ?? [], where).map((e, i) => {
     const r = record(e, `${where}[${i}]`)
-    return { id: str(r['id'], `${where}[${i}].id`), type: str(r['type'], `${where}[${i}].type`) }
+    const part: DrawingPart = { id: str(r['id'], `${where}[${i}].id`), type: str(r['type'], `${where}[${i}].type`) }
+    const pos = Array.isArray(r['pos']) && r['pos'].length === 2 ? sheetPoint(r['pos'], `${where}[${i}].pos`) : undefined
+    return { ...part, ...(pos ? { pos } : {}), ...(typeof r['text'] === 'string' ? { text: r['text'] } : {}) }
   })
 }
 
@@ -485,7 +488,29 @@ function drawing(f: Fields, common: Common): DrawingOutputs {
     views: drawingParts(f['views'], `${w}.views`),
     annots: drawingParts(f['annots'], `${w}.annots`),
     groups,
+    snap: drawingSnap(f['snap'], `${w}.snap`),
   }
+}
+
+/** DrawingOutputs.snap: per view id, its points, centre flags, lines and circles (card I4.7). */
+function drawingSnap(x: unknown, where: string): Record<string, ViewSnap> {
+  const out: Record<string, ViewSnap> = {}
+  const nums = (q: unknown, n: number, at: string): number[] => {
+    const a = list(q, at)
+    if (a.length !== n) fail(`${at}: expected ${n} numbers`)
+    return a.map((v, i) => num(v, `${at}[${i}]`))
+  }
+  for (const [view, v] of Object.entries(record(x ?? {}, where))) {
+    const r = record(v, `${where}.${view}`)
+    const at = (k: string) => `${where}.${view}.${k}`
+    out[view] = {
+      points: list(r['points'] ?? [], at('points')).map((p, i) => sheetPoint(p, `${at('points')}[${i}]`)),
+      centre: list(r['centre'] ?? [], at('centre')).map((c) => c === true),
+      lines: list(r['lines'] ?? [], at('lines')).map((l, i) => nums(l, 4, `${at('lines')}[${i}]`) as unknown as readonly [number, number, number, number]),
+      circles: list(r['circles'] ?? [], at('circles')).map((c, i) => nums(c, 3, `${at('circles')}[${i}]`) as unknown as readonly [number, number, number]),
+    }
+  }
+  return out
 }
 
 /** Decode a GET /tabs/<id>/outputs payload. A Part Studio is fully typed; other tab kinds give the common fields. */

@@ -125,3 +125,68 @@
   font-size: var(--fs-small);
   text-align: center;
 }
+
+/* A pen tool's choice over the hint (card I4.8: a dimension's kind): segments, then Start again. Taps reach it through the
+   foot's pointer-events: none. */
+.sheet-options {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: var(--sp-4);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-lg);
+  background: var(--c-white);
+  pointer-events: auto;
+}
+.sheet-options-kinds {
+  display: flex;
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+}
+.sheet-options-kind {
+  height: var(--touch);
+  padding: 0 var(--sp-14);
+  border: none;
+  border-left: 1px solid var(--c-line);
+  background: var(--c-white);
+  color: var(--c-ink);
+  font-family: inherit;
+  font-size: var(--fs-tab);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.sheet-options-kind:first-child {
+  border-left: none;
+}
+.sheet-options-kind[aria-checked='true'] {
+  background: var(--c-accent);
+  color: var(--c-white);
+  font-weight: 600;
+}
+.sheet-options-clear {
+  height: var(--touch);
+  padding: 0 var(--sp-12);
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--c-accentDark);
+  font-family: inherit;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* A dimension's value override on the pad, in the dialog area (card I4.8). */
+.sheet-dim-pad {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+}
+.sheet-dim-pad-note {
+  margin: 0;
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+}

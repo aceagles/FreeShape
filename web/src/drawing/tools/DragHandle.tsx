@@ -7,7 +7,20 @@ import { Icon } from '../../shell/icons'
  * move the view; the pen can also drag the view itself with Move. `onDrag` gets the travel in pixels as it grows and `onEnd`
  * the last of it (or null when the touch was cancelled).
  */
-export function DragHandle({ x, y, onDrag, onEnd }: { x: number; y: number; onDrag: (dx: number, dy: number) => void; onEnd: (dx: number, dy: number, cancelled: boolean) => void }) {
+export function DragHandle({
+  x,
+  y,
+  onDrag,
+  onEnd,
+  label = 'Drag to move the view',
+}: {
+  x: number
+  y: number
+  onDrag: (dx: number, dy: number) => void
+  onEnd: (dx: number, dy: number, cancelled: boolean) => void
+  /** What it moves, for a screen reader: a dimension's handle moves its text (card I4.8). */
+  label?: string
+}) {
   const from = useRef<{ id: number; x: number; y: number } | null>(null)
   const travel = (e: PointerEvent): [number, number] => [e.clientX - (from.current?.x ?? 0), e.clientY - (from.current?.y ?? 0)]
   return (
@@ -15,7 +28,7 @@ export function DragHandle({ x, y, onDrag, onEnd }: { x: number; y: number; onDr
       type="button"
       className="drag-handle"
       data-testid="drag-handle"
-      aria-label="Drag to move the view"
+      aria-label={label}
       style={{ left: x, top: y }}
       onPointerDown={(e) => {
         if (from.current !== null || (e.pointerType === 'mouse' && e.button !== 0)) return

@@ -404,6 +404,22 @@ export interface SheetGroup {
 export interface DrawingPart {
   readonly id: string
   readonly type: string
+  /** An annotation's paper point: where a dimension's text sits (card I4.8). */
+  readonly pos?: SheetPoint
+  /** A dimension's override text, shown instead of its value (card I4.8). */
+  readonly text?: string
+}
+
+/**
+ * What a client hit-tests to pick a dimension end in one view (DrawingOutputs.snap, card I4.7), paper mm: corners and
+ * hole centres (`centre[k]` marks a hole centre), straight edges as drawn [ax, ay, bx, by], and round edges and holes
+ * seen end-on [cx, cy, r].
+ */
+export interface ViewSnap {
+  readonly points: readonly SheetPoint[]
+  readonly centre: readonly boolean[]
+  readonly lines: readonly (readonly [number, number, number, number])[]
+  readonly circles: readonly (readonly [number, number, number])[]
 }
 
 /** A Drawing's outputs (card I4.2): the sheet and its picture, grouped by owner. */
@@ -423,6 +439,8 @@ export interface DrawingOutputs {
   readonly annots: readonly DrawingPart[]
   /** The picture, in the order the engine draws it. */
   readonly groups: readonly SheetGroup[]
+  /** Each view's snap data, by view id (card I4.8); empty from an older server. */
+  readonly snap: Readonly<Record<string, ViewSnap>>
 }
 
 export type TabOutputs = StudioOutputs | AssemblyOutputs | VariablesOutputs | DrawingOutputs | OtherOutputs

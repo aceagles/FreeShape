@@ -256,6 +256,7 @@ export class ViewportController implements NavHost {
   private vis: ViewState = DEFAULT_VIEW
   /** Whether the mate connectors were drawn the last time the scene was built (K, or a dialog's field that wants one). */
   private connectorsDrawn = true
+  private centresDrawn = false
   /** The pictures of the canvases (I12.5), cached per blob; null until the shell says where to fetch them. */
   private images: TextureCache | null = null
   private imageSource: ImageFetcher | null = null
@@ -429,6 +430,7 @@ export class ViewportController implements NavHost {
     if (this.disposed) return
     this.lastShown = { shown: given, preview }
     this.connectorsDrawn = this.connectorsOn()
+    this.centresDrawn = this.centresOn()
     const shown = shapeStudio(given, this.vis)
     let outputs = shown
     this.previewNumber = preview?.number ?? null
@@ -447,7 +449,7 @@ export class ViewportController implements NavHost {
       this.scene.remove(this.built.root)
       this.built.dispose()
     }
-    this.built = buildScene(outputs, { keepPlaneHalf: this.planeHalf, ghost, hiddenPlanes: this.vis.hiddenPlanes, transparent: new Set(this.vis.transparent), connectors: this.connectorsDrawn, images: this.images })
+    this.built = buildScene(outputs, { keepPlaneHalf: this.planeHalf, ghost, hiddenPlanes: this.vis.hiddenPlanes, transparent: new Set(this.vis.transparent), connectors: this.connectorsDrawn, sketchCentres: this.centresDrawn, images: this.images })
     if (preview && ghost) this.tinted = { feature: preview.feature, parts: this.built.stats.ghostParts }
     this.scene.add(this.built.root)
     if (this.sketchMode) this.seeThrough(this.built.root, true)
@@ -486,9 +488,14 @@ export class ViewportController implements NavHost {
     return this.vis.connectors || (this.selection.pickFilter !== undefined && [...this.selection.pickFilter].includes('connector'))
   }
 
-  /** A field that wants a connector became active or ended: draw the scene again when that changes whether the triads show. */
+  /** A dialog's selection field that takes sketch geometry is active (FS-78): the centres of circles and arcs are drawn, since a pick of one stands for its centre. */
+  private centresOn(): boolean {
+    return this.selection.pickFilter !== undefined && [...this.selection.pickFilter].includes('sketch_line')
+  }
+
+  /** A field that wants a connector or sketch geometry became active or ended: draw the scene again when that changes whether the triads or the centres show. */
   private syncConnectors(): void {
-    if (this.disposed || !this.lastShown || this.connectorsOn() === this.connectorsDrawn) return
+    if (this.disposed || !this.lastShown || (this.connectorsOn() === this.connectorsDrawn && this.centresOn() === this.centresDrawn)) return
     this.setOutputs(this.lastShown.shown, this.lastShown.preview)
   }
 

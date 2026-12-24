@@ -17,7 +17,9 @@ import { rgb } from './colors'
  * colour, construction curves dashed and grey, point entities as dots, helper lines not at all. Open lines and
  * construction lines close no region, so before this card a sketch made of them drew nothing.
  *
- * Nothing here is picked: picking reads `visibleRegions` and the parts' meshes, never these objects.
+ * The drawn objects are never hit-tested. A dialog field that takes sketch geometry (FS-78: a Mate connector on a sketch
+ * line, circle, arc or point) picks from `strokes`, each entity's own polyline, and while such a field is active the
+ * centres of circles, arcs and ellipses are drawn as dots too (`centres`), since a tap on a circle stands for its centre.
  */
 
 /** One style of a sketch's curves: pairs of points for line segments, and the dots of its point entities. Studio coordinates. */
@@ -34,6 +36,18 @@ export interface CurveMark {
   at: Vec3
 }
 
+/** One drawn sketch entity on its own, in studio coordinates: what a pick of sketch geometry tests and what its highlight draws. */
+export interface SketchStroke {
+  /** The sketch entity's id. */
+  id: string
+  /** A point entity: `pts` is its one position. */
+  point: boolean
+  /** The polyline as x y z triples; a closed curve ends on its first point again. */
+  pts: Float32Array
+  /** The centre of a circle, arc or ellipse; null for anything else. */
+  centre: Vec3 | null
+}
+
 /** What the view draws of one shown sketch. */
 export interface SketchCurves {
   sketch: string
@@ -41,6 +55,7 @@ export interface SketchCurves {
   ordinary: CurveSet
   construction: CurveSet
   marks: CurveMark[]
+  strokes: SketchStroke[]
 }
 
 const NO_STATUS: SketchStatus = { ok: true, dof: 0, entities: {}, points: {}, constraints: {} }
@@ -81,6 +96,7 @@ export function curvesOfSketch(sk: Sketch): SketchCurves | null {
   const helpers = helperIds(data)
   const lists = { ordinary: { segments: [] as number[], dots: [] as number[] }, construction: { segments: [] as number[], dots: [] as number[] } }
   const marks: CurveMark[] = []
+  const strokes: SketchStroke[] = []
   for (const s of drawSketch(data, NO_STATUS).strokes) {
     if (helpers.has(s.id) || s.pts.length === 0) continue
     const into = s.construction ? lists.construction : lists.ordinary
@@ -88,10 +104,14 @@ export function curvesOfSketch(sk: Sketch): SketchCurves | null {
       const p = at(s.pts[0]![0], s.pts[0]![1])
       into.dots.push(...p)
       marks.push({ id: s.id, construction: s.construction, at: p })
+      strokes.push({ id: s.id, point: true, pts: Float32Array.from(p), centre: null })
       continue
     }
     const n = s.closed ? s.pts.length : s.pts.length - 1
     if (n < 1) continue
+    const line = (s.closed ? [...s.pts, s.pts[0]!] : s.pts).flatMap((q) => at(q[0], q[1]))
+    const c = s.kind === 'circle' || s.kind === 'arc' || s.kind === 'ellipse' ? data.points[data.entities[s.id]?.c ?? ''] : undefined
+    strokes.push({ id: s.id, point: false, pts: Float32Array.from(line), centre: c ? at(c[0], c[1]) : null })
     for (let i = 0; i < n; i++) {
       const a = s.pts[i]!
       const b = s.pts[(i + 1) % s.pts.length]!
@@ -103,7 +123,7 @@ export function curvesOfSketch(sk: Sketch): SketchCurves | null {
   }
   if (marks.length === 0) return null
   const set = (l: { segments: number[]; dots: number[] }): CurveSet => ({ segments: Float32Array.from(l.segments), dots: Float32Array.from(l.dots) })
-  return { sketch: sk.id, normal: sk.plane.normal, ordinary: set(lists.ordinary), construction: set(lists.construction), marks }
+  return { sketch: sk.id, normal: sk.plane.normal, ordinary: set(lists.ordinary), construction: set(lists.construction), marks, strokes }
 }
 
 /** The curves of every sketch the eye shows (a hidden or suppressed sketch has none). */
@@ -161,10 +181,11 @@ const drawnColour = (c: readonly number[]) => rgb(c).convertSRGBToLinear()
 
 /**
  * The three.js objects of the shown sketches' curves: a group named `sketch-curves` with one child group per sketch
- * (`sketch-curves:<id>`), each moved toward the viewer by `curveLift` before every frame. The materials are opaque and
+ * (`sketch-curves:<id>`), each moved toward the viewer by `curveLift` before every frame. With `centres` the centre of
+ * every circle, arc and ellipse is a dot as well. The materials are opaque and
  * depth-tested, so the translucent region fill and the selection overlays drawn after them do not cover them.
  */
-export function buildSketchCurves(outputs: StudioOutputs, materials: Material[], geometries: BufferGeometry[], lineMats: LineMaterial[]): SketchCurveLayer {
+export function buildSketchCurves(outputs: StudioOutputs, materials: Material[], geometries: BufferGeometry[], lineMats: LineMaterial[], centres = false): SketchCurveLayer {
   const group = new Group()
   group.name = 'sketch-curves'
   const curves = shownSketchCurves(outputs)
@@ -206,6 +227,18 @@ export function buildSketchCurves(outputs: StudioOutputs, materials: Material[],
         geometries.push(geo)
         g.add(p)
       }
+    }
+    // the centres a pick of a circle, arc or ellipse stands for, drawn only while a field can take them (FS-78)
+    const at = centres ? c.strokes.flatMap((s) => (s.centre ? [...s.centre] : [])) : []
+    if (at.length >= 3) {
+      const geo = new BufferGeometry()
+      geo.setAttribute('position', new BufferAttribute(Float32Array.from(at), 3))
+      const p = new Points(geo, dotConstruction)
+      p.name = 'sketch-dots:centres'
+      p.frustumCulled = false
+      p.renderOrder = 3
+      geometries.push(geo)
+      g.add(p)
     }
     lifted.push({ g, normal: c.normal })
     group.add(g)

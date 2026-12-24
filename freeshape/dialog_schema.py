@@ -1321,15 +1321,58 @@ def derived_set(key, value, params, ctx):
 # One block. The desktop draws the Owner part row by hand (ui/dialogs.py `owner_part`); the server's dialog describes
 # it as a standard choice filled with this Part Studio's parts and sketches. The element field says to click: the
 # hover snap points stay on the desktop. A pick carries its stamp (click, snap, X reference) from the refs route.
+# FS-78: the field takes sketch geometry too, as the desktop's does (ui/dialogs.py `_pick_sketch_connector`): the refs
+# route answers a pick of a sketch line, circle, arc or point with the ADR 0011 reference `mate_sketch_item` makes.
 
-MATE_ELEMENT_LABEL = "Face or edge (click it in the view)"
+MATE_ELEMENT_LABEL = "Face, edge or sketch geometry (click it in the view)"
+OWNER_SAME_SKETCH = "Same as the picked sketch geometry"   # its sketch, or the part whose face the sketch is on
 MATE_STAMP_KEYS = ("click", "snap", "x_ref")
+MATE_END_SHARE = 0.25       # a click within this share of the way from an arc's end to its other end takes that end
+
+
+def mate_sketch_role(plane, sketch, eid, point=None):
+    """Where on sketch entity `eid` a Mate connector goes for a click at `point` (studio coordinates, or None).
+    An entity with one place has that role (a circle its centre, a point itself). A line or spline takes the nearest
+    of its ends and middle, as the desktop does. An arc takes its centre, unless the click is within MATE_END_SHARE
+    of the chord of one end. With no click: the centre, else the middle, else the first role. `plane` is
+    {origin, xdir, normal} and `sketch` the solved sketch dict (sketchref's shapes). KernelError for an unknown id."""
+    from . import sketchref
+    roles = sketchref.roles(sketch, eid)
+    if len(roles) == 1:
+        return roles[0]
+    if point is None:
+        return "centre" if "centre" in roles else "mid" if "mid" in roles else roles[0]
+    at = {r: np.asarray(sketchref.frame(plane, sketch, eid, r)["o"], float) for r in roles}
+    gap = {r: float(np.linalg.norm(at[r] - np.asarray(point, float))) for r in roles}
+    if "centre" in roles:
+        ends = [r for r in roles if r != "centre"]
+        chord = float(np.linalg.norm(at[ends[0]] - at[ends[-1]])) if len(ends) > 1 else 0.0
+        near = min(ends, key=gap.__getitem__)
+        return near if gap[near] <= MATE_END_SHARE * chord else "centre"
+    return min(roles, key=gap.__getitem__)
+
+
+def mate_sketch_item(sr, sid, eid, point=None):
+    """The ("sketch", ref) item of a pick of entity `eid` of the sketch `sid` (`sr`: its SketchResult) for a Mate
+    connector: the reference run_mate_connector takes, {sketch, entity, role, etype, sig} (ADR 0011), the role from
+    `mate_sketch_role`. None when the sketch has no such entity or it offers no place."""
+    from . import sketchref
+    sk = sr.sketch.to_dict() if hasattr(sr.sketch, "to_dict") else sr.sketch
+    plane = {"origin": sr.plane.origin, "xdir": sr.plane.xdir, "normal": sr.plane.normal}
+    try:
+        role = mate_sketch_role(plane, sk, eid, point)
+        d = sketchref.describe(sk, eid, role)
+    except K.KernelError:
+        return None
+    return ("sketch", {"sketch": sid, "entity": eid, "role": role, "etype": d["etype"], "sig": d["sig"]})
 
 
 def mate_owner_options(params, parts, sketches):
     """[[id, label]] for the Owner part choice, as the desktop's combo: the first option, id "", is "no owner chosen"
-    (the picked element's part; the origin connector has no default), then every part, then every sketch."""
-    first = OWNER_PICK if (params.get("ref") or {}).get("origin") else OWNER_SAME
+    (the picked element's part, or for sketch geometry its sketch or the part whose face the sketch is on; the origin
+    connector has no default), then every part, then every sketch."""
+    ref = params.get("ref") or {}
+    first = OWNER_PICK if ref.get("origin") else OWNER_SAME_SKETCH if ref.get("sketch") else OWNER_SAME
     return [["", first]] + [[str(i), str(n)] for i, n in parts] + [[str(i), f"{n} (sketch)"] for i, n in sketches]
 
 

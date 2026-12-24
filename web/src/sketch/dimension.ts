@@ -9,7 +9,7 @@ import type { SketchPointerTool, SketchStore, SketchTransport } from './store'
 import type { SketchConstraint, SketchData, Uv } from './wire'
 
 /** The kinds of dimension the server makes (sketch.dimension's `made.type`). */
-export type DimensionType = 'distance' | 'hdistance' | 'vdistance' | 'radius' | 'diameter' | 'angle'
+export type DimensionType = 'distance' | 'hdistance' | 'vdistance' | 'radius' | 'diameter' | 'angle' | 'offset'
 
 /** What a dimension on the picks would be: its type, the value it measures now (mm; degrees for an angle), and the refs the server stores for it. */
 export interface DimensionSpec {
@@ -99,6 +99,18 @@ function dimensionOptions(sk: SketchData, a: string, b: string | null, pos: Uv |
   const A = P(pa ?? undefined)
   const B = P(pb ?? undefined)
   if (!pa || !pb || !A || !B) return null
+  if ((ta === 'circle' || ta === 'arc') && (tb === 'circle' || tb === 'arc') && len(sub(A, B)) < 1e-6) {
+    // two circles or arcs about one centre: the gap between the curves, as the offset dimension [larger, smaller]
+    const radius = (id: string): number => {
+      const e = sk.entities[id]
+      const p1 = P(e?.p1)
+      const c = P(e?.c)
+      return e?.type === 'arc' ? (p1 && c ? len(sub(p1, c)) : 0) : (e?.r ?? 0)
+    }
+    const ra = radius(a)
+    const rb = radius(b)
+    if (Math.abs(ra - rb) > 1e-6) return one('offset', ra > rb ? [a, b] : [b, a], Math.abs(ra - rb))
+  }
   let type: DimensionType = 'distance'
   if (pos !== null && Math.abs(A[0] - B[0]) > 1e-6 && Math.abs(A[1] - B[1]) > 1e-6) {
     const inU = Math.min(A[0], B[0]) <= pos[0] && pos[0] <= Math.max(A[0], B[0])
@@ -112,8 +124,8 @@ function dimensionOptions(sk: SketchData, a: string, b: string | null, pos: Uv |
 
 /**
  * The kinds of dimension the picks can take, in the order the chooser lists them (the server's `sketch_ops.dim_kinds`): two
- * points (or centres) distance, hdistance, vdistance; two lines angle and distance, or only distance when parallel; anything
- * else the one kind `dimensionSpec` gives. Empty when the picks take no dimension.
+ * points (or centres) distance, hdistance, vdistance; two circles or arcs about one centre (and not the same size) offset,
+ * the gap between them; two lines angle and distance, or only distance when parallel; anything else the one kind `dimensionSpec` gives. Empty when the picks take no dimension.
  */
 export function dimensionKinds(sk: SketchData, a: string, b: string | null): DimensionType[] {
   const got = dimensionOptions(sk, a, b, null)
@@ -123,7 +135,8 @@ export function dimensionKinds(sk: SketchData, a: string, b: string | null): Dim
 /**
  * The dimension the picks take, as the server's `sketch_ops.dim_spec` decides it (the desktop's Dimension tool): one line
  * its length, one circle its diameter, one arc its radius; two lines an angle, or their distance when parallel; a point
- * (or a circle's or arc's centre) and a line, or two points, a distance. Two points far apart in both directions take a
+ * (or a circle's or arc's centre) and a line, or two points, a distance; two circles or arcs about one centre an offset (refs
+ * [larger, smaller]): the gap between the two curves. Two points far apart in both directions take a
  * horizontal or vertical distance when `pos` lies beside their box. `kind` asks for one of `dimensionKinds` instead (two
  * lines that are not parallel: the distance of the end of `b` farther from the line `a`). Null when the picks take no
  * dimension, or not that kind. `a` and `b` are ids of points or entities; `b` is null for one item.
@@ -198,7 +211,7 @@ export function labelPlace(sk: SketchData, spec: DimensionSpec, at: Uv): Uv {
 export const padText = (type: string, value: number): string => `${formatValue(value)} ${type === 'angle' ? 'deg' : 'mm'}`
 
 /** A kind's name on the chooser: short, so three fit across the pad. */
-export const KIND_NAMES: Record<DimensionType, string> = { distance: 'Distance', hdistance: 'Horizontal', vdistance: 'Vertical', radius: 'Radius', diameter: 'Diameter', angle: 'Angle' }
+export const KIND_NAMES: Record<DimensionType, string> = { distance: 'Distance', hdistance: 'Horizontal', vdistance: 'Vertical', radius: 'Radius', diameter: 'Diameter', angle: 'Angle', offset: 'Offset' }
 
 const LABELS: Record<string, string> = { distance: 'Distance', hdistance: 'Horizontal distance', vdistance: 'Vertical distance', radius: 'Radius', diameter: 'Diameter', angle: 'Angle', offset: 'Offset' }
 
@@ -255,7 +268,7 @@ export interface DimensionDeps {
 
 /**
  * The Dimension tool (I7.11). Commit on one item (a line, a circle, an arc) or on two (two points, a point and a line, two
- * lines), then Commit once more where the label goes: the pad opens on the measured value and Enter sends sketch.dimension.
+ * lines, two circles or arcs about one centre for the gap between them), then Commit once more where the label goes: the pad opens on the measured value and Enter sends sketch.dimension.
  * Where the label goes decides distance, horizontal or vertical distance for two points, as on the desktop; when the picks can
  * take more than one kind (two points; two lines that are not parallel) the pad's chooser changes it before Enter (F39), and
  * the dimension about to be made is drawn on the view while the pad is open. A double tap on

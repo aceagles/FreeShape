@@ -459,7 +459,8 @@ dimension as its "expr", as the desktop does.
                 dimension as the desktop's Dimension tool does (sketch_ops.dim_spec). The client sends picks, never the
                 constraint type: one line gives its length (distance), one circle its diameter, one arc its radius, two
                 lines the angle (degrees) or, when parallel, their distance; a point or a circle or arc centre with a
-                line, or two points or centres, a distance. Two points far apart in both directions give an hdistance
+                line, or two points or centres, a distance; two circles or arcs about one centre (and not the same
+                size) an offset, the gap between the two curves, stored with refs [larger, smaller]. Two points far apart in both directions give an hdistance
                 or vdistance when `pos` (where the number sits, kept at that offset as the geometry moves) lies beside
                 their box. "kind" (the field is not "type") names the dimension instead, as a client's chooser does:
                 distance, hdistance or vdistance for two points or centres; distance for two lines that are not

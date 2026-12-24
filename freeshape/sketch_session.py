@@ -497,7 +497,8 @@ class SketchSession:
         """{"picks": [id] or [id, id], "pos"?: [u, v], "kind"?: name, "value"?: number or expression}: add a dimension
         between the picked points / entities as the desktop's Dimension tool does (sketch_ops.dim_spec), as one step.
         One line: its length; one circle: diameter; one arc: radius; two lines: the angle, or, parallel, their distance;
-        a point and a line or two points: a distance; two points far apart in both directions take a horizontal or
+        a point and a line or two points: a distance; two circles or arcs about one centre: an offset, the gap between
+        them (the larger radius less the smaller); two points far apart in both directions take a horizontal or
         vertical distance when `pos` (where the number sits) lies beside their box. `kind` names the dimension instead
         (a client's chooser): distance, hdistance or vdistance for two points; distance for two lines that are not
         parallel (one end of the second from the first, sketch_ops.dim_spec); otherwise it must be what the picks give
@@ -518,11 +519,12 @@ class SketchSession:
         want = body.get("kind")
         if want is not None and want not in DIMENSIONS:
             raise SketchError(f"dimension.kind: must be one of {', '.join(sorted(DIMENSIONS - {'offset'}))}")
-        if want == "offset":
-            raise SketchError("dimension.kind: an offset dimension is made by the offset, and set with dimension.set")
         value = body.get("value")
         first, second = picks[0], picks[1] if len(picks) == 2 else None
         kinds = OPS.dim_kinds(self.sk, first, second)
+        if want == "offset" and "offset" not in kinds:
+            raise SketchError("dimension.kind: an offset dimension is the gap between two circles or arcs about one "
+                              "centre; any other is made by the offset, and set with dimension.set")
         if not kinds:
             raise SketchError("dimension.picks: these items take no dimension")
         if want is not None and want not in kinds:

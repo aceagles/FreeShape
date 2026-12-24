@@ -2574,15 +2574,19 @@ class Viewport(QOpenGLWidget):
                     continue
                 sk = sr.sketch
                 helpers = sk.helper_ids()
-                ids = []
+                ids, entity = [], {}
                 for eid, e in sk.entities.items():
                     if eid in helpers or e["type"] == "text":
                         continue
                     ids += [e[k] for k in ("p1", "p2", "c", "p") if k in e]
+                    if e["type"] == "point":
+                        entity.setdefault(e["p"], eid)
                 for ptid in dict.fromkeys(ids):
                     if ptid in sk.points:
                         P.append(sr.plane.to_world(*sk.points[ptid]))
-                        owner.append((fid, ptid))
+                        # a sketch point entity is named itself, as this fork's picks do (the connector dialog and
+                        # its snap dots key on it); a line end or a centre by its point (picking takes both)
+                        owner.append((fid, entity.get(ptid, ptid)))
             self._spts = (np.array(P, float).reshape(-1, 3), owner)
         return self._spts
 

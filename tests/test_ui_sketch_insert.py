@@ -84,11 +84,14 @@ def test_insert_studio_sketch_is_a_controller_command(win):
 
 
 def test_parts_path_draws_nothing_for_an_edges_only_shape(win):
-    """What show_scene's part path did before this card: an instance with edges and no faces is skipped."""
+    """The viewport's part path gives an instance with edges and no faces no faces; since upstream's Helix (a part
+    that is only curves) it does draw the edges, so show_scene keeps a sketch instance out of it."""
     iid = win.asm.insert_studio_sketch(win.studio.uid, win.sk_ids[0])
     vp = win.asm.vp
     vp.set_scene([(iid, win.doc.parts[iid].shape, (0.5, 0.5, 0.5))], [], [])
-    assert vp._batch["nedge"] == 0 and vp._batch["ntri"] == 0 and iid not in vp._batch["ranges"]
+    assert vp._batch["ntri"] == 0
+    win.asm.show_scene()
+    assert iid not in vp._batch["ranges"]
 
 
 def test_show_scene_hands_the_viewport_the_sketch_and_hiding_removes_it(win):

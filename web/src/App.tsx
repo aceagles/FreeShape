@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { fetchHealth } from './health'
-import { installSurfaceGuards } from './input/surface'
+import { installSurfaceGuards, installZoomGuards } from './input/surface'
 import { installDropGuard } from './viewport/fileDrop'
 import { Home } from './home/Home'
 import type { BuildCheck } from './net/buildCheck'
@@ -29,6 +29,7 @@ export function App({ store, build }: { store: ConnectionStore; build?: BuildChe
   const { ended } = useConnection(store)
 
   useEffect(() => installSurfaceGuards(), [])
+  useEffect(() => installZoomGuards(), [])
   useEffect(() => installDropGuard(), [])
 
   useEffect(() => {

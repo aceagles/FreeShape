@@ -1551,7 +1551,7 @@ class FeatureDialog(_ResizableFrame):
             return row
         if t == "check":
             cb = QCheckBox(spec["label"])
-            cb.setChecked(bool(p.get(spec["key"])))
+            cb.setChecked(bool(p.get(spec["key"], spec.get("default"))))     # absent: the row's default (draft2)
             cb.toggled.connect(lambda v, k=spec["key"]: self._set(k, v))
             h.addWidget(cb)
             self.widgets[spec["key"]] = cb

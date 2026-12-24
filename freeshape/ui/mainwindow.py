@@ -7681,7 +7681,10 @@ class MainWindow(QMainWindow):
             "See the LICENSE file for details.</p>"
             "<p>Built on open-source libraries including the Open CASCADE Technology geometry kernel (LGPL 2.1) "
             "and Qt / PySide6 (LGPL 3) — see THIRD-PARTY-NOTICES.txt.</p>"
-            "<p><a href='https://github.com/richiewillmott/FreeShape'>github.com/richiewillmott/FreeShape</a></p>"))
+            "<p>This build is the aceagles fork — releases and issues: "
+            "<a href='https://github.com/aceagles/FreeShape'>github.com/aceagles/FreeShape</a></p>"
+            "<p>Based on Richard Willmott's FreeShape: "
+            "<a href='https://github.com/richiewillmott/FreeShape'>github.com/richiewillmott/FreeShape</a></p>"))
 
     # ------------------------------------------------------------------ variables table
     def show_variables(self):

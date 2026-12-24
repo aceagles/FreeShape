@@ -9,6 +9,8 @@ variable the config names in `metrics_token_env` (default FS_METRICS_TOKEN), nev
     freeshape_worker_rss_bytes{document,tab}  gauge   resident memory of each tab's worker (VmRSS; Linux)
     freeshape_edit_seconds              histogram  time to apply and commit one edit
     freeshape_clients                   gauge      clients the live channel knows (connected or inside their expiry)
+    freeshape_drag_rtt_seconds          histogram  round trip of each sketch drag move, from POST /diagnostics/drag (I7.4)
+    freeshape_drag_solve_seconds        histogram  the host's solve time of each drag move, from the same samples
 
 In hosted mode a log line is a JSON object on stderr: `ts` (UTC, ISO 8601), `level`, `msg`, and `person`,
 `document`, `workspace`, `route`, `status`, `ms` (null where a line has no such thing). Folder mode keeps its text.
@@ -23,6 +25,7 @@ import time
 METRICS_PATH = "/metrics"
 DEFAULT_TOKEN_ENV = "FS_METRICS_TOKEN"
 EDIT_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0)   # seconds
+DRAG_BUCKETS = (0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64)                       # seconds: 10 ms to 640 ms
 LOG_FIELDS = ("person", "document", "workspace", "route", "status", "ms")
 
 
@@ -62,7 +65,7 @@ def _label(value):
     return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
-def render(histogram, open_documents, workers, clients):
+def render(histogram, open_documents, workers, clients, drag_rtt=None, drag_solve=None):
     """The exposition text. `workers` is [(document id, tab id, rss bytes or None)], one per worker process."""
     out = ["# HELP freeshape_open_documents Documents open in this server.",
            "# TYPE freeshape_open_documents gauge",
@@ -80,6 +83,10 @@ def render(histogram, open_documents, workers, clients):
             "# HELP freeshape_clients Clients known to the live channel.",
             "# TYPE freeshape_clients gauge",
             f"freeshape_clients {clients}"]
+    for name, hist, help_ in (("freeshape_drag_rtt_seconds", drag_rtt, "Round trip of a sketch drag move."),
+                              ("freeshape_drag_solve_seconds", drag_solve, "Solve time of a sketch drag move.")):
+        if hist is not None:
+            out += [f"# HELP {name} {help_}", f"# TYPE {name} histogram", *hist.lines(name)]
     return "\n".join(out) + "\n"
 
 

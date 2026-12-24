@@ -537,9 +537,10 @@ is equal to, inside or around the Documents root, a served or registered Documen
 another export root, so a saved export can never replace a Document or a library file. An export root is not listed or
 browsed (GET /files/<export root> is 404) and a file root is never written to.
   POST /diagnostics/drag  body (application/json, at most 64 KiB): {"session", "client", "ua": text, "samples": [at most 500
-                         {"rtt_ms", "solve_ms", "t"}: finite numbers, not negative]}; needs a data dir (404 without);
+                         {"rtt_ms", "solve_ms", "t"}: finite numbers, not negative]}; needs a data dir (404 without, unless --hosted);
                          appended as one JSON line to <data dir>/diagnostics/drag-rtt.jsonl (a fixed path); 204, else 400
-                         (scripts/hosted/drag_rtt.py summarises the file)
+                         (scripts/hosted/drag_rtt.py summarises the file). Under --hosted
+                         the samples also feed /metrics' freeshape_drag_rtt_seconds and freeshape_drag_solve_seconds
   POST .../tabs/<tab>/export  body (application/json, at most MAX_BODY): {"root": an export root's name, "name": file
                          name (optional; the tab's name), "format": "step" | "stl", "parts", "preset", "defl", "angle",
                          "ascii" (as the GET route; "parts" a list of ids), "replace": true | false (default false)}.
@@ -1200,9 +1201,11 @@ class _Server:
         self.session_factory = hosted.session if hosted is not None else _folder_session    # (doc id, folder) -> session
         self.identity = identity                                 # I2.1: a hosted identity.Resolver; None: no check
         self.edit_seconds = None                                 # I7.3: the hosted edit histogram (hosted/metrics.py)
+        self.drag_rtt = self.drag_solve = None                   # I7.4: the hosted drag histograms
         if hosted is not None:
-            from .hosted.metrics import EditHistogram
+            from .hosted.metrics import DRAG_BUCKETS, EditHistogram
             self.edit_seconds = EditHistogram()
+            self.drag_rtt, self.drag_solve = EditHistogram(DRAG_BUCKETS), EditHistogram(DRAG_BUCKETS)
         if identity is not None:
             from .hosted.identity import REQUEST_KEY, authenticate
             self._authenticate = authenticate
@@ -1925,13 +1928,16 @@ class _Server:
             except Exception:                                    # noqa: BLE001  (a session that is closing)
                 continue
             workers += [(d.id, tab, M.rss_bytes(pid)) for tab, pid in sorted(pids.items())]
-        text = M.render(self.edit_seconds, len(self.docs), workers, len(self.clients.ids()))
+        text = M.render(self.edit_seconds, len(self.docs), workers, len(self.clients.ids()),
+                        self.drag_rtt, self.drag_solve)
         return self._send(200, text.encode("utf-8"), "text/plain; version=0.0.4; charset=utf-8")
 
     async def _drag_samples(self, body):
         """POST /diagnostics/drag: one batch of the client's drag timings, appended as a JSON line to
-        `<data dir>/diagnostics/drag-rtt.jsonl`; 204. Anything malformed is a 400 and nothing is written."""
-        if self.data_dir is None:
+        `<data dir>/diagnostics/drag-rtt.jsonl`; 204. Anything malformed is a 400 and nothing is written. Under
+        --hosted (which needs an identity, so a request without one never gets here) the samples also feed the
+        histograms freeshape_drag_rtt_seconds and freeshape_drag_solve_seconds, whether or not there is a data dir."""
+        if self.data_dir is None and self.hosted is None:
             return self._fail(404, "not found")
         samples = body.get("samples")
         if (not isinstance(samples, list) or len(samples) > DRAG_SAMPLES
@@ -1948,6 +1954,12 @@ class _Server:
                     return self._fail(400, f"{k} must be a finite number, not negative")
                 row[k] = v
             clean.append(row)
+        if self.hosted is not None:
+            for row in clean:
+                self.drag_rtt.observe(row["rtt_ms"] / 1000)
+                self.drag_solve.observe(row["solve_ms"] / 1000)
+        if self.data_dir is None:
+            return self._send(204, b"", "application/json")
         line = json.dumps({"session": body["session"], "client": body["client"], "ua": body["ua"], "samples": clean},
                           separators=(",", ":")) + "\n"
         path = os.path.join(self.data_dir, *DRAG_FILE)

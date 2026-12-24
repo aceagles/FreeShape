@@ -33,7 +33,7 @@
 }
 .share-fixed {
   flex: none;
-  padding: 0 var(--sp-8);
+  padding: 0;
 }
 .share-role {
   flex: none;
@@ -47,6 +47,10 @@
 .share-add .modal-input {
   flex: 1;
   min-width: 0;
+}
+/* Done sits clear of the add row, not against it */
+.share-dialog .modal-buttons {
+  margin-top: var(--sp-12);
 }
 /* the signed-in person, at the right of a top bar */
 .person-chip {
@@ -62,10 +66,17 @@
 .share-button {
   flex: none;
   height: var(--touch);
-  padding: 0 var(--sp-14);
+  padding: 0 var(--sp-8);
   border: 1px solid var(--c-line);
   border-radius: var(--r-sm);
   background: var(--c-white);
   color: var(--c-ink);
   cursor: pointer;
+}
+
+/* The Share button and the person's name take room from a 1024 px top bar. The Document's name gives it up first, so the
+   tab and the add-tab button are not clipped. */
+.top-bar:has(.person-chip) .top-bar-name {
+  flex: 0 100 auto;
+  min-width: 5em;
 }

@@ -19,7 +19,14 @@ def test_versions_compare_as_numbers_and_odd_ones_never_count_as_newer():
     assert updates.is_newer("v2.10.0", "2.9.9") and updates.is_newer("2.7.0.1", "2.7.0")
     for same_or_older in ("2.7.0", "v2.7", "2.6.9"):
         assert not updates.is_newer(same_or_older, "2.7.0")
-    for odd in (None, "", "latest", "3.0.0-beta1", "3.0 <b>", "9" * 5000):
+    # the fork's own builds: 3.4.0-fork.N is the Nth build on upstream's 3.4.0
+    assert updates.is_newer("v3.4.0-fork.2", "3.4.0-fork.1") and updates.is_newer("3.4.0-fork.1", "3.4.0")
+    assert updates.is_newer("3.4.0-fork.10", "3.4.0-fork.9") and updates.is_newer("3.4.1", "3.4.0-fork.7")
+    assert updates.is_newer("3.5.0-fork.1", "3.4.0-fork.7")
+    for same_or_older in ("3.4.0-fork.2", "3.4.0-fork.1", "3.4.0", "v3.3.9-fork.9"):
+        assert not updates.is_newer(same_or_older, "3.4.0-fork.2")
+    assert "aceagles/FreeShape" in updates.API and "aceagles/FreeShape" in updates.RELEASES
+    for odd in (None, "", "latest", "3.0.0-beta1", "3.0 <b>", "9" * 5000, "3.4.0-fork", "3.4.0-fork.x", "3.4.0-fork.1.2"):
         assert updates.parse_version(odd) is None and not updates.is_newer(odd, "2.7.0")
 
 

@@ -8,6 +8,7 @@ import { Icon, paths } from '../shell/icons'
 import { useMode } from '../shell/mode'
 import { StudioChoiceRow, TickTabs } from './derivedRows'
 import type { TickList } from './derivedRows'
+import { chosenFeatures, FEATURE_WORDS, FeatureCandidates, labelWithoutListNote, useFeatureField, wantsFeatures, wantsOnlyFeatures } from './featureField'
 import { CheckRow, ChoiceRow, DesktopCheckRow, DesktopChoiceRow, DesktopNumberRow, DesktopTextRow, FlipButton, InfoRow, NumberRow, SelectionRow, TextRow } from './fields'
 import type { RowKeys } from './fields'
 import { setManipulatorSink } from './manipulator'
@@ -81,6 +82,8 @@ export function FeatureDialog({ store, documentId, documentName, tab, feature, c
     serverActive: dlg.view?.active ?? null,
     set: dlg.set,
   })
+  // a field that wants features (FS-78) lists them itself; in Desktop mode a row of the feature list fills it too
+  const feat = useFeatureField({ sel, specs: dlg.view?.description.fields ?? null, model: outputs ?? base, edited: dlg.opened?.feature ?? null })
   // Desktop mode (card I9.16): numbers are typed in the row; the pad opens only for a pen or a finger on a field
   const desktop = useMode() === 'desktop'
   // the number on the pad: the first number of the dialog opens with it, as in the layout; a tap on another moves it
@@ -257,7 +260,12 @@ export function FeatureDialog({ store, documentId, documentName, tab, feature, c
                     message={sel.refusal?.key === key ? sel.refusal.text : null}
                     onActivate={() => sel.activate(key)}
                     onRemove={(n) => sel.remove(key, n)}
-                  />
+                    // the feature list is under the dialog in Tablet mode: the label's note about it is dropped there
+                    title={!desktop && wantsFeatures(spec) ? labelWithoutListNote(spec.label ?? '') || undefined : undefined}
+                    words={wantsOnlyFeatures(spec) ? FEATURE_WORDS : undefined}
+                  >
+                    {sel.activeKey === key && wantsFeatures(spec) && <FeatureCandidates candidates={feat.candidates} chosen={chosenFeatures(sel.items(key))} onToggle={(id) => feat.toggle(key, id)} />}
+                  </SelectionRow>
                 )
               case 'info':
                 return <InfoRow key={`${key}:${i}`} text={spec.text ?? ''} />

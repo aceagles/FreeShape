@@ -6,12 +6,14 @@ standard rows only. The Hole is also made with the desktop's own dialog in MainW
 files compared. Each test builds its own server on a temp copy of the bracket, so each passes alone by node id."""
 import json
 import os
+import re
 import shutil
 
 import pytest
 
 from freeshape import dialog_schema as DSC
 from freeshape.engine import process as P
+from freeshape.engine import wire
 from test_mate_connector_served import BRACKET, Server
 
 PLAIN = DSC.STANDARD_KINDS + DSC.SIMPLE_KINDS
@@ -148,3 +150,150 @@ def test_a_move_dialog_has_only_standard_kinds(bracket):
     assert types["move"]["standard"] is True and "move" not in DSC.custom_feature_types()
     got = new_dialog(s, "move")
     assert got["description"]["custom"] == [] and all(f["standard"] and f["kind"] in PLAIN for f in got["description"]["fields"])
+
+
+# ---------------------------------------------------------------------- I3.12: the Split tools row
+
+from test_serve_feature_coverage import Studio, pick, near, BOX, FRONT   # noqa: E402
+
+RIGHT = {"kind": "std", "name": "Right"}
+
+
+@pytest.fixture
+def studio(tmp_path):
+    s = Studio(tmp_path)
+    try:
+        yield s
+    finally:
+        s.close()
+
+
+def split_dialog(s, pid, face_index):
+    """A new Split dialog with the box as its part and two tools: the Right plane and one face of the box."""
+    face = s.item(pick(pid, "face", face_index), ["face"])
+    got = s.start("split", [{"part": pid, "kind": "part"}])
+    up = s.call("POST", s.tab(f"dialog/{got['dialog']}/update"),
+                {"values": {"tools": [{"kind": "plane", "ref": RIGHT}, face]}})
+    assert not up["errors"]
+    return got["dialog"], up
+
+
+def rows_of(up, group):
+    return [f for f in up["description"]["fields"] if f.get("group") == group]
+
+
+def test_a_split_with_a_plane_and_a_face_tool_describes_two_groups_of_standard_rows(studio):
+    s = studio
+    pid = s.box()
+    dialog, up = split_dialog(s, pid, s.face(pid, (1, 0, 0)))
+    d = up["description"]
+    assert d["custom"] == [] and all(f["standard"] and f["kind"] in PLAIN for f in d["fields"])
+    one, two = rows_of(up, "split_tool_0"), rows_of(up, "split_tool_1")
+    assert [(f["key"], f["kind"]) for f in one] == [("tool0_name", "info"), ("tool0_both", "check"), ("tool0_flip", "check")]
+    assert [(f["key"], f["kind"]) for f in two] == [("tool1_name", "info"), ("tool1_trim", "check"),
+                                                    ("tool1_both", "check"), ("tool1_flip", "check")]
+    assert one[0]["text"] == "1. Right plane" and two[0]["text"] == "2. Face"
+    assert [f["visible"] for f in one[1:]] == [True, False]                  # Flip shows once a side is dropped
+    assert up["values"]["tool0_both"]["value"] is True and up["values"]["tool1_trim"]["value"] is False
+    types = {t["type"]: t for t in s.types()}
+    assert types["split"]["standard"] is True and "split" not in DSC.custom_feature_types()
+    gone = s.call("POST", s.tab(f"dialog/{dialog}/update"), {"values": {"tools": [{"kind": "plane", "ref": RIGHT}]}})
+    assert [f["key"] for f in gone["description"]["fields"] if re.fullmatch(r"tool\d+_.*", f["key"])] == \
+        ["tool0_name", "tool0_both", "tool0_flip"]                           # the rows follow the tools
+    s.call("POST", s.tab(f"dialog/{dialog}/update"), {"values": {"tool1_both": False}}, expect=400)
+
+
+def test_unticking_keep_both_sides_and_flipping_changes_the_split_and_the_arrow_flips_it(studio):
+    s = studio
+    pid = s.box()
+    dialog, _up = split_dialog(s, pid, s.face(pid, (1, 0, 0)))
+    up = s.call("POST", s.tab(f"dialog/{dialog}/update"), {"values": {"tool0_both": False}})
+    assert rows_of(up, "split_tool_0")[2]["visible"] is True
+    up = s.call("POST", s.tab(f"dialog/{dialog}/update"), {"values": {"tool0_flip": True}})
+    assert up["values"]["tool0_both"]["value"] is False and up["values"]["tool0_flip"]["value"] is True
+    import time
+    deadline = time.monotonic() + 120                # the preview is built off the request; poll for its answer
+    while True:
+        status, raw = s.request("GET", s.tab(f"dialog/{dialog}/preview"))
+        if status == 200 and wire.from_wire(raw).manipulators:
+            break
+        assert time.monotonic() < deadline, (status, raw)
+        time.sleep(0.2)
+    (arrow,) = wire.from_wire(raw).manipulators                  # one arrow: the Right plane keeps one side, the face both
+    assert arrow["field"] == "tool0_arrow" and arrow["flip"] == "tool0_flip" and arrow["label"] == "Keep 1"
+    assert arrow["value"] < 0                                    # drawn on the flipped side
+    up = s.call("POST", s.tab(f"dialog/{dialog}/update"), {"values": {"tool0_arrow": 5, "tool0_flip": False}})
+    assert up["errors"] == {} and up["values"]["tool0_flip"]["value"] is False       # a drag sends length and side
+
+
+def _desktop_split(tmp_path, path, pid, items, steps):
+    """Make the Split with the desktop's own dialog in MainWindow(engine=True), then save."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6.QtWidgets")
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication, QMessageBox
+    from freeshape.ui import home as H
+    from freeshape.ui import mainwindow as MW
+    mp = pytest.MonkeyPatch()
+    root = tmp_path / "desk"
+    for d in ("autosave", "thumbs", "appdata"):
+        os.makedirs(root / d, exist_ok=True)
+    mp.setenv("FREESHAPE_DATA_DIR", str(root / "appdata"))
+    mp.setenv("FREESHAPE_NO_RECOVERY", "1")
+    mp.setenv("FREESHAPE_NO_HOME", "1")
+    app = QApplication.instance() or QApplication([])
+    mp.setattr(MW.MainWindow, "autosave_root", staticmethod(lambda: str(root / "autosave")))
+    mp.setattr(MW.MainWindow, "autosave_dir", classmethod(lambda cls: str(root / "autosave")))
+    mp.setattr(H, "thumbs_dir", lambda: str(root / "thumbs"))
+    for n in ("warning", "critical", "information"):
+        mp.setattr(QMessageBox, n, lambda *a, **k: QMessageBox.Ok)
+    w = MW.MainWindow(engine=True)
+    try:
+        w.settings = QSettings(str(root / "settings.ini"), QSettings.IniFormat)
+        w.open_document(path)
+        assert w.studio_engine.settle(240)
+        w.start_feature("split")
+        d = w.dialog
+        d.fields["parts"].items = [("part", pid)]
+        d.fields["tools"].items = [(k, r) for k, r in items]
+        d._fields_changed()
+        for i, key, value in steps:
+            d._split_set(i, key, value)
+        app.processEvents()
+        d.accept()
+        assert w.studio_engine.settle(120)
+        assert [f["type"] for f in w.doc.features][-1] == "split"
+        app.processEvents()
+        assert w.save()
+        app.processEvents()
+        return w.folder.path
+    finally:
+        w.studio_engine.shutdown()
+        w.close()
+        P.SPARES.clear()
+        mp.undo()
+
+
+def test_a_split_made_in_the_browser_saves_the_bytes_the_desktop_saves(tmp_path):
+    s = Studio(tmp_path / "web")
+    try:
+        pid = s.box()
+        face = s.item(pick(pid, "face", s.face(pid, (1, 0, 0))), ["face"])
+        s.call("POST", f"/documents/{s.doc}/save")
+        shutil.copytree(os.path.join(s.root, "Doc"), str(tmp_path / "desk0"),
+                        ignore=shutil.ignore_patterns(".freeshape-lock*"))       # the server holds the lock
+        dialog, _up = split_dialog(s, pid, s.face(pid, (1, 0, 0)))
+        for change in ({"tool0_both": False}, {"tool0_flip": True}):
+            s.call("POST", s.tab(f"dialog/{dialog}/update"), {"values": change})
+        s.call("POST", s.tab(f"dialog/{dialog}/update"), {"values": {"tool1_trim": True}})
+        s.call("POST", s.tab(f"dialog/{dialog}/accept"))
+        s.call("POST", f"/documents/{s.doc}/save")
+        web_path = os.path.join(s.root, "Doc")
+    finally:
+        s.close()
+    desk_path = _desktop_split(tmp_path, str(tmp_path / "desk0"), pid,
+                               [("plane", RIGHT), (face["kind"], face["ref"])],
+                               [(0, "both", False), (0, "flip", None), (1, "trim", True)])
+    made, want = _tab_text(web_path)["features"][-1], _tab_text(desk_path)["features"][-1]
+    assert made["type"] == "split" and made["params"]["tools"][0] == {"kind": "plane", "ref": RIGHT, "both": False, "flip": True}
+    assert json.dumps(made, indent=1) == json.dumps(want, indent=1)

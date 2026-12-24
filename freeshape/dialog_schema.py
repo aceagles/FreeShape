@@ -1079,7 +1079,7 @@ def startable_feature_types():
 # in the browser saves the bytes the desktop saves for the same choices. Only a source in this Document: another
 # Document and a Version pin stay on the desktop.
 
-SERVED_TYPES = ("derived", "mate_connector", "variable_studio_ref", "hole")       # hand-built on the desktop, all standard rows in the server's dialog
+SERVED_TYPES = ("derived", "mate_connector", "variable_studio_ref", "hole", "split")       # hand-built on the desktop, all standard rows in the server's dialog
 
 DESKTOP_ONLY = "Desktop only for now"
 # the desktop's notes, word for word (freeshape/ui/dialogs.py)
@@ -1400,6 +1400,131 @@ def hole_default_sketch(params, sketches, is_new):
         hole_set_sketch(str(sketches[-1][0]), params, sketches, is_new)
 
 
+# ---------------------------------------------------------------------- Split tools in the Browser client (I3.12)
+# The desktop draws one line per tool (`_split_rows`): its name, Trim to face boundaries (a face tool), Keep both sides
+# and Flip (shown once a side is dropped). The server's dialog describes each tool as a group of standard rows,
+# keys tool<i>_name (info), tool<i>_trim, tool<i>_both, tool<i>_flip (checks), and writes the desktop's `tools`
+# param as `_split_set` does.
+
+SPLIT_TOOL_KEYS = ("name", "trim", "both", "flip")
+SPLIT_KIND_NAMES = {"plane": "Plane", "face": "Face", "path": "Sketch curve", "surface": "Surface"}
+
+
+def split_tool_name(i, tool):
+    """The name line of tool `i`: its number and what it is (a standard plane by its name)."""
+    ref = tool.get("ref")
+    what = SPLIT_KIND_NAMES.get(tool["kind"], str(tool["kind"]).title())
+    if tool["kind"] == "plane" and isinstance(ref, dict) and ref.get("kind") == "std":
+        what = f"{ref.get('name')} plane"
+    return f"{i + 1}. {what}"
+
+
+def split_tool_specs(params):
+    """The schema rows of the Split tools of `params`, in dialog order: a group per tool, `visible` already decided."""
+    out = []
+    for i, t in enumerate(F.split_tools(params)):
+        group = f"split_tool_{i}"
+        both = bool(t.get("both", True))
+        rows = [{"t": "info", "key": f"tool{i}_name", "text": split_tool_name(i, t)}]
+        if t["kind"] == "face":
+            rows.append(_check(f"tool{i}_trim", "Trim to face boundaries"))
+        rows.append(_check(f"tool{i}_both", "Keep both sides"))
+        rows.append(_check(f"tool{i}_flip", "Flip: keep the other side", visible=lambda p, v=not both: v))
+        out += [dict(r, group=group) for r in rows]
+    return out
+
+
+def split_schema(rows, params):
+    """`rows` (SCHEMAS["split"]) with the split_tools row replaced by the tool groups of `params`."""
+    out = []
+    for r in rows:
+        out += split_tool_specs(params) if r["t"] == "split_tools" else [r]
+    return out
+
+
+def split_describe(params):
+    """describe("split", params) with the tools line as groups of standard rows."""
+    p = dict(params or {})
+    fields = []
+    for s in split_schema(_schema_for("split", p), p):
+        f = _describe_field(s, p)
+        if "group" in s:
+            f["group"] = s["group"]
+        fields.append(f)
+    return {"type": "split", "fields": fields, "custom": [f["key"] for f in fields if not f["standard"]]}
+
+
+def split_tool_of(key):
+    """(index, what) of a tool row key such as "tool1_flip", or None."""
+    import re
+    m = re.fullmatch(r"tool(\d+)_(name|trim|both|flip)", str(key))
+    return (int(m.group(1)), m.group(2)) if m else None
+
+
+def split_value(key, params):
+    """What a tool row shows now, or None when `key` names no tool of `params`."""
+    got = split_tool_of(key)
+    tools = F.split_tools(params)
+    if got is None or got[0] >= len(tools) or got[1] == "name":
+        return None
+    t = tools[got[0]]
+    return bool(t.get("both", True)) if got[1] == "both" else bool(t.get(got[1]))
+
+
+def split_set(key, value, params):
+    """A tool row changed, as the desktop's `_split_set` writes it: Flip toggles the stored flip; Trim off drops the
+    key. Writes `tools` (a copy) and drops an older split's plane and keep."""
+    got = split_tool_of(key)
+    tools = [dict(t) for t in F.split_tools(params)]
+    if got is None or got[0] >= len(tools) or got[1] == "name":
+        return
+    i, what = got
+    if what == "flip":
+        tools[i]["flip"] = bool(value)
+    else:
+        tools[i][what] = bool(value)
+    if what == "trim" and not value:
+        tools[i].pop("trim", None)
+    params["tools"] = tools
+    params.pop("plane", None)
+    params.pop("keep", None)
+
+
+def split_arrows(params, base_state):
+    """The keep-side arrows of a Split's tools as data (the desktop's `_split_arrows`): one for each tool that drops a
+    side, on the manipulator shape. `dir` is the tool's normal, so a drag below the origin sets tool<i>_flip
+    (the arrow's `flip`); its `field` tool<i>_arrow carries the drag length and the dialog ignores it."""
+    p = F.prepare({"id": getattr(base_state, "current_fid", None), "type": "split", "params": dict(params or {})},
+                  base_state)["params"]
+    st = base_state
+    ids = [i for i in p.get("parts", []) if i in st.parts]
+    if not ids:
+        return []
+    lo, hi = np.full(3, 1e18), np.full(3, -1e18)
+    for pid in ids:
+        a, b = K.bbox(st.parts[pid].shape)
+        lo, hi = np.minimum(lo, a), np.maximum(hi, b)
+    size = float(np.linalg.norm(hi - lo)) * 2 + 10
+    centre = (lo + hi) / 2
+    length = max(float(np.linalg.norm(hi - lo)) * 0.25, 1.0)
+    out = []
+    for i, t in enumerate(F.split_tools(p)):
+        if t.get("both", True):
+            continue
+        try:
+            got = K._tool_normal_at(centre, F.split_tool_shape(st, t, centre, size))
+        except Exception:                                    # noqa: BLE001
+            got = None
+        if got is None:
+            continue
+        _d, q, n = got
+        flip0 = bool(t.get("flip"))
+        out.append({"field": f"tool{i}_arrow", "flip": f"tool{i}_flip", "origin": _vec(q), "dir": _vec(n),
+                    "value": -length if flip0 else length, "symmetric": False, "snap": "", "min": None,
+                    "label": f"Keep {i + 1}"})
+    return out
+
+
 def mate_owner_value(params, owners):
     """What the Owner part row shows: the stored owner if the dialog lists it, else the first option (the desktop
     combo's rule; a part since deleted stays stored, and the preview says it is gone)."""
@@ -1687,8 +1812,13 @@ def manipulators(ftype, params, base_state, built=None, fid=None):
     `params` may hold expressions; they are evaluated against `base_state` (the model before the feature).
     `built` is the model with the feature built (a preview's) and `fid` the feature's id in it: an Extrude's arrow
     then follows the way the runner took it (`extrude_arrow`).
-    Extrude and an offset Plane have an arrow, every other type has none (Split's keep-side arrows stay
-    desktop-only). Never raises for a feature that cannot be drawn: it gives []. Qt-free."""
+    Extrude and an offset Plane have an arrow, as does each Split tool that keeps one side (`split_arrows`); every
+    other type has none. Never raises for a feature that cannot be drawn: it gives []. Qt-free."""
+    if ftype == "split":
+        try:
+            return split_arrows(params, base_state)
+        except (K.KernelError, KeyError, IndexError, ValueError):
+            return []
     if ftype not in ("extrude", "plane"):
         return []
     current = getattr(base_state, "current_fid", None)   # prepare() records the feature it is about to run

@@ -222,6 +222,10 @@ def part_item(pid):
     return {"kind": "part", "ref": pid}
 
 
+def part_item_pick(pid):
+    return {"part": pid, "kind": "part"}
+
+
 def feature_item(fid):
     return {"kind": "feature", "ref": fid}
 
@@ -415,6 +419,12 @@ def case_delete_part(s):
     s.drive("delete_part", [{"part": b, "kind": "part"}])
     (p,) = s.outputs().parts
     assert p.id == a and near(s.volume(p), BOX)
+
+
+def case_split(s):
+    pid = s.box()
+    s.drive("split", [part_item_pick(pid)], {}, {"tools": [{"kind": "plane", "ref": {"kind": "std", "name": "Right"}}]})
+    assert len(s.outputs().parts) == 2 and near(s.total(), BOX)            # a plane through the middle: two halves
 
 
 def case_move(s):

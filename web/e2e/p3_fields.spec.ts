@@ -1,8 +1,8 @@
 import type { Page } from '@playwright/test'
 import { expect, test } from '@playwright/test'
 import { openApp } from './support/app.ts'
-import { closeAll } from './support/docs.ts'
-import { dragRollbackTo } from './support/features.ts'
+import { closeAll, idOf } from './support/docs.ts'
+import { dragRollbackTo, featureMenu } from './support/features.ts'
 import { partRow } from './support/parts.ts'
 import { readViewport, settled } from './support/viewport.ts'
 
@@ -80,4 +80,30 @@ test('a Move of a part by 10 in X opens with standard rows and builds', async ({
   await expect(features(page)).toHaveCount(count + 1)
   await expect(features(page).last()).not.toContainText('failed')
   await expect.poll(x).not.toBeCloseTo(before, 3)
+})
+
+// card I3.12: a Split's tools are a group of standard rows each (Keep both sides, Flip, Trim), so the dialog has no desktop-only
+// notice and the tick of a tool changes what the Split builds.
+test('a Split of the bracket by a plane keeps one side and builds into one part', async ({ page }) => {
+  await openApp(page)
+  const doc = await idOf(page.request, 'Bracket')
+  const part = (await readViewport(page)).visiblePartIds[0]!
+  const tool = { kind: 'plane', ref: { kind: 'std', name: 'Front' }, both: true, flip: false }
+  const split = { id: 'F90', type: 'split', name: 'Split 1', suppressed: false, params: { parts: [part], tools: [tool], keep_tools: false } }
+  const res = await page.request.post(`/documents/${doc}/tabs/T1/edit`, { data: { op: 'add_feature', feature: split } })
+  expect(res.ok()).toBe(true)
+  await expect.poll(async () => (await readViewport(page)).parts).toBe(2) // both sides kept: two parts
+  await featureMenu(page, /^Split 1/, 'Edit')
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.locator('.dlg-desktop-only')).toHaveCount(0)
+  const form = page.getByRole('dialog').getByTestId('dialog-form')
+  await expect(form).toContainText('1. Front plane')
+  await expect(form.getByRole('switch', { name: 'Flip: keep the other side' })).toHaveCount(0) // Flip waits for a dropped side
+  await form.getByRole('switch', { name: 'Keep both sides' }).click()
+  await expect(form.getByRole('switch', { name: 'Keep both sides' })).toHaveAttribute('aria-checked', 'false')
+  await expect(form.getByRole('switch', { name: 'Flip: keep the other side' })).toBeVisible()
+  await expect(page.locator('.dlg-desktop-only')).toHaveCount(0)
+  await accept(page)
+  await expect.poll(async () => (await readViewport(page)).parts).toBe(1) // one side kept: one part
+  await expect(page.locator('.panel-row[data-feature][data-state="failed"]')).toHaveCount(0)
 })

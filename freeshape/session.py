@@ -175,7 +175,8 @@ class FeatureDialog:
             DSC.fields_to_params(self.type, self._field_dict(), p)
         self.texts = {}                                    # key -> text of a number field, as typed
         self.errors = {}                                   # key -> why the last input to it was refused
-        self.specs = {s["key"]: s for s in DSC._schema_for(self.type, p) if s.get("key")}
+        self.specs = {}
+        self._read_specs()
         self.preview = None      # the newest preview answered (I5.4): {"n", "data": wire bytes or None, "error"}
         self.owners = owners if self.type == "mate_connector" else None      # I10.4: (parts, sketches) of the model
         self.sketches = sketches if self.type == "hole" else None      # I3.11: (id, name, from circles) the Sketch row lists
@@ -192,8 +193,17 @@ class FeatureDialog:
                 DSC.vsref_default(p, self.derived)         # the desktop's Variable Studio combo picks its first tab
                 self.derived = self.context(p)
 
+    def _read_specs(self):
+        """The rows by key. A Split's tool rows (I3.12) follow its tools, so this is read again when they change."""
+        schema = DSC._schema_for(self.type, self.params)
+        if self.type == "split":
+            schema = DSC.split_schema(schema, self.params)
+        self.specs = {s["key"]: s for s in schema if s.get("key")}
+
     # ---------------------------------------------------------------- reading
     def description(self):
+        if self.type == "split":
+            return DSC.split_describe(self.params)
         if self.derived is not None and self.type == "variable_studio_ref":
             return DSC.vsref_describe(self.params, self.derived)
         if self.derived is not None:
@@ -221,6 +231,10 @@ class FeatureDialog:
                 out[key] = {"value": DSC.hole_sketch_value(self.params, self.sketches)}
                 continue
             if kind not in ("num", "choice", "ops", "check", "text"):
+                continue
+            if self.type == "split" and DSC.split_tool_of(key):          # I3.12: a tool's tick
+                if DSC.split_value(key, self.params) is not None:
+                    out[key] = {"value": DSC.split_value(key, self.params)}
                 continue
             raw = self.params.get(key)
             if kind == "num":
@@ -279,6 +293,10 @@ class FeatureDialog:
         for key, value in changes.items():
             at = f"values.{str(key)[:40]}"
             spec = self.specs.get(key)
+            if spec is None and self.type == "split" and re.fullmatch(r"tool\d+_arrow", str(key)):
+                if isinstance(value, bool) or not isinstance(value, (int, float)):     # I3.12: a keep-side arrow's length
+                    raise SessionError(f"{at}: must be a number")
+                continue
             if spec is None:
                 raise SessionError(f"{at}: no such field")
             kind = spec["t"]
@@ -383,10 +401,16 @@ class FeatureDialog:
         for key, value in parsed.items():
             spec = self.specs[key]
             self.errors.pop(key, None)
+            if self.type == "split" and DSC.split_tool_of(key):          # I3.12: a tool's tick
+                DSC.split_set(key, value, self.params)
+                self._read_specs()
+                continue
             if spec["t"] == "sel":
                 was = list(self.fields_.get(key, []))
                 self.fields_[key] = value
                 DSC.fields_to_params(self.type, self._field_dict(), self.params)
+                if self.type == "split":
+                    self._read_specs()                                # the tools changed: their rows follow
                 stamp = getattr(value, "stamp", None)
                 if self.type == "mate_connector" and key == "element" and value and (stamp or list(value) != was):
                     # I10.4: the stamp of the pick (or none: a stale click and X reference belong to the old element)

@@ -11,7 +11,7 @@ import { canvasCentre, fingerDrag, fingerTap, penStroke, sendPointer, twoFingers
 import type { PointerStep } from './support/pointer.ts'
 import { chooseWithRing, place, regionSpot, screenFor } from './support/draw.ts'
 import { openNewSketch, openSketchFeature, screenOf, settledSketch, uvAt } from './support/sketch.ts'
-import { settled } from './support/viewport.ts'
+import { readViewport, settled } from './support/viewport.ts'
 import { CONFIG_FIXTURE, CONFIG_TABLE_FIXTURE, dropConfigFixture, dropConfigTableFixture, makeConfigFixture, makeConfigTableFixture } from './support/configs.ts'
 import { gizmoOf, openAssemblyTab, readAssembly, settledAssembly } from './support/assembly.ts'
 
@@ -3836,3 +3836,28 @@ shots.push(
   { name: 'mate-dialog-limits', mock: 'dialog', steps: (page) => limitStates(page, false), after: closeAllDiscard },
   { name: 'mate-dialog-limit-held', mock: 'dialog', steps: (page) => limitStates(page, true), after: closeAllDiscard },
 )
+
+/** The bracket with a Split by two planes (Front keeps one side, Right keeps both) added by an edit, its dialog open (card I3.12). */
+async function splitTwoTools(page: Page): Promise<void> {
+  await openApp(page)
+  const doc = await idOf(page.request, 'Bracket')
+  const part = (await readViewport(page)).visiblePartIds[0]!
+  const tools = [
+    { kind: 'plane', ref: { kind: 'std', name: 'Front' }, both: false, flip: false },
+    { kind: 'plane', ref: { kind: 'std', name: 'Right' }, both: true, flip: false },
+  ]
+  const split = { id: 'F90', type: 'split', name: 'Split 1', suppressed: false, params: { parts: [part], tools, keep_tools: false } }
+  const res = await page.request.post(`/documents/${doc}/tabs/T1/edit`, { data: { op: 'add_feature', feature: split } })
+  if (!res.ok()) throw new Error(`add the Split failed: ${res.status()}`)
+  await featureRow(page, /^Split 1/).waitFor()
+  await featureMenu(page, /^Split 1/, 'Edit')
+  await page.getByRole('dialog').getByTestId('dialog-form').waitFor()
+  await settled(page)
+}
+
+shots.push({
+  name: 'split-two-tools',
+  mock: 'dialog',
+  steps: splitTwoTools,
+  after: (page) => closeAll(page.request),
+})

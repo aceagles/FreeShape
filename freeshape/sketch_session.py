@@ -698,6 +698,49 @@ class SketchSession:
         self._step(lambda: out.update(OPS.trim(self.sk, eid, uv)))
         return out
 
+    def offset(self, body):
+        """{"entity": an entity's id, "distance": number or expression, "both"?: bool}: offset the chain holding the
+        entity as the desktop's Offset tool does (sketch_ops.offset), held by one offset dimension. Positive is outward
+        on a closed chain; both also offsets the other way. One step. Returns {"made": [ids], "constraint": the
+        offset dimension's id}."""
+        _only(body, {"entity", "distance", "both"}, "offset")
+        eid = body.get("entity")
+        if not isinstance(eid, str) or eid not in self.sk.entities:
+            raise SketchError("offset.entity: not an entity of the sketch")
+        dist = self._number(body.get("distance"), "offset.distance", positive=False)
+        both = body.get("both", False)
+        if not isinstance(both, bool):
+            raise SketchError("offset.both: must be true or false")
+        out = {}
+
+        def change():
+            out["made"] = OPS.offset(self.sk, eid, dist, both)
+            out["constraint"] = next(c["id"] for c in reversed(self.sk.constraints) if c["type"] == "offset")
+        self._step(change)
+        return out
+
+    def extend(self, body):
+        """{"line": a line's id, "end": "p1" | "p2"}: lengthen that end of the line to the nearest crossing beyond it
+        (sketch_ops.extend). One step. Returns {"point", "target", "from", "to"}. A line with nothing to reach is an
+        error and the sketch stays as it was."""
+        _only(body, {"line", "end"}, "extend")
+        lid = body.get("line")
+        e = self.sk.entities.get(lid) if isinstance(lid, str) else None
+        if e is None or e["type"] != "line":
+            raise SketchError("extend.line: not a line of the sketch")
+        end = body.get("end")
+        if end not in ("p1", "p2"):
+            raise SketchError("extend.end: must be p1 or p2")
+        out = {}
+
+        def change():
+            got = OPS.extend(self.sk, lid, end)
+            if got is None:
+                raise SketchError("extend: nothing lies beyond that end to reach")
+            out.update(got)
+        self._step(change)
+        return out
+
     USE_EDGE_FIELDS = {"pick", "construction"}
 
     def use_edge_pick(self, body):

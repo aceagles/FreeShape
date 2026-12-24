@@ -506,6 +506,11 @@ dimension as its "expr", as the desktop does.
   sketch.trim   {"type": "sketch.trim", "entity": an entity's id, "at": [u, v]}  remove the piece under `at` as the
                 desktop's Trim tool (sketch_ops.trim): a line is cut back to its neighbouring crossings with other lines,
                 circles and arcs; a circle or arc goes whole. made {"removed": id, "made": [ids of the lines left]}.
+  sketch.offset {"type": "sketch.offset", "entity": an entity's id, "distance": number or expression, "both"?: bool}
+                offset the chain holding the entity (sketch_ops.offset), held by one offset dimension; positive is outward
+                on a closed chain, both also goes the other way. made {"made": [ids], "constraint": the offset dimension}.
+  sketch.extend {"type": "sketch.extend", "line": a line's id, "end": "p1" | "p2"}  lengthen that end to the nearest
+                crossing beyond it (sketch_ops.extend). made {"point", "target", "from", "to"}. Nothing to reach is an error.
   sketch.use_edge {"type": "sketch.use_edge", "pick": {"part", "index"}: an `edges[].pick` of sketch.opened or of
                 the newest sketch.frame, "construction"?: bool (default true), "revision"?: the `revision` that came
                 with that edge list}  With "revision", a pick whose list is older than the tab is refused (an error
@@ -3301,7 +3306,9 @@ class _Server:
                       "sketch.cancel": set(), "sketch.constrain": {"tool", "picks"}, "sketch.unconstrain": {"constraint"},
                       "sketch.fits": {"selection"}, "sketch.dimension": {"picks", "pos", "kind", "value"},
                       "sketch.dimension.set": {"constraint", "value", "pos"}, "sketch.fillet": {"point", "radius"},
-                      "sketch.trim": {"entity", "at"}, "sketch.use_edge": {"pick", "construction", "revision"},
+                      "sketch.trim": {"entity", "at"},
+                      "sketch.offset": {"entity", "distance", "both"}, "sketch.extend": {"line", "end"},
+                      "sketch.use_edge": {"pick", "construction", "revision"},
                       "sketch.mirror": {"ids", "line", "preview"},
                       "sketch.linear_pattern": {"ids", "line", "at", "count", "spacing", "floor", "preview"},
                       "sketch.circular_pattern": {"ids", "centre", "count", "angle", "preview"},
@@ -3381,6 +3388,8 @@ class _Server:
                     made = sk.fillet(body)
                 elif kind == "sketch.trim":
                     made = sk.trim(body)
+                elif kind in ("sketch.offset", "sketch.extend"):
+                    made = getattr(sk, kind[7:])(body)
                 elif kind == "sketch.use_edge":
                     made = sk.use_edge(body, got)
                 elif kind in ("sketch.mirror", "sketch.linear_pattern", "sketch.circular_pattern"):

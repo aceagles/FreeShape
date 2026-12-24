@@ -12,6 +12,7 @@ import type { PointerStep } from './support/pointer.ts'
 import { chooseWithRing, place, regionSpot, screenFor } from './support/draw.ts'
 import { openNewSketch, openSketchFeature, screenOf, settledSketch, uvAt } from './support/sketch.ts'
 import { settled } from './support/viewport.ts'
+import { CONFIG_FIXTURE, dropConfigFixture, makeConfigFixture } from './support/configs.ts'
 import { gizmoOf, openAssemblyTab, readAssembly, settledAssembly } from './support/assembly.ts'
 
 /**
@@ -3314,6 +3315,31 @@ export const shots: ShotState[] = [
       await settledSketch(page)
     },
     after: closeAllDiscard,
+  },
+  {
+    // I1.6: a Part Studio with configurations A and B: the picker in the top bar shows the active one
+    name: 'config-picker',
+    mock: null, // the layout has no configuration picker
+    steps: async (page) => {
+      await makeConfigFixture(page.request)
+      await openApp(page, { document: CONFIG_FIXTURE })
+      await page.getByTestId('config-picker').waitFor()
+      await settled(page)
+    },
+    after: async (page) => dropConfigFixture(page.request),
+  },
+  {
+    // I1.6: the picker open: A (active, ticked) and B
+    name: 'config-picker-open',
+    mock: null,
+    steps: async (page) => {
+      await makeConfigFixture(page.request)
+      await openApp(page, { document: CONFIG_FIXTURE })
+      await page.getByTestId('config-picker').click()
+      await page.getByRole('menuitemradio', { name: 'B' }).waitFor()
+      await settled(page)
+    },
+    after: async (page) => dropConfigFixture(page.request),
   },
 ]
 

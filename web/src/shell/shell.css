@@ -1100,3 +1100,27 @@ textarea,
 .shell[data-phone='upright'] .sketch-view-options {
   top: calc(var(--inset) + 52px + var(--sp-8) + 72px + var(--sp-8));
 }
+.config-picker {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  height: var(--touch);
+  max-width: 180px;
+  padding: 0 var(--sp-8);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--c-ink);
+  font-weight: 500;
+  cursor: pointer;
+}
+.config-picker:disabled {
+  opacity: 0.35;
+}
+.config-picker-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

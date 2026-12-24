@@ -1042,6 +1042,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
           onDownload={downloadDocument}
           canExport={exportable}
           onToggleDebug={debug.toggle}
+          configs={studio !== null && studio.configNames.length > 0 ? { names: studio.configNames, active: studio.activeConfig, disabled: readOnly || edits.busy || editingHere !== null || sketch.open, pick: edits.setActiveConfig } : undefined}
           menu={{ commands, state: menuState }}
           palette={{ open: paletteOpen, toggle: () => setPaletteOpen((o) => !o), shortcuts: () => setModal({ kind: 'shortcuts' }) }}
           narrow={width < NARROW_BELOW}

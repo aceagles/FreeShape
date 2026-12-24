@@ -21,6 +21,8 @@ export interface FeatureEdits {
   renamePart(part: string, name: string): Promise<string | void>
   /** `color` is r g b in 0..1, or null for the part's own colour. Resolves false when the edit failed. */
   setPartColor(part: string, color: readonly number[] | null): Promise<boolean>
+  /** Make a configuration the active one (set_active_config, by the row's name). Shared by everyone in the Workspace: the outputs bring it back, nothing is kept here. */
+  setActiveConfig(name: string): void
   undo(): void
   redo(): void
 }
@@ -86,6 +88,7 @@ export function useFeatureEdits({ store, tab, readOnly, documentName, onError }:
       setSuppressed: (feature, value) => void act(value ? 'Could not suppress the feature' : 'Could not unsuppress the feature', { op: 'set_suppressed', feature, value }),
       deleteFeature: (feature) => act('Could not delete the feature', { op: 'delete_features', ids: [feature] }),
       setFeatureHidden: (feature, hidden) => void act(hidden ? 'Could not hide the feature' : 'Could not show the feature', { op: 'set_features_hidden', ids: [feature], value: hidden }),
+      setActiveConfig: (name) => void act('Could not switch the configuration', { op: 'set_active_config', config: name }),
       setPartHidden: (part, hidden) => void act(hidden ? 'Could not hide the part' : 'Could not show the part', { op: 'set_part_override', part, hidden }),
       async renamePart(part, name) {
         if (disabled) return

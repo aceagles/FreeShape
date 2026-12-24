@@ -3775,8 +3775,9 @@ class MainWindow(QMainWindow):
         self._note_git_problem(fd)
         return fd
 
-    def open_document(self, path):
-        """Open a Document folder: one tab per manifest entry."""
+    def open_document(self, path, quiet=False):
+        """Open a Document folder: one tab per manifest entry. quiet: raise errors instead of showing them (for
+        plugins)."""
         if self.folder is not None and os.path.abspath(self.folder.path) == os.path.abspath(path):
             return self.folder
         if not self._close_document():
@@ -3786,6 +3787,8 @@ class MainWindow(QMainWindow):
             fd = doc_folder.FolderDocument.open_document(path, registry=doc_registry.default_registry(),
                                                          build=not unbuilt)
         except (K.KernelError, OSError, ValueError) as e:
+            if quiet:
+                raise
             QMessageBox.critical(self, APP_NAME, f"Could not open the Document {path}:\n{e}")
             return None
         timing.mark("open: document read (manifest, tabs, git)")
@@ -3796,7 +3799,7 @@ class MainWindow(QMainWindow):
         self.show_workspace()
         self._note_git_problem(fd)
         timing.mark("open: workspace shown")
-        if fd.errors:
+        if fd.errors and not quiet:
             QMessageBox.warning(self, APP_NAME, "Some tabs could not be opened:\n\n" + "\n".join(
                 f"• {fd.tab(t).name if fd.tab(t) else t}: {m}" for t, m in fd.errors.items()))
         return fd

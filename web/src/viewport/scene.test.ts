@@ -268,3 +268,26 @@ describe('fitBoundsFor', () => {
     expect(fitBoundsFor(model, 40)).toBe(model)
   })
 })
+
+// FS-78: a big imported STEP can hold a solid whose mesh is empty (4 of the 1223 parts of the micron sample: no vertex, no
+// triangle). MeshBVH throws on a geometry with no triangle, and the throw took the whole page with it: a white screen.
+describe('a part whose mesh has no triangles', () => {
+  const EMPTY = { positions: new Float32Array(0), normals: new Float32Array(0), indices: new Uint32Array(0), triangleFace: new Int32Array(0), faceRanges: [], edges: [], vertices: new Float32Array(0) }
+  const empty = (base: Part): Part => ({ ...base, id: 'F9/1', name: 'M3x16 SHCS', names: { face: new Map(), edge: new Map(), vertex: new Map() }, faceColors: null, mesh: EMPTY })
+
+  it('is in the scene without a BVH, and the parts beside it are drawn and picked as before', () => {
+    const out = studio()
+    const built = buildScene({ ...out, parts: [empty(out.parts[0]!), ...out.parts] })
+    const meshes = built.root.children.filter((c): c is Mesh => c instanceof Mesh && c.name.startsWith('part:'))
+    expect(meshes.map((m) => m.name)).toEqual(['part:F9/1', ...out.parts.map((p) => `part:${p.id}`)])
+    expect(meshes[0]!.userData['bvh']).toBeUndefined()
+    expect(meshes[1]!.userData['bvh']).toBeDefined()
+    expect(built.stats.parts).toBe(out.parts.length + 1)
+    expect(built.stats.triangles).toBe(expected.triangles)
+  })
+
+  it('alone in a studio still builds a scene', () => {
+    const out = studio()
+    expect(() => buildScene({ ...out, parts: [empty(out.parts[0]!)] })).not.toThrow()
+  })
+})

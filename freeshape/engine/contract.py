@@ -136,6 +136,14 @@ DRAWING_OPS = {
     "add_section_view": "parent (view id), a, b (the cut line's ends, paper points), place (paper point); one undo step",
     "add_detail_view": "parent (view id), centre (paper point), radius (> 0, paper mm), place (paper point), "
                        "factor (optional, > 0; default 2); one undo step",
+    "move_view": "view (view id), delta (paper mm, 2 numbers; a projected view slides along its line, and the views "
+                 "projected from it and its dimensions come along); one undo step",
+    "delete_items": "ids (view and annotation ids; a view takes its projected views and its dimensions with it); "
+                    "one undo step",
+    "set_title": "fields (title block cell key -> text; keys are the editable ones of DrawingDoc.title_cells); "
+                 "one undo step",
+    "set_view": "view (view id), scale (number > 0, or null for the sheet's), hidden (bool), tangent (bool), "
+                "centre_marks (bool); any of them, one undo step",
     "auto_layout": "",
     "refresh": "",
     "undo": "", "redo": "",

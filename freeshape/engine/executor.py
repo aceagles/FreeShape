@@ -1434,6 +1434,68 @@ class DrawingTab(_ConsumerTab):
         except ValueError as ex:
             raise EngineError(f"add_detail_view: {ex}") from ex
 
+    def _move_view(self, edit):
+        v = self._parent_view(dict(edit, parent=_need(edit, "view")), "move_view")
+        delta = self._nums(edit, "delta", 2, "move_view")
+        self.doc.checkpoint()
+        self.doc.move_view(v, delta)
+
+    def _delete_items(self, edit):
+        ids = _need(edit, "ids")
+        if not isinstance(ids, (list, tuple)) or not ids or not all(isinstance(i, str) for i in ids):
+            raise EngineError("delete_items: ids is a list of view and annotation ids")
+        for i in ids:
+            if self.doc.view(i) is None and self.doc.annot(i) is None:
+                raise EngineError(f"delete_items: nothing with id {i!r} on this drawing")
+        self.doc.delete(ids)
+
+    def _set_title(self, edit):
+        fields = _need(edit, "fields")
+        editable = [c[4] for c in self.doc.title_cells() if c[4] in self.doc.title]
+        if not isinstance(fields, dict) or not fields:
+            raise EngineError("set_title: fields is a dict of title block cell keys to text")
+        for k, val in fields.items():
+            if k not in editable:
+                raise EngineError(f"set_title: no editable title cell {k!r} (they are {', '.join(editable)})")
+            if not isinstance(val, str):
+                raise EngineError(f"set_title: the text of {k!r} is a string")
+        self.doc.checkpoint()
+        for k, val in fields.items():
+            self.doc.title[k] = val.strip()
+        self.doc.changed()
+
+    def _set_view(self, edit):
+        v = self._parent_view(dict(edit, parent=_need(edit, "view")), "set_view")
+        keys = [k for k in ("scale", "hidden", "tangent", "centre_marks") if k in edit]
+        if not keys:
+            raise EngineError("set_view needs a scale, hidden, tangent or centre_marks")
+        scale = edit.get("scale")
+        if "scale" in edit and scale is not None:
+            scale = self._positive(edit, "scale", "set_view")
+        for k in ("hidden", "tangent", "centre_marks"):
+            if k in edit and not isinstance(edit[k], bool):
+                raise EngineError(f"set_view: {k} is true or false")
+        doc = self.doc
+        doc.checkpoint()
+        x0, y0, x1, y1 = doc.view_box(v)
+        c = np.array([(x0 + x1) / 2, (y0 + y1) / 2])
+        old = doc.view_scale(v)
+        if "scale" in edit:
+            v["scale"] = scale
+        for k in ("hidden", "tangent", "centre_marks"):
+            if k in edit:
+                v[k] = edit[k]
+        new = doc.view_scale(v)
+        if new != old:      # grow or shrink about the view's centre, as the desktop's view dialog does
+            v["o"] = (c + (np.asarray(v["o"], float) - c) * new / old).tolist()
+            for ch in doc.views:
+                if ch.get("parent") == v["id"]:
+                    if not ch.get("scale") or ch.get("scale") == old:
+                        ch["scale"] = v["scale"]
+                    doc._line_up(ch)
+            doc._line_up(v)
+        doc.changed()
+
     def _auto_layout(self, edit):
         self.doc.auto_layout()
 

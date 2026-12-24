@@ -135,3 +135,113 @@ def test_a_bad_view_is_refused_and_changes_nothing(bracket_drawing, edit):
     assert e.outputs(dwg).views == before
     e.submit_edit(dwg, {"op": "undo"})        # a refused edit left no undo step: this removes the base view
     assert e.outputs(dwg).views == []
+
+
+# ----------------------------------------------------------------------------- I4.4: edits
+
+def _three_views(bracket_drawing):
+    """A base view with a right-hand projected view and one above it; returns (e, dwg, base, right, top)."""
+    e, dwg = _empty_drawing(bracket_drawing)
+    e.submit_edit(dwg, {"op": "add_base_view", "direction": FRONT[0], "up": FRONT[1], "centre": [120, 150]})
+    base = e.outputs(dwg).views[0]["id"]
+    e.submit_edit(dwg, {"op": "add_projected_view", "parent": base, "point": [280, 150]})
+    e.submit_edit(dwg, {"op": "add_projected_view", "parent": base, "point": [120, 280]})
+    ids = [v["id"] for v in e.outputs(dwg).views]
+    return e, dwg, ids[0], ids[1], ids[2]
+
+
+def _origins(e, dwg):
+    return {v["id"]: list(v["o"]) for v in e.outputs(dwg).views}
+
+
+def test_moving_a_base_view_moves_its_projected_views_in_line(bracket_drawing):
+    e, dwg, base, right, top = _three_views(bracket_drawing)
+    before = _origins(e, dwg)
+    e.submit_edit(dwg, {"op": "move_view", "view": base, "delta": [10, -5]})
+    after = _origins(e, dwg)
+    for vid in (base, right, top):
+        assert after[vid] == pytest.approx([before[vid][0] + 10, before[vid][1] - 5])
+    e.submit_edit(dwg, {"op": "undo"})
+    assert _origins(e, dwg) == before
+
+
+def test_moving_a_projected_view_slides_along_its_line(bracket_drawing):
+    e, dwg, base, right, top = _three_views(bracket_drawing)
+    before = _origins(e, dwg)
+    e.submit_edit(dwg, {"op": "move_view", "view": right, "delta": [12, 30]})
+    after = _origins(e, dwg)
+    assert after[right][0] == pytest.approx(before[right][0] + 12) and after[right][1] == pytest.approx(before[right][1])
+    assert after[base] == before[base] and after[top] == before[top]
+    e.submit_edit(dwg, {"op": "undo"})
+    assert _origins(e, dwg) == before
+
+
+def test_deleting_a_parent_view_deletes_its_children(bracket_drawing):
+    e, dwg, base, right, top = _three_views(bracket_drawing)
+    e.submit_edit(dwg, {"op": "delete_items", "ids": [right]})
+    assert [v["id"] for v in e.outputs(dwg).views] == [base, top]
+    e.submit_edit(dwg, {"op": "delete_items", "ids": [base]})
+    assert e.outputs(dwg).views == []
+    e.submit_edit(dwg, {"op": "undo"})
+    assert [v["id"] for v in e.outputs(dwg).views] == [base, top]
+    e.submit_edit(dwg, {"op": "undo"})
+    assert [v["id"] for v in e.outputs(dwg).views] == [base, right, top]
+
+
+def test_set_title_changes_the_title_cell_text_in_the_items(bracket_drawing):
+    e, dwg = _empty_drawing(bracket_drawing)
+    e.submit_edit(dwg, {"op": "set_title", "fields": {"title": "  Bracket plate ", "rev": "C", "company": "Acme"}})
+    title = e.outputs(dwg).title
+    assert (title["title"], title["rev"], title["company"]) == ("Bracket plate", "C", "Acme")
+    texts = [it[4] for it in e._get(dwg).doc.items() if it[0] == "text"]
+    assert "Bracket plate" in texts and "Acme" in texts
+    e.submit_edit(dwg, {"op": "undo"})
+    after = e.outputs(dwg).title
+    assert after["rev"] == "A" and after["title"] == "" and after["company"] == ""
+    texts = [it[4] for it in e._get(dwg).doc.items() if it[0] == "text"]
+    assert "Bracket plate" not in texts and "Acme" not in texts
+
+
+def test_set_view_changes_scale_hidden_and_tangent_and_undoes(bracket_drawing):
+    e, dwg, base, right, top = _three_views(bracket_drawing)
+    before = e.outputs(dwg).views
+    e.submit_edit(dwg, {"op": "set_view", "view": base, "scale": 2.0, "hidden": False, "tangent": True})
+    views = {v["id"]: v for v in e.outputs(dwg).views}
+    assert views[base]["scale"] == 2.0 and views[base]["hidden"] is False and views[base]["tangent"] is True
+    assert views[right]["scale"] == 2.0 and views[top]["scale"] == 2.0       # the projected views follow
+    assert views[right]["o"][1] == pytest.approx(views[base]["o"][1])        # and stay in line
+    e.submit_edit(dwg, {"op": "undo"})
+    assert e.outputs(dwg).views == before
+    e.submit_edit(dwg, {"op": "set_view", "view": base, "scale": None})
+    assert e.outputs(dwg).views[0]["scale"] is None
+
+
+@pytest.mark.parametrize("edit", [
+    {"op": "move_view", "view": "V99", "delta": [1, 1]},
+    {"op": "move_view", "view": "@base", "delta": [1]},
+    {"op": "move_view", "view": "@base", "delta": [float("nan"), 0]},
+    {"op": "delete_items", "ids": []},
+    {"op": "delete_items", "ids": ["V99"]},
+    {"op": "delete_items", "ids": ["@base", "V99"]},
+    {"op": "delete_items", "ids": "@base"},
+    {"op": "set_title", "fields": {}},
+    {"op": "set_title", "fields": {"nonsense": "x"}},
+    {"op": "set_title", "fields": {"scale": "9:1"}},
+    {"op": "set_title", "fields": {"title": 3}},
+    {"op": "set_view", "view": "V99", "scale": 2},
+    {"op": "set_view", "view": "@base"},
+    {"op": "set_view", "view": "@base", "scale": 0},
+    {"op": "set_view", "view": "@base", "hidden": "yes"},
+])
+def test_a_bad_edit_is_refused_and_changes_nothing(bracket_drawing, edit):
+    e, dwg, base, _right, _top = _three_views(bracket_drawing)
+    edit = {k: (base if v == "@base" else [base if i == "@base" else i for i in v] if isinstance(v, list) else v)
+            for k, v in edit.items()}
+    out = e.outputs(dwg)
+    before = (out.views, out.title)
+    with pytest.raises(EngineError):
+        e.submit_edit(dwg, edit)
+    out = e.outputs(dwg)
+    assert (out.views, out.title) == before
+    e.submit_edit(dwg, {"op": "undo"})        # a refused edit left no undo step: this removes the last view
+    assert len(e.outputs(dwg).views) == 2

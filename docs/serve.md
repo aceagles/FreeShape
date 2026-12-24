@@ -66,7 +66,7 @@ A Document travels as one `.fsdoc` file (`freeshape/doc_archive.py`, ADR 0017). 
 - `POST /documents/archive?name=<file name>` takes the `.fsdoc` bytes as `application/octet-stream` and makes a new
   Document in the Documents root. It needs a Documents root: a single-Document server answers 404. The body may be up to
   `MAX_ARCHIVE` (256 MiB, refused from `Content-Length` with a 413 before it is read) and must arrive within 300 seconds
-  (408). These two routes and the STEP import are the only ones with a body above 1 MiB. `name` (a trailing `.fsdoc`
+  (408). These two routes, the image upload and the STEP import are the only ones with a body above 1 MiB. `name` (a trailing `.fsdoc`
   is dropped) makes the folder name by the rule above, so a clash gets `<name> 2`. The Document gets a fresh id, is
   registered as one this app made and shows in `GET /documents`. Reply 201 `{"id", "name"}`. An archive the unpacker refuses
   (not a zip, a path that leaves the folder, too many or too large entries, a bad manifest) is a 422 with the reason and
@@ -92,6 +92,33 @@ The browser sends the public name as `Host` and as `Origin`. serve refuses both 
 
 This list is the defence against cross-site and DNS-rebinding requests on a port that can edit a Document. Name only
 origins you control, and put access control (for example the tunnel's own login) in front of them, because serve has none.
+
+## Importing STEP and BREP files, and file roots
+
+`POST /documents/<id>/tabs/<tab>/import` takes a STEP or BREP file into a Part Studio, or a STEP file into an Assembly.
+The file reaches it in one of two ways, and each has its own size limit.
+
+- An upload from the device: the body is the file (`application/octet-stream`). It may be up to `MAX_UPLOAD`, 256 MiB,
+  and must arrive within 300 seconds (408). A larger one is a 413, answered from `Content-Length` before any of it is
+  read. The text gives both sizes in MiB and says a bigger file can be imported from a server folder. The client makes
+  the same check, with the same text, before it sends anything; it reads the limit from `max_upload` in `GET /files`.
+- A file in a file root: the body is `{"root", "entry"}` (`application/json`) and nothing is uploaded.
+  `--file-root NAME=PATH` (repeatable) names a read-only folder of STEP files on the server, which the client shows as
+  the Component library. `MAX_UPLOAD` does not apply to it, because the file is on the server already. The only size
+  refusal is 2 GiB (`MAX_ROOT_IMPORT`), the largest imported file a Document can read back from its blobs; it is a 413
+  answered from the file's size before it is read. The request names the root and an entry id from the index. It never
+  carries a path.
+
+A file over 256 MiB therefore goes into a file root's folder on the server and is imported from there.
+
+Memory: both ways read the whole file and hand it to the engine as base64 text inside one edit, so the transport alone
+costs about six times the file's size while the import runs (a 250 MiB file: 1.6 GB above idle, of which 0.7 GB is in
+the serve process and 0.9 GB in the tab's engine process). The kernel's own reading of a real model comes on top and is
+usually larger: a 185 MB assembly peaked at 4.3 GB. A proxy or tunnel in front of serve may cap a request body below
+256 MiB; that cap wins for uploads and does not touch file roots.
+
+The image upload (`MAX_IMAGE`, 20 MiB) and the Document archive upload (`MAX_ARCHIVE`, 256 MiB) have their own limits
+and are not changed by `MAX_UPLOAD`.
 
 ## Export roots
 

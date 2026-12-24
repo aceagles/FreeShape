@@ -442,8 +442,8 @@ def run():
         got, body = server.request("POST", "/documents/archive?name=Big", raw=b"x", ctype=OCTET, length=300 * 1024 * 1024)
         check(got == 413, f"over-size archive -> {got} {body!r}")
         got, body = server.request("POST", f"/documents/{doc_id}/tabs/{tab}/import?name=big.step", raw=b"x", ctype=OCTET,
-                                   length=65 * 1024 * 1024)
-        check(got == 413, f"over-size upload -> {got} {body!r}")
+                                   length=257 * 1024 * 1024)
+        check(got == 413 and "256 MiB" in body["error"], f"over-size upload -> {got} {body!r}")
         check(sorted(os.listdir(root)) == folders and not os.path.exists(os.path.join(TMP, "evil.fshape")), "a folder changed")
         check({d["id"] for d in server.ok("GET", "/documents")["documents"]} == state["documents"], "a Document was added")
         server.ok("GET", "/health")

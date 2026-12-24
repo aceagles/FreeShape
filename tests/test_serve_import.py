@@ -219,6 +219,32 @@ def test_a_body_over_the_upload_limit_is_413_without_being_read(root, tmp_path):
     assert r.ok("GET", "/health")["ok"] is True
 
 
+def test_an_upload_at_the_limit_is_taken_and_one_byte_over_is_413_with_both_sizes_in_mib(root, tmp_path, monkeypatch):
+    """FS-78: the limit is 256 MiB; it is lowered here so the two bodies are small. The file is padded to a whole
+    number of MiB with trailing white space, which the STEP reader skips."""
+    assert SV.MAX_UPLOAD == 256 * 1024 * 1024
+    r, doc_id, _ = _open(root)
+    limit = 2 * 1024 * 1024
+    monkeypatch.setattr(SV, "MAX_UPLOAD", limit)
+    box = _box_bytes(tmp_path)
+    at = box + b"\n" * (limit - len(box))
+    before = r.ok("GET", f"/documents/{doc_id}/tabs")
+    status, reply = _post(r, doc_id, at + b"\n", name="over.step")
+    assert status == 413, (status, reply)
+    assert reply["error"].startswith("the file is 2.0 MiB; an upload can be at most 2 MiB. "), reply
+    assert "server folder" in reply["error"] and "--file-root" in reply["error"]       # this server has no file root
+    assert r.ok("GET", f"/documents/{doc_id}/tabs") == before
+    status, reply = _post(r, doc_id, at, name="at.step")
+    assert status == 200 and reply["feature"]["error"] is None and len(reply["parts"]) == 1, (status, reply)
+
+
+def test_the_real_upload_limit_is_said_as_256_mib_from_the_header(root):
+    r, doc_id, _ = _open(root)
+    status, reply = r.request("POST", _import_path(doc_id, name="big.step"), b"ISO-10303-21;",
+                              OCTET, length=300 * 1024 * 1024)
+    assert status == 413 and reply["error"].startswith("the file is 300 MiB; an upload can be at most 256 MiB. ")
+
+
 def test_a_json_route_still_refuses_a_2_mb_body_and_a_big_body_is_only_for_import(root):
     r, doc_id, _ = _open(root)
     big = json.dumps({"name": "x" * (2 * 1024 * 1024)}).encode()
@@ -226,7 +252,7 @@ def test_a_json_route_still_refuses_a_2_mb_body_and_a_big_body_is_only_for_impor
     assert status == 413
     status, _ = r.request("POST", f"/documents/{doc_id}/tabs/T1/rename", b"{}", length=SV.MAX_BODY + 1)
     assert status == 413
-    assert SV.MAX_UPLOAD == 64 * 1024 * 1024 and SV.MAX_BODY == 1024 * 1024
+    assert SV.MAX_UPLOAD == 256 * 1024 * 1024 and SV.MAX_BODY == 1024 * 1024
 
 
 def test_a_hostile_name_is_shown_as_its_last_part_and_nothing_is_written_outside_the_document(root, tmp_path):

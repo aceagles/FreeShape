@@ -2745,10 +2745,15 @@ def _up_to_blind(state, p, profs, n):
     picks the direction: the target decides which way, not Flip."""
     end, target = p.get("end"), p.get("up_to") or {}
     kind = target.get("kind")
+    curve_sketch = next((r.get("sketch") for r in p.get("curves") or [] if r.get("sketch") in state.sketches), None)
     if p.get("regions"):
         origin = state.sketches[p["regions"][0]["sketch"]].plane.origin
-    else:
+    elif K.faces(profs[0]):
         origin = K.planar_face_plane(profs[0]).origin
+    elif curve_sketch is not None:                   # a surface's curve profile (a wire): its sketch plane
+        origin = state.sketches[curve_sketch].plane.origin
+    else:
+        return None
     if end == "up_to_vertex" and kind == "vertex":
         q = resolve_point(state, target["ref"])
     elif end == "up_to_face" and kind in ("plane", "face"):
@@ -2780,6 +2785,8 @@ def _drafted_tool(profs, direction, body, hist, angle, flip):  # hist: the extru
     from OCP.BRepAdaptor import BRepAdaptor_Surface
     from OCP.GeomAbs import GeomAbs_Plane, GeomAbs_Cylinder, GeomAbs_Cone
     angle = float(angle)
+    if angle < 0:                                    # upstream's sign: a negative angle drafts the other way
+        angle, flip = -angle, not flip
     if not 0 < angle < 90:
         raise K.KernelError("Draft angle must be more than 0 and less than 90 degrees")
     made = [g for pf in profs for e in K.edges(pf) for g in hist.Generated(e)]
@@ -2875,10 +2882,50 @@ def _fork_thin(p) -> bool:
 
 
 def _fork_curves(p) -> bool:
-    """A Surface body the fork's `_curve_wires` builds (sketch chains and model edges only, named curve by curve);
-    region outlines, region edges, part of a chain (`only`) or picked regions need upstream's body_options."""
-    return not (p.get("regions") or p.get("faces")) and all(
-        r.get("kind") in ("sketch_chain", "edge") and not r.get("only") for r in p.get("curves") or [])
+    """A Surface body the fork's `_curve_wires` builds (sketch chains, whole or the curves listed in `only`, and
+    model edges, named curve by curve); region outlines, region edges or picked regions need upstream's
+    body_options, and so does a surface that carries upstream's own `surface_op` (this fork's surfaces say Add or
+    New with `op`). A network of such curves is upstream's too, but only the geometry tells: `_surface_profiles`."""
+    return "surface_op" not in p and not (p.get("regions") or p.get("faces")) and all(
+        r.get("kind") in ("sketch_chain", "edge") for r in p.get("curves") or [])
+
+
+def _surface_profiles(state, p, fid, curve_labels):
+    """(profiles, fork-built?) of a Surface extrude / revolve / sweep. Curves in the fork's form are joined into
+    one named wire per chain. Upstream's forms, and curves that branch or cross (a +, a T: a network, which is
+    one surface per arm), are upstream's body_options profiles, without names."""
+    from . import body_options as BO
+    if _fork_curves(p):
+        try:
+            profs = _profiles(state, p, fid, curve_labels)
+        except K.KernelError as exc:
+            del curve_labels[:]
+            try:
+                return BO.profiles(state, p, []), False
+            except K.KernelError:
+                raise exc from None
+        try:
+            net = BO.split_network(BO.curve_wires(state, p)) if p.get("curves") else profs
+        except Exception:
+            net = profs
+        if len(net) == len(profs):
+            return profs, True
+        del curve_labels[:]
+        return BO.profiles(state, p, []), False
+    faces = resolve_regions(state, p.get("regions", []), fid) + [resolve(state, fr, "face")[1]
+                                                                 for fr in p.get("faces", [])]
+    return BO.profiles(state, p, faces), False
+
+
+def _sewn_sheets(body):
+    """A surface body built by upstream's code, its sheets that meet edge to edge sewn into one (the two ends of
+    a two-sided extrude, the runs of a chain), as upstream's body_options.apply does; sheets that meet three to
+    an edge stay apart. The same body when there is nothing to sew."""
+    from . import body_options as BO
+    if K.solids(body) or len(K.bodies(body)) < 2:
+        return body
+    pieces = BO._surface_pieces(body)
+    return body if len(pieces) >= len(K.bodies(body)) else K.compound(pieces)
 
 
 def _draft_angles(p):
@@ -2925,16 +2972,17 @@ def run_extrude(state, f):
     if surface:
         if p.get("op", "add") in ("remove", "intersect"):
             raise K.KernelError("Remove and Intersect are not available for surfaces")
-        if end in UP_TO or end == "to_face":
-            raise K.KernelError("A surface extrude needs a Blind, Symmetric or Through all end")
+        if end == "to_face":                         # (the up-to ends work on a surface since the v3.4 merge)
+            raise K.KernelError("A surface extrude needs a Blind, Symmetric, Through all or Up to end")
         if p.get("draft"):
             raise K.KernelError("Draft is not available for a surface extrude")
     curve_labels = []
     thin_hist, thin_seeds = None, []
+    forked = False                                   # a surface the fork's curve code built
     if thin:
         profs, thin_hist, thin_seeds = _thin_profiles(state, p, f["id"])
-    elif surface and _fork_curves(p):
-        profs = _profiles(state, p, f["id"], curve_labels)
+    elif surface:
+        profs, forked = _surface_profiles(state, p, f["id"], curve_labels)
     elif creation in ("surface", "thin"):           # upstream's body options (thin_side, outlines, networks)
         faces = resolve_regions(state, p.get("regions", []), f["id"]) + [resolve(state, fr, "face")[1]
                                                                          for fr in p.get("faces", [])]
@@ -2944,13 +2992,13 @@ def run_extrude(state, f):
     if not profs:
         raise K.KernelError("Select sketch curves to extrude" if surface or thin
                             else "Select sketch regions or a planar face")
-    if creation == "thin" and not thin or surface and not _fork_curves(p):
+    if creation == "thin" and not thin or surface and not forked:
         n = BO.profile_normal(state, p, profs)
     else:
         n = _profile_normal(state, p, profs)
     n = np.asarray(n, float)
     way = extrude_way(state, p, n)                   # the normal, or the Direction picked (#77)
-    op = _body_op(p, surface)
+    op = _body_op(p, surface, forked)
     depth, flip = signed_extent(p.get("depth", 10), p.get("flip", False))
     cutting = op in ("remove", "intersect")
     from_sketch = bool(p.get("regions") or (thin and p.get("curves")))
@@ -2960,6 +3008,8 @@ def run_extrude(state, f):
     sources = _profile_names(state, p) + thin_seeds
     if _extrude_needs_ends(p, end, surface):
         body, used = _extrude_ends(state, f["id"], p, profs, n, way, depth, flip, end, cutting, from_sketch)
+        if surface:
+            body = _sewn_sheets(body)
         state.extrude_dirs[f["id"]] = _unit_tuple(used)
         named = name_feature(state, f["id"], sources, body, None, "extrude")
         apply_body(state, body, op, f["id"], p.get("scope"), named)
@@ -3013,8 +3063,9 @@ def run_extrude(state, f):
         if dist is not None:
             state.extrude_dirs[f["id"]] = _unit_tuple(n if dist > 0 else -n)
             body, hist = K.extrude(profs, n if dist > 0 else -n, abs(dist), with_history=True)
-            named = name_feature(state, f["id"], sources, body, K._chain(thin_hist, hist) if thin else hist,
-                                 "extrude")
+            seeded = _curve_names(f["id"], profs, curve_labels) if surface and curve_labels else None
+            named = name_feature(state, f["id"], sources + ([seeded] if seeded else []), body,
+                                 K._chain(thin_hist, hist) if thin else hist, "extrude")
             apply_body(state, body, op, f["id"], p.get("scope"), named)
             return
         state.extrude_dirs[f["id"]] = _unit_tuple(d)
@@ -3045,6 +3096,10 @@ def run_extrude(state, f):
                              "extrude")
         if drafted:
             named = _named_after_draft(named, body, drafted["history"])
+    if surface and not forked:
+        sewn = _sewn_sheets(body)
+        if sewn is not body:                         # (sewing made new faces: the history's names are not theirs)
+            body, named = sewn, name_feature(state, f["id"], sources, sewn, None, "extrude")
     apply_body(state, body, op, f["id"], p.get("scope"), named)
 
 
@@ -3398,15 +3453,16 @@ def _surface_creation(p, what, ends_msg):
         return False
     if p.get("op", "add") in ("remove", "intersect"):
         raise K.KernelError("Remove and Intersect are not available for surfaces")
-    if ends_msg and (p.get("end") in UP_TO or p.get("end") == "to_face"):
+    if ends_msg and p.get("end") == "to_face":       # (the up-to ends work on a surface since the v3.4 merge)
         raise K.KernelError(ends_msg)
     return True
 
 
-def _body_op(p, surface) -> str:
+def _body_op(p, surface, forked=None) -> str:
     """The boolean a body feature's result goes in with. An upstream-style surface (body_options) has its own
-    `surface_op` (New unless Add is picked); the fork's surfaces and every solid use `op`."""
-    if surface and not _fork_curves(p):
+    `surface_op` (New unless Add is picked); the fork's surfaces and every solid use `op`. `forked`: whether the
+    fork's curve code built the surface (`_surface_profiles`), when the caller knows."""
+    if surface and not (_fork_curves(p) if forked is None else forked):
         return "add" if p.get("surface_op") == "add" else "new"
     return p.get("op", "add")
 
@@ -3418,7 +3474,9 @@ def _body_profiles(state, p, fid, curve_labels):
     creation = BO.creation(p)
     if creation == "thin" and _fork_thin(p):
         return _thin_profiles(state, p, fid)
-    if creation == "solid" or (creation == "surface" and _fork_curves(p)):
+    if creation == "surface":
+        return _surface_profiles(state, p, fid, curve_labels)[0], None, []
+    if creation == "solid":
         return _profiles(state, p, fid, curve_labels), None, []
     faces = resolve_regions(state, p.get("regions", []), fid) + [resolve(state, fr, "face")[1]
                                                                  for fr in p.get("faces", [])]
@@ -5542,24 +5600,8 @@ def sweep_control(state, p):
         if not p.get("guide"):
             raise K.KernelError("Select the guide curve")
         return {"mode": mode, "guide": _path_wire(state, p["guide"])}
-    return {"mode": mode}
-
-
-def sweep_control(state, p):
-    """How a swept profile turns along the path (Sweep's 'Profile control')."""
-    mode = p.get("control", "none")
-    if mode == "lock_direction":
-        ref = p.get("lock_dir") or {"kind": "std", "name": p.get("lock_std") or "Z"}
-        return {"mode": mode, "dir": resolve_axis(state, ref)[1]}
-    if mode == "lock_faces":
-        fs = [resolve(state, r, "face")[1] for r in p.get("support", [])]
-        if not fs:
-            raise K.KernelError("Select the faces the path runs on")
-        return {"mode": mode, "support": K.compound(fs)}
-    if mode == "guide":
-        if not p.get("guide"):
-            raise K.KernelError("Select the guide curve")
-        return {"mode": mode, "guide": _path_wire(state, p["guide"])}
+    if mode not in [k for k, _label in K.SWEEP_CONTROLS]:
+        raise K.KernelError("Unknown profile control")
     return {"mode": mode}
 
 
@@ -6575,8 +6617,9 @@ def default_params(ftype: str, state: ModelState | None = None) -> dict:
                  "nut_thickness": 3.2, "nut_clearance": 0.0, "nut_from": "end", "nut_offset": 0.0,
                  "nut_depth_mode": "nut", "nut_depth": 5.0, "nut_angle": 0.0, "start_from_sketch": False,
                  "scope": None},
+        # (no thickness2, as for Extrude: this fork's Thin reads that key as its own second wall)
         "sweep": {"creation": "solid", "regions": [], "faces": [], "curves": [], "thickness": 2.0,
-                  "thickness2": 1.0, "thin_side": "mid", "path": [], "control": "none", "lock_std": "Z",
+                  "thin_side": "mid", "path": [], "control": "none", "lock_std": "Z",
                   "support": [], "guide": [], "op": op},
         "rib": {"path": [], "parts": [], "thickness": 2.0, "mode": "parallel", "flip": False,
                 "extend": True, "merge": True},

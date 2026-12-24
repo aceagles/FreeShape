@@ -167,10 +167,28 @@ def test_remove_and_intersect_are_refused(op):
     assert not doc.state.parts
 
 
-@pytest.mark.parametrize("end", ["up_to_next", "up_to_face", "up_to_part", "up_to_vertex", "to_face"])
-def test_an_up_to_end_is_refused(end):
-    doc, _, f, err = surface_doc(end=end)
-    assert err == "A surface extrude needs a Blind, Symmetric or Through all end"
+def test_an_up_to_end_is_refused():
+    """The fork's own "to_face" end is. Upstream's up-to ends build a surface since the v3.4 merge (superset
+    rule; tests/test_body_options.py), so without a target they fail the way they do on a solid."""
+    doc, _, f, err = surface_doc(end="to_face")
+    assert err == "A surface extrude needs a Blind, Symmetric, Through all or Up to end"
+    for end in ("up_to_next", "up_to_face", "up_to_part", "up_to_vertex"):
+        doc, _, f, err = surface_doc(end=end)
+        assert err and "surface extrude needs" not in err, (end, err)
+
+
+def test_a_surface_up_to_a_plane_keeps_its_curve_names():
+    doc = PartStudioDoc()
+    sid = sketch_feature(doc, polyline, TOP)
+    pl = add(doc, "plane", type="offset", base={"kind": "std", "name": "Top"}, offset=6.0)
+    f, err = try_add(doc, "extrude", creation="surface", curves=curve_refs(sid, first_line(doc, sid)),
+                     end="up_to_face", up_to={"kind": "plane", "ref": {"kind": "plane", "fid": pl["id"]}}, op="new")
+    assert not err, err
+    p = only(doc)
+    assert K.is_surface(p.shape) and len(K.faces(p.shape)) == 3
+    assert K.bbox(p.shape)[1][2] == pytest.approx(6.0)
+    named = doc.state.named(p.id)
+    assert named is not None and all(named.name_of(x) for x in K.faces(p.shape))
 
 
 def test_draft_and_model_edges_are_refused():
@@ -190,8 +208,11 @@ def test_no_curves_is_an_error_for_a_surface_and_for_a_thin_extrude():
     doc, _, f, err = surface_doc()
     f2, err2 = try_add(doc, "extrude", creation="surface", curves=[], depth=10, op="new")
     assert err2 == "Select sketch curves to extrude"
-    f3, err3 = try_add(doc, "extrude", creation="thin", depth=10, op="new")
+    f3, err3 = try_add(doc, "extrude", creation="thin", thickness1=1.0, depth=10, op="new")
     assert err3 == "Select sketch curves to extrude"
+    # (without thickness1 a Thin is in upstream's form, which also takes regions, and says so)
+    f4, err4 = try_add(doc, "extrude", creation="thin", depth=10, op="new")
+    assert err4 and err4.startswith("Select sketch curves")
 
 
 def face_names(doc, pid):
@@ -217,7 +238,10 @@ def test_an_extrude_with_no_creation_key_builds_as_before():
     doc = PartStudioDoc()
     sid = sketch_feature(doc, lambda s: rect_lines(s, 0, 0, 20, 10), TOP)
     f = add(doc, "extrude", regions=region_refs(doc, sid), depth=10, op="new")
-    assert "creation" not in f["params"] and "curves" not in f["params"]
+    # (a new extrude's defaults carry upstream's `creation` and `curves` now; one saved before has neither)
+    f = dict(f, params={k: v for k, v in f["params"].items() if k not in ("creation", "curves")})
+    doc.replace_feature(f)
+    assert not doc.errors, doc.errors
     p = only(doc)
     assert K.volume(p.shape) == pytest.approx(2000) and len(K.faces(p.shape)) == 6 and p.name == "Part 1"
     solid_names = face_names(doc, p.id)

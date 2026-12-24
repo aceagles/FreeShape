@@ -227,11 +227,15 @@ def test_surface_new_and_add(op, count):
 
 
 def test_surface_add_old_files_stay_new():
-    # 2.1 saved surfaces with op "add", which meant a new surface; they must not start sewing together
+    # 2.1 saved surfaces with op "add", which meant a new surface; they must not start sewing together.
+    # In this fork a surface from curves that has no `surface_op` is the fork's own, and its `op` "add" does add
+    # (tests/test_extrude_surface.py): the two forms cannot be told apart, so the fork's meaning stands. A
+    # surface that carries upstream's `surface_op` goes by it whatever `op` says.
     doc, sid, ids = _doc(_ell)
-    _add(doc, "extrude", creation="surface", curves=[_chain(sid, ids[0])], depth=5.0, op="add")
+    _add(doc, "extrude", creation="surface", curves=[_chain(sid, ids[0])], depth=5.0, op="add", surface_op="new")
     sid2, ids2 = _second_sketch(doc, lambda s: [s.add_line(s.add_point(20, 10), s.add_point(0, 10))])
-    assert len(_add(doc, "extrude", creation="surface", curves=[_chain(sid2, ids2[0])], depth=5.0, op="add")) == 2
+    assert len(_add(doc, "extrude", creation="surface", curves=[_chain(sid2, ids2[0])], depth=5.0, op="add",
+                    surface_op="new")) == 2
 
 
 def test_thin_from_region_outline():

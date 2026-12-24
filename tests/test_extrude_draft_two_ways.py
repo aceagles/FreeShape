@@ -97,10 +97,17 @@ def test_draft_names_are_unique_and_present():
     assert all(names) and len(set(names)) == len(names) == 10
 
 
-@pytest.mark.parametrize("end", ["through", "up_to_next", "to_face"])
+@pytest.mark.parametrize("end", ["up_to_next", "to_face"])
 def test_other_ends_with_draft_are_refused(end):
     doc, _, err = _body(10.0, end=end, draft=True, draft_angle=5.0)
     assert err == "Draft works with Blind and Symmetric ends"
+
+
+def test_through_all_with_draft_is_upstreams_taper():
+    """Refused here before the upstream v3.4 merge; upstream builds it (features._extrude_needs_ends, card 4)."""
+    doc, _, err = _body(10.0, end="through", draft=True, draft_angle=5.0)
+    assert not err, err
+    assert K.is_valid(_part(doc).shape)
 
 
 def test_second_depth_that_is_zero_drafts_one_way():

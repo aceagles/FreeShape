@@ -118,7 +118,11 @@ def test_remove_and_intersect_are_refused(ftype, op):
 
 @pytest.mark.parametrize("end", ["up_to_face", "up_to_vertex", "up_to_part", "up_to_next"])
 def test_a_surface_revolve_refuses_an_up_to_end(end):
+    """(With no target. Upstream's up-to ends build a surface revolve since the v3.4 merge, superset rule:
+    tests/test_body_options.py::test_revolve_surface_up_to_a_plane. The fork's "to_face" end is still refused.)"""
     doc, _, f, err = surface_revolve(line_at_radius, end=end)
+    assert err
+    doc, _, f, err = surface_revolve(line_at_radius, end="to_face")
     assert err and "Full, One direction or Symmetric" in err
 
 
@@ -208,7 +212,10 @@ def test_a_sweep_and_a_revolve_with_no_creation_key_build_as_before():
         swp = add(doc, "sweep", regions=region_refs(doc, sprof), path=path_ref(doc, path), op="new", **extra)
         return doc, rev, swp
     doc, rev, swp = solid_pair()
-    assert "creation" not in rev["params"] and "curves" not in swp["params"]
+    # (new features' defaults carry upstream's `creation` and `curves` now; ones saved before have neither)
+    for f in (rev, swp):
+        doc.replace_feature(dict(f, params={k: v for k, v in f["params"].items() if k not in ("creation", "curves")}))
+    assert not doc.errors, doc.errors
     parts = list(doc.state.parts.values())
     assert len(parts) == 2 and all(p.name.startswith("Part") for p in parts)
     vols = [K.volume(p.shape) for p in parts]

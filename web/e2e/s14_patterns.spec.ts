@@ -4,7 +4,7 @@ import { openApp } from './support/app.ts'
 import { closeAll } from './support/docs.ts'
 import { place, screenFor } from './support/draw.ts'
 import { desktopMode } from './support/mode.ts'
-import { sendPointer } from './support/pointer.ts'
+import { mouseDrag, sendPointer } from './support/pointer.ts'
 import type { Point } from './support/pointer.ts'
 import { openNewSketch, readSketch, screenOf } from './support/sketch.ts'
 
@@ -23,6 +23,7 @@ type Msg = Record<string, unknown>
 interface Sk {
   points: Record<string, [number, number]>
   entities: Record<string, { type: string; p1?: string; p2?: string; c?: string; r?: number; construction?: boolean }>
+  constraints?: { id: string; type: string; refs: string[] }[]
 }
 
 /** The sketch messages of the socket, both ways, and the sketch the last answer holds. */
@@ -372,5 +373,61 @@ test.describe('Desktop mode: the mouse and the keyboard', () => {
     expectRound(w, [0, 30, 60, 90])
     await button(page, 'Undo').click()
     await expect.poll(() => w.circles().length).toBe(1)
+  })
+
+  // FS-78: the pattern is live (freeshape/sketch_ops.py circular_pattern). Every copy is tied to its original, so a drag
+  // on a copy cannot take it off the ring, and moving the original moves the copies.
+  test('circular: a dragged copy stays on its pattern position, and moving the source moves the copies', async ({ page }) => {
+    const w = wire(page)
+    await openApp(page)
+    await openNewSketch(page, 'Top')
+    await circle(page, w, 20, 0)
+    await selectCircle(page, 20, 0)
+    await button(page, 'Circular pattern').click()
+    await click(page, await screenOf(page, 'point', 'origin'))
+    await expect(field(page, 'Instances')).toBeFocused()
+    await page.getByRole('button', { name: 'Accept' }).click()
+    await expect.poll(() => w.circles().length).toBe(6)
+    expectRound(w, [0, 60, 120, 180, 240, 300])
+    // one tie per copied point, and no badge drawn for them
+    const ties = (w.sketch().constraints ?? []).filter((c) => c.type === 'cpattern')
+    expect(ties).toHaveLength(5)
+    for (const t of ties) await expect(page.locator(`.sketch-layer [data-id="${t.id}"]`)).toHaveCount(0)
+
+    const source = Object.values(w.sketch().entities).find((e) => e.type === 'circle')!.c!
+    const at = (pid: string) => w.sketch().points[pid]!
+    /** How far the six centres are from one ring about the origin in equal 60 degree steps: mm off the mean radius, degrees off 60. */
+    const offRing = () => {
+      const cs = w.centres()
+      const radii = cs.map((c) => Math.hypot(c[0], c[1]))
+      const mean = radii.reduce((a, b) => a + b, 0) / radii.length
+      const angles = cs.map((c) => (Math.atan2(c[1], c[0]) * 180) / Math.PI).sort((a, b) => a - b)
+      const steps = angles.map((a, i) => (i === 0 ? a + 360 - angles[angles.length - 1]! : a - angles[i - 1]!))
+      return Math.max(...radii.map((r) => Math.abs(r - mean)), ...steps.map((d) => Math.abs(d - 60)))
+    }
+    const dragPoint = async (pid: string, to: [number, number]) => {
+      const from = at(pid)
+      await mouseDrag(page, 0, await screenFor(page, from[0], from[1]), await screenFor(page, to[0], to[1]), { id: MOUSE, moves: 12 })
+    }
+    await button(page, 'Select').click()
+
+    // the copy at 120 degrees, by its centre, off the ring: it goes, and the whole pattern with it
+    const copy = Object.values(w.sketch().entities)
+      .filter((e) => e.type === 'circle')
+      .map((e) => e.c!)
+      .find((c) => Math.abs(at(c)[0] + 10) < 0.01 && at(c)[1] > 0)!
+    const before = at(copy)
+    await dragPoint(copy, [-19, 21])
+    await expect.poll(() => Math.hypot(at(copy)[0] - before[0], at(copy)[1] - before[1])).toBeGreaterThan(2)
+    await expect.poll(offRing).toBeLessThan(0.01)
+    expect(w.circles()).toHaveLength(6)
+
+    // the source, by its centre: every copy follows it
+    const copyWas = at(copy)
+    const sourceWas = at(source)
+    await dragPoint(source, [sourceWas[0] * 1.4 + 3, sourceWas[1] * 1.4 - 4])
+    await expect.poll(() => Math.hypot(at(source)[0] - sourceWas[0], at(source)[1] - sourceWas[1])).toBeGreaterThan(2)
+    await expect.poll(() => Math.hypot(at(copy)[0] - copyWas[0], at(copy)[1] - copyWas[1])).toBeGreaterThan(2)
+    await expect.poll(offRing).toBeLessThan(0.01)
   })
 })

@@ -74,8 +74,11 @@ export interface SketchDrawing {
 
 /** `offset` is drawn only between two circles or arcs (the gap of the first pair); an offset of lines has no label here yet. */
 const DIMENSION_TYPES = new Set(['distance', 'hdistance', 'vdistance', 'radius', 'diameter', 'angle', 'offset'])
-/** Constraints with no glyph: the points they join are drawn already. */
-const NO_GLYPH = new Set(['coincident', 'point_on', ...DIMENSION_TYPES])
+/**
+ * Constraints with no glyph: the points they join are drawn already; and a live pattern's ties, one per copied point
+ * (`pattern` linear, `cpattern` circular), which the desktop does not badge either.
+ */
+const NO_GLYPH = new Set(['coincident', 'point_on', 'pattern', 'cpattern', ...DIMENSION_TYPES])
 
 const CIRCLE_SEGMENTS = 64
 

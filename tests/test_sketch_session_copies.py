@@ -18,7 +18,8 @@ from PySide6.QtCore import Qt  # noqa: E402
 
 from freeshape import sketch_ops as OPS  # noqa: E402
 from freeshape.sketch import Sketch  # noqa: E402
-from freeshape.sketch_session import MAX_ITEMS, MAX_PATTERN_COUNT, SketchError, SketchSession  # noqa: E402
+from freeshape.sketch_session import (MAX_ITEMS, MAX_PATTERN_COUNT, MAX_PATTERN_POINTS, SketchError,
+                                      SketchSession)  # noqa: E402
 from test_sketch_inference import VP, _Ev, _sketcher  # noqa: E402
 from test_sketch_polygon import _QtVP  # noqa: E402
 from test_sketch_session import (TOP, _alive, _ask, _connect, _open_doc, _outputs, _run, _skipped,  # noqa: E402,F401
@@ -147,13 +148,50 @@ def _shape(sk, e):
 
 def _same_copies_as_desktop(desk, ses, made):
     """The desktop's patterns are live since the v3.4 merge (a pattern line, a dimension and constraints of their own;
-    notes sketch.md), the served sketch's are plain copies: the copies themselves are the same shapes in the same
-    places, in the same order, and the session adds nothing else."""
+    notes sketch.md) and so are the served sketch's (FS-78): the copies are the same shapes in the same places, in
+    the same order, and the pattern is the same one (its record, and the constraints that hold it, by type)."""
     theirs = _desk_copies(desk.sk)
-    assert len(theirs) == len(made)
-    for a, b in zip(theirs, made):
+    assert len(theirs) == len(made["entities"])
+    for a, b in zip(theirs, made["entities"]):
         _equal(_shape(desk.sk, a), _shape(ses.sk, b), f"copy {a}/{b}")
+    (dp,), sp = OPS.pattern_lines(desk.sk).values(), OPS.pattern_lines(ses.sk)[made["pattern"]]
+    for k in ("kind", "count", "count2", "full"):
+        assert dp.get(k) == sp.get(k), k
+    assert sp["copies"] == made["entities"] and len(sp["source"]) == len(dp["source"])
+    kinds = lambda sk: sorted(c["type"] for c in sk.constraints)      # noqa: E731
+    assert kinds(desk.sk) == kinds(ses.sk)
+    assert len(desk.sk.entities) == len(ses.sk.entities) and len(desk.sk.points) == len(ses.sk.points)
     assert len(ses.undo_stack) == 1
+
+
+def _held(sk, made, tol=1e-6):
+    """How far (mm) the worst copied point of the live pattern `made` is from where its pattern puts it: its
+    original moved i steps along the pattern line (linear) or turned i steps about the centre (circular)."""
+    line = made["pattern"]
+    pat = OPS.pattern_lines(sk)[line]
+    src = pat["source"]
+    e1 = sk.entities[line]
+    worst = 0.0
+    for at, copy_id in enumerate(made["entities"]):
+        if copy_id not in sk.entities:
+            continue
+        i, orig = at // len(src) + 1, src[at % len(src)]
+        for a, b in zip(sk.entity_points(orig), sk.entity_points(copy_id)):
+            if pat.get("kind") == "circular":
+                c, th = sk.P(e1["p1"]), OPS._pattern_step(sk, line) * i
+                R = np.array([[math.cos(th), -math.sin(th)], [math.sin(th), math.cos(th)]])
+                want = c + R @ (sk.P(a) - c)
+            else:
+                want = sk.P(a) + i * (sk.P(e1["p2"]) - sk.P(e1["p1"]))
+            worst = max(worst, float(np.linalg.norm(sk.P(b) - want)))
+    return worst
+
+
+def _drag(ses, body, to):
+    ses.drag_begin(body)
+    got = ses.drag_move({"at": list(to)})
+    ses.drag_end(False)
+    return got
 
 
 def _new(sketch, variables=None):
@@ -225,13 +263,6 @@ def test_mirror_links_the_copies_shares_the_axis_point_and_copies_no_dimension()
 
 
 # ---------------------------------------------------------------------- linear pattern
-def _plain_linear(d, sel, line, side, count, spacing):
-    """The fork's plain pattern on its own (sketch_ops.linear_pattern_plain): what the session must store."""
-    sk = Sketch.from_dict(d)
-    OPS.linear_pattern_plain(sk, sel, OPS.pattern_direction(sk, sel, line, [0, side]), count, spacing)
-    return sk.to_dict()
-
-
 @pytest.mark.parametrize("side", [-15, 20])
 def test_linear_pattern_matches_the_desktop_and_a_click_on_the_other_side_reverses_it(side):
     d, n = _scene()
@@ -239,9 +270,13 @@ def test_linear_pattern_matches_the_desktop_and_a_click_on_the_other_side_revers
     desk = _desk_pattern(d, sel, "sk_lpattern", (0, side), "4", "12")
     s = _new(d)
     made = s.linear_pattern({"ids": sel, "line": n["axis"], "at": [0, side], "count": 4, "spacing": 12})
-    _same_copies_as_desktop(desk, s, made["entities"])
-    assert sorted(made["entities"]) == sorted(set(s.sk.entities) - set(d["entities"]))      # plain: nothing else
-    _equal(_plain_linear(d, sel, n["axis"], side, 4, 12), s.sk.to_dict())
+    _same_copies_as_desktop(desk, s, made)
+    # live: besides the copies, one construction line (the pattern's, parallel to the picked line, 12 long)
+    (extra,) = set(s.sk.entities) - set(d["entities"]) - set(made["entities"])
+    assert extra == made["pattern"] and s.sk.entities[extra]["construction"]
+    assert s.sk.find_constraint("parallel", [extra, n["axis"]]) is not None
+    assert [c["value"] for c in s.sk.constraints if c["type"] == "distance" and c["refs"] == [extra]] == [12.0]
+    assert s._status["ok"] and _held(s.sk, made) < 1e-6
     assert made["count"] == 4 and made["spacing"] == 12.0
     # the copies lie along the axis, up for a click above the selection's middle, down for one below
     first = s.sk.entities[made["entities"][0]]
@@ -315,11 +350,15 @@ def test_circular_pattern_matches_the_desktop(centre, count, angle):
     s = _new(d)
     pick = {"at": list(at), "point": n["P"]} if centre == "point" else list(at)
     made = s.circular_pattern({"ids": sel, "centre": pick, "count": count, "angle": angle})
-    _same_copies_as_desktop(desk, s, made["entities"])
-    assert sorted(made["entities"]) == sorted(set(s.sk.entities) - set(d["entities"]))      # plain: nothing else
-    plain = Sketch.from_dict(d)
-    OPS.circular_pattern_plain(plain, sel, list(at), count, angle)
-    _equal(plain.to_dict(), s.sk.to_dict())
+    _same_copies_as_desktop(desk, s, made)
+    # live: besides the copies, the pattern's two construction lines from the centre, one step apart
+    extra = set(s.sk.entities) - set(d["entities"]) - set(made["entities"])
+    pat = OPS.pattern_lines(s.sk)[made["pattern"]]
+    assert extra == {made["pattern"], pat["line2"]} and all(s.sk.entities[e]["construction"] for e in extra)
+    assert s.sk.P(pat["centre"]) == pytest.approx(list(at)) and (pat["centre"] == n["P"]) == (centre == "point")
+    one = abs(angle) / (count if abs(angle) == 360 else count - 1)
+    assert [c["value"] for c in s.sk.constraints if c["type"] == "angle"] == pytest.approx([one])
+    assert s._status["ok"] and _held(s.sk, made) < 1e-6
     assert made["count"] == count and made["angle"] == angle and made["centre"] == list(at)
     # 360 divides by the count, any other angle by the count less one: the last copy of the circle's centre
     c0 = np.array(Sketch.from_dict(d).P(s.sk.entities[n["circle"]]["c"])) - np.array(at)
@@ -331,15 +370,176 @@ def test_circular_pattern_matches_the_desktop(centre, count, angle):
     assert turned == pytest.approx(R @ c0, abs=1e-6)
 
 
-def test_a_centre_point_is_a_position_not_a_link():
+def test_a_picked_centre_point_is_the_patterns_centre_and_a_bare_position_gets_a_point_of_its_own():
     d, n = _scene()
     s = _new(d)
-    s.circular_pattern({"ids": [n["circle"]], "centre": {"at": [0, 10], "point": n["P"]}, "count": 3})
-    assert not any(n["P"] in c["refs"] for c in s.sk.constraints if c["type"] == "coincident")
-    assert [c for c in s.sk.constraints if c["id"] not in {x["id"] for x in d["constraints"]}] == []
+    made = s.circular_pattern({"ids": [n["circle"]], "centre": {"at": [0, 10], "point": n["P"]}, "count": 3})
+    pat = OPS.pattern_lines(s.sk)[made["pattern"]]
+    assert pat["centre"] == n["P"] and s.sk.entities[made["pattern"]]["p1"] == n["P"]
+    b = _new(d)
+    made = b.circular_pattern({"ids": [n["circle"]], "centre": [-20, -20], "count": 3})
+    centre = OPS.pattern_lines(b.sk)[made["pattern"]]["centre"]
+    assert centre not in d["points"] and b.sk.P(centre) == pytest.approx([-20, -20])
+    # a bare position where a point already is uses that point
+    c = _new(d)
+    made = c.circular_pattern({"ids": [n["circle"]], "centre": [0, 10], "count": 3})
+    assert OPS.pattern_lines(c.sk)[made["pattern"]]["centre"] == n["P"]
 
 
-# ---------------------------------------------------------------------- what is copied
+# ---------------------------------------------------------------------- the copies are held (FS-78)
+def _spoke(fixed):
+    """The snag's sketch: one line from (10, 0) to (30, 5), to be patterned about the origin. `fixed`: both its
+    ends are fixed, so the source is fully defined."""
+    sk = Sketch()
+    a, b = sk.add_point(10, 0), sk.add_point(30, 5)
+    line = sk.add_line(a, b)
+    if fixed:
+        for p in (a, b):
+            sk.add_constraint("fix", p, value=list(sk.P(p)))
+    sk.solve()
+    return sk.to_dict(), line, a, b
+
+
+def test_after_a_circular_pattern_a_drag_on_a_copy_does_not_move_it_off_its_pattern_position():
+    # a fully defined source about the origin: every copy is fully defined too, and a drag on one moves nothing
+    d, line, a, b = _spoke(fixed=True)
+    s = _new(d)
+    made = s.circular_pattern({"ids": [line], "centre": {"at": [0, 0], "point": "origin"}, "count": 6})
+    assert s._status["ok"] and {s._status["entities"][e] for e in made["entities"]} == {"defined"}
+    before = s.sk.to_dict()
+    copy_id = made["entities"][2]
+    end = s.sk.entities[copy_id]["p2"]
+    at = [float(v) for v in s.sk.P(end)]
+    for body in ({"entity": copy_id, "at": at}, {"point": end, "at": at}):
+        got = _drag(s, body, (at[0] + 9, at[1] - 14))
+        assert got["held"] is True
+        _equal({k: list(v) for k, v in s.sk.points.items()}, before["points"])
+    assert not s.undo_stack[1:], "a drag that moved nothing adds no step"
+    # a source that is free to move: the dragged copy goes with the pointer and the whole pattern with it, the
+    # source included, so the copy is still exactly on its pattern position
+    d, line, a, b = _spoke(fixed=False)
+    s = _new(d)
+    made = s.circular_pattern({"ids": [line], "centre": {"at": [0, 0], "point": "origin"}, "count": 6})
+    copy_id = made["entities"][2]
+    end = s.sk.entities[copy_id]["p2"]
+    at = [float(v) for v in s.sk.P(end)]
+    _drag(s, {"entity": copy_id, "at": at}, (at[0] + 9, at[1] - 14))
+    assert s._status["ok"] and _held(s.sk, made) < 1e-6
+    assert float(np.linalg.norm(s.sk.P(a) - np.array([10.0, 0.0]))) > 1.0, "the source went with its copy"
+    step = math.degrees(OPS._pattern_step(s.sk, made["pattern"]))
+    assert step == pytest.approx(60, abs=1e-6), "a drag does not change the pattern's angle"
+
+
+def test_spokes_from_the_centre_are_held_and_follow_the_source_spokes_length():
+    # the snag's sketch: a spoke from the origin, vertical and 25 long (fully defined), 18 round the origin
+    sk = Sketch()
+    tip = sk.add_point(0, 25)
+    spoke = sk.add_line("origin", tip)
+    sk.add_constraint("vertical", spoke)
+    length = sk.add_constraint("distance", spoke, value=25.0)
+    sk.solve()
+    s = _new(sk.to_dict())
+    made = s.circular_pattern({"ids": [spoke], "centre": {"at": [0, 0], "point": "origin"}, "count": 18})
+    assert len(made["entities"]) == 17 and s._status["ok"]
+    assert {s._status["entities"][e] for e in made["entities"]} == {"defined"}
+    assert [c["value"] for c in s.sk.constraints if c["type"] == "angle"] == pytest.approx([20.0])
+    copy_id = made["entities"][4]                                   # the spoke at 100 degrees
+    end = s.sk.entities[copy_id]["p2"]
+    at = [float(v) for v in s.sk.P(end)]
+    assert at == pytest.approx([25 * math.cos(math.radians(190)), 25 * math.sin(math.radians(190))], abs=1e-6)
+    before = s.sk.to_dict()
+    got = _drag(s, {"point": end, "at": at}, (at[0] + 7, at[1] - 11))
+    assert got["held"] is True
+    _equal({k: list(v) for k, v in s.sk.points.items()}, before["points"])
+    # the source's length is the copies' length
+    s.dimension_set({"constraint": length["id"], "value": 30})
+    assert s._status["ok"] and _held(s.sk, made) < 1e-6
+    for e in made["entities"]:
+        ent = s.sk.entities[e]
+        assert float(np.linalg.norm(s.sk.P(ent["p2"]) - s.sk.P(ent["p1"]))) == pytest.approx(30, abs=1e-6)
+        assert s.sk.P(ent["p1"]) == pytest.approx([0, 0], abs=1e-6)
+
+
+@pytest.mark.parametrize("kind", ["circular_pattern", "linear_pattern"])
+def test_changing_the_source_moves_the_copies(kind):
+    d, line, a, b = _spoke(fixed=False)
+    sk = Sketch.from_dict(d)
+    far = sk.add_line(sk.add_point(-40, -20), sk.add_point(60, -20), True)
+    for p in (sk.entities[far]["p1"], sk.entities[far]["p2"]):
+        sk.add_constraint("fix", p, value=list(sk.P(p)))
+    d = sk.to_dict()
+    s = _new(d)
+    body = {"ids": [line], "centre": {"at": [0, 0], "point": "origin"}, "count": 5, "angle": 120} \
+        if kind == "circular_pattern" else {"ids": [line], "line": far, "at": [50, -20], "count": 4, "spacing": 25}
+    made = getattr(s, kind)(body)
+    assert _held(s.sk, made) < 1e-6
+    was = {e: [list(s.sk.P(q)) for q in s.sk.entity_points(e)] for e in made["entities"]}
+    _drag(s, {"point": b, "at": [30, 5]}, (36, 13))
+    assert s.sk.P(b) == pytest.approx([36, 13], abs=1e-6)
+    assert s._status["ok"] and _held(s.sk, made) < 1e-6
+    for e in made["entities"]:
+        far_end = s.sk.entity_points(e)[1]
+        assert float(np.linalg.norm(s.sk.P(far_end) - np.array(was[e][1]))) > 1.0, f"copy {e} followed the source"
+
+
+def test_the_pattern_angle_and_spacing_are_dimensions_that_move_the_copies_and_leave_the_source():
+    d, line, a, b = _spoke(fixed=False)
+    s = _new(d)
+    made = s.circular_pattern({"ids": [line], "centre": {"at": [0, 0], "point": "origin"}, "count": 6})
+    (angle,) = [c for c in s.sk.constraints if c["type"] == "angle"]
+    assert angle["value"] == pytest.approx(60) and sorted(angle["refs"]) == sorted(
+        [made["pattern"], OPS.pattern_lines(s.sk)[made["pattern"]]["line2"]])
+    s.dimension_set({"constraint": angle["id"], "value": 20})
+    assert math.degrees(OPS._pattern_step(s.sk, made["pattern"])) == pytest.approx(20, abs=1e-6)
+    assert s._status["ok"] and _held(s.sk, made) < 1e-6
+    assert s.sk.P(a) == pytest.approx([10, 0], abs=1e-6) and s.sk.P(b) == pytest.approx([30, 5], abs=1e-6)
+    first = s.sk.P(s.sk.entities[made["entities"][0]]["p1"])
+    assert first == pytest.approx([10 * math.cos(math.radians(20)), 10 * math.sin(math.radians(20))], abs=1e-6)
+    # linear: the pattern line's length is the spacing
+    sk = Sketch.from_dict(d)
+    far = sk.add_line(sk.add_point(-40, -20), sk.add_point(60, -20), True)
+    s = _new(sk.to_dict())
+    made = s.linear_pattern({"ids": [line], "line": far, "at": [50, -20], "count": 3, "spacing": 25})
+    (spacing,) = [c for c in s.sk.constraints if c["type"] == "distance" and c["refs"] == [made["pattern"]]]
+    s.dimension_set({"constraint": spacing["id"], "value": 40})
+    assert s._status["ok"] and _held(s.sk, made) < 1e-6
+    assert s.sk.P(s.sk.entities[made["entities"][1]]["p1"]) == pytest.approx([90, 0], abs=1e-6)
+    assert s.sk.P(a) == pytest.approx([10, 0], abs=1e-6)
+
+
+def test_deleting_one_copy_leaves_the_others_held_and_deleting_the_source_frees_them():
+    d, line, a, b = _spoke(fixed=True)
+    s = _new(d)
+    made = s.circular_pattern({"ids": [line], "centre": {"at": [0, 0], "point": "origin"}, "count": 6})
+    gone = made["entities"][1]
+    s.delete({"ids": [gone]})
+    left = [e for e in made["entities"] if e in s.sk.entities]
+    assert len(left) == 4 and s._status["ok"] and _held(s.sk, made) < 1e-6
+    assert {s._status["entities"][e] for e in left} == {"defined"}
+    # the source line goes; its first point stays (the pattern's construction line ends on it) with the ties on it,
+    # the other end's ties go with that end: the copies are no longer fully held
+    s.delete({"ids": [line]})
+    assert line not in s.sk.entities and all(e in s.sk.entities for e in left)
+    assert sorted(c["refs"][0] for c in s.sk.constraints if c["type"] == "cpattern") == [a] * 4
+    assert {s._status["entities"][e] for e in left} == {"free"}, "without their source the copies can move"
+
+
+def test_no_shape_constraint_or_dimension_is_copied_the_pattern_ties_hold_the_shape():
+    d, ls, far = _rectangle_with_dimension()
+    old = {c["id"] for c in d["constraints"]}
+    s = _new(d)
+    lin = s.linear_pattern({"ids": ls, "line": far, "at": [0, 30], "count": 3, "spacing": 20})
+    types = [c["type"] for c in s.sk.constraints if c["id"] not in old]
+    assert sorted(set(types)) == ["distance", "parallel", "pattern"] and types.count("distance") == 1
+    assert types.count("pattern") == 2 * 4 and len(lin["entities"]) == 8
+    s2 = _new(d)
+    cir = s2.circular_pattern({"ids": ls, "centre": [30, 30], "count": 3, "angle": 90})
+    types2 = [c["type"] for c in s2.sk.constraints if c["id"] not in old]
+    assert sorted(set(types2)) == ["angle", "cpattern", "equal"] and types2.count("cpattern") == 2 * 4
+    for sess, made in ((s, lin), (s2, cir)):
+        assert sess._status["ok"] and _held(sess.sk, made) < 1e-6
+
+
 def _rectangle_with_dimension():
     sk = Sketch()
     pts = [sk.add_point(0, 0), sk.add_point(10, 0), sk.add_point(10, 6), sk.add_point(0, 6)]
@@ -352,28 +552,6 @@ def _rectangle_with_dimension():
     far = sk.add_line(sk.add_point(-40, 20), sk.add_point(60, 20))
     sk.solve()
     return sk.to_dict(), ls, far
-
-
-def test_a_linear_pattern_copies_horizontal_and_vertical_a_circular_one_does_not_and_no_dimension_is_copied():
-    d, ls, far = _rectangle_with_dimension()
-    old = {c["id"] for c in d["constraints"]}
-    s = _new(d)
-    lin = s.linear_pattern({"ids": ls, "line": far, "at": [0, 30], "count": 3, "spacing": 20})
-    types = [c["type"] for c in s.sk.constraints if c["id"] not in old]
-    assert types.count("horizontal") == 4 and types.count("vertical") == 4 and "distance" not in types
-    assert types.count("coincident") >= 0 and len(lin["entities"]) == 8
-    s2 = _new(d)
-    s2.circular_pattern({"ids": ls, "centre": [30, 30], "count": 3, "angle": 90})
-    types2 = [c["type"] for c in s2.sk.constraints if c["id"] not in old]
-    assert "horizontal" not in types2 and "vertical" not in types2 and "distance" not in types2
-    # the copies carry no tie to the source: moving the source leaves them where they are
-    for sess, made in ((s, lin), (s2, None)):
-        new_pts = {k: list(v) for k, v in sess.sk.points.items() if k not in d["points"]}
-        sess.drag_begin({"entity": ls[0], "at": [5, 0]})
-        sess.drag_move({"at": [8, 3]})
-        sess.drag_end(False)
-        _equal({k: list(sess.sk.points[k]) for k in new_pts}, new_pts)
-        assert sess.sk.P(sess.sk.entities[ls[0]]["p1"]) != pytest.approx([0, 0], abs=1e-3)
 
 
 # ---------------------------------------------------------------------- one undo step each
@@ -464,7 +642,7 @@ def test_a_line_with_no_length_and_copies_that_pass_the_item_limit_are_refused_w
         s.mirror({"ids": ids, "line": zero})
     with pytest.raises(SketchError, match="line: the line has no length"):
         s.linear_pattern({"ids": ids, "line": zero, "at": [0, 0]})
-    # 12 lines and 13 points a copy: 499 copies pass MAX_ITEMS; 150 do not and 100 do
+    # 12 lines and 13 points a copy: 499 copies and 199 copies pass MAX_ITEMS
     far = next(k for k, e in s.sk.entities.items() if e["p1"] != e["p2"] and k not in ids and k != zero)
     for body in ({"ids": ids, "line": far, "at": [0, 0], "count": MAX_PATTERN_COUNT},
                  {"ids": ids, "line": far, "at": [0, 0], "count": 200}):
@@ -475,13 +653,35 @@ def test_a_line_with_no_length_and_copies_that_pass_the_item_limit_are_refused_w
             with pytest.raises(SketchError, match=f"count: .*{MAX_ITEMS}"):
                 run(b)
     assert _snapshot(s) == before
-    # the limit itself is exact: what fits is made, one more copy is refused
-    fits = (MAX_ITEMS - len(s.sk.points) - len(s.sk.entities)) // (12 + 13)
-    s.circular_pattern({"ids": ids, "centre": [0, 0], "count": fits + 1})
-    assert len(s.sk.points) + len(s.sk.entities) <= MAX_ITEMS
-    s.undo()
-    with pytest.raises(SketchError, match="count"):
-        s.circular_pattern({"ids": ids, "centre": [0, 0], "count": fits + 2})
+
+
+def test_a_pattern_holds_at_most_max_pattern_points_copied_points_and_the_limit_is_exact(monkeypatch):
+    # every copied point is held by a constraint of the live pattern, and the solve gets slow with many (FS-78)
+    sk = Sketch()
+    c = sk.add_circle(sk.add_point(5, 0), 1.0)                       # one point a copy
+    p = [sk.add_point(20, 0), sk.add_point(24, 0), sk.add_point(24, 3), sk.add_point(20, 3)]
+    box = [sk.add_line(p[i], p[(i + 1) % 4]) for i in range(4)]      # four points a copy
+    far = sk.add_line(sk.add_point(-40, -20), sk.add_point(60, -20), True)
+    s = _new(sk.to_dict())
+    before = _snapshot(s)
+    # the limit as it is: one copy too many is refused before anything is made, a preview too
+    for ids, per in (([c], 1), (box, 4)):
+        over = MAX_PATTERN_POINTS // per + 2                         # instances: the copies are one fewer
+        for run, body in ((s.circular_pattern, {"ids": ids, "centre": [0, 0]}),
+                          (s.linear_pattern, {"ids": ids, "line": far, "at": [50, -20], "spacing": 1})):
+            for extra in ({}, {"preview": True}):
+                with pytest.raises(SketchError, match=f"count: a pattern holds at most {MAX_PATTERN_POINTS}"):
+                    run({**body, "count": over, **extra})
+    assert _snapshot(s) == before
+    # it is exact (shown with a small limit, so the test makes no large pattern)
+    monkeypatch.setattr("freeshape.sketch_session.MAX_PATTERN_POINTS", 12)
+    for ids, most in (([c], 13), (box, 4)):
+        with pytest.raises(SketchError, match="count: a pattern holds at most 12 copied points"):
+            s.circular_pattern({"ids": ids, "centre": [0, 0], "count": most + 1})
+        made = s.circular_pattern({"ids": ids, "centre": [0, 0], "count": most})
+        assert len(made["entities"]) == (most - 1) * len(ids) and s._status["ok"] and _held(s.sk, made) < 1e-6
+        s.undo()
+    assert _snapshot(s)[0] == before[0]
 
 
 def test_any_of_the_three_is_refused_during_a_drag_and_leaves_the_drag_alone():
@@ -498,14 +698,6 @@ def test_any_of_the_three_is_refused_during_a_drag_and_leaves_the_drag_alone():
                 getattr(s, kind)({**body, **extra})
     assert _snapshot(s) == before and s.drag == drag
     s.drag_end(True)
-
-
-def test_a_pattern_of_500_instances_is_accepted():
-    sk = Sketch()
-    c = sk.add_circle(sk.add_point(5, 0), 1.0)
-    s = _new(sk.to_dict())
-    made = s.circular_pattern({"ids": [c], "centre": [0, 0], "count": MAX_PATTERN_COUNT})
-    assert len(made["entities"]) == MAX_PATTERN_COUNT - 1 and len(s.sk.entities) == MAX_PATTERN_COUNT
 
 
 # ---------------------------------------------------------------------- preview

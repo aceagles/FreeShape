@@ -3,7 +3,7 @@ import type { SelectionItem, SelectionStore } from '../selection/store'
 import { explainError } from '../shell/errors'
 import type { StudioOutputs } from '../wire'
 import type { FieldSpec, SelItem } from './dialogApi'
-import { afterPick, asSent, BASE_LOADING, baseIndex, NOT_IN_MODEL, fetchRefs, highlightItems, itemsOfAnswer, pickKinds, refPick } from './selectionFields'
+import { afterPick, asSent, BASE_LOADING, baseIndex, NOT_IN_MODEL, fetchRefs, highlightItems, itemsOfAnswer, pickKinds, planeFieldItem, refPick } from './selectionFields'
 
 interface Options {
   selection: SelectionStore
@@ -120,6 +120,21 @@ export function useSelectionFields({ selection, outputs, base, dialog, documentI
       const spec = specOf(key)
       // a release over empty space changes nothing
       if (item === null || key === null || spec === null || isReadOnlyField(spec)) return
+      if (item.kind === 'plane') {
+        // a datum plane (FS-78): its reference is made here, the refs route has no pick for one. It joins the field in
+        // turn, after any pick still on its way to the route.
+        if (!(spec.want ?? []).includes('plane')) return
+        const made = planeFieldItem(item, latest.current.base)
+        if (made === undefined || made === null) {
+          setRefusal({ key, text: made === undefined ? BASE_LOADING : NOT_IN_MODEL })
+          return
+        }
+        queue.current = queue.current.then(() => {
+          setRefusal(null)
+          commitItems(key, afterPick(itemsOf(key), [made], spec.multi === true))
+        })
+        return
+      }
       const index = baseIndex(item, latest.current.outputs, latest.current.base)
       const owner = latest.current.dialog
       if (index === undefined || owner === null) {

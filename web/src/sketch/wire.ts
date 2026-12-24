@@ -63,6 +63,8 @@ export interface FrameEdge {
   pick: unknown
   points: Uv[]
   height: number
+  /** Each point's distance from the plane along its normal (mm, signed), in step with `points`; absent when the server sent none. */
+  heights?: number[]
 }
 
 /** What `sketch.opened` and `sketch.state` carry, and what `sketch.changed` carries without the frame. */
@@ -128,7 +130,13 @@ export interface SketchFrame {
 }
 
 const parseEdges = (raw: unknown[]): FrameEdge[] =>
-  raw.filter(isObj).map((e) => ({ pick: e['pick'], points: Array.isArray(e['points']) ? e['points'].filter(isUv) : [], height: isNum(e['height']) ? e['height'] : 0 }))
+  raw.filter(isObj).map((e) => {
+    const points = Array.isArray(e['points']) ? e['points'].filter(isUv) : []
+    const heights = e['heights']
+    // heights that do not match the points one for one are dropped: the edge is then taken where it lands on the plane
+    const lifted = Array.isArray(heights) && heights.length === points.length && heights.every(isNum) && Array.isArray(e['points']) && e['points'].length === points.length
+    return { pick: e['pick'], points, height: isNum(e['height']) ? e['height'] : 0, ...(lifted ? { heights: heights as number[] } : {}) }
+  })
 
 /**
  * A `sketch.frame` message (FS-78): the server sends it when the tab under the open sketch was rebuilt, with the frame and the

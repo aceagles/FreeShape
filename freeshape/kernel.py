@@ -1041,6 +1041,13 @@ def BRepTools_OuterWire(face):
     return BRepTools.OuterWire_s(face)
 
 
+def point_inside_face(face, p, tol=1e-7) -> bool:
+    """True when point `p` lies strictly inside `face`: not on its boundary, not in a hole of it."""
+    from OCP.BRepClass import BRepClass_FaceClassifier
+    from OCP.TopAbs import TopAbs_IN
+    return BRepClass_FaceClassifier(face, _pnt(p), tol).State() == TopAbs_IN
+
+
 def _vertices_np(shape):
     m = TopTools_IndexedMapOfShape()
     TopExp.MapShapes_s(shape, TopAbs_VERTEX, m)
@@ -1504,21 +1511,143 @@ def _try_blend(make, shape, edge_list, size, with_history=False, two=None, why=N
     return (out, _maker_history(mk, [shape])) if with_history else out
 
 
-def _largest_blend(make, shape, edge_list, size, two=None):
-    """The largest size below `size` that works (binary search), or None — for a helpful error message."""
-    if len(edge_list) > 24:
+SEARCH_LIMIT_S = 15.0        # how long the search for the size an error message names may take before it is ended
+
+
+def _libc():
+    try:
+        import ctypes
+        return ctypes.CDLL(None, use_errno=True)
+    except Exception:   # noqa: BLE001 -- without it the child still has its CPU limit
         return None
-    lo, hi = 0.0, float(size)
-    for _ in range(9):
-        mid = (lo + hi) / 2
-        t = two
-        if two is not None and two[0] == "two":     # keep the ratio of the two distances while searching
-            t = ("two", two[1] * mid / float(size), two[2])
-        if _try_blend(make, shape, edge_list, mid, two=t) is not None:
-            lo = mid
-        else:
-            hi = mid
-    return lo if lo > 1e-6 else None
+
+
+def _search_child_guard(libc, parent, keep, limit):
+    """Run first in _search_apart's child, so that it cannot outlive or stand in for the process that forked it.
+    That process is a tab's worker, and the engine SIGKILLs it when the tab closes or restarts, or its build is
+    cancelled; only that process ever ends the child. So: the kernel kills the child when its parent dies; a CPU
+    limit ends it whatever happens; and every descriptor it inherited is closed apart from stdio and `keep`, since
+    the worker's sentinel and queue pipes held open here would make a killed worker look alive to the engine."""
+    import os
+    import resource
+    import signal
+    if libc is not None:
+        libc.prctl(1, int(signal.SIGKILL), 0, 0, 0)                 # PR_SET_PDEATHSIG
+    if os.getppid() != parent:                                      # the parent died before the line above
+        os._exit(1)
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_CPU)
+        want = int(limit) + 10
+        if hard != resource.RLIM_INFINITY:
+            want = min(want, hard)
+        resource.setrlimit(resource.RLIMIT_CPU, (want, hard))       # SIGXCPU ends the child at `want` s of CPU
+    except (ValueError, OSError):
+        pass
+    try:
+        fds = [int(n) for n in os.listdir("/proc/self/fd")]
+    except OSError:
+        fds = range(3, 4096)
+    for fd in fds:
+        if fd > 2 and fd != keep:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _search_apart(search, limit=None):
+    """(the last value `search(report)` reported or None, whether the search finished). `search` calls
+    `report(value)` each time it has a better answer. OpenCascade's blend builder does not return for some sizes
+    (FS-78: a round on a flange edge whose trial radii ran for minutes), and nothing can stop it from inside the
+    process, so on Linux the search runs in a forked child that is ended after `limit` seconds (SEARCH_LIMIT_S);
+    what it reported by then is kept. Elsewhere, and where the fork fails, it runs here and is not bounded.
+    The child does not outlive this process (_search_child_guard)."""
+    import os
+    import sys
+    last = [None]
+    if not (sys.platform.startswith("linux") and hasattr(os, "fork")):
+        search(lambda v: last.__setitem__(0, float(v)))
+        return last[0], True
+    import select
+    import signal
+    import time
+    import warnings
+    limit = SEARCH_LIMIT_S if limit is None else limit
+    libc = _libc()                                                   # loaded here: the child must not import
+    parent = os.getpid()
+    r, w = os.pipe()
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)     # Python 3.12 warns of a fork beside threads; the
+            pid = os.fork()                                           # child only runs the search and exits
+    except OSError:
+        os.close(r)
+        os.close(w)
+        search(lambda v: last.__setitem__(0, float(v)))
+        return last[0], True
+    if pid == 0:
+        code = 1
+        try:
+            _search_child_guard(libc, parent, w, limit)
+            search(lambda v: os.write(w, f"{float(v)!r}\n".encode()))
+            os.write(w, b"done\n")
+            code = 0
+        except BaseException:   # noqa: BLE001 -- the child must never return into the caller's code
+            pass
+        finally:
+            os._exit(code)
+    os.close(w)
+    data, end = b"", time.monotonic() + limit
+    try:
+        while True:
+            left = end - time.monotonic()
+            if left <= 0 or not select.select([r], [], [], left)[0]:
+                break
+            chunk = os.read(r, 4096)
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        os.close(r)
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            os.waitpid(pid, 0)
+        except OSError:
+            pass
+    lines = data.split(b"\n")[:-1]                                  # whole lines only
+    finished = bool(lines) and lines[-1] == b"done"
+    for line in lines:
+        try:
+            last[0] = float(line)
+        except ValueError:
+            pass
+    return last[0], finished
+
+
+def _largest_blend(make, shape, edge_list, size, two=None):
+    """(a size below `size` that works or None, whether the search finished) -- for a helpful error message.
+    A binary search for the largest such size, run through _search_apart: a search that was ended early gives
+    the largest size it had found by then."""
+    if len(edge_list) > 24:
+        return None, True
+
+    def search(report):
+        lo, hi = 0.0, float(size)
+        for _ in range(9):
+            mid = (lo + hi) / 2
+            t = two
+            if two is not None and two[0] == "two":     # keep the ratio of the two distances while searching
+                t = ("two", two[1] * mid / float(size), two[2])
+            if _try_blend(make, shape, edge_list, mid, two=t) is not None:
+                lo = mid
+                report(lo)
+            else:
+                hi = mid
+    best, finished = _search_apart(search)
+    return (best if best is not None and best > 1e-6 else None), finished
 
 
 def _nice_down(x):
@@ -1914,12 +2043,14 @@ def _full_round_twin(shape, edge_list, radius, out):
 
 def _largest_full_round(shape, edge_list, radius):
     """The radius below `radius` at which these edges make a full round that builds, or None: the largest
-    radius that works when the ordinary fillet stops just short of it."""
-    try:
+    radius that works when the ordinary fillet stops just short of it. It is only for the error message, so it
+    runs through _search_apart like _largest_blend: a build that does not return is ended at the time limit."""
+    def search(report):
         fits = sorted({round(g["radius"], 9) for g in _full_round_pairs(shape, edge_list, None)})
-        if len(fits) != 1 or not fits[0] < float(radius):
-            return None
-        return fits[0] if _full_round(shape, edge_list, fits[0], False) is not None else None
+        if len(fits) == 1 and fits[0] < float(radius) and _full_round(shape, edge_list, fits[0], False) is not None:
+            report(fits[0])
+    try:
+        return _search_apart(search)[0]
     except Exception:
         return None
 
@@ -1940,12 +2071,15 @@ def fillet(shape, edge_list, radius: float, with_history=False, info=None):
         full = _fillet_full_round(shape, edge_list, radius, with_history, info)     # FS-78: a face the rounds use up
         if full is not None:
             return full
-        best = _largest_blend(BRepFilletAPI_MakeFillet, shape, edge_list, radius)
-        hint = f" — the largest that works here is about {_nice_down(best):g} mm" if best else ""
+        best, finished = _largest_blend(BRepFilletAPI_MakeFillet, shape, edge_list, radius)
+        hint = ""
+        if best:        # a search that was ended early found a size that works, not the largest one
+            hint = (f" — the largest that works here is about {_nice_down(best):g} mm" if finished
+                    else f" — about {_nice_down(best):g} mm works here")
         round_at = _largest_full_round(shape, edge_list, radius)
-        if round_at is not None and (not best or round_at > best):
+        if round_at is not None and (not best or round_at > best):      # the full round, which that search cannot build
             best, hint = round_at, f" — the largest that works here is about {round_at:g} mm"
-        raise _fillet_failure(shape, edge_list, why, best is not None, hint)
+        raise _fillet_failure(shape, edge_list, why, best is not None, hint, searched=finished)
     return out
 
 
@@ -2082,10 +2216,12 @@ def _corner_text(corner):
             "more edges meet".format(len(at), *xyz))
 
 
-def _fillet_failure(shape, edge_list, why, smaller_works, hint):
+def _fillet_failure(shape, edge_list, why, smaller_works, hint, searched=True):
     """The KernelError for a failed fillet. "Radius too large" is said only when `smaller_works` (the search found
-    a size that builds, `hint` says which); otherwise the reasons the maker gave are. The error carries the failing
-    edges (`failed_edges`, shapes of the shape that was filleted) and vertices (`failed_vertices`, xyz)."""
+    a size that builds, `hint` says which); otherwise the reasons the maker gave are. `searched` False means the
+    search for a smaller size was ended before it finished, so "no smaller radius works" is not claimed. The error
+    carries the failing edges (`failed_edges`, shapes of the shape that was filleted) and vertices
+    (`failed_vertices`, xyz)."""
     diag = {"reasons": [], "edges": [], "vertices": []}
     try:
         diag = _diagnose_blend(why["maker"]) if why.get("maker") is not None else diag
@@ -2102,7 +2238,7 @@ def _fillet_failure(shape, edge_list, why, smaller_works, hint):
     if smaller_works:
         msg = "Fillet radius too large for these edges (the rounds would overlap or not fit)" + hint
     else:
-        msg = "Fillet failed on these edges, and no smaller radius works either"
+        msg = "Fillet failed on these edges" + (", and no smaller radius works either" if searched else "")
         if not reasons:
             cause = why.get("cause")
             if cause == "exception":
@@ -2191,18 +2327,23 @@ def fillet_variable(shape, edge_list, default_radius: float, vertex_radii, with_
         radii.append((v if isinstance(v, (tuple, list, np.ndarray)) else _vertex_xyz(v), float(r)))
     mk, out, used = _variable_build(shape, edge_list, default_radius, radii, 1.0)
     if out is None:
-        lo, hi = 0.0, 1.0
-        if len(edge_list) <= 24:
+        def search(report):
+            lo, hi = 0.0, 1.0
             for _ in range(9):
                 mid = (lo + hi) / 2
                 if _variable_build(shape, edge_list, default_radius, radii, mid)[1] is not None:
                     lo = mid
+                    report(lo)
                 else:
                     hi = mid
-        pct = math.floor(lo * 100)
-        hint = f" — the largest that works here is about {pct} percent of these radii" if pct >= 1 else ""
+        lo, finished = _search_apart(search) if len(edge_list) <= 24 else (None, True)
+        pct = math.floor((lo or 0.0) * 100)
+        hint = ""
+        if pct >= 1:
+            hint = (f" — the largest that works here is about {pct} percent of these radii" if finished
+                    else f" — about {pct} percent of these radii works here")
         why = {"maker": mk, "cause": "not_done" if not mk.IsDone() else "rejected"}
-        raise _fillet_failure(shape, edge_list, why, pct >= 1, hint)
+        raise _fillet_failure(shape, edge_list, why, pct >= 1, hint, searched=finished)
     for (q, _), ok in zip(radii, used):
         if not ok:
             import logging
@@ -2233,8 +2374,11 @@ def chamfer(shape, edge_list, dist: float, with_history=False, kind="equal", sec
         raise KernelError(f"Unknown chamfer type '{kind}'")
     out = _try_blend(BRepFilletAPI_MakeChamfer, shape, edge_list, dist, with_history, two)
     if out is None:
-        best = _largest_blend(BRepFilletAPI_MakeChamfer, shape, edge_list, dist, two)
-        hint = f" — the largest that works here is about {_nice_down(best):g} mm" if best else ""
+        best, finished = _largest_blend(BRepFilletAPI_MakeChamfer, shape, edge_list, dist, two)
+        hint = ""
+        if best:
+            hint = (f" — the largest that works here is about {_nice_down(best):g} mm" if finished
+                    else f" — about {_nice_down(best):g} mm works here")
         raise KernelError(f"Chamfer too large for these edges (the cuts would overlap or not fit){hint}")
     return out
 

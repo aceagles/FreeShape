@@ -630,6 +630,7 @@ class StudioTab(_Tab):
                 d = (poly - pl.origin) @ pl.normal
                 edges.append({"pick": {"part": pid, "kind": "edge", "index": i + 1, "want": ["edge"]},
                               "points": [list(pl.to_local(q)) for q in poly],
+                              "heights": [float(h) for h in d],
                               "height": float(np.abs(d).max())})
         return plain({"origin": pl.origin, "xdir": pl.xdir, "ydir": pl.ydir, "normal": pl.normal, "edges": edges,
                       "variables": dict(base.vars)})
@@ -856,6 +857,12 @@ class _StudioRefs:
         else:
             _need_index(at, f"part {pid!r} has {kind}s: it", self.counts_of(pid, kind), pick["index"])
             key = (pid, pick["index"] - 1)
+        if kind in ("sketch_line", "sketch_point") and "element" in want:
+            # FS-78: a Mate connector on sketch geometry, as the desktop's dialog stores it (ADR 0011): the click
+            # point says where on the entity. It has no click, snap or X reference of its own
+            item = DSC.mate_sketch_item(sr, pid, pick["entity"], pick["point"])
+            if item is not None:
+                return dict(PK.result_of(item), stamp={k: None for k in DSC.MATE_STAMP_KEYS})
         part = st.parts.get(pid)
         names = {pid: element_names(SimpleNamespace(shape=part.shape, named=st.named(pid)))} if part else {}
         item = PK.make_item({p: q.shape for p, q in st.parts.items()}, st.sketches, kind, key, want,

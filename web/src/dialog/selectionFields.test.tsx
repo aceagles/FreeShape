@@ -1,13 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Shell } from '../shell/Shell'
-import { bracketWithPart, fixture } from '../test/fixtures'
+import { bracketWithPart, bracketWithPlane, fixture } from '../test/fixtures'
+import { decodeOutputs, isStudio } from '../wire'
 import { makeStore, stubFetch, tab } from '../test/fakes'
 import type { Call } from '../test/fakes'
-import { idOfItem } from '../selection/store'
+import { idOfItem, planeItem } from '../selection/store'
 import type { SelectionItem, SelectionStore } from '../selection/store'
 import type { Description, FieldSpec, OpenReply, SelItem } from './dialogApi'
-import { afterPick, BASE_LOADING, baseIndex, highlightItems, itemLabel, pickKinds, readableError } from './selectionFields'
+import { afterPick, BASE_LOADING, baseIndex, highlightItems, itemLabel, NOT_IN_MODEL, pickKinds, planeFieldItem, readableError } from './selectionFields'
 
 // Selection fields of the feature dialog (card I5.7) in the whole Shell, against a scripted server: the dialog's edge
 // field is active, a Commit in the view goes to the refs route, and the answer joins the field through a dialog update.
@@ -59,12 +60,14 @@ interface Script {
   refs?: (pick: Record<string, unknown>) => object
   /** The dialog's base model (card F3) the server sends; the committed bracket when left out, none for null. */
   base?: ArrayBuffer | null
+  /** The committed model the tab's outputs route sends; the bracket when left out. */
+  committed?: ArrayBuffer
 }
 
 async function setup(script: Script) {
   const { bytes } = fixture('bracket')
   const calls = stubFetch((c) => {
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes }
+    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes: script.committed ?? bytes }
     if (c.url.endsWith('/features/F2/dialog')) return { status: 201, json: script.open }
     if (c.url.endsWith('/update')) {
       const values = (c.body as { values: Record<string, SelItem[]> }).values
@@ -72,7 +75,7 @@ async function setup(script: Script) {
     }
     if (c.url.endsWith('/refs')) return { json: { document: 'd', tab: 'T1', revision: 1, items: [script.refs?.((c.body as { picks: Record<string, unknown>[] }).picks[0]!)] } }
     if (c.url.endsWith('/cancel')) return { json: { cancelled: true } }
-    if (c.method === 'GET' && c.url.endsWith('/dialog/did1/base')) return script.base === null ? undefined : { bytes: script.base ?? bytes, headers: { 'X-Revision': String(bracket.revision) } }
+    if (c.method === 'GET' && c.url.endsWith('/dialog/did1/base')) return script.base === null ? undefined : { bytes: script.base ?? script.committed ?? bytes, headers: { 'X-Revision': String(bracket.revision) } }
     return undefined
   })
   const { store, sock } = makeStore()
@@ -192,7 +195,9 @@ it('maps a field want to view kinds, names a region from its sketch, and highlig
   // a sketch's region can be picked in the view (card I7.13)
   expect(pickKinds(['region', 'face'])).toEqual(['region', 'face'])
   expect(pickKinds(['region'])).toEqual(['region'])
-  expect(pickKinds(['plane', 'face', 'axis'])).toEqual(['face'])
+  // a plane field takes a face or a datum plane (FS-78); a datum axis has no pick yet
+  expect(pickKinds(['plane', 'face', 'axis'])).toEqual(['face', 'plane'])
+  expect(pickKinds(['axis'])).toEqual(['face'])
   const sketch = bracket.sketches[0]
   const feature = bracket.features.find((f) => f.id === sketch?.id)
   if (sketch && feature && sketch.regions[0]) {
@@ -257,4 +262,78 @@ it('a field item with an encoded Element name shows kind, number and part, never
   expect(chips('Edges to fillet')).toEqual([`Edge ${edgeNames[0]![0] + 1} of ${part.name}`])
   expect(screen.queryByText(raw)).toBeNull()
   expect(screen.getByRole('button', { name: `Remove Edge ${edgeNames[0]![0] + 1} of ${part.name}` })).toBeTruthy()
+})
+
+// FS-78: "this doesn't let me choose planes only faces". Mirror's plane field (want: plane, one item) took a face and
+// nothing else: the view's filter left datum planes out, and a plane pick had no way into the field.
+const mirrorPlane = () => sel('plane_sel', 'Mirror plane', { want: ['plane'], multi: false })
+const std = (name: string): SelItem => ({ ok: true, kind: 'plane', ref: { kind: 'std', name }, name: null })
+const P1 = { o: [0, 0, 40], x: [1, 0, 0], n: [0, 0, 1] } as { o: [number, number, number]; x: [number, number, number]; n: [number, number, number] }
+
+it('a plane field lets the view pick faces and datum planes; a tap on Top fills it without the refs route, and the view highlights Top', async () => {
+  const { calling, selection } = await setup({ open: open([mirrorPlane()], {}, null) })
+  expect(selection().pickFilter).toEqual(['face', 'plane'])
+  commit(selection, planeItem('Top'))
+  await waitFor(() => expect(calling('/update').length).toBe(1))
+  expect(calling('/refs').length).toBe(0)
+  expect(calling('/update')[0]!.body).toEqual({ values: { plane_sel: [std('Top')] } })
+  await waitFor(() => expect(chips('Mirror plane')).toEqual(['Top']))
+  await waitFor(() => expect(selection().getState().items.map((i) => i.id)).toEqual([planeItem('Top').id]))
+  // a second plane takes the first one's place: the field holds one
+  commit(selection, planeItem('Right'))
+  await waitFor(() => expect(calling('/update').length).toBe(2))
+  expect(calling('/update')[1]!.body).toEqual({ values: { plane_sel: [std('Right')] } })
+})
+
+it('a tap on an Origin row of the feature list fills the active plane field', async () => {
+  const { calling } = await setup({ open: open([mirrorPlane()], {}, null) })
+  fireEvent.click(document.querySelector<HTMLElement>('[data-origin="Front"]')!)
+  await waitFor(() => expect(calling('/update').length).toBe(1))
+  expect(calling('/update')[0]!.body).toEqual({ values: { plane_sel: [std('Front')] } })
+  await waitFor(() => expect(chips('Mirror plane')).toEqual(['Front']))
+})
+
+it('a plane feature fills the plane field from the view and from its row of the feature list, and the chip says its name', async () => {
+  const { calling, selection } = await setup({ open: open([mirrorPlane()], {}, null), committed: bracketWithPlane('P1', 'Plane 1', P1) })
+  const item: SelItem = { ok: true, kind: 'plane', ref: { kind: 'plane', fid: 'P1' }, name: null }
+  commit(selection, planeItem('P1'))
+  await waitFor(() => expect(calling('/update').length).toBe(1))
+  expect(calling('/update')[0]!.body).toEqual({ values: { plane_sel: [item] } })
+  await waitFor(() => expect(chips('Mirror plane')).toEqual(['Plane 1']))
+  await waitFor(() => expect(selection().getState().items.map((i) => i.id)).toEqual([planeItem('P1').id]))
+  commit(selection, planeItem('Top'))
+  await waitFor(() => expect(calling('/update').length).toBe(2))
+  // the row of the plane's feature acts as a tap on the plane; the row is not selected and no other route is called
+  fireEvent.click(screen.getByRole('button', { name: 'Plane 1' }))
+  await waitFor(() => expect(calling('/update').length).toBe(3))
+  expect(calling('/update')[2]!.body).toEqual({ values: { plane_sel: [item] } })
+  expect(calling('/refs').length).toBe(0)
+})
+
+it('a plane the dialog\'s base does not have is refused with the reason; a field that does not want planes ignores a plane', async () => {
+  const { calling, selection } = await setup({ open: open([mirrorPlane()], {}, null) })
+  commit(selection, planeItem('NoSuchPlane'))
+  expect((await screen.findAllByRole('alert')).map((a) => a.textContent)).toContain(NOT_IN_MODEL)
+  expect(calling('/update').length).toBe(0)
+  const model = decodeOutputs(bracketWithPlane('P1', 'Plane 1', P1))
+  if (!isStudio(model)) throw new Error('not a studio')
+  expect(planeFieldItem(planeItem('P1'), model)).toEqual({ ok: true, kind: 'plane', ref: { kind: 'plane', fid: 'P1' }, name: null })
+  expect(planeFieldItem(planeItem('P1'), bracket)).toBeNull()
+  // a plane feature cannot be checked before the base has arrived; a default plane needs no model
+  expect(planeFieldItem(planeItem('P1'), null)).toBeUndefined()
+  expect(planeFieldItem(planeItem('Right'), null)).toEqual(std('Right'))
+  expect(planeFieldItem(itemAt(0), bracket)).toBeNull()
+})
+
+it('a chip says which was picked: a datum plane by its name, a face taken as a plane as the face it is', () => {
+  const [faceIndex, faceName] = [...part.names.face].find(([, n]) => n !== '')!
+  const asPlane: SelItem = { ok: true, kind: 'plane', ref: { kind: 'face', face: { part: part.id, name: faceName }, origin: [0, 0, 0], xdir: [1, 0, 0] }, name: null }
+  expect(itemLabel(asPlane, bracket)).toBe(`Face ${faceIndex + 1} of ${part.name}`)
+  expect(itemLabel(std('Top'), bracket)).toBe('Top')
+  // a face reference the model has no name for is still called a face, not a plane
+  expect(itemLabel({ ...asPlane, ref: { kind: 'face', face: { part: part.id } } }, bracket)).toBe('Face')
+  // the face is what the view highlights for it, the plane itself for a datum plane
+  expect(highlightItems([asPlane], bracket).map((h) => [h.kind, h.index])).toEqual([['face', faceIndex]])
+  expect(highlightItems([std('Front')], bracket).map((h) => h.id)).toEqual([planeItem('Front').id])
+  expect(highlightItems([{ ok: true, kind: 'plane', ref: { kind: 'plane', fid: 'Gone' }, name: null }], bracket)).toEqual([])
 })

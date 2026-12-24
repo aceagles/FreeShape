@@ -74,3 +74,32 @@ export function bracketWithConnectors(connectors: readonly BracketConnector[]): 
   out.set(raw.subarray(8 + h), 8 + padded.length)
   return out.buffer
 }
+
+/**
+ * The bracket's bytes with one plane feature (id `id`, first in the feature list, so every other feature can use it) and
+ * its plane in `planes`, as the outputs of a studio with a Plane feature carry them (FS-78).
+ */
+export function bracketWithPlane(id: string, name: string, plane: { o: [number, number, number]; x: [number, number, number]; n: [number, number, number] }): ArrayBuffer {
+  const { bytes } = fixture('bracket')
+  const raw = new Uint8Array(bytes)
+  const h = new DataView(bytes).getUint32(4, true)
+  let text = new TextDecoder().decode(raw.subarray(8, 8 + h)).trimEnd()
+  const swap = (old: string | RegExp, next: string | ((...m: string[]) => string)): void => {
+    const got = text.replace(old, next as string)
+    if (got === text) throw new Error('the bracket fixture does not look as bracketWithPlane expects')
+    text = got
+  }
+  swap('"planes":{},', `"planes":${JSON.stringify({ [id]: plane })},`)
+  const row = { $: 'dc', t: 'FeatureOut', f: { id, type: 'plane', label: 'Plane', name, suppressed: false, error: null, folder: null, hidden: false } }
+  swap('"features":[', `"features":[${JSON.stringify(row)},`)
+  swap(/"rollback":(\d+),/, (_m, n) => `"rollback":${Number(n) + 1},`)
+  const patched = new TextEncoder().encode(text)
+  const padded = new Uint8Array(Math.ceil(patched.length / 8) * 8).fill(0x20)
+  padded.set(patched)
+  const out = new Uint8Array(8 + padded.length + (raw.length - 8 - h))
+  out.set(raw.subarray(0, 8))
+  new DataView(out.buffer).setUint32(4, padded.length, true)
+  out.set(padded, 8)
+  out.set(raw.subarray(8 + h), 8 + padded.length)
+  return out.buffer
+}

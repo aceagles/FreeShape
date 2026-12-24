@@ -177,13 +177,13 @@ test('a finger never places a point, and a pen lifted far outside the view drops
   expect(s.stats.lines).toBe(0)
 })
 
-test('the Draw group on the strip has its drawing tools, the Rectangle in both forms, and Trim, Corner fillet and Use edge lit, and tapping one turns it on', async ({ page }) => {
+test('the Draw group on the strip has its drawing tools, the Rectangle in both forms, and Trim, Corner fillet, Offset and Use edge lit, and tapping one turns it on', async ({ page }) => {
   await openApp(page)
   await openNewSketch(page, 'Top')
   await page.locator('.tool-strip').getByRole('button', { name: /^Draw/ }).click()
   const rows = page.locator('.group-row')
-  await expect(rows).toHaveCount(12)
-  for (const id of ['line', 'rectangle', 'center_rectangle', 'circle', 'arc', 'point', 'trim', 'corner_fillet', 'use_edge', 'sk_mirror', 'sk_lpattern', 'sk_cpattern']) await expect(page.locator(`.group-row[data-tool="${id}"]`)).toHaveAttribute('data-state', 'ok')
+  await expect(rows).toHaveCount(13)
+  for (const id of ['line', 'rectangle', 'center_rectangle', 'circle', 'arc', 'point', 'trim', 'corner_fillet', 'offset', 'use_edge', 'sk_mirror', 'sk_lpattern', 'sk_cpattern']) await expect(page.locator(`.group-row[data-tool="${id}"]`)).toHaveAttribute('data-state', 'ok')
   await page.locator('.group-row[data-tool="rectangle"]').click()
   await tool(page).toBe('rectangle')
   await expect(page.getByTestId('aim-hint')).toContainText('Rectangle')

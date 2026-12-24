@@ -58,7 +58,7 @@ const description: Description = {
   custom: [],
   fields: [
     row('name', 'text', 'Name', { placeholder: 'e.g. Hinge pin', expr: false }),
-    row('element', 'sel', 'Face or edge (click it in the view)', { want: ['element'], multi: false, number: false, list: false, tip: null }),
+    row('element', 'sel', 'Face, edge or sketch geometry (click it in the view)', { want: ['element'], multi: false, number: false, list: false, tip: null }),
     row('owner', 'choice', 'Owner part', {
       options: [
         ['', 'Same as the picked face or edge'],
@@ -170,13 +170,13 @@ it.each([
   fireEvent.click(button)
   const form = await screen.findByTestId('dialog-form')
   expect(starts().map((c) => c.body)).toEqual([{ type: 'mate_connector' }])
-  expect(within(form).getByRole('group', { name: 'Face or edge (click it in the view)' })).toBeTruthy()
+  expect(within(form).getByRole('group', { name: 'Face, edge or sketch geometry (click it in the view)' })).toBeTruthy()
 })
 
 it('Tablet: the dialog has Name, the element field, Owner part and Flip, and no native text input', async () => {
   const { form } = await setup()
   expect(within(form).getByRole('button', { name: 'Name, empty' })).toBeTruthy()
-  expect(within(form).getByRole('group', { name: 'Face or edge (click it in the view)' })).toBeTruthy()
+  expect(within(form).getByRole('group', { name: 'Face, edge or sketch geometry (click it in the view)' })).toBeTruthy()
   expect(within(form).getByRole('button', { name: /^Owner part, Same as the picked face or edge/ })).toBeTruthy()
   expect(within(form).getByRole('switch', { name: /Flip/ })).toBeTruthy()
   expect(form.querySelector('input, textarea, select, [contenteditable]')).toBeNull()

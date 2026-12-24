@@ -72,9 +72,26 @@ describe('the Origin rows in Desktop mode', () => {
     store.stop()
   })
 
-  it('Tablet mode has no Origin rows', async () => {
+  it('Tablet mode has the Origin rows too, and an eye hides its plane (FS-78: no way to hide the origin by touch)', async () => {
     const { store } = await shell('tablet')
-    expect(document.querySelector('[data-origin]')).toBeNull()
+    for (const name of ['Top', 'Front', 'Right']) expect(originRow(name)).not.toBeNull()
+    // a tap on a row selects its plane, as in Desktop mode
+    fireEvent.click(originRow('Right'))
+    await waitFor(() => expect(selected()).toEqual(['plane|Right']))
+    expect(originRow('Right').getAttribute('aria-current')).toBe('true')
+    // the row is named for what it is: the Sketch tool's plane prompt has buttons named Top, Front and Right
+    expect(screen.getByRole('button', { name: 'Right plane' })).toBe(originRow('Right'))
+    expect(screen.queryByRole('button', { name: 'Right' })).toBeNull()
+    const eye = (name: string) => document.querySelector<HTMLElement>(`[data-origin-eye="${name}"]`)!
+    const row = (name: string) => document.querySelector<HTMLElement>(`[data-origin-row="${name}"]`)!
+    expect(row('Front').hasAttribute('data-hidden')).toBe(false)
+    expect(eye('Front').getAttribute('aria-label')).toBe('Hide Front plane')
+    fireEvent.click(eye('Front'))
+    await waitFor(() => expect(row('Front').hasAttribute('data-hidden')).toBe(true))
+    expect(eye('Front').getAttribute('aria-label')).toBe('Show Front plane')
+    expect(row('Top').hasAttribute('data-hidden')).toBe(false)
+    fireEvent.click(eye('Front'))
+    await waitFor(() => expect(row('Front').hasAttribute('data-hidden')).toBe(false))
     store.stop()
   })
 })

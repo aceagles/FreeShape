@@ -552,7 +552,7 @@ export const shots: ShotState[] = [
       await openApp(page)
       const eye = page.locator('[data-feature-eye]').first()
       if ((await eye.getAttribute('aria-label')) === 'Show sketch') await eye.click()
-      await page.locator('li.feature-eyed:not([data-hidden])').first().waitFor()
+      await page.locator('li.feature-eyed[data-row]:not([data-hidden])').first().waitFor()
       await page.waitForFunction(() => (window.__freeshapeViewport?.sketchRegions ?? 0) > 0)
     },
     after: closeAllDiscard,

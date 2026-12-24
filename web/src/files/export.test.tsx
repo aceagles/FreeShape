@@ -93,12 +93,12 @@ const pick = (group: string, option: string) => {
   fireEvent.click(screen.getByRole('menuitemcheckbox', { name: option }))
 }
 
-it('the query: format, parts, the preset, then ascii; Custom sends defl in mm and angle in radians', () => {
+it('the query: format, parts, the preset, then ascii; Custom sends defl in mm and angle in degrees', () => {
   expect(exportQuery({ format: 'step' })).toBe('format=step')
   expect(exportQuery({ format: 'step', parts: ['F2/1'] })).toBe('format=step&parts=F2%2F1')
   expect(exportQuery({ format: 'stl', parts: ['F2/1', 'F4/1'], preset: 'fine', ascii: false })).toBe('format=stl&parts=F2%2F1,F4%2F1&preset=fine&ascii=0')
   expect(exportQuery({ format: 'stl', preset: 'coarse', ascii: true })).toBe('format=stl&preset=coarse&ascii=1')
-  expect(exportQuery({ format: 'stl', preset: 'custom', defl: 0.02, angleDeg: 10, ascii: false })).toBe('format=stl&preset=custom&defl=0.02&angle=0.17453&ascii=0')
+  expect(exportQuery({ format: 'stl', preset: 'custom', defl: 0.02, angleDeg: 10, ascii: false })).toBe('format=stl&preset=custom&defl=0.02&angle=10&ascii=0')
 })
 
 it('reads the file name and the skipped bodies from the headers', () => {
@@ -157,7 +157,7 @@ it('Desktop: Custom takes the deviation in mm and the angle in degrees, and hold
   fireEvent.change(angle, { target: { value: '10' } })
   fireEvent.blur(angle)
   await go()
-  expect(exportCalls(calls)).toEqual(['/documents/d/tabs/T1/export?format=stl&preset=custom&defl=0.02&angle=0.17453&ascii=0'])
+  expect(exportCalls(calls)).toEqual(['/documents/d/tabs/T1/export?format=stl&preset=custom&defl=0.02&angle=10&ascii=0'])
   store.stop()
 })
 
@@ -195,7 +195,7 @@ it('Tablet: the top bar\'s Export opens the dialog over the left column; the Res
   expect(screen.getByTestId('pad')).toBeTruthy()
   fireEvent.click(within(screen.getByTestId('pad')).getByRole('button', { name: 'Cancel' }))
   await go()
-  expect(exportCalls(calls)).toEqual(['/documents/d/tabs/T1/export?format=stl&preset=custom&defl=0.05&angle=0.3&ascii=0'])
+  expect(exportCalls(calls)).toEqual(['/documents/d/tabs/T1/export?format=stl&preset=custom&defl=0.05&angle=17.2&ascii=0'])
   store.stop()
 })
 

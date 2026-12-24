@@ -139,6 +139,9 @@ def in_tables() -> list[tuple[str, str]]:
     for module, names in TABLES.items():
         for name in names:
             table = getattr(importlib.import_module(module), name)
+            if isinstance(table, dict):                        # a plugin's rows ("py:gears/spur") are its own to
+                table = {k: v for k, v in table.items()        # translate, and are only there once it has loaded
+                         if not str(k).startswith("py:")}
             if name == "SCHEMAS":
                 for row in (r for rows in table.values() for r in rows):
                     add(row.get("label"))

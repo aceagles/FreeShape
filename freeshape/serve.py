@@ -263,7 +263,9 @@ At most MAX_DIALOGS (8) per client and MAX_DIALOGS_TOTAL (256) in all (409). Bod
           wrong type is a 400 naming it and nothing is applied.
   accept  POST .../dialog/<did>/accept  body {}; sends replace_feature (the desktop's accept: hole label, loft fold),
           closes the dialog, 200 {"rebuilt", "revision"}, and the `changed` push every edit makes. 423 on a read-only
-          Document; a refusal by the engine is a 400 and leaves the dialog open.
+          Document; a refusal by the engine is a 400 and leaves the dialog open. Under --hosted an existing feature's
+          accept is instead one set_param per changed params key (a nested key as a list), rename_feature and
+          set_suppressed, one Microversion (hosted/diff.py, I3.3); a changed type falls back to replace_feature.
   cancel  POST .../dialog/<did>/cancel  body {}; closes it, changes nothing, 200 {"cancelled": true}.
   preview (I5.4) Each update also asks the engine for a preview (contract.Engine.preview: the model rebuilt from the
           state before the feature with the dialog's params, stopping there; a query, so no revision, undo step,
@@ -2329,7 +2331,9 @@ class _Server:
         def work():
             d.check_writable()
             before = _placements(d.session.outputs(tab)) if moving else None
-            rebuilt = d.session.submit_edit(tab, edit) if me is None else d.session.submit_edit(tab, edit, me.id)
+            extra = () if me is None else (me.id,)            # I2.2: the person; I3.3: a list is one batch
+            rebuilt = (d.session.submit_edits(tab, edit, *extra) if isinstance(edit, list)
+                       else d.session.submit_edit(tab, edit, *extra))
             d.seq += 1
             if moving:
                 after = _placements(d.session.outputs(tab))
@@ -3095,7 +3099,16 @@ class _Server:
             return self._json(200, {**view, "active": active, "errors": errors, "preview": n})
         feature = await self._in_session(d, dialog.result)       # accept
         edit = {"op": "add_feature" if dialog.is_new else "replace_feature", "feature": feature}   # no index: at the bar
-        rebuilt = await self._edit(d, tab, edit, client, None)
+        opened = getattr(dialog, "opened", None)
+        if opened is not None and getattr(d.session, "hosted", False):
+            from .hosted.diff import dialog_edits            # I3.3: one set_param per changed key, one Microversion
+            edits = dialog_edits(dialog.fid, opened, feature)
+            if edits is not None:
+                edit = edits
+        if isinstance(edit, list) and not edit:              # nothing changed: nothing to commit
+            rebuilt = []
+        else:
+            rebuilt = await self._edit(d, tab, edit, client, None)
         table.pop(did, None)
         dialog.preview = None
         return self._json(200, {"rebuilt": rebuilt, "revision": d.revisions.get(tab)})
@@ -3175,6 +3188,9 @@ class _Server:
                 d.session.start_dialog(tab, ftype, picks, image)
             return dialog, self._dialog_view(dialog), d.revisions.get(tab)
         dialog, view, revision = await self._in_session(d, work)
+        if getattr(d.session, "hosted", False) and not dialog.is_new:   # I3.3: what the accept is diffed against
+            from .hosted.diff import opened_feature
+            dialog.opened = opened_feature(dialog)
         did = secrets.token_hex(8)
         table[did] = (d.id, dialog)
         return self._json(201, {"dialog": did, "document": d.id, "tab": tab, "feature": fid, "type": dialog.type,

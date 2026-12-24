@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import type { ConnectionStore } from '../net/connection'
-import { addTab, ApiError, closeDocument, deleteTab, fetchDocumentTabs, renameTab, saveDocument, takeOver } from '../net/api'
-import type { TabInfo } from '../net/connection'
+import { addTab, ApiError, closeDocument, deleteTab, fetchDocumentTabs, postEdit, renameTab, saveDocument, takeOver } from '../net/api'
+import type { NewTabKind, TabInfo } from '../net/connection'
 import { useConnection } from '../net/react'
 import { PadDemo, padResult } from '../pad/PadDemo'
 import type { PadDemoOptions, PadResult } from '../pad/PadDemo'
+import { ConfigTable } from '../dialog/ConfigTable'
 import { FeatureDialog } from '../dialog/FeatureDialog'
 import { useArchiveOpen, useDocumentDownload } from '../files/ArchiveFlow'
 import { ExportDialog } from '../files/ExportDialog'
@@ -25,6 +26,13 @@ import { AssemblyViewport } from '../assembly/AssemblyViewport'
 import { connectorItem, instanceItem, selectedInstance } from '../assembly/select'
 import type { ViewContextEvent } from '../selection/aimCommit'
 import { useAssembly } from '../assembly/useAssembly'
+import { StudioTable } from '../variables/StudioTable'
+import { SheetView } from '../drawing/SheetView'
+import { DrawingStrip } from '../drawing/DrawingStrip'
+import { DrawingTools } from '../drawing/tools/store'
+import { NumberAsk } from '../drawing/NumberAsk'
+import { useDrawingOutputs } from '../drawing/useDrawingOutputs'
+import { useVariablesOutputs } from '../variables/useVariables'
 import { InsertPanel } from '../assembly/InsertPanel'
 import { MateDialog, mateDialogKeys } from '../assembly/MateDialog'
 import type { MateDone, MateStart } from '../assembly/MateDialog'
@@ -32,6 +40,7 @@ import { NEED_TWO_PARTS, preselection, previewOutputs } from '../assembly/mates'
 import type { MateView } from '../assembly/mates'
 import { assemblyCommands, assemblyStrip, assemblyToolState, instancesOf, useAssemblyTypes } from '../assembly/strip'
 import { FeaturePanel } from '../features/FeaturePanel'
+import { VariablesPanel } from '../features/VariablesPanel'
 import { useFeatureEdits } from '../features/useFeatureEdits'
 import { useStudioOutputs } from '../features/studioOutputs'
 import { MeasureReadout } from '../measure/MeasureReadout'
@@ -82,6 +91,9 @@ import type { Role } from '../net/me'
 import { LoadErrorBanner } from './LoadErrorBanner'
 import { holderPlace } from './holder'
 import { TextPrompt } from './TextPrompt'
+import { createDrawing } from '../drawing/drawingApi'
+import { DrawingMenu } from '../drawing/DrawingMenu'
+import { NewDrawing } from '../drawing/NewDrawing'
 import { ShellContext } from './ShellContext'
 import type { ShellApi } from './ShellContext'
 import { TabBar } from './TabBar'
@@ -134,6 +146,7 @@ type Modal =
   | { kind: 'leave'; next?: { id: string; name: string } }
   | { kind: 'takeover' }
   | { kind: 'plane' }
+  | { kind: 'newDrawing' }
   | { kind: 'shortcuts' }
   | { kind: 'discard' }
   | { kind: 'message'; title: string; text: string }
@@ -204,6 +217,8 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
   const [viewportEl, setViewportEl] = useState<HTMLElement | null>(null)
   const [dialog, setDialog] = useState<DialogState | null>(null)
   // the Export dialog (card I11.9): over the panel like a feature dialog; `format` is the one a menu item names
+  // the Part Studio tab whose Configurations table is open (card I1.7)
+  const [configuring, setConfiguring] = useState<string | null>(null)
   const [exporting, setExporting] = useState<{ tab: string; format?: ExportFormat } | null>(null)
   // the tab whose Insert panel is open (card I10.1)
   const [inserting, setInserting] = useState<string | null>(null)
@@ -230,6 +245,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
   const context = useContextMenu()
   // the sketch this client has open (one at a time, kept on the server); the sketch strip and view show it on its tab
   const [sketchStore] = useState(() => new SketchStore(store))
+  const [drawingTools] = useState(() => new DrawingTools())
   useEffect(() => {
     sketchStore.attach()
     return () => sketchStore.detach()
@@ -298,6 +314,15 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
   const desktop = mode === 'desktop'
   const column = desktop ? desktopColumnWidth(width, collapsed, leftWidth) : columnWidth(width, collapsed)
   const tabKind = tabs.find((t) => t.id === currentTab)?.kind ?? null
+  const variableStudio = useVariablesOutputs(store, currentTab, tabKind === 'variables')
+  const drawingOutputs = useDrawingOutputs(store, currentTab, tabKind === 'drawing')
+  // one edit of the Drawing on screen, from the drawing tools (card I4.5)
+  const sendDrawingEdit = useCallback(
+    async (edit: Record<string, unknown>) => {
+      if (currentTab !== null) await postEdit(documentId, currentTab, edit, client, null)
+    },
+    [documentId, currentTab, client],
+  )
   const { outputs, error: studioError, retry: retryStudio } = useStudioOutputs(store, currentTab)
   // the outputs of the tab on screen (the loader keeps the last Part Studio's while an Assembly is open)
   const studio = outputs !== null && outputs.tab === currentTab && tabKind === 'studio' ? outputs : null
@@ -494,6 +519,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
   const look: PreviewLook | null = showPreview ? { number: preview.number, feature: preview.feature, ghost: base === null ? null : preview.outputs } : null
   const variables = useMemo(() => Object.keys(studio?.variables ?? {}).map((n) => n.replace(/^#/, '')), [studio])
   useEffect(() => dock.bind(api, variables))
+  useEffect(() => drawingTools.setPadHost({ open: (req) => api.openDialog(req.title, <NumberAsk key={req.title} req={req} tools={drawingTools} />), close: api.closeDialog }))
   useEffect(() => editDock.bind(api, variables))
   useEffect(() => copyDock.bind(api, variables))
   const assembly = useAssembly({ store, tab: currentTab, tabKind, readOnly, documentName: name, onError: failText })
@@ -564,7 +590,8 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
     remove: (m: { id: string }) => void sendEach([{ op: 'delete_mates', ids: [m.id] }], 'Could not delete the mate'),
   }
 
-  const add = async (kind: 'studio' | 'assembly') => {
+  const add = async (kind: NewTabKind) => {
+    if (kind === 'drawing') return setModal({ kind: 'newDrawing' })
     try {
       const r = await addTab(documentId, kind)
       store.setTabs(r.tabs)
@@ -757,6 +784,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
     setSavedNote(r !== null && r.root !== undefined ? `Saved ${r.name} to ${r.root}` : null)
     if (r !== null && r.skipped.length > 0) failText('Surface bodies left out', `${r.name} was saved without ${r.skipped.join(', ')}: an STL holds solid bodies only, and ${r.skipped.length === 1 ? 'this one is a surface' : 'these are surfaces'}.`)
   }
+  const configurable = tabKind === 'studio' && studio !== null && !readOnly && !edits.busy && dialog === null && editingHere === null && !sketchHere && !sketch.opening
   // the Desktop feature toolbar's buttons that are not features: the ones the client has; the rest are disabled there
   const toolbarCommands = {
     undo: { run: undoCmd.run, enabled: !readOnly && undoCmd.enabled },
@@ -765,6 +793,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
     iso: { run: () => void runViewCommand('iso') },
     export: { run: () => openExport(), enabled: exportable },
     import: { run: () => openExplorer('new') },
+    configs: { run: () => currentTab !== null && setConfiguring(currentTab), enabled: configurable },
   }
   // the Desktop sketch toolbar: what a tool button does is what the tablet strip's does (a Constrain tool is tool-first)
   const askCancelSketch = () => (sketch.view?.canUndo ? setModal({ kind: 'discard' }) : sketchStore.cancel())
@@ -1055,6 +1084,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
           onToggleDebug={debug.toggle}
           onShare={me !== null && canShare(role) ? () => setSharing(true) : undefined}
           readOnlyReason={readOnly ? readOnlyWhy : undefined}
+          configs={studio !== null && studio.configNames.length > 0 ? { names: studio.configNames, active: studio.activeConfig, disabled: readOnly || edits.busy || editingHere !== null || sketch.open, pick: edits.setActiveConfig } : undefined}
           menu={{ commands, state: menuState }}
           palette={{ open: paletteOpen, toggle: () => setPaletteOpen((o) => !o), shortcuts: () => setModal({ kind: 'shortcuts' }) }}
           narrow={width < NARROW_BELOW}
@@ -1098,6 +1128,8 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
               />
             }
           />
+        ) : tabKind === 'drawing' ? (
+          <DrawingStrip tools={drawingTools} width={width} disabled={readOnly || dialog !== null} />
         ) : tabKind === 'assembly' ? (
           desktop ? (
             <DesktopToolbar layout={ASSEMBLY_TOOLBAR} strip="assembly" stateOf={() => 'off'} commands={assemblyTools} onStart={() => {}} />
@@ -1125,11 +1157,11 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
           <ToolStrip
             strip="feature"
             defs={FEATURE_STRIP}
-            stateOf={(id) => (readOnly ? 'off' : id === 'import' && tabKind === 'studio' ? 'ok' : studioToolState(id))}
+            stateOf={(id) => (readOnly ? 'off' : id === 'import' && tabKind === 'studio' ? 'ok' : id === 'configs' ? (configurable ? 'ok' : 'off') : studioToolState(id))}
             disabled={tabKind !== 'studio' || editing !== null || dialog !== null || sketch.open || sketch.opening || readOnly}
             note={readOnly ? () => readOnlyWhy : undefined}
             width={width}
-            onStart={(id) => (id === 'import' ? openExplorer('add') : runTool(id))}
+            onStart={(id) => (id === 'import' ? openExplorer('add') : id === 'configs' ? toolbarCommands.configs.run() : runTool(id))}
           />
         )}
         <div className="shell-main">
@@ -1196,6 +1228,20 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
                 onPreview={(p) => setPreview(p === null ? null : { ...p, feature: editingHere.id, tab: editingHere.tab })}
                 onBase={setDialogBase}
                 onDone={endEdit}
+              />
+            )}
+            {configuring !== null && configuring === currentTab && studio !== null && (
+              <ConfigTable
+                key={configuring}
+                configs={studio.configs}
+                active={studio.activeConfig}
+                features={studio.features}
+                variables={variables}
+                onAccept={(edit) => {
+                  setConfiguring(null)
+                  void edits.setConfigs(edit)
+                }}
+                onCancel={() => setConfiguring(null)}
               />
             )}
             {exporting !== null && exporting.tab === currentTab && doc && (tabKind === 'studio' || tabKind === 'assembly') && (
@@ -1265,7 +1311,11 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
           {desktop && !collapsed && <Splitter width={column} onResize={resizeLeft} />}
           {/* data-dialog-base: the view draws an open dialog's base model, the one its picks resolve against (a test hook) */}
           <div className="shell-viewport" ref={setViewportEl} data-region="viewport" data-testid="shell-viewport" data-dialog-base={base !== null ? '' : undefined}>
-            {tabKind === 'assembly' ? (
+            {tabKind === 'variables' ? (
+              <StudioTable outputs={variableStudio} store={store} tab={currentTab} />
+            ) : tabKind === 'drawing' ? (
+              <SheetView outputs={drawingOutputs} tools={drawingTools} send={sendDrawingEdit} />
+            ) : tabKind === 'assembly' ? (
               <AssemblyViewport outputs={drawnAssembly} selection={selection} drag={mating ? undefined : assembly.edits.drag} visibility={viewState} measureLine={measureLine} onContext={onAssemblyContext} />
             ) : (
               <StudioViewport
@@ -1281,14 +1331,18 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
               />
             )}
             {sketchHere && <SketchViewOptions store={sketchStore} />}
-            <div className="chip-slot" data-testid="chip-slot" data-region="selection-chip">
-              {sketchHere ? <SketchChip store={sketchStore} /> : <SelectionChip store={selection} />}
-              {sketchHere && <ConstraintNote store={constraints} />}
-              {sketchHere && <ConstraintHint store={constraints} sketch={sketchStore} />}
-              {sketchHere && <DimensionHint tool={dimension} />}
-              {sketchHere && <EditHint tool={edit} />}
-              {sketchHere && <CopyHint tool={copy} />}
-            </div>
+            {tabKind !== 'variables' && tabKind !== 'drawing' && (
+              <div className="chip-slot" data-testid="chip-slot" data-region="selection-chip">
+                {sketchHere ? <SketchChip store={sketchStore} /> : <SelectionChip store={selection} />}
+                {sketchHere && <ConstraintNote store={constraints} />}
+                {sketchHere && <ConstraintHint store={constraints} sketch={sketchStore} />}
+                {sketchHere && <DimensionHint tool={dimension} />}
+                {sketchHere && <EditHint tool={edit} />}
+                {sketchHere && <CopyHint tool={copy} />}
+              </div>
+            )}
+            {tabKind === 'studio' && !phone && <VariablesPanel outputs={studio} lifted={sketchHere} />}
+            {tabKind === 'drawing' && currentTab !== null && <DrawingMenu documentId={documentId} tab={currentTab} tabName={tabs.find((t) => t.id === currentTab)?.name ?? ''} onError={failText} />}
             {measured.measure !== null && <MeasureReadout measure={measured.measure} pending={measured.pending} />}
           </div>
         </div>
@@ -1309,6 +1363,24 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
         {context.node}
         {desktop && paletteOpen && <Palette entries={paletteEntries(paletteEnv)} anchor={viewportEl} onClose={() => setPaletteOpen(false)} />}
         {modal?.kind === 'shortcuts' && <Shortcuts onClose={closeModal} />}
+        {modal?.kind === 'newDrawing' && (
+          <NewDrawing
+            store={store}
+            documentId={documentId}
+            tabs={tabs}
+            onCancel={closeModal}
+            onCreate={async (req) => {
+              try {
+                const r = await createDrawing(documentId, client, req)
+                store.setTabs(r.tabs)
+                setSelected(r.tab.id)
+                setModal(null)
+              } catch (e) {
+                return explainError(e, name)
+              }
+            }}
+          />
+        )}
         {modal?.kind === 'rename' && (
           <TextPrompt
             title="Rename tab"

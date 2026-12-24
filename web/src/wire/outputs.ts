@@ -20,9 +20,17 @@ import type {
   PlaneOut,
   Sketch,
   SketchRegion,
+  ConfigRow,
+  DrawingOutputs,
+  DrawingPart,
+  SheetGroup,
+  SheetItem,
+  SheetPoint,
   StudioOutputs,
   TabOutputs,
   Vec3,
+  VariablesOutputs,
+  ViewSnap,
 } from './types'
 
 type Fields = Readonly<Record<string, unknown>>
@@ -297,6 +305,20 @@ function studio(f: Fields, common: Common): StudioOutputs {
     manipulators: f['manipulators'] === undefined ? [] : list(f['manipulators'], `${w}.manipulators`).map((m, i) => manipulator(m, `${w}.manipulators[${i}]`)),
     // only a preview of a feature that takes material away has one (FS-78); an older payload has no field
     removed: f['removed'] === undefined || f['removed'] === null ? null : mesh(f['removed'], `${w}.removed`),
+    // an older payload has no configuration fields (I1.5)
+    configs: f['configs'] === undefined ? [] : list(f['configs'], `${w}.configs`).map((r, i) => configRow(r, `${w}.configs[${i}]`)),
+    configNames: f['config_names'] === undefined ? [] : list(f['config_names'], `${w}.config_names`).map((n, i) => str(n, `${w}.config_names[${i}]`)),
+    activeConfig: f['active_config'] === undefined ? 0 : num(f['active_config'], `${w}.active_config`),
+  }
+}
+
+function configRow(x: unknown, where: string): ConfigRow {
+  const r = record(x, where)
+  const vars = r['vars'] === undefined ? {} : record(r['vars'], `${where}.vars`)
+  return {
+    name: str(r['name'], `${where}.name`),
+    vars: Object.fromEntries(Object.entries(vars).map(([k, v]) => [k, typeof v === 'number' ? String(v) : str(v, `${where}.vars.${k}`)])),
+    suppress: r['suppress'] === undefined ? [] : list(r['suppress'], `${where}.suppress`).map((v, i) => str(v, `${where}.suppress[${i}]`)),
   }
 }
 
@@ -393,6 +415,104 @@ function recordOfLists(x: unknown): Record<string, readonly unknown[]> {
   return out
 }
 
+function variables(f: Fields, common: Common): VariablesOutputs {
+  const values: Record<string, number> = {}
+  for (const [k, v] of Object.entries(record(f['variables'] ?? {}, 'variables'))) values[k] = num(v, `variables.${k}`)
+  return {
+    kind: 'variables',
+    ...common,
+    variables: values,
+    rows: list(f['rows'] ?? [], 'rows').map((r, i) => {
+      const row = record(r, `rows[${i}]`)
+      return { name: str(row['name'], `rows[${i}].name`), expression: str(row['expression'], `rows[${i}].expression`) }
+    }),
+  }
+}
+
+function sheetPoint(x: unknown, where: string): SheetPoint {
+  const a = list(x, where)
+  if (a.length !== 2) fail(`${where}: expected 2 numbers`)
+  return [num(a[0], where), num(a[1], where)]
+}
+
+/** One drawing item ([kind, layer, owner, ...] in DrawingOutputs.items); null for a kind this client does not draw. */
+function sheetItem(x: unknown, where: string): SheetItem | null {
+  const a = list(x, where)
+  const kind = str(a[0], `${where}[0]`)
+  const layer = str(a[1], `${where}[1]`)
+  const p = (i: number) => sheetPoint(a[i], `${where}[${i}]`)
+  const n = (i: number) => num(a[i], `${where}[${i}]`)
+  switch (kind) {
+    case 'line':
+      return { kind, layer, p0: p(3), p1: p(4) }
+    case 'circle':
+      return { kind: 'arc', layer, c: p(3), r: n(4), a0: 0, a1: 360 }
+    case 'arc':
+      return { kind, layer, c: p(3), r: n(4), a0: n(5), a1: n(6) }
+    case 'poly':
+      return { kind, layer, pts: list(a[3], `${where}[3]`).map((q, i) => sheetPoint(q, `${where}[3][${i}]`)) }
+    case 'tri':
+      return { kind, layer, pts: [p(3), p(4), p(5)] }
+    case 'text':
+      return { kind, layer, at: p(3), text: str(a[4], `${where}[4]`), height: n(5), angle: n(6), halign: str(a[7], `${where}[7]`), valign: str(a[8], `${where}[8]`) }
+    default:
+      return null
+  }
+}
+
+function drawingParts(x: unknown, where: string): DrawingPart[] {
+  return list(x ?? [], where).map((e, i) => {
+    const r = record(e, `${where}[${i}]`)
+    const part: DrawingPart = { id: str(r['id'], `${where}[${i}].id`), type: str(r['type'], `${where}[${i}].type`) }
+    const pos = Array.isArray(r['pos']) && r['pos'].length === 2 ? sheetPoint(r['pos'], `${where}[${i}].pos`) : undefined
+    return { ...part, ...(pos ? { pos } : {}), ...(typeof r['text'] === 'string' ? { text: r['text'] } : {}) }
+  })
+}
+
+function drawing(f: Fields, common: Common): DrawingOutputs {
+  const w = 'DrawingOutputs'
+  const sheet = record(f['sheet'] ?? {}, `${w}.sheet`)
+  const paper = list(f['paper'] ?? [], `${w}.paper`)
+  const groups: SheetGroup[] = list(f['items'] ?? [], `${w}.items`).map((g, i) => {
+    const r = record(g, `${w}.items[${i}]`)
+    const owner = r['owner'] === null || r['owner'] === undefined ? null : str(r['owner'], `${w}.items[${i}].owner`)
+    const items = list(r['items'], `${w}.items[${i}].items`).flatMap((it, j) => sheetItem(it, `${w}.items[${i}].items[${j}]`) ?? [])
+    return { owner, items }
+  })
+  return {
+    kind: 'drawing',
+    ...common,
+    paper: paper.length === 2 ? sheetPoint(paper, `${w}.paper`) : [420, 297],
+    size: typeof sheet['size'] === 'string' ? sheet['size'] : 'A3',
+    portrait: sheet['portrait'] === true,
+    views: drawingParts(f['views'], `${w}.views`),
+    annots: drawingParts(f['annots'], `${w}.annots`),
+    groups,
+    snap: drawingSnap(f['snap'], `${w}.snap`),
+  }
+}
+
+/** DrawingOutputs.snap: per view id, its points, centre flags, lines and circles (card I4.7). */
+function drawingSnap(x: unknown, where: string): Record<string, ViewSnap> {
+  const out: Record<string, ViewSnap> = {}
+  const nums = (q: unknown, n: number, at: string): number[] => {
+    const a = list(q, at)
+    if (a.length !== n) fail(`${at}: expected ${n} numbers`)
+    return a.map((v, i) => num(v, `${at}[${i}]`))
+  }
+  for (const [view, v] of Object.entries(record(x ?? {}, where))) {
+    const r = record(v, `${where}.${view}`)
+    const at = (k: string) => `${where}.${view}.${k}`
+    out[view] = {
+      points: list(r['points'] ?? [], at('points')).map((p, i) => sheetPoint(p, `${at('points')}[${i}]`)),
+      centre: list(r['centre'] ?? [], at('centre')).map((c) => c === true),
+      lines: list(r['lines'] ?? [], at('lines')).map((l, i) => nums(l, 4, `${at('lines')}[${i}]`) as unknown as readonly [number, number, number, number]),
+      circles: list(r['circles'] ?? [], at('circles')).map((c, i) => nums(c, 3, `${at('circles')}[${i}]`) as unknown as readonly [number, number, number]),
+    }
+  }
+  return out
+}
+
 /** Decode a GET /tabs/<id>/outputs payload. A Part Studio is fully typed; other tab kinds give the common fields. */
 export function decodeOutputs(input: WireInput): TabOutputs {
   const root = decodeWire(input)
@@ -400,7 +520,7 @@ export function decodeOutputs(input: WireInput): TabOutputs {
   const { cls, fields: f } = root as DataclassNode
   if (!cls.endsWith('Outputs')) fail(`root: ${cls} is not an outputs class`)
   const errors: Record<string, string> = {}
-  for (const [k, v] of Object.entries(record(f['errors'], 'errors'))) errors[k] = str(v, `errors.${k}`)
+  for (const [k, v] of Object.entries(record(f['errors'] ?? {}, 'errors'))) errors[k] = str(v, `errors.${k}`)
   const common: Common = {
     tab: str(f['tab'], 'tab'),
     name: str(f['name'], 'name'),
@@ -410,6 +530,8 @@ export function decodeOutputs(input: WireInput): TabOutputs {
   }
   if (cls === 'StudioOutputs') return studio(f, common)
   if (cls === 'AssemblyOutputs') return assembly(f, common)
+  if (cls === 'VariablesOutputs') return variables(f, common)
+  if (cls === 'DrawingOutputs') return drawing(f, common)
   return { kind: str(f['kind'], 'kind'), ...common }
 }
 

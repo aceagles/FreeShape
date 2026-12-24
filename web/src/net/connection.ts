@@ -4,6 +4,9 @@ import { getClientId } from './clientId'
 import { RttLog, type RttSummary } from './rtt'
 import { DRAG_POST_EVERY, DragLatency, type DragSample, type DragSummary } from '../sketch/latency'
 
+/** The kinds of tab `POST /documents/<id>/tabs` makes (`NEW_KINDS` in freeshape/session.py). */
+export type NewTabKind = 'studio' | 'assembly' | 'variables' | 'drawing'
+
 /** One entry of the server's tab list (session.tabs() plus the tab's revision, null when unknown). */
 export interface TabInfo {
   id: string

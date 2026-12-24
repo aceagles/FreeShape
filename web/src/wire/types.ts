@@ -259,6 +259,19 @@ export interface StudioOutputs {
    * Only a preview has one; committed outputs, and an older payload, give null.
    */
   readonly removed: PartMesh | null
+  /** The configuration table as stored (I1.5); [] for an older payload or a studio with none. */
+  readonly configs: readonly ConfigRow[]
+  /** The row names, in order. */
+  readonly configNames: readonly string[]
+  /** Index into `configs` of the active row; 0 when there are none or the payload is older. */
+  readonly activeConfig: number
+}
+
+/** One configuration row: variable expressions by name, and the ids of the features it suppresses. */
+export interface ConfigRow {
+  readonly name: string
+  readonly vars: Readonly<Record<string, string>>
+  readonly suppress: readonly string[]
 }
 
 /**
@@ -340,10 +353,108 @@ export interface AssemblyOutputs {
   readonly dof: number
 }
 
-export type TabOutputs = StudioOutputs | AssemblyOutputs | OtherOutputs
+/** One row of a Variable Studio, in evaluation order. */
+export interface VariableRow {
+  readonly name: string
+  readonly expression: string
+}
+
+/** A Variable Studio's outputs. `errors` maps a row index (as a string) to its message. */
+export interface VariablesOutputs {
+  readonly kind: 'variables'
+  readonly tab: string
+  readonly name: string
+  readonly revision: number
+  readonly errors: Readonly<Record<string, string>>
+  readonly consumes: readonly string[]
+  /** Name -> value of every row that evaluated. */
+  readonly variables: Readonly<Record<string, number>>
+  readonly rows: readonly VariableRow[]
+}
+
+/** A point on a Drawing's sheet: paper mm, y up, the origin at the sheet's bottom left corner. */
+export type SheetPoint = readonly [number, number]
+
+/** One drawn item of a Drawing's sheet (DrawingOutputs.items, DrawingDoc.items() in freeshape/drawing.py). A circle comes as an arc of 0 to 360 degrees. */
+export type SheetItem =
+  | { readonly kind: 'line'; readonly layer: string; readonly p0: SheetPoint; readonly p1: SheetPoint }
+  | { readonly kind: 'arc'; readonly layer: string; readonly c: SheetPoint; readonly r: number; readonly a0: number; readonly a1: number }
+  | { readonly kind: 'poly'; readonly layer: string; readonly pts: readonly SheetPoint[] }
+  /** A filled triangle (an arrowhead). */
+  | { readonly kind: 'tri'; readonly layer: string; readonly pts: readonly [SheetPoint, SheetPoint, SheetPoint] }
+  /** Text at `at`: `height` is the capital height in mm, `angle` degrees anticlockwise; `halign` left | center | right, `valign` baseline | bottom | middle | center | top. */
+  | {
+      readonly kind: 'text'
+      readonly layer: string
+      readonly at: SheetPoint
+      readonly text: string
+      readonly height: number
+      readonly angle: number
+      readonly halign: string
+      readonly valign: string
+    }
+
+/** One owner's items: `owner` is null for the border and title block, else a view or annotation id. */
+export interface SheetGroup {
+  readonly owner: string | null
+  readonly items: readonly SheetItem[]
+}
+
+/** A view or an annotation of a Drawing, as much as the sheet viewer names it by. */
+export interface DrawingPart {
+  readonly id: string
+  readonly type: string
+  /** An annotation's paper point: where a dimension's text sits (card I4.8). */
+  readonly pos?: SheetPoint
+  /** A dimension's override text, shown instead of its value (card I4.8). */
+  readonly text?: string
+}
+
+/**
+ * What a client hit-tests to pick a dimension end in one view (DrawingOutputs.snap, card I4.7), paper mm: corners and
+ * hole centres (`centre[k]` marks a hole centre), straight edges as drawn [ax, ay, bx, by], and round edges and holes
+ * seen end-on [cx, cy, r].
+ */
+export interface ViewSnap {
+  readonly points: readonly SheetPoint[]
+  readonly centre: readonly boolean[]
+  readonly lines: readonly (readonly [number, number, number, number])[]
+  readonly circles: readonly (readonly [number, number, number])[]
+}
+
+/** A Drawing's outputs (card I4.2): the sheet and its picture, grouped by owner. */
+export interface DrawingOutputs {
+  readonly kind: 'drawing'
+  readonly tab: string
+  readonly name: string
+  readonly revision: number
+  readonly errors: Readonly<Record<string, string>>
+  readonly consumes: readonly string[]
+  /** [width, height] of the sheet in mm, as oriented. */
+  readonly paper: SheetPoint
+  /** The sheet size's name (A4 ... A0). */
+  readonly size: string
+  readonly portrait: boolean
+  readonly views: readonly DrawingPart[]
+  readonly annots: readonly DrawingPart[]
+  /** The picture, in the order the engine draws it. */
+  readonly groups: readonly SheetGroup[]
+  /** Each view's snap data, by view id (card I4.8); empty from an older server. */
+  readonly snap: Readonly<Record<string, ViewSnap>>
+}
+
+export type TabOutputs = StudioOutputs | AssemblyOutputs | VariablesOutputs | DrawingOutputs | OtherOutputs
 
 export function isStudio(o: TabOutputs): o is StudioOutputs {
   return o.kind === 'studio'
+}
+
+export function isVariables(o: TabOutputs): o is VariablesOutputs {
+  return o.kind === 'variables' && 'rows' in o
+}
+
+export function isDrawing(o: TabOutputs): o is DrawingOutputs {
+  return o.kind === 'drawing' && 'groups' in o
 }
 
 export function isAssembly(o: TabOutputs): o is AssemblyOutputs {

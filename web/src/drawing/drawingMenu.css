@@ -1,0 +1,19 @@
+/* The Drawing tab's menu button: top right of the view, clear of the selection chip at the top left. */
+.drawing-menu-button {
+  position: absolute;
+  top: var(--inset);
+  right: var(--inset);
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  height: var(--touch);
+  padding: 0 var(--sp-12);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: var(--c-white);
+  color: var(--c-ink);
+  font: inherit;
+  box-shadow: 0 2px 8px var(--c-shadow);
+  cursor: pointer;
+}

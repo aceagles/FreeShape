@@ -97,10 +97,13 @@ ASSEMBLY_OPS = {
     "set_fixed": "instance, value",
     "set_suppressed": "mate, value",
     "insert": "tab (a Part Studio tab of this Document), part (a part id; None or absent: every part the tab shows, "
-              "keeping their places relative to each other), T (optional 4x4 placement): one undo step. The first "
+              "keeping their places relative to each other), T (optional 4x4 placement), config (optional: a "
+              "configuration name of the Part Studio, written into each instance's source; absent: the active one): "
+              "one undo step. The first "
               "instance of an empty Assembly is fixed at the origin; others go beside what is there. Refused, "
               "changing nothing, for a tab that is not a Part Studio of this Document, a part it does not have "
-              "(or a reference body or surface), and a Part Studio with no parts to insert",
+              "(or a reference body or surface), a configuration it does not have, and a Part Studio with no parts "
+              "to insert",
     "insert_step": "data (the STEP file's bytes, base64), filename (shown only; a path is cut to its last part): one "
                    "instance per solid of the file in one undo step, placed as a whole Part Studio is (at the origin in "
                    "an empty Assembly, else beside what is there); the file is kept as a blob that the next save writes. "
@@ -133,7 +136,52 @@ ASSEMBLY_OPS = {
     "replace_item": "list, item (a whole item dict, matched by its id), expect_hash (optional, as remove_items)",
 }
 DRAWING_OPS = {
-    "set_source": "source (a drawing source dict: kind, uid, path, part ...)",
+    "set_source": "source (a drawing source dict: kind, uid, path, part ...; of this Document, never another)",
+    "set_sheet": "size (A4 .. A0), orientation (landscape | portrait), scale (> 0), projection (first | third); "
+                 "any of them, one undo step",
+    "add_base_view": "direction (3 numbers), up (3 numbers), centre (paper point), scale (optional, > 0); one undo step",
+    "add_projected_view": "parent (view id), point (paper point beside the parent; off a corner it gives an isometric); "
+                          "one undo step",
+    "add_section_view": "parent (view id), a, b (the cut line's ends, paper points), place (paper point); one undo step",
+    "add_detail_view": "parent (view id), centre (paper point), radius (> 0, paper mm), place (paper point), "
+                       "factor (optional, > 0; default 2); one undo step",
+    "move_view": "view (view id), delta (paper mm, 2 numbers; a projected view slides along its line, and the views "
+                 "projected from it and its dimensions come along); one undo step",
+    "delete_items": "ids (view and annotation ids; a view takes its projected views and its dimensions with it); "
+                    "one undo step",
+    "set_title": "fields (title block cell key -> text; keys are the editable ones of DrawingDoc.title_cells); "
+                 "one undo step",
+    "set_view": "view (view id), scale (number > 0, or null for the sheet's), hidden (bool), tangent (bool), "
+                "centre_marks (bool); any of them, one undo step",
+    # I4.7 (one block): dimensions. An end is a reference into the view's snap data (DrawingOutputs.snap):
+    # {"point": k} (snap["points"][k], a corner or a hole centre), {"circle": k} (snap["circles"][k], a round edge
+    # or hole seen end-on) or {"at": [x, y]} (a paper point on a corner or a drawn line's end, as snap["lines"] gives
+    # them). The engine stores it as the desktop does (DrawingDoc.add_annot): named after the element it sits on, so
+    # it follows that element when the model changes.
+    "add_dimension": "dimension: {type, view, pos (paper point), ends, plus optional orient, dp, text, prefix, suffix}. "
+                     "type and its ends: lin (a, b; orient h | v | a, default worked out from pos as the desktop "
+                     "does) · pl (a, the point; b, b2, the line) · ang (a, b and c, d: two lines that cross) · dia, "
+                     "rad (a: a circle, or a centre point that has a radius); also linear (= lin), aligned (= lin, "
+                     "orient a), point_line (= pl), angle, diameter, radius. One undo step. Refused, changing "
+                     "nothing, for an unknown view, a reference past the view's snap data, a point that is not a "
+                     "corner or line end, and two parallel lines for an angle",
+    "set_dimension": "id (a dimension's id), pos (paper point: where its text sits), dp (decimal places 0 .. 4, or "
+                     "null for automatic), text (an override shown instead of the value; empty: the value again); "
+                     "any of them, one undo step",
+    # I4.9 (one block): notes, balloons and the parts list
+    "add_note": "text (non-empty; lines split by newlines), pos (paper point of the first line's top left), height "
+                "(optional, > 0 paper mm; default 3.5); one undo step",
+    "add_balloon": "view (view id), pos (paper point: where the balloon sits), and the part it points at: either at "
+                   "(a paper point on the part in that view; the engine finds the part and a point on it) or item "
+                   "(a parts list item number) with anchor (a model point, 3 numbers); one undo step. Refused, "
+                   "changing nothing, for a drawing with no parts list, an unknown view, an at with no part under "
+                   "it and an unknown item",
+    "auto_balloons": "view (view id): a balloon for every parts list item seen in that view that has none there, "
+                     "fanned out round the view; one undo step. Refused, changing nothing, for a drawing with no "
+                     "parts list and a view where every item has its balloon already",
+    "add_bom": "pos (optional paper point: the table's bottom-right corner; default on the title block): the parts "
+               "list as a table; one undo step. Refused, changing nothing, for a drawing with no parts list (its "
+               "source is neither an Assembly nor all the parts of a Part Studio) and one that has the table already",
     "auto_layout": "",
     "refresh": "",
     "undo": "", "redo": "",
@@ -346,6 +394,12 @@ class StudioOutputs(TabOutputs):
     # Intersect, and only when it took something away. The client draws it as the desktop's red cut ghost (#57).
     # Only a preview carries it; committed outputs, and an older payload, give None.
     removed: MeshOut | None = None
+    # The configuration table (I1.5), as the document stores it: `configs` is the rows ({"name", "vars": {name:
+    # expression}, "suppress": [feature id]}), `config_names` their names in order, `active_config` the index of
+    # the active row (0 with no rows). Absent in an older payload: from_wire then gives [], [] and 0.
+    configs: list = field(default_factory=list)
+    config_names: list = field(default_factory=list)
+    active_config: int = 0
 
 
 @dataclass
@@ -372,6 +426,18 @@ class DrawingOutputs(TabOutputs):
     annots: list = field(default_factory=list)
     curves: dict = field(default_factory=dict)         # view id -> {"visible", "hidden", "tangent"}
     model: str | None = None                           # content hash of the shape being drawn
+    # The sheet's picture (I4.2): DrawingDoc.items() grouped as items_by_owner groups them, in its order, so a
+    # client can replace one owner's items. Each group is {"owner": None (border and title block) | view id |
+    # annotation id, "items": [item]}; an item is DrawingDoc's item tuple as a list, points as [x, y] in paper mm
+    # (y up): [kind, layer, owner, ...] -- line p0 p1 · arc c r a0deg a1deg · circle c r · poly [pts] ·
+    # tri p0 p1 p2 (filled) · text pos text height angle_deg halign valign. Absent in an older payload: [].
+    items: list = field(default_factory=list)
+    paper: list = field(default_factory=list)          # [width, height] of the sheet in mm, as oriented ([] if older)
+    # What a client hit-tests to pick a dimension end (I4.7): per view id, DrawingDoc.snap_data(view) as plain arrays
+    # in paper mm. {"points": [[x, y]] (corners and hole centres; add_dimension's {"point": k}), "centre": [bool]
+    # (points[k] is a hole centre), "lines": [[ax, ay, bx, by]] (straight edges as drawn; their ends are {"at"}
+    # ends), "circles": [[cx, cy, r]] (round edges and holes seen end-on; {"circle": k})}. Absent if older: {}.
+    snap: dict = field(default_factory=dict)
 
 
 # =========================================================================== plain data

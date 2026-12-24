@@ -19,8 +19,8 @@ const ONE_COLUMN_ROWS = 7
 const NO_PINS: readonly string[] = []
 
 export interface ToolStripProps {
-  /** 'assembly' is the Assembly tab's strip (card I9.5): no pins. */
-  strip: StripKind | 'assembly'
+  /** 'assembly' is the Assembly tab's strip (card I9.5) and 'drawing' the Drawing tab's (card I4.5): no pins. */
+  strip: StripKind | 'assembly' | 'drawing'
   defs: readonly StripDef[]
   /** What a tool can do now (see useToolTypes). */
   stateOf: (id: string) => ToolState
@@ -56,9 +56,9 @@ interface Open {
  * that keeps the strip from overflowing. One component for the feature strip and, later, the sketch strip.
  */
 export function ToolStrip({ strip, defs, stateOf, note, disabled, width, active, toggled, marked, onStart, pins = userPins(), trailing }: ToolStripProps) {
-  const pinnable = strip !== 'assembly'
+  const pinnable = strip !== 'assembly' && strip !== 'drawing'
   const stored = useSyncExternalStore(pins.subscribe, pins.getSnapshot)
-  const pinned = strip === 'assembly' ? NO_PINS : stored[strip]
+  const pinned = strip === 'assembly' || strip === 'drawing' ? NO_PINS : stored[strip]
   const [openRaw, setOpen] = useState<Open | null>(null)
   // a strip that is switched off (a dialog opened) shows no list
   const open = disabled ? null : openRaw
@@ -66,7 +66,7 @@ export function ToolStrip({ strip, defs, stateOf, note, disabled, width, active,
   // whether a press that opened a list is still held (read by handlers only, so it is not state)
   const held = useRef(false)
 
-  const cap = strip === 'assembly' ? 0 : pinCap(strip, width)
+  const cap = strip === 'assembly' || strip === 'drawing' ? 0 : pinCap(strip, width)
   // the pins that have a button, in the order of the groups; a stored pin the strip no longer has is not counted
   const shown = groupTools(defs).filter((t) => pinned.includes(t.id))
   const full = shown.length >= cap
@@ -99,7 +99,7 @@ export function ToolStrip({ strip, defs, stateOf, note, disabled, width, active,
     if (!disabled && stateOf(tool.id) === 'ok') onStart(tool.id)
   }
   const togglePin = (tool: ToolDef) => {
-    if (strip === 'assembly' || (full && !pinned.includes(tool.id))) return
+    if (strip === 'assembly' || strip === 'drawing' || (full && !pinned.includes(tool.id))) return
     pins.toggle(strip, tool.id)
   }
   const release = () => {

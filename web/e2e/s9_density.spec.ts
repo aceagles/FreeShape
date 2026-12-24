@@ -77,7 +77,7 @@ const top = async (l: Locator) => (await l.boundingBox())!
 test('Part Studio: the title row is 28 px, the Parts header follows the rollback row with no gap, and the eye column is 24 px', async ({ page }) => {
   await openApp(page)
   const column = await top(page.getByTestId('left-column'))
-  const title = await top(page.locator('.panel-header'))
+  const title = await top(page.locator('.panel-header:not(.variables-header)').first())
   expect(title.y).toBe(column.y)
   expect(title.height).toBe(HEADER)
   const first = await top(page.locator('[aria-label="Features"] > li').first())

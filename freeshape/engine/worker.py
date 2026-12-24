@@ -80,6 +80,7 @@ class _StudioView:
         # the configurations the parent sent (pkg["configs"]): name -> the state in that configuration
         self.configs = {c: self._state(cparts, pkg) for c, cparts in (configs or {}).items()}
         self.packages = {}       # configuration ("": none named) -> the links.StudioPackage link_inputs hands out
+        self._config_names = list(pkg.get("config_names") or ())     # I1.8: every configuration it has, in order
 
     def _state(self, parts, pkg):
         # connectors: what the parent published (read by links.resolve_connectors for an Assembly's instances, I10.3)
@@ -93,6 +94,10 @@ class _StudioView:
 
     def package_for(self, config=None):
         return self.packages.get(config or "", self.packages.get(""))
+
+    def config_names(self):
+        """The names of every configuration of the studio (PartStudioDoc.config_names), sent or not."""
+        return list(self._config_names)
 
 
 class _VariablesView:
@@ -312,7 +317,7 @@ class _Worker:
                                      for fid, res in st.sketches.items()],
                         "connectors": [plain(asdict(connector_out(fid, c))) for fid, c in st.connectors.items()]}
             pkg.update(aliases=dict(doc.part_aliases), vars=plain(dict(doc.state.vars)),
-                       error=links._studio_error(doc), **body(doc.state))
+                       error=links._studio_error(doc), config_names=list(doc.config_names()), **body(doc.state))
             if configs:
                 pkg["configs"] = {c: body(doc.state_for(c)) for c in configs}
         elif t.kind == "variables":

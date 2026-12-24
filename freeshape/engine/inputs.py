@@ -127,11 +127,26 @@ class CrossTabInputs:
         with self._resolving(src):
             return self.resolver.resolve_drawing_source(src)
 
+    def drawing_bom(self, src):
+        """A DrawingDoc.bom_resolver (I4.9): the parts list rows of the source, read with its tabs recorded."""
+        with self._resolving(src):
+            return self.resolver.resolve_drawing_bom(src)
+
     def named(self, src):
         """The element map (naming.NamedShape) of the part `part(src)` returns, or None (a part that has none, a
         Part Studio that is not open). Read for the Assembly's outputs only, which name what a pick hits (I8.1)."""
         with self._resolving(src):
             return self.resolver.resolve_named(src)
+
+    def drawing_named(self, src):
+        """A DrawingDoc.named_resolver (I4.7): the element map of the shape `drawing_shape(src)` returns, so a
+        dimension end added through the engine stores the Element name the desktop's stores and follows the model by
+        it. None when the source has none (an assembly, a flat pattern, a compound of parts) or cannot be read."""
+        with self._resolving(src):
+            try:
+                return self.resolver.resolve_drawing_named(src)
+            except K.KernelError:
+                return None
 
     def part_named(self, src):
         """An AssemblyDoc.named_resolver: the element map of the part `part(src)` returns, so a mate end picked through

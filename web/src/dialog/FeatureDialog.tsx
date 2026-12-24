@@ -262,7 +262,7 @@ export function FeatureDialog({ store, documentId, documentName, tab, feature, c
               case 'info':
                 return <InfoRow key={`${key}:${i}`} text={spec.text ?? ''} />
               case 'text':
-                return <TextRow key={`${key}:${i}`} spec={spec} value={typeof v?.value === 'string' ? v.value : (v?.text ?? '')} error={messageOf(key)} onCommit={(t) => dlg.set({ [key]: t })} />
+                return <TextRow key={`${key}:${i}`} spec={spec} value={typeof v?.value === 'string' ? v.value : (v?.text ?? '')} error={messageOf(key)} variables={variables} onCommit={(t) => dlg.set({ [key]: t })} />
               default:
                 return null
             }

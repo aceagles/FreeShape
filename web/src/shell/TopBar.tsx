@@ -1,4 +1,4 @@
-import type { ConnectionStore, TabInfo } from '../net/connection'
+import type { ConnectionStore, NewTabKind, TabInfo } from '../net/connection'
 import { useState } from 'react'
 import { useConnection } from '../net/react'
 import { Icon, paths } from './icons'
@@ -12,6 +12,8 @@ import type { Commands, MenuState } from './menus'
 import { TabBar } from './TabBar'
 import { PersonChip } from '../app/PersonChip'
 import '../share/share.css'
+import { ConfigPicker } from './ConfigPicker'
+import type { ConfigPick } from './ConfigPicker'
 import { useMode, useSetMode } from './mode'
 import type { Mode } from './mode'
 import { fullscreenSupported, toggleFullscreen, useFullscreen } from './fullscreen'
@@ -84,7 +86,7 @@ interface Props {
   onRedo: () => void
   debugOpen: boolean
   onSelectTab: (id: string) => void
-  onAddTab: (kind: 'studio' | 'assembly') => void
+  onAddTab: (kind: NewTabKind) => void
   onRenameTab: (tab: TabInfo) => void
   onDeleteTab: (tab: TabInfo) => void
   onBack: () => void
@@ -99,6 +101,8 @@ interface Props {
   onShare?: () => void
   /** Why the edit buttons are off, as their tooltip (a read-only Document). */
   readOnlyReason?: string
+  /** The current Part Studio's configurations (absent when it has none): the picker follows the outputs. */
+  configs?: ConfigPick
   /** Desktop mode: what the menus run, and what their enabled rules read. */
   menu: { commands: Commands; state: MenuState }
   /** Desktop mode: the Search tools palette is open; the button opens and closes it, and the ? button opens the shortcut list. */
@@ -115,10 +119,11 @@ interface Props {
  * The top bar: back to the home screen, the Document name, the tab switcher with add tab, undo and redo (on while the current
  * Part Studio can undo or redo), save with a dot while something is unsaved, and the connection state.
  */
-export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, onUndo, onRedo, debugOpen, onSelectTab, onAddTab, onRenameTab, onDeleteTab, onBack, onSave, onExport, canExport, onDownload, onToggleDebug, onShare, readOnlyReason, menu, palette, narrow, compact = false, panel }: Props) {
+export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, onUndo, onRedo, debugOpen, onSelectTab, onAddTab, onRenameTab, onDeleteTab, onBack, onSave, onExport, canExport, onDownload, onToggleDebug, onShare, readOnlyReason, configs, menu, palette, narrow, compact = false, panel }: Props) {
   const { document, tabs } = useConnection(store)
   const mode = useMode()
   const setMode = useSetMode()
+  const picker = configs && <ConfigPicker {...configs} />
   const dirty = tabs.some((t) => t.dirty)
   const undoRedoSave = (
     <>
@@ -197,6 +202,7 @@ export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, 
           {document?.name ?? 'FreeShape'}
         </div>
         <div className="top-bar-gap" />
+        {picker}
         {undoRedoSave}
         {person}
         <LinkStatusButton store={store} open={debugOpen} onToggle={onToggleDebug} />
@@ -229,6 +235,7 @@ export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, 
       )}
       <TabBar tabs={tabs} currentTab={currentTab} readOnly={readOnly} readOnlyReason={readOnlyReason} onSelect={onSelectTab} onAdd={onAddTab} onRename={onRenameTab} onDelete={onDeleteTab} />
       <div className="top-bar-gap" />
+      {picker}
       {undoRedoSave}
       <ExportButton canExport={canExport} onExport={onExport} onDownload={onDownload} />
       {modeToggle}

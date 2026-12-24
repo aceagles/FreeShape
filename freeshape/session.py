@@ -78,7 +78,7 @@ from . import tabkinds as TK
 from .docstore import ChainedBlobs, HeldBlobs
 
 STATES = ("ok", "error", "crashed", "failed")
-NEW_KINDS = ("studio", "assembly")      # what `add_tab` makes
+NEW_KINDS = ("studio", "assembly", "variables", "drawing")      # what `add_tab` makes
 MAX_TAB_NAME = 100                      # longest tab name `check_tab_name` accepts
 
 
@@ -177,15 +177,21 @@ class FeatureDialog:
         self.specs = {s["key"]: s for s in DSC._schema_for(self.type, p) if s.get("key")}
         self.preview = None      # the newest preview answered (I5.4): {"n", "data": wire bytes or None, "error"}
         self.owners = owners if self.type == "mate_connector" else None      # I10.4: (parts, sketches) of the model
-        self.context = context if self.type == "derived" else None
+        self.context = context if self.type in ("derived", "variable_studio_ref") else None
         self.derived = None      # the DerivedContext the rows show (I10.2); read again when the source changes
         self.note = None         # the Derived's note after an untick (None: the standing note)
         if self.context is not None:
             self.derived = self.context(p)
-            DSC._write_placement(p, self.derived)          # the desktop's Placement base list does this on open
+            if self.type == "derived":
+                DSC._write_placement(p, self.derived)      # the desktop's Placement base list does this on open
+            else:
+                DSC.vsref_default(p, self.derived)         # the desktop's Variable Studio combo picks its first tab
+                self.derived = self.context(p)
 
     # ---------------------------------------------------------------- reading
     def description(self):
+        if self.derived is not None and self.type == "variable_studio_ref":
+            return DSC.vsref_describe(self.params, self.derived)
         if self.derived is not None:
             return DSC.derived_describe(self.params, self.derived, self.note)
         if self.owners is not None:
@@ -194,7 +200,8 @@ class FeatureDialog:
 
     def values(self):
         if self.derived is not None:
-            out = DSC.derived_values(self.params, self.derived)
+            out = (DSC.vsref_values if self.type == "variable_studio_ref" else DSC.derived_values)(self.params,
+                                                                                                   self.derived)
             for key, message in self.errors.items():
                 out[key]["error"] = message
             return out
@@ -324,10 +331,13 @@ class FeatureDialog:
         self.note = None
         for key, value in parsed.items():
             self.errors.pop(key, None)
-            got = DSC.derived_set(key, value, self.params, self.derived)
+            if self.type == "variable_studio_ref":
+                got = DSC.vsref_set(key, value, self.params, self.derived)
+            else:
+                got = DSC.derived_set(key, value, self.params, self.derived)
             if got.error:
                 errors[key] = self.errors[key] = got.error
-            if got.note is not None:
+            if getattr(got, "note", None) is not None:
                 self.note = got.note
             if got.reread:
                 self.derived = self.context(self.params)
@@ -795,9 +805,11 @@ class DocumentSession:
     def _derived_context(self, tab, fid, ftype):
         """For a Derived dialog on `tab` (the feature `fid`, None for a new one), a callable params ->
         dialog_schema.DerivedContext (I10.2): the other Part Studio tabs of this Document, what the source the
-        params name publishes (read again on each call, so a source that changed shows its new contents) and this
-        Part Studio's Mate connectors above the Derived (read once, from the model the dialog picks against). None
-        for any other type. Called under the Document's session lock, as every dialog call is."""
+        params name publishes, in the configuration it names (read again on each call, so a source that changed
+        shows its new contents), the source's configuration names (I1.8) and this Part Studio's Mate connectors
+        above the Derived (read once, from the model the dialog picks against). None for any other type. Called under the Document's session lock, as every dialog call is."""
+        if ftype == "variable_studio_ref":
+            return self._vsref_context()
         if ftype != "derived":
             return None
         studios = [(t["id"], t["name"]) for t in self.tabs() if t["kind"] == "studio" and t["id"] != tab]
@@ -816,13 +828,31 @@ class DocumentSession:
             label = src.get("studio_name") or names.get(sid) or sid
             if sid not in names or sid in self._failed:
                 return DSC.DerivedContext(studios, None, f"Part Studio “{label}” isn't open", locations)
+            config = src.get("config") or None
             try:
-                pkg = self._retry(sid, lambda: self._eng.published(sid))
+                pkg = self._retry(sid, lambda: self._eng.published(sid, config))
             except (EngineError, SessionError) as e:
                 return DSC.DerivedContext(studios, None, f"Part Studio “{label}”: {e}", locations)
             if pkg is None:
                 return DSC.DerivedContext(studios, None, f"Part Studio “{label}” isn't open", locations)
-            return DSC.DerivedContext(studios, pkg, "", locations)
+            return DSC.DerivedContext(studios, pkg, "", locations, tuple(pkg.get("config_names") or ()))
+        return context
+
+    def _vsref_context(self):
+        """For a Variable Studio reference dialog, a callable params -> dialog_schema.VsrefContext (I1.4): this
+        Document's Variable Studio tabs and the names the chosen one defines now (each tab's VariablesOutputs rows
+        that evaluated), read again on each call. A source in another Document or a Version names no Studio here."""
+        def context(params):
+            studios = [(t["id"], t["name"]) for t in self.tabs() if t["kind"] == "variables"]
+            src = params.get("source") or {}
+            sid = src.get("tab")
+            if not sid or src.get("document") or src.get("version") or sid not in dict(studios) or sid in self._failed:
+                return DSC.VsrefContext(studios, [])
+            try:
+                out = self.outputs(sid)
+            except SessionError:
+                return DSC.VsrefContext(studios, [])
+            return DSC.VsrefContext(studios, DSC.vsref_names_of(out.rows, out.variables))
         return context
 
     def startable_types(self, tab, picks=()):
@@ -1071,7 +1101,7 @@ class DocumentSession:
 
     # ------------------------------------------------------------------ the tab list
     def add_tab(self, kind, name=None):
-        """A new, empty tab of `kind` ("studio" or "assembly"), opened in its own worker; returns its tab id. `name`
+        """A new, empty tab of `kind` (one of `NEW_KINDS`), opened in its own worker; returns its tab id. `name`
         is checked by `check_tab_name`; None gives "Part Studio 2", "Assembly 1", ... The tab id and file name come
         from the manifest folder (`new_tab_id`, `_unique_filename`), the file name from the name through
         `tab_file_stem`, and no file name is one that is already in the folder. Nothing is written until `save()`."""

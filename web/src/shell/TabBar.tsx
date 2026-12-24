@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import type { TabInfo } from '../net/connection'
+import { useEffect, useRef, useState } from 'react'
+import type { NewTabKind, TabInfo } from '../net/connection'
 import { Icon, paths } from './icons'
 import { MenuButton, useContextMenu } from './Menu'
 import { tabMenu } from './contextMenus'
@@ -17,7 +17,7 @@ interface Props {
   /** Why the Document is read-only, as the tooltip of the disabled add-tab button. */
   readOnlyReason?: string
   onSelect: (id: string) => void
-  onAdd: (kind: 'studio' | 'assembly') => void
+  onAdd: (kind: NewTabKind) => void
   onRename: (tab: TabInfo) => void
   onDelete: (tab: TabInfo) => void
   /**
@@ -56,6 +56,12 @@ export function TabBar({ tabs, currentTab, readOnly, readOnlyReason, onSelect, o
   const [open, setOpen] = useState<Open | null>(null)
   const close = () => setOpen(null)
   const context = useContextMenu()
+  const list = useRef<HTMLDivElement>(null)
+  // the tablet's tab list scrolls: keep the current tab whole in it (jsdom has no scrollIntoView)
+  useEffect(() => {
+    const current = list.current?.querySelector<HTMLElement>('[aria-current="page"]')
+    current?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' })
+  }, [currentTab, tabs.length])
   const tabButtons = tabs.map((t) => (
     <TabButton
       key={t.id}
@@ -81,7 +87,7 @@ export function TabBar({ tabs, currentTab, readOnly, readOnlyReason, onSelect, o
         </>
       )}
       {context.node}
-      {strip ? <div className="strip-tabs">{tabButtons}</div> : tabButtons}
+      {strip ? <div className="strip-tabs">{tabButtons}</div> : <div className="top-bar-tab-list" ref={list}>{tabButtons}</div>}
       {strip && <div className="strip-gap" />}
       {strip && (
         <div className="strip-units" data-testid="strip-units">
@@ -138,6 +144,22 @@ export function TabBar({ tabs, currentTab, readOnly, readOnlyReason, onSelect, o
             onClick={() => {
               close()
               onAdd('assembly')
+            }}
+          />
+          <PopoverItem
+            label="Variable Studio"
+            icon={<Icon d={paths.tab} />}
+            onClick={() => {
+              close()
+              onAdd('variables')
+            }}
+          />
+          <PopoverItem
+            label="Drawing"
+            icon={<Icon d={paths.tab} />}
+            onClick={() => {
+              close()
+              onAdd('drawing')
             }}
           />
         </Popover>

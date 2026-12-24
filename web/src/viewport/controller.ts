@@ -65,6 +65,8 @@ export interface ViewportReport extends SceneStats {
   canvasFrames(): CanvasFrame[]
   /** Test hook (I9.9): what a selection box dragged from (x0, y0) to (x1, y1) would take, with the selection's filter. */
   boxHits(x0: number, y0: number, x1: number, y1: number): SelectionItemReport[]
+  /** Test hook (I1.6): the box round the drawn parts in model mm, or null when nothing is drawn. */
+  modelBounds(): { lo: number[]; hi: number[] } | null
 }
 
 /** A point of a drawn sketch curve on screen. */
@@ -714,6 +716,7 @@ export class ViewportController implements NavHost {
       canvasScreens: () => this.canvasScreens(),
       canvasFrames: () => this.canvasFrames(),
       boxHits: (x0, y0, x1, y1) => this.boxHits({ x0, y0, x1, y1 }, this.selection.pickFilter).map(reportItem),
+      modelBounds: () => (this.built?.hasModel ? { lo: [...this.built.bounds.lo], hi: [...this.built.bounds.hi] } : null),
     }
   }
 

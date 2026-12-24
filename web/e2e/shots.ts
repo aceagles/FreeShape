@@ -12,6 +12,7 @@ import type { PointerStep } from './support/pointer.ts'
 import { chooseWithRing, place, regionSpot, screenFor } from './support/draw.ts'
 import { openNewSketch, openSketchFeature, screenOf, settledSketch, uvAt } from './support/sketch.ts'
 import { settled } from './support/viewport.ts'
+import { CONFIG_FIXTURE, CONFIG_TABLE_FIXTURE, dropConfigFixture, dropConfigTableFixture, makeConfigFixture, makeConfigTableFixture } from './support/configs.ts'
 import { gizmoOf, openAssemblyTab, readAssembly, settledAssembly } from './support/assembly.ts'
 
 /**
@@ -445,6 +446,18 @@ export const shots: ShotState[] = [
       await page.getByRole('button', { name: 'Add tab' }).click()
       await page.getByRole('menu', { name: 'Add tab' }).waitFor()
     },
+  },
+  {
+    // I1.2: a new Variable Studio draws its read-only table (no rows yet) in place of the 3D view; the layout has no such tab
+    name: 'variable-studio-empty',
+    mock: 'browsing',
+    steps: async (page) => {
+      await openApp(page)
+      await page.getByRole('button', { name: 'Add tab' }).click()
+      await page.getByRole('menuitem', { name: 'Variable Studio' }).click()
+      await page.getByTestId('variables-table').waitFor() // no 3D view on this tab, so nothing for `settled` to wait on
+    },
+    after: closeAllDiscard,
   },
   {
     name: 'rename-tab',
@@ -3303,7 +3316,131 @@ export const shots: ShotState[] = [
     },
     after: closeAllDiscard,
   },
+  {
+    // I1.6: a Part Studio with configurations A and B: the picker in the top bar shows the active one
+    name: 'config-picker',
+    mock: null, // the layout has no configuration picker
+    steps: async (page) => {
+      await makeConfigFixture(page.request)
+      await openApp(page, { document: CONFIG_FIXTURE })
+      await page.getByTestId('config-picker').waitFor()
+      await settled(page)
+    },
+    after: async (page) => dropConfigFixture(page.request),
+  },
+  {
+    // I1.6: the picker open: A (active, ticked) and B
+    name: 'config-picker-open',
+    mock: null,
+    steps: async (page) => {
+      await makeConfigFixture(page.request)
+      await openApp(page, { document: CONFIG_FIXTURE })
+      await page.getByTestId('config-picker').click()
+      await page.getByRole('menuitemradio', { name: 'B' }).waitFor()
+      await settled(page)
+    },
+    after: async (page) => dropConfigFixture(page.request),
+  },
+  // I1.1: no mock state has the Variable dialog or the variables panel
+  {
+    name: 'variable-dialog',
+    mock: null,
+    steps: async (page) => {
+      await startVariable(page)
+      await page.getByRole('dialog', { name: /Variable/ }).getByRole('button', { name: /^Name/ }).click()
+      await page.getByRole('textbox').fill('w')
+      await page.getByRole('button', { name: 'Done', exact: true }).click()
+    },
+    after: closeAllDiscard,
+  },
+  {
+    name: 'variables-panel',
+    mock: null,
+    steps: async (page) => {
+      await startVariable(page)
+      const dialog = page.getByRole('dialog', { name: /Variable/ })
+      await dialog.getByRole('button', { name: /^Name/ }).click()
+      await page.getByRole('textbox').fill('w')
+      await page.getByRole('button', { name: 'Done', exact: true }).click()
+      await dialog.getByRole('button', { name: /^Value/ }).click()
+      await padKeys(page, '2', '0', 'Enter')
+      await page.locator('.dialog-header').getByRole('button', { name: 'Accept', exact: true }).click()
+      await page.getByRole('dialog').waitFor({ state: 'detached' })
+      await dragRollbackTo(page, null)
+      await page.getByTestId('variables-panel').locator('.variables-row').waitFor()
+      await settled(page)
+    },
+    after: closeAllDiscard,
+  },
+  {
+    name: 'variables-panel-empty',
+    mock: null,
+    steps: async (page) => {
+      await openApp(page)
+      await page.getByTestId('variables-panel').getByText('No variables yet').waitFor()
+      await settled(page)
+    },
+  },
+  {
+    // I1.3: a Variable Studio with two rows, b = #a * 2 evaluated; the layout has no such tab
+    name: 'variable-studio-rows',
+    mock: 'browsing',
+    steps: async (page) => {
+      await studioWithRows(page)
+    },
+    after: studioAfter,
+  },
+  {
+    // I1.3: a row whose expression fails shows the engine's message on that row
+    name: 'variable-studio-row-error',
+    mock: 'browsing',
+    steps: async (page) => {
+      await studioWithRows(page)
+      await studioExpression(page, 2, '#nope')
+      await page.getByTestId('variables-error').filter({ hasText: 'nope' }).waitFor()
+    },
+    after: studioAfter,
+  },
+  {
+    // I1.3: the pad open on row b's expression, with the variables in scope listed
+    name: 'variable-studio-pad',
+    mock: 'browsing',
+    steps: async (page) => {
+      await studioWithRows(page)
+      await page.getByRole('button', { name: 'Expression of row 2' }).click()
+      await page.getByTestId('variables-pad').waitFor()
+      await page.getByTestId('pad').getByRole('button', { name: 'Variables', exact: true }).click()
+      await page.getByTestId('pad-variables').waitFor()
+    },
+    after: studioAfter,
+  },
+  {
+    // I1.9: the Insert panel on a Part Studio with configurations: the choice under the list, B picked
+    name: 'insert-config',
+    mock: null, // the layout has no configuration choice
+    steps: async (page) => {
+      await makeConfigFixture(page.request)
+      await openApp(page, { document: CONFIG_FIXTURE, model: false })
+      await page.getByRole('button', { name: 'Add tab' }).click()
+      await page.getByRole('menuitem', { name: /^Assembly$/ }).click()
+      await page.getByTestId('assembly-panel').waitFor()
+      await page.locator('[data-strip="assembly"] [data-tool="insert"]').click()
+      await page.locator('[data-picker-studio]').first().click()
+      await page.getByTestId('insert-config').getByRole('radio', { name: 'B', exact: true }).click()
+      await settledAssembly(page)
+    },
+    after: async (page) => dropConfigFixture(page.request),
+  },
 ]
+
+/** I1.1: the Bracket open at the rollback bar above its first feature, and the Variable dialog open from the Create group. */
+async function startVariable(page: Page): Promise<void> {
+  await openApp(page)
+  await dragRollbackTo(page, /^Bracket profile$/)
+  await page.locator('.tool-strip').getByRole('button', { name: /^Create/ }).click()
+  await page.getByRole('menuitem', { name: 'Variable', exact: true }).click()
+  await page.getByRole('dialog', { name: /Variable/ }).waitFor()
+}
 
 /** I11.14: the server lists an export root "shared" (the shots server has none); a save answers 409 exists when `taken`, else 201. */
 async function mockExportRoot(page: Page, taken: boolean): Promise<void> {
@@ -3502,3 +3639,412 @@ async function calibrateAfter(page: Page): Promise<void> {
   await closeAll(page.request)
   ;(await import('./support/docs.ts')).removeDocument('Canvas shot')
 }
+
+
+const STUDIO_SHOT = 'Studio shot'
+
+/** I1.3: a Document of its own with a Variable Studio holding a = 10 and b = #a * 2. */
+async function studioWithRows(page: Page): Promise<void> {
+  const { emptyDocument } = await import('./support/canvas.ts')
+  await emptyDocument(page, STUDIO_SHOT)
+  await openApp(page, { document: STUDIO_SHOT, model: false })
+  await page.getByRole('button', { name: 'Add tab' }).click()
+  await page.getByRole('menuitem', { name: 'Variable Studio' }).click()
+  const rows = page.getByTestId('variables-row')
+  const wanted = [
+    ['a', '10'],
+    ['b', '#a * 2'],
+  ] as const
+  for (const [i, [name, expression]] of wanted.entries()) {
+    await page.getByRole('button', { name: 'Add row', exact: true }).click()
+    await rows.nth(i).waitFor()
+    const field = page.getByRole('textbox', { name: `Name of row ${i + 1}` })
+    await field.fill(name)
+    await field.press('Enter')
+    await studioExpression(page, i + 1, expression)
+  }
+  await rows.nth(1).getByTestId('variables-value').filter({ hasText: '20' }).waitFor()
+}
+
+async function studioExpression(page: Page, row: number, text: string): Promise<void> {
+  await page.getByRole('button', { name: `Expression of row ${row}` }).click()
+  await page.getByTestId('variables-pad').waitFor()
+  await page.keyboard.type(text)
+  await page.keyboard.press('Enter')
+  await page.getByTestId('variables-pad').waitFor({ state: 'detached' })
+}
+
+async function studioAfter(page: Page): Promise<void> {
+  await closeAll(page.request)
+  ;(await import('./support/docs.ts')).removeDocument(STUDIO_SHOT)
+}
+
+
+/** I1.7: the Configurations table over the config-table fixture: rows A (w = 10) and B (w = 30, Fillet 1 suppressed). */
+async function configurationsTable(page: Page, pad: boolean, tablet = false): Promise<void> {
+  await makeConfigTableFixture(page.request)
+  await openApp(page, { document: CONFIG_TABLE_FIXTURE })
+  if (tablet) {
+    await page.locator('.tool-strip').getByRole('button', { name: /^Create/ }).click()
+    await page.getByRole('menuitem', { name: /^Configurations/ }).click()
+  } else await page.locator('[data-tool="configs"]').click()
+  await page.getByTestId('config-table').waitFor()
+  await page.getByTestId('config-add-column').click()
+  for (const [i, [name, w]] of [['A', '10'], ['B', '30']].entries()) {
+    await page.getByTestId('config-add-row').click()
+    await page.getByTestId(`config-name-${i}`).fill(name!)
+    await page.getByTestId(`config-cell-${i}-w`).click()
+    await page.keyboard.type(w!)
+    await page.keyboard.press('Enter')
+    await page.getByTestId('config-pad').waitFor({ state: 'detached' })
+  }
+  await page.getByRole('checkbox', { name: 'Suppress Fillet 1 in B' }).check()
+  if (pad) {
+    await page.getByTestId('config-cell-1-w').click()
+    await page.getByTestId('config-pad').waitFor()
+  }
+}
+
+shots.push(
+  // the Tablet-mode states: the dialog is opened from the Create group of the strip
+  {
+    name: 'configs-table-tablet',
+    mock: null,
+    steps: (page) => configurationsTable(page, false, true),
+    after: (page) => dropConfigTableFixture(page.request),
+  },
+  {
+    name: 'configs-cell-pad-tablet',
+    mock: null,
+    steps: (page) => configurationsTable(page, true, true),
+    after: (page) => dropConfigTableFixture(page.request),
+  },
+  {
+    name: 'configs-table',
+    mock: null,
+    mode: 'desktop',
+    steps: (page) => configurationsTable(page, false),
+    after: (page) => dropConfigTableFixture(page.request),
+  },
+  {
+    name: 'configs-cell-pad',
+    mock: null,
+    mode: 'desktop',
+    steps: (page) => configurationsTable(page, true),
+    after: (page) => dropConfigTableFixture(page.request),
+  },
+)
+
+shots.push(
+  // I4.1: adding a Drawing opens the new-drawing dialog (nothing is made until Create)
+  {
+    name: 'new-drawing',
+    mock: null,
+    steps: async (page) => {
+      await openApp(page)
+      await page.getByRole('button', { name: 'Add tab' }).click()
+      await page.getByRole('menuitem', { name: 'Drawing' }).click()
+      await page.getByRole('dialog', { name: 'New drawing' }).waitFor()
+      await page.getByTestId('new-drawing-part').selectOption({ index: 0 })
+    },
+  },
+)
+
+/** I4.2: add an A3 landscape Drawing of the bracket's first part with the standard views, and wait until its sheet is drawn. */
+async function openBracketSheet(page: Page): Promise<{ x: number; y: number }> {
+  await openApp(page)
+  await page.getByRole('button', { name: 'Add tab' }).click()
+  await page.getByRole('menuitem', { name: 'Drawing' }).click()
+  const dialog = page.getByRole('dialog', { name: 'New drawing' })
+  await dialog.getByTestId('new-drawing-part').selectOption({ index: 0 })
+  await dialog.getByTestId('new-drawing-size').selectOption('A3')
+  await dialog.getByTestId('new-drawing-orientation').selectOption('landscape')
+  await dialog.getByRole('button', { name: 'Create', exact: true }).click()
+  await dialog.waitFor({ state: 'detached' })
+  await page.waitForFunction(() => (window.__freeshapeSheet?.counts.filter((c) => c.owner !== null).length ?? 0) >= 4)
+  const box = (await page.getByTestId('sheet-canvas').boundingBox())!
+  return { x: box.width / 2, y: box.height / 2 }
+}
+
+shots.push(
+  // I4.2: the Drawing tab's sheet viewer, fitted, pinched in, and with a view selected by a tap
+  {
+    name: 'sheet-fitted',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      await openBracketSheet(page)
+    },
+    after: (page) => closeAll(page.request),
+  },
+  {
+    name: 'sheet-zoomed',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      const c = await openBracketSheet(page)
+      await twoFingers(page, { x: c.x - 40, y: c.y }, { x: c.x + 40, y: c.y }, { x: c.x - 140, y: c.y }, { x: c.x + 140, y: c.y })
+      await page.waitForTimeout(100)
+    },
+    after: (page) => closeAll(page.request),
+  },
+  {
+    name: 'sheet-selected',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      await openBracketSheet(page)
+      const view = await page.evaluate(() => window.__freeshapeSheet!.counts.find((c) => c.owner !== null)!.owner!)
+      const at = (await page.evaluate((v) => window.__freeshapeSheet!.screenOf(v), view))!
+      await fingerTap(page, at)
+      await page.getByTestId('sheet-selection').filter({ hasText: `View ${view}` }).waitFor()
+    },
+    after: (page) => closeAll(page.request),
+  },
+)
+
+/** I4.5: an empty A3 landscape drawing of the bracket's first part, open on its sheet. */
+async function openEmptySheet(page: Page): Promise<void> {
+  await openApp(page)
+  await page.getByRole('button', { name: 'Add tab' }).click()
+  await page.getByRole('menuitem', { name: 'Drawing' }).click()
+  const dialog = page.getByRole('dialog', { name: 'New drawing' })
+  await dialog.getByTestId('new-drawing-part').selectOption({ index: 0 })
+  await dialog.getByTestId('new-drawing-size').selectOption('A3')
+  await dialog.getByTestId('new-drawing-orientation').selectOption('landscape')
+  await dialog.getByTestId('new-drawing-layout').uncheck()
+  await dialog.getByRole('button', { name: 'Create', exact: true }).click()
+  await dialog.waitFor({ state: 'detached' })
+  await page.getByTestId('sheet-view').waitFor()
+}
+
+/** I4.5: place a Front base view on the empty sheet with the pen; returns its centre on screen. */
+async function placeBaseView(page: Page): Promise<{ x: number; y: number; id: string }> {
+  await openEmptySheet(page)
+  const box = (await page.getByTestId('sheet-canvas').boundingBox())!
+  await page.locator('[data-region="tool-strip"] [data-group="base"]').click()
+  await page.getByRole('menuitem', { name: 'Front', exact: true }).click()
+  const at = { x: box.width * 0.3, y: box.height * 0.45 }
+  await penStroke(page, at, at, { moves: 2 })
+  await page.waitForFunction(() => (window.__freeshapeSheet?.counts.filter((c) => c.owner !== null && c.items > 0).length ?? 0) >= 1)
+  const id = await page.evaluate(() => window.__freeshapeSheet!.counts.find((c) => c.owner !== null)!.owner!)
+  const c = (await page.evaluate((v) => window.__freeshapeSheet!.screenOf(v), id))!
+  return { ...c, id }
+}
+
+shots.push(
+  // I4.5: the Drawing tab's tool strip with a base view placed, and a projected view being placed (the pen is down, aiming right of the parent)
+  {
+    name: 'drawing-strip',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      await placeBaseView(page)
+      await page.waitForTimeout(100)
+    },
+    after: (page) => closeAll(page.request),
+  },
+  {
+    name: 'drawing-handle',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      const base = await placeBaseView(page)
+      await fingerTap(page, base)
+      await page.getByTestId('drag-handle').waitFor()
+    },
+    after: (page) => closeAll(page.request),
+  },
+  {
+    name: 'drawing-projected',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      const base = await placeBaseView(page)
+      await page.locator('[data-region="tool-strip"] button[data-tool="projected"]').click()
+      await penStroke(page, base, base, { moves: 2 })
+      await page.getByTestId('sheet-selection').filter({ hasText: `View ${base.id}` }).waitFor()
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 10, x: base.x + 200, y: base.y },
+        { phase: 'move', kind: 'pen', id: 10, x: base.x + 280, y: base.y + 10 },
+      ])
+      await page.waitForTimeout(150)
+    },
+    after: (page) => closeAll(page.request),
+  },
+)
+
+/** I4.8: with a Front base view placed, the Dimension tool on and its view's corners on screen (not hole centres). */
+async function dimensionCorners(page: Page): Promise<{ view: string; corners: { x: number; y: number }[] }> {
+  const base = await placeBaseView(page)
+  await page.locator('[data-region="tool-strip"] button[data-tool="dimension"]').click()
+  const snap = (await page.evaluate((v) => window.__freeshapeSheet!.snapOf(v), base.id))!
+  return { view: base.id, corners: snap.points.filter((p) => !p.centre) }
+}
+
+/** I4.8: a pen pick (down, aim, lift on the spot). */
+const dimPick = (page: Page, at: { x: number; y: number }) => penStroke(page, { x: at.x + 3, y: at.y - 3 }, at, { moves: 3 })
+
+shots.push(
+  // I4.8: a dimension in progress (one corner picked, the pen down on a second, lit in the hover colour) and the kind
+  // chooser (two corners on a slant picked: Horizontal, Vertical or Aligned, the pen aiming where the text goes)
+  {
+    name: 'drawing-dimension',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      const { corners } = await dimensionCorners(page)
+      // the foot's bottom row: its left corner picked, the pen down on its right one
+      const low = Math.max(...corners.map((p) => p.y))
+      const row = corners.filter((p) => Math.abs(p.y - low) < 0.5)
+      const a = row.reduce((m, p) => (p.x < m.x ? p : m))
+      const b = row.reduce((m, p) => (p.x > m.x ? p : m))
+      await dimPick(page, a)
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 10, x: b.x + 4, y: b.y + 4 },
+        { phase: 'move', kind: 'pen', id: 10, x: b.x + 1, y: b.y + 1 },
+      ])
+      await page.waitForTimeout(150)
+    },
+    after: (page) => closeAll(page.request),
+  },
+  {
+    name: 'drawing-dim-kinds',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      const { corners } = await dimensionCorners(page)
+      const a = corners.reduce((m, p) => (p.x + p.y > m.x + m.y ? p : m))
+      const b = corners.reduce((m, p) => (p.x + p.y < m.x + m.y ? p : m))
+      await dimPick(page, a)
+      await dimPick(page, b)
+      await page.getByTestId('sheet-options-kinds').waitFor()
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 10, x: Math.max(a.x, b.x) + 60, y: (a.y + b.y) / 2 },
+        { phase: 'move', kind: 'pen', id: 10, x: Math.max(a.x, b.x) + 70, y: (a.y + b.y) / 2 + 4 },
+      ])
+      await page.waitForTimeout(150)
+    },
+    after: (page) => closeAll(page.request),
+  },
+  // I4.8: a selected dimension with its text's Drag handle, and its value override open on the pad
+  {
+    name: 'drawing-dim-value',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      const { view, corners } = await dimensionCorners(page)
+      let pair = [corners[0]!, corners[0]!]
+      for (const a of corners) for (const b of corners) if (Math.abs(a.y - b.y) < 0.5 && Math.abs(a.x - b.x) > Math.abs(pair[0]!.x - pair[1]!.x)) pair = [a, b]
+      await dimPick(page, pair[0]!)
+      await dimPick(page, pair[1]!)
+      await dimPick(page, { x: (pair[0]!.x + pair[1]!.x) / 2, y: Math.max(pair[0]!.y, pair[1]!.y) + 45 })
+      await page.waitForFunction((v) => window.__freeshapeSheet!.counts.some((c) => c.owner !== null && c.owner !== v && c.items > 0), view)
+      const dim = await page.evaluate((v) => window.__freeshapeSheet!.counts.find((c) => c.owner !== null && c.owner !== v)!.owner!, view)
+      await page.locator('[data-region="tool-strip"] button[data-tool="dimension"]').click()
+      const at = (await page.evaluate((o) => window.__freeshapeSheet!.screenOf(o), dim))!
+      await fingerTap(page, { x: at.x, y: at.y + 6 })
+      await page.getByTestId('drag-handle').waitFor()
+      await page.getByTestId('sheet-dim-value').click()
+      await page.getByTestId('pad').waitFor()
+    },
+    after: (page) => closeAll(page.request),
+  },
+)
+
+/** I4.9: the bracket's front view with a note, a balloon and the parts list placed with the pen (the pen is up). */
+async function placeAnnotations(page: Page, upTo: 'note-dialog' | 'all'): Promise<void> {
+  const base = await placeBaseView(page)
+  const strip = page.locator('[data-region="tool-strip"]')
+  await strip.locator('button[data-tool="note"]').click()
+  await penStroke(page, { x: base.x + 120, y: base.y + 150 }, { x: base.x + 140, y: base.y + 160 }, { moves: 3 })
+  const dialog = page.getByRole('dialog', { name: 'Note' })
+  await dialog.waitFor()
+  if (upTo === 'note-dialog') {
+    await dialog.getByRole('textbox').fill('BREAK ALL EDGES')
+    return
+  }
+  await dialog.getByRole('textbox').fill('BREAK ALL EDGES')
+  await dialog.getByRole('button', { name: 'Place', exact: true }).click()
+  await dialog.waitFor({ state: 'detached' })
+  const sb = (await page.evaluate((v) => window.__freeshapeSheet!.screenBox(v), base.id))!
+  const onPart = { x: sb.x0 + (sb.x1 - sb.x0) * 0.1, y: sb.y1 - (sb.y1 - sb.y0) * 0.1 }
+  await strip.locator('button[data-tool="balloon"]').click()
+  await penStroke(page, onPart, onPart, { moves: 2 })
+  await penStroke(page, onPart, { x: sb.x0 - 50, y: sb.y0 - 30 }, { moves: 4 })
+  await strip.locator('button[data-tool="bom"]').click()
+  const box = (await page.getByTestId('sheet-canvas').boundingBox())!
+  const cam = await page.evaluate(() => window.__freeshapeSheet!.camera)
+  const corner = { x: box.width / 2 + (400 - cam.cx) * cam.k, y: box.height / 2 - (60 - cam.cy) * cam.k }
+  await penStroke(page, corner, corner, { moves: 2 })
+  await page.waitForFunction(() => (window.__freeshapeSheet?.counts.filter((c) => c.owner !== null && !/^V/.test(c.owner)).length ?? 0) >= 3)
+}
+
+shots.push(
+  // I4.9: the Note tool's text dialog, and the sheet with a note, a balloon and the parts list placed
+  {
+    name: 'drawing-note-text',
+    mock: null, // the layout has no Drawing
+    steps: (page) => placeAnnotations(page, 'note-dialog'),
+    after: (page) => closeAll(page.request),
+  },
+  {
+    name: 'drawing-annotated',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      await placeAnnotations(page, 'all')
+      await page.waitForTimeout(150)
+    },
+    after: (page) => closeAll(page.request),
+  },
+)
+
+shots.push(
+  // I4.6: a section's cut line in progress (the base is the parent, the first end committed, the pen down aiming the second)
+  {
+    name: 'drawing-section-cut',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      const base = await placeBaseView(page)
+      await fingerTap(page, base)
+      await page.getByTestId('sheet-selection').filter({ hasText: `View ${base.id}` }).waitFor()
+      await page.locator('[data-region="tool-strip"] button[data-tool="section"]').click()
+      await penStroke(page, { x: base.x, y: base.y - 70 }, { x: base.x, y: base.y - 70 }, { moves: 2 })
+      await page.getByTestId('sheet-hint').filter({ hasText: 'where the cut line ends' }).waitFor()
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 11, x: base.x + 4, y: base.y + 20 },
+        { phase: 'move', kind: 'pen', id: 11, x: base.x + 3, y: base.y + 70 },
+      ])
+      await page.waitForTimeout(150)
+    },
+    after: (page) => closeAll(page.request),
+  },
+  // I4.6: a detail's circle being dragged out
+  {
+    name: 'drawing-detail-circle',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      const base = await placeBaseView(page)
+      await fingerTap(page, base)
+      await page.getByTestId('sheet-selection').filter({ hasText: `View ${base.id}` }).waitFor()
+      await page.locator('[data-region="tool-strip"] button[data-tool="detail"]').click()
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 12, x: base.x - 20, y: base.y - 10 },
+        { phase: 'move', kind: 'pen', id: 12, x: base.x + 30, y: base.y - 10 },
+        { phase: 'move', kind: 'pen', id: 12, x: base.x + 60, y: base.y - 10 },
+      ])
+      await page.waitForTimeout(150)
+    },
+    after: (page) => closeAll(page.request),
+  },
+  // I4.6: the detail's circle committed, the factor on the pad and the pen aiming where the detail goes
+  {
+    name: 'drawing-detail-factor',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      const base = await placeBaseView(page)
+      await fingerTap(page, base)
+      await page.getByTestId('sheet-selection').filter({ hasText: `View ${base.id}` }).waitFor()
+      await page.locator('[data-region="tool-strip"] button[data-tool="detail"]').click()
+      await penStroke(page, { x: base.x - 20, y: base.y - 10 }, { x: base.x + 50, y: base.y - 10 }, { moves: 4 })
+      await page.getByTestId('pad').waitFor()
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 13, x: base.x + 300, y: base.y + 40 },
+        { phase: 'move', kind: 'pen', id: 13, x: base.x + 320, y: base.y + 60 },
+      ])
+      await page.waitForTimeout(150)
+    },
+    after: (page) => closeAll(page.request),
+  },
+)

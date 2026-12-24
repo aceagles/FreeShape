@@ -1,0 +1,33 @@
+/* The new-drawing dialog: pickers for the source and the sheet over the shared modal. */
+.new-drawing .modal-select {
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--touch);
+  padding: 0 var(--sp-12);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: var(--c-white);
+  color: var(--c-ink);
+  font: inherit;
+  font-size: var(--fs-field);
+}
+.new-drawing .new-drawing-pair {
+  display: flex;
+  gap: var(--sp-12);
+}
+.new-drawing .new-drawing-pair > .modal-field {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.new-drawing .new-drawing-check {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  min-height: var(--touch);
+  margin-bottom: var(--sp-12);
+}
+.new-drawing .new-drawing-check input {
+  width: 22px;
+  height: 22px;
+  margin: 0;
+}

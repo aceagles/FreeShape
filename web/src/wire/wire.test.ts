@@ -221,6 +221,50 @@ describe('the feature tree', () => {
   })
 })
 
+describe('the configuration table (I1.5)', () => {
+  /** The bracket fixture's header rewritten by `edit`, the buffers untouched. */
+  function rewritten(edit: (f: Record<string, unknown>) => void): StudioOutputs {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    const hlen = view.getUint32(4, true)
+    const header = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + hlen)))
+    edit(header.root.f)
+    const text = new TextEncoder().encode(JSON.stringify(header))
+    const headerLen = text.length + ((8 - ((8 + text.length) % 8)) % 8)
+    const start = 8 + hlen + ((8 - ((8 + hlen) % 8)) % 8)
+    const buffers = bytes.subarray(start)
+    const out = new Uint8Array(8 + headerLen + buffers.length)
+    out.set(bytes.subarray(0, 4))
+    new DataView(out.buffer).setUint32(4, headerLen, true)
+    out.set(text, 8)
+    out.fill(0x20, 8 + text.length, 8 + headerLen)
+    out.set(buffers, 8 + headerLen)
+    return decodeOutputs(out) as StudioOutputs
+  }
+
+  it('reads the rows, their names and the active index', () => {
+    const rows = [
+      { name: 'Short', vars: { len: '10' }, suppress: [] },
+      { name: 'Long', vars: { len: '20' }, suppress: ['F9'] },
+    ]
+    const out = rewritten((f) => {
+      f['configs'] = rows
+      f['config_names'] = ['Short', 'Long']
+      f['active_config'] = 1
+    })
+    expect(out.configs).toEqual(rows)
+    expect(out.configNames).toEqual(['Short', 'Long'])
+    expect(out.activeConfig).toBe(1)
+  })
+
+  it('defaults them when the payload predates them', () => {
+    const out = rewritten((f) => {
+      for (const k of ['configs', 'config_names', 'active_config']) delete f[k]
+    })
+    expect([out.configs, out.configNames, out.activeConfig]).toEqual([[], [], 0])
+    expect(studio().configs).toEqual([])
+  })
+})
+
 describe('refusing bad payloads', () => {
   it('throws bad-magic for a wrong magic', () => {
     const b = new Uint8Array(bytes)

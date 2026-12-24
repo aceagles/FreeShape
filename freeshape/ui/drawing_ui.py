@@ -179,58 +179,19 @@ def render_sheet_image(doc, w=480, h=300, groups=None):
 
 
 def export_pdf(doc, path, groups=None):
-    groups = groups or build_groups(doc.items())
-    W, H = doc.sheet_size()
-    pdf = QPdfWriter(path)
-    pdf.setResolution(1200)
-    pdf.setPageLayout(QPageLayout(QPageSize(QSizeF(W, H), QPageSize.Millimeter, doc.sheet.get("size", "")),
-                                  QPageLayout.Portrait, QMarginsF(0, 0, 0, 0)))
-    pdf.setTitle(doc.title_value("title"))
-    pdf.setCreator("FreeShape")
-    p = QPainter(pdf)
-    p.setRenderHint(QPainter.Antialiasing, True)
-    dpmm = pdf.resolution() / 25.4
-    p.setTransform(QTransform(dpmm, 0, 0, -dpmm, 0, H * dpmm))
-    paint_groups(p, groups, dpmm, print_mode=True)
-    p.end()
+    """PDF at true size: the Qt-free `drawing_export.to_pdf`, the file the server's drawing.pdf route sends.
+    `groups` is accepted for the callers' sake and not needed."""
+    from ..drawing_export import to_pdf
+    with open(path, "wb") as f:
+        f.write(to_pdf(doc))
+
 
 def export_svg(doc, path, groups=None):
-    """SVG at true size: width/height in mm and a viewBox in the same units (1 user unit = 1 mm)."""
-    from PySide6.QtSvg import QSvgGenerator
-    groups = groups or build_groups(doc.items())
-    W, H = doc.sheet_size()
-    dpi = 960  # internal resolution; the mm width/height below make it independent of this
-    wpx, hpx = round(W / 25.4 * dpi), round(H / 25.4 * dpi)
-    gen = QSvgGenerator()
-    gen.setFileName(path)
-    gen.setSize(QSize(wpx, hpx))
-    gen.setViewBox(QRectF(0, 0, wpx, hpx))
-    gen.setResolution(dpi)
-    gen.setTitle(doc.title_value("title"))
-    gen.setDescription("FreeShape drawing")
-    p = QPainter(gen)
-    p.setRenderHint(QPainter.Antialiasing, True)
-    k = wpx / W
-    p.setTransform(QTransform(k, 0, 0, -k, 0, H * k))
-    p.fillRect(QRectF(0, 0, W, H), QColor("white"))
-    paint_groups(p, groups, k, print_mode=True)
-    p.end()
-    _svg_set_mm_size(path, W, H)
-
-
-def _svg_set_mm_size(path, W, H):
-    """Rewrite the root element's size to millimetres and the viewBox to the sheet in mm."""
-    import re
-    with open(path, encoding="utf-8") as f:
-        txt = f.read()
-    m = re.search(r"<svg\b[^>]*>", txt)
-    head = m.group(0)
-    vb = re.search(r'viewBox="([^"]*)"', head)
-    new = re.sub(r'\s(width|height)="[^"]*"', "", head)
-    new = re.sub(r'\sviewBox="[^"]*"', "", new)
-    new = new[:-1] + f' width="{W:g}mm" height="{H:g}mm" viewBox="{vb.group(1) if vb else "0 0 %g %g" % (W, H)}">'
+    """SVG at true size (mm width/height and viewBox): the Qt-free `drawing_export.to_svg`, the file the server's
+    drawing.svg route sends. `groups` is accepted for the callers' sake and not needed."""
+    from ..drawing_export import to_svg
     with open(path, "w", encoding="utf-8") as f:
-        f.write(txt.replace(head, new, 1))
+        f.write(to_svg(doc))
 
 
 def export_png(doc, path, dpi=200, groups=None):

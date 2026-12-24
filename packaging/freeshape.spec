@@ -51,6 +51,7 @@ datas.append((os.path.join(ROOT, "THIRD-PARTY-NOTICES.txt"), "."))
 try:
     from PyInstaller.utils.hooks import collect_data_files
     datas += collect_data_files("ezdxf")
+    datas += collect_data_files("reportlab")
 except Exception:
     pass
 

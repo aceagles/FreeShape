@@ -84,10 +84,12 @@ def test_p_hides_your_planes_too():
     w.doc.notify()
     app.processEvents()
     vp.setFocus()
+    # P is a view switch in this fork (fork e4e746f; mainwindow.md LOST): every plane leaves the view, your own
+    # too, and nothing in the document changes
     _key(w, app, vp, Qt.Key_P)
-    assert {"Top", "Front", "Right", pl["id"]} <= w.doc.hidden_features and not w.act_planes.isChecked()
+    assert not vp.planes and not w.act_planes.isChecked() and not w.doc.hidden_features
     _key(w, app, vp, Qt.Key_P)
-    assert not ({"Top", "Front", "Right", pl["id"]} & w.doc.hidden_features) and w.act_planes.isChecked()
+    assert {key[1] for key, *_ in vp.planes} == {"Top", "Front", "Right", pl["id"]} and w.act_planes.isChecked()
 
 
 def test_fillet_without_tangent_propagation():

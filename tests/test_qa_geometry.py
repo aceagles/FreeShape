@@ -275,7 +275,7 @@ def test_old_script_converts_its_part_ids(tmp_path):
     p = tmp_path / "old.py"
     p.write_text(text, encoding="utf-8")
     (doc,) = S.run_file(str(p)).documents()
-    assert not doc.errors and _rounded_at(doc) == [100] and "F4:p1" in doc.state.parts
+    assert not doc.errors and _rounded_at(doc) == [100] and "F4/1" in doc.state.parts     # the fork's id form
 
 
 def test_a_version_in_the_history_restores_with_this_forks_ids():

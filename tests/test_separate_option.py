@@ -113,7 +113,8 @@ def test_colour_each_part_differently():
     ex = doc.make_feature("extrude")
     ex["params"].update(regions=regions, depth=25.0, op="new", separate=True)
     doc.add_feature(ex)
-    assert {p.color for p in doc.state.parts.values()} == {F.DEFAULT_COLOR}      # off: the usual colour
+    # off: the usual colours, which in the fork are the part palette's, one per part in creation order
+    assert {p.color for p in doc.state.parts.values()} <= set(F.PART_PALETTE)
     ex["params"]["separate_colors"] = True
     doc.replace_feature(ex)
     cols = [p.color for p in doc.state.parts.values()]

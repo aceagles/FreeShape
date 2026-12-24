@@ -254,14 +254,15 @@ def engine_win():
     P.SPARES.clear()
 
 
-def test_the_dialog_offers_the_three_profile_controls_and_a_direction_only_for_lock(engine_win):
+def test_the_dialog_offers_both_sides_profile_controls_and_a_direction_only_for_lock(engine_win):
     from PySide6.QtWidgets import QApplication
     w = engine_win
     w.start_feature("sweep")
     dlg = w.dialog
     spec = next(s for s in dlg.schema if s["key"] == "control")
     assert spec["label"] == "Profile control"
-    assert [lab for _, lab in spec["options"]] == ["None", "Keep profile orientation", "Lock profile direction"]
+    # both sides' controls (superset rule): the fork's keep and lock to a picked direction, and upstream's
+    assert [k for k, _ in spec["options"]] == ["none", "keep", "lock", "lock_direction", "lock_faces", "guide"]
     dlg._set("control", "keep")
     QApplication.processEvents()
     dlg._sync_visibility()

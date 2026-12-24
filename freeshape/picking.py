@@ -276,7 +276,8 @@ def _sketch_point_id(sr, pick_id):
 def _sketch_point_entity(sr, pick_id):
     """(entity id, role) for a sketch-point pick, for an ADR 0011 reference: the point entity itself ("point"), or,
     for a pick that names a solver point (upstream's viewport), the point entity on it, else the line end or the
-    circle / arc centre it is. None when nothing in the sketch uses it."""
+    circle / arc centre it is; a bare point nothing uses is referenced as itself (the fork's loft to a sketch
+    point). None when the sketch has no such point."""
     e = sr.sketch.entities.get(pick_id)
     if e is not None and e.get("type") == "point":
         return pick_id, "point"
@@ -290,7 +291,7 @@ def _sketch_point_entity(sr, pick_id):
             return eid, "end1" if e.get("p1") == pick_id else "end2"
         if e.get("type") in ("circle", "arc") and e.get("c") == pick_id:
             return eid, "centre"
-    return None
+    return pick_id, "point"
 
 
 def _sketch_point_item(sketches, key):

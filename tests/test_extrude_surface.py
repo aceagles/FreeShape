@@ -312,8 +312,13 @@ def test_dialog_surface_takes_a_curve_pick_and_limits_the_operation(make_win):
     assert dlg.feature["params"]["op"] == "add"
     assert not dlg.fields["profiles"].isVisibleTo(dlg) and dlg.fields["curves"].isVisibleTo(dlg)
     assert dlg.active_field is dlg.fields["curves"]
+    # a click takes that one curve, not its chain (upstream #85): each of the three segments is clicked
     dlg.handle_pick(Pick("sketch_line", (sid, lid)))
-    assert dlg.fields["curves"].items == [("path", {"kind": "sketch_chain", "sketch": sid, "entity": lid})]
+    assert dlg.fields["curves"].items == [("path", {"kind": "sketch_chain", "sketch": sid, "entity": lid,
+                                                    "only": [lid]})]
+    for other in line_ids(doc, sid)[1:]:
+        dlg.handle_pick(Pick("sketch_line", (sid, other)))
+    assert [r["only"] for _k, r in dlg.fields["curves"].items] == [line_ids(doc, sid)]
     dlg._set("op", "new")
     dlg._set("depth", 10)
     w.commit_dialog()
@@ -324,7 +329,7 @@ def test_dialog_surface_takes_a_curve_pick_and_limits_the_operation(make_win):
     assert p.name == "Surface 1" and area(p.shape) == pytest.approx(250)
 
 
-def test_dialog_solid_saves_no_curves_key(make_win):
+def test_dialog_solid_extrude_has_no_curves_picked(make_win):
     doc = PartStudioDoc()
     sid = sketch_feature(doc, lambda s: rect_lines(s, 0, 0, 20, 10), TOP)
     w = make_win(doc)
@@ -333,7 +338,8 @@ def test_dialog_solid_saves_no_curves_key(make_win):
     dlg.fields["profiles"].toggle(("region", region_refs(doc, sid)[0]))
     dlg._set("op", "new")
     p = dlg.feature["params"]
-    assert "curves" not in p and "creation" not in p
+    # the keys are in every new Extrude (upstream's defaults, merge decision R60): solid, no curves picked
+    assert p["curves"] == [] and p["creation"] == "solid"
 
 
 # ---------------------------------------------------------------------------- the engine wire
@@ -365,7 +371,8 @@ def test_a_surface_extrude_made_in_the_engine_window_is_a_surface_part(engine_wi
     dlg = w.dialog
     dlg._set("creation", "surface")
     dlg._set("op", "new")
-    dlg.handle_pick(Pick("sketch_line", (sid, first_line(doc, sid))))
+    for lid in line_ids(doc, sid):               # one curve a click (upstream #85)
+        dlg.handle_pick(Pick("sketch_line", (sid, lid)))
     dlg._set("depth", 10)
     w.commit_dialog()
     assert se.settle(180)

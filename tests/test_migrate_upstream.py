@@ -154,6 +154,25 @@ def test_a_fork_part_studio_is_not_taken_for_an_upstream_one(files):
     assert not MU.is_upstream_document(fork) and MU.adopt_document(fork) is fork
 
 
+def test_an_upstream_surface_without_surface_op_is_stamped_new():
+    """Upstream's surfaces go by `surface_op`; one saved before that key existed is New whatever its `op` says
+    (upstream's test_surface_add_old_files_stay_new). Here a surface with no `surface_op` goes by `op`, so an
+    adopted upstream file gets the key. One that has it keeps it; solids and fork files are left alone."""
+    def feat(fid, ftype="extrude", **params):
+        return {"id": fid, "type": ftype, "name": fid, "suppressed": False, "params": params}
+    data = {"version": 2, "versions": [], "version_blobs": {}, "features": [
+        feat("F1", creation="surface", op="add", curves=[]),
+        feat("F2", creation="surface", op="add", surface_op="add", curves=[]),
+        feat("F3", creation="solid", op="add", regions=[]),
+        feat("F4", "revolve", creation="surface", op="new", curves=[]),
+        feat("F5", "fillet", edges=[], radius=1.0)]}
+    assert MU.is_upstream_document(data)
+    got = {f["id"]: f["params"].get("surface_op") for f in MU.adopt_document(data)["features"]}
+    assert got == {"F1": "new", "F2": "add", "F3": None, "F4": "new", "F5": None}
+    fork = {"version": 5, "features": [feat("F1", creation="surface", op="add", curves=[])]}
+    assert "surface_op" not in MU.adopt_document(fork)["features"][0]["params"]
+
+
 def test_part_ids_and_connectors_say_upstream_only_at_upstreams_version():
     """A script stamps upstream's format number (2) and writes no version history: then a part id or a connector
     in upstream's form says whose it is. This fork keeps such connectors as they are, and saves at version 3 or

@@ -110,7 +110,8 @@ def test_a_surface_goes_up_to_a_part_only_if_that_stops_all_of_it(plate_from, ok
     wire = BRepBuilderAPI_MakeWire(wire).Wire()
     p = {"end": "up_to_next"}
     if ok:
-        lo, hi = K.bbox(F._sweep_up_to(doc.state, p, wire, "extrude", [0, 0, 1]))
+        # ([0]: this fork's _sweep_up_to also returns the history and end caps, for element names)
+        lo, hi = K.bbox(F._sweep_up_to(doc.state, p, wire, "extrude", [0, 0, 1])[0])
         assert hi[2] == pytest.approx(30, abs=1e-3)
     else:
         with pytest.raises(K.KernelError, match=COVERS):
@@ -126,7 +127,7 @@ def test_a_revolve_goes_up_to_a_part_only_if_that_stops_all_of_it(block_from, ok
     face = min(face, key=lambda q: K.face_info(q)["c"][1])                     # (the square itself, at y = 0)
     go = lambda: F._sweep_up_to(doc.state, {"end": "up_to_next"}, face, "revolve", ([0, 0, 0], [0, 0, 1]))
     if ok:
-        assert K.volume(go()) == pytest.approx(100 * 15 * math.pi / 2, rel=1e-6)            # a quarter turn
+        assert K.volume(go()[0]) == pytest.approx(100 * 15 * math.pi / 2, rel=1e-6)         # a quarter turn
     else:
         with pytest.raises(K.KernelError, match=COVERS):
             go()

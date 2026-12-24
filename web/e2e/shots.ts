@@ -2139,6 +2139,7 @@ export const shots: ShotState[] = [
       await draw('sk_lpattern')
       await place(page, await screenFor(page, 30, 12))
       await page.getByTestId('copy-panel').waitFor()
+      await page.getByTestId('copy-panel').getByRole('button', { name: /^Instances, / }).click()
       await page.getByTestId('pad').getByRole('button', { name: '4', exact: true }).click()
       await page.locator('.sketch-layer g[data-preview="copies"]').waitFor({ state: 'attached' })
       await settledSketch(page)
@@ -2146,7 +2147,7 @@ export const shots: ShotState[] = [
     after: closeAllDiscard,
   },
   {
-    // I14.3: a circle at (20, 0) selected, Circular pattern, the pen on the origin: Instances 6 and Total angle 360 with the pad up, and the ghost of the six
+    // I14.3: a circle at (20, 0) selected, Circular pattern, the pen on the origin: the two selection boxes filled, Instances 6 and Total angle 360, and the ghost of the six
     name: 'sketch-pattern-circular',
     mock: 'dialog',
     steps: async (page) => {

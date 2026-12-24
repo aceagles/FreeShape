@@ -3345,7 +3345,8 @@ class MainWindow(QMainWindow):
             names |= {"plugin:" + k.split(":", 1)[-1] for k in P.FEATURES}
         except Exception:
             pass
-        return sorted(n for n in names if n and not str(n).startswith("__"))
+        # (a Python feature's icon, "py:gears/spur", is its addon's own SVG file: not one of FreeShape's drawings)
+        return sorted(n for n in names if n and not str(n).startswith(("__", "py:")))
 
     def open_icons_folder(self):
         from PySide6.QtCore import QUrl

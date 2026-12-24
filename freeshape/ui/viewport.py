@@ -1700,10 +1700,10 @@ class Viewport(QOpenGLWidget):
             ref = self.reference_ids | self.transparent_ids   # Context and Shift+T bodies: their own pass, below
 
             def blend(alpha):                        # a translucent pass: constant alpha, no depth write
-                GL.glDepthMask(GL.GL_FALSE)
                 GL.glBlendColor(0.0, 0.0, 0.0, float(alpha))
                 GL.glBlendFuncSeparate(GL.GL_CONSTANT_ALPHA, GL.GL_ONE_MINUS_CONSTANT_ALPHA,
                                        GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
+                GL.glDepthMask(GL.GL_FALSE)
 
             def restore():                           # back to the sketch see-through policy's blend and depth
                 GL.glDepthMask(GL.GL_TRUE if face_depth else GL.GL_FALSE)

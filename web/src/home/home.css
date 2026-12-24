@@ -44,7 +44,7 @@
   overflow-y: auto;
   background: var(--c-viewport);
   /* the list keeps clear of a phone's notch and home indicator; its background runs to the edges (shell.css) */
-  padding: var(--sp-20) max(var(--sp-16), var(--safe-right, 0px)) max(var(--sp-20), var(--safe-bottom, 0px)) max(var(--sp-16), var(--safe-left, 0px));
+  padding: var(--sp-20) max(var(--sp-16), var(--clear-right, 0px)) max(var(--sp-20), var(--safe-bottom, 0px)) max(var(--sp-16), var(--clear-left, 0px));
 }
 .home-column {
   max-width: 680px;

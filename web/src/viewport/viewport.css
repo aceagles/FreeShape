@@ -27,11 +27,11 @@
 }
 
 /* Where the app shell puts the view cube: top right, inset 12 px (the approved layout), and clear of a phone's notch
-   (--safe-right, shell.css: the view itself runs to the screen's edge). */
+   (--clear-right, shell.css: the view itself runs to the screen's edge). */
 .viewport-cube-slot {
   position: absolute;
   top: 12px;
-  right: max(12px, var(--safe-right, 0px));
+  right: max(12px, var(--clear-right, 0px));
   z-index: 2;
 }
 

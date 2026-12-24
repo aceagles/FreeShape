@@ -852,9 +852,79 @@ textarea,
   --d-selected: var(--c-selected);
 }
 
-/* F21: installed to the home screen (viewport-fit=cover). Keeps the bars clear of the status bar, the home indicator and
-   a notch; every inset is 0 in a browser tab and with the `default` status bar, so nothing moves there. */
+/* F21, FS-78: the page covers the whole screen (viewport-fit=cover), so a phone reports how far its status bar, notch and
+   home indicator reach in. Backgrounds and the view run to the screen's edges; only what is read or tapped keeps clear,
+   each by its own rule (here, and the view's overlays in viewport.css, measure.css, sketch.css, files.css, home.css).
+   Every inset is 0 on a screen with no notch, where max(own padding, inset) is the own padding and nothing moves.
+   The insets are custom properties so that a test can set them: no browser emulates env(). */
+:root {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+}
 .shell {
   box-sizing: border-box;
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  padding-top: var(--safe-top);
+}
+.top-bar,
+.tool-strip,
+.shell .desktop-toolbar {
+  padding-left: max(var(--sp-8), var(--safe-left));
+  padding-right: max(var(--sp-8), var(--safe-right));
+}
+.shell[data-mode='desktop'] .top-bar {
+  padding-left: max(8px, var(--safe-left));
+  padding-right: max(12px, var(--safe-right));
+}
+.read-only-banner {
+  padding-left: max(var(--sp-14), var(--safe-left));
+  padding-right: max(var(--sp-8), var(--safe-right));
+}
+/* the column keeps its width and starts where the inset ends; the white beside it is the row's own background */
+.shell-main {
+  background: var(--c-white);
+}
+.left-column {
+  margin-left: var(--safe-left);
+}
+/* Tablet mode has nothing under the column, so its last row stops above the home indicator; the view runs under it */
+.shell[data-mode='tablet'] .left-column {
+  padding-bottom: var(--safe-bottom);
+}
+.tab-strip {
+  height: calc(32px + var(--safe-bottom));
+  padding-bottom: var(--safe-bottom);
+  padding-left: var(--safe-left);
+  padding-right: max(var(--sp-8), var(--safe-right));
+}
+.debug-popover {
+  top: calc(var(--safe-top) + var(--top-bar) + var(--sp-4));
+  right: max(var(--sp-8), var(--safe-right));
+}
+
+/* FS-78: a top bar under 960 px wide (a phone on its side, a small tablet upright) gives its width to the tabs: the items
+   sit 4 px apart, the mode switch and the tabs lose some padding, and the link shows as its dot while it is connected
+   (its name stays for a screen reader, and the words come back when the link is reconnecting or lost). */
+@media (max-width: 959px) {
+  .shell[data-mode='tablet'] .top-bar {
+    gap: var(--sp-4);
+  }
+  .shell[data-mode='tablet'] .top-bar-name {
+    max-width: 140px;
+    margin-right: var(--sp-4);
+  }
+  .shell[data-mode='tablet'] .top-bar .tab-button {
+    padding: 0 var(--sp-10);
+  }
+  .shell[data-mode='tablet'] .top-bar .mode-option {
+    padding: 0 var(--sp-6);
+  }
+  .shell[data-mode='tablet'] .top-bar .link-status {
+    min-width: var(--touch);
+    justify-content: center;
+  }
+  .shell[data-mode='tablet'] .top-bar .link-status[data-status='connected'] .link-label {
+    display: none;
+  }
 }

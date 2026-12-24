@@ -87,7 +87,7 @@
 .sketch-view-options {
   position: absolute;
   top: calc(var(--inset) + 72px + var(--sp-8));
-  right: var(--inset);
+  right: max(var(--inset), var(--safe-right, 0px));
   z-index: 1;
 }
 .sketch-view-options .strip-button {
@@ -265,8 +265,8 @@
 .aim-hint {
   position: absolute;
   left: var(--sp-12);
-  bottom: var(--sp-12);
-  max-width: calc(100% - 2 * var(--sp-12) - 96px);
+  bottom: max(var(--sp-12), var(--safe-bottom, 0px));
+  max-width: calc(100% - 2 * var(--sp-12) - 96px - var(--safe-right, 0px));
   padding: var(--sp-6) var(--sp-10);
   border: 1px solid var(--c-line);
   border-radius: var(--r-sm);

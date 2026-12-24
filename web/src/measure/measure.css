@@ -2,12 +2,13 @@
    desktop's is a white box with a line border in the same corner (mainwindow.py `self.measure`). */
 .measure-readout {
   position: absolute;
-  right: var(--inset);
-  bottom: var(--inset);
+  /* clear of a phone's notch and home indicator (shell.css): the view runs under both */
+  right: max(var(--inset), var(--safe-right, 0px));
+  bottom: max(var(--inset), var(--safe-bottom, 0px));
   z-index: 2;
   box-sizing: border-box;
-  max-width: min(420px, calc(100% - 2 * var(--inset)));
-  max-height: calc(100% - 2 * var(--inset));
+  max-width: min(420px, calc(100% - var(--inset) - max(var(--inset), var(--safe-right, 0px))));
+  max-height: calc(100% - var(--inset) - max(var(--inset), var(--safe-bottom, 0px)));
   overflow: auto;
   padding: var(--sp-8) var(--sp-12);
   border: 1px solid var(--c-line);

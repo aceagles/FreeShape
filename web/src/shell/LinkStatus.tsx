@@ -17,7 +17,7 @@ export function LinkStatusButton({ store, open, onToggle }: { store: ConnectionS
       onClick={onToggle}
     >
       <span className="link-dot" />
-      <span>{statusLabel[status]}</span>
+      <span className="link-label">{statusLabel[status]}</span>
     </button>
   )
 }

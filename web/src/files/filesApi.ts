@@ -14,20 +14,20 @@ export const EXPORT_PRESETS: ReadonlyArray<readonly [ExportPreset, string]> = [
   ['custom', 'Custom'],
 ]
 
-/** What each named preset stands for, to start a Custom resolution from: deviation in mm, angle in degrees (the server holds radians: 0.5, 0.4, 0.3). */
+/** What each named preset stands for, to start a Custom resolution from: deviation in mm, angle in degrees (export_options.py PRESETS holds the same). */
 export const PRESET_VALUES: Readonly<Record<Exclude<ExportPreset, 'custom'>, { defl: number; angle: number }>> = {
-  coarse: { defl: 0.2, angle: (0.5 * 180) / Math.PI },
-  medium: { defl: 0.1, angle: (0.4 * 180) / Math.PI },
-  fine: { defl: 0.05, angle: (0.3 * 180) / Math.PI },
+  coarse: { defl: 0.2, angle: 28.6 },
+  medium: { defl: 0.1, angle: 22.9 },
+  fine: { defl: 0.05, angle: 17.2 },
 }
 
-/** The limits the server holds a Custom resolution to (export_options.py DEFL_RANGE and ANGLE_RANGE; the angle's is in radians there). */
+/** The limits the server holds a Custom resolution to (export_options.py DEFL_RANGE and ANGLE_RANGE: mm and degrees). */
 export const DEFL_RANGE_MM = [0.001, 10] as const
-export const ANGLE_RANGE_DEG = [(0.01 * 180) / Math.PI, (1.5 * 180) / Math.PI] as const
+export const ANGLE_RANGE_DEG = [0.5, 90] as const
 
 export type ExportFormat = 'step' | 'stl'
 
-/** One export request: what the GET route's query takes. `defl` is in mm, `angleDeg` in degrees (the route takes radians). */
+/** One export request: what the GET route's query takes. `defl` is in mm, `angleDeg` in degrees, as the route takes it. */
 export interface ExportOptions {
   format: ExportFormat
   /** Part ids of a Part Studio; absent or empty is every part. */
@@ -218,8 +218,6 @@ export function existingName(e: unknown): string | null {
   return typeof e.body.name === 'string' ? e.body.name : ''
 }
 
-const rad = (deg: number): number => Math.round(((deg * Math.PI) / 180) * 1e5) / 1e5
-
 /** The query of the export route for these options. */
 export function exportQuery(o: ExportOptions): string {
   const q = [`format=${o.format}`]
@@ -229,7 +227,7 @@ export function exportQuery(o: ExportOptions): string {
     q.push(`preset=${preset}`)
     if (preset === 'custom') {
       if (o.defl !== undefined) q.push(`defl=${o.defl}`)
-      if (o.angleDeg !== undefined) q.push(`angle=${rad(o.angleDeg)}`)
+      if (o.angleDeg !== undefined) q.push(`angle=${o.angleDeg}`)
     }
     q.push(`ascii=${o.ascii === true ? 1 : 0}`)
   }
@@ -245,7 +243,7 @@ function saveBody(o: ExportOptions, to: { root: string; name: string; replace?: 
     body.preset = preset
     if (preset === 'custom') {
       if (o.defl !== undefined) body.defl = o.defl
-      if (o.angleDeg !== undefined) body.angle = rad(o.angleDeg)
+      if (o.angleDeg !== undefined) body.angle = o.angleDeg
     }
     body.ascii = o.ascii === true
   }

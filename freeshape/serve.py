@@ -87,7 +87,7 @@ Content-Disposition attachment with the file name `<tab name>.step` or `.stl` (A
 `filename*`; `freeshape.export_options.export_file_name`), X-FreeShape-Skipped the percent-encoded names of surface bodies
 left out of an STL, comma-separated (empty when none). Query: `format` (required), `parts` (comma-separated part ids, a Part
 Studio only; absent is every part), and for an STL `preset` (Coarse, Medium, Fine or Custom; default Fine),
-`defl` / `angle` (a Custom resolution, see `freeshape.export_options`) and `ascii` (1 or 0). A Drawing or Variable
+`defl` / `angle` (a Custom resolution: mm and DEGREES, see `freeshape.export_options`) and `ascii` (1 or 0). A Drawing or Variable
 Studio tab, a format that is not step or stl, an unknown or repeated parameter, an unknown part id and an option out of
 range are a 400. A read-only Document exports too (nothing in it changes). The making of an export is one method,
 `_Server._make_export`, which a route that saves the bytes elsewhere calls as well.

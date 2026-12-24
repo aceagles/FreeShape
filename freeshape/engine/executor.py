@@ -229,7 +229,7 @@ def export_document(doc, fmt, parts, options):
     """`doc.export` (PartStudioDoc or AssemblyDoc, the call the desktop's export commands make) into a temporary
     file, and the file's bytes back: {"data": bytes, "skipped": [part names left out]}. `fmt` is "step" or "stl";
     `parts` the part ids to write (a Part Studio only; None for all), `options` the STL options {"defl", "angle",
-    "ascii"}. The file is removed again."""
+    "ascii"} (defl in mm, angle in degrees: the keywords of kernel.export_stl). The file is removed again."""
     import shutil
     import tempfile
     from .. import kernel as KN

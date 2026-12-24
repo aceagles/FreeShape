@@ -8,18 +8,21 @@ import json
 import os
 import re
 
-API = "https://api.github.com/repos/richiewillmott/FreeShape/releases/latest"
-RELEASES = "https://github.com/richiewillmott/FreeShape/releases"      # the only page ever opened, whatever comes back
+# this fork's releases (tags like v3.4.0-fork.2), not upstream's: an upstream build would lose the fork's features
+API = "https://api.github.com/repos/aceagles/FreeShape/releases/latest"
+RELEASES = "https://github.com/aceagles/FreeShape/releases"      # the only page ever opened, whatever comes back
 _CA_FILES = ("/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt")
 
 
 def parse_version(text):
-    """(2, 7, 0) from "v2.7.0" or "2.7", or None if it isn't a plain release number (a beta, say)."""
-    m = re.fullmatch(r"v?(\d{1,6}(?:\.\d{1,6}){0,3})", str(text or "").strip())
+    """(2, 7, 0, 0, 0) from "v2.7.0" or "2.7", (3, 4, 0, 0, 2) from "3.4.0-fork.2" (the fork's second build of
+    3.4.0: newer than 3.4.0 and than 3.4.0-fork.1, older than 3.4.1), or None if it isn't a release number (a beta,
+    say)."""
+    m = re.fullmatch(r"v?(\d{1,6}(?:\.\d{1,6}){0,3})(?:-fork\.(\d{1,6}))?", str(text or "").strip())
     if not m:
         return None
     nums = [int(n) for n in m.group(1).split(".")]
-    return tuple(nums + [0] * (4 - len(nums)))
+    return tuple(nums + [0] * (4 - len(nums)) + [int(m.group(2) or 0)])
 
 
 def is_newer(latest, current):

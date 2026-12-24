@@ -66,10 +66,17 @@ def test_stl_dialog_remembers_the_choice(tmp_path):
             c.setCurrentIndex(c.findData(key))
             d.accept() if accept else d.reject()
         QTimer.singleShot(50, go)
-    choose("fine")
-    assert w._stl_options("a.stl") == pytest.approx(K.STL_RESOLUTIONS["fine"])
-    choose("fine", accept=False)
-    assert w._stl_options("a.stl") is False
-    QTimer.singleShot(50, lambda: QApplication.activeModalWidget().accept())
-    assert w._stl_options("a.stl") == pytest.approx(K.STL_RESOLUTIONS["fine"])     # remembered
-    w.settings.setValue("stl/resolution", "medium")
+    # the fork's options dialog (ruling 6): the keywords of K.export_stl, its own presets (angle in degrees), and the
+    # choice kept under export_stl/ in the settings. Fine is its default, so Coarse is the choice to remember.
+    from freeshape.export_options import PRESETS
+    coarse = {"defl": PRESETS["Coarse"][0], "angle": PRESETS["Coarse"][1], "ascii": False}
+    w.settings.remove("export_stl")
+    try:
+        choose("coarse")
+        assert w._stl_options("a.stl") == coarse
+        choose("fine", accept=False)
+        assert w._stl_options("a.stl") is False
+        QTimer.singleShot(50, lambda: QApplication.activeModalWidget().accept())
+        assert w._stl_options("a.stl") == coarse     # remembered
+    finally:
+        w.settings.remove("export_stl")

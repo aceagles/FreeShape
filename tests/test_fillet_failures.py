@@ -274,3 +274,72 @@ def test_error_refs_cross_the_engine_wire():
                         error_refs=plain(dict(doc.error_refs)))
     back = wire.from_wire(wire.to_wire(out))
     assert back.error_refs[f["id"]] and back.error_refs[f["id"]][0]["kind"] == "edge"
+
+
+# ------------------------------------------------------------------------------------------ FS-78: the search is bounded
+# "This fillet isn't resolving": on the owner's clamp a new Fillet opened at 2 mm on a flange edge. The build failed at
+# once, but the search for "the largest that works" tried radii at which OpenCascade's builder ran for minutes, in the
+# tab's worker: no preview answered and Accept waited behind it. The radii that run on depend on the part and the
+# OpenCascade build, so these tests stand in a trial that does not return.
+linux_only = pytest.mark.skipif(not (sys.platform.startswith("linux") and hasattr(os, "fork")),
+                                reason="the search is bounded where the kernel can fork")
+
+
+@linux_only
+def test_a_search_trial_that_never_returns_does_not_hold_up_the_fillet_error(monkeypatch):
+    import time
+    real = K._try_blend
+
+    def trial(make, shape, edge_list, size, *a, **k):
+        if abs(size - 15.0) < 1e-9:
+            return real(make, shape, edge_list, size, *a, **k)      # the radius asked for: fails, as it does
+        if abs(size - 7.5) < 1e-9:
+            return object()                                         # the first trial works
+        time.sleep(120)                                             # the next one does not come back
+        return None
+    monkeypatch.setattr(K, "_try_blend", trial)
+    monkeypatch.setattr(K, "SEARCH_LIMIT_S", 3.0)
+    box = BRepPrimAPI_MakeBox(40, 30, 10).Shape()
+    t0 = time.monotonic()
+    with pytest.raises(K.KernelError) as ei:
+        K.fillet(box, _edges_at(box, 10), 15.0)
+    assert time.monotonic() - t0 < 60
+    msg = str(ei.value)
+    # the size the search had found is named, but not as the largest: the search did not finish
+    assert "about 7.5 mm works here" in msg and "largest that works" not in msg, msg
+    assert msg.startswith("Fillet radius too large for these edges"), msg
+
+
+@linux_only
+def test_a_search_ended_before_it_found_anything_does_not_claim_no_smaller_radius_works(monkeypatch):
+    import time
+    real = K._try_blend
+
+    def trial(make, shape, edge_list, size, *a, **k):
+        if abs(size - 15.0) < 1e-9:
+            return real(make, shape, edge_list, size, *a, **k)
+        time.sleep(120)
+        return None
+    monkeypatch.setattr(K, "_try_blend", trial)
+    monkeypatch.setattr(K, "SEARCH_LIMIT_S", 1.0)
+    box = BRepPrimAPI_MakeBox(40, 30, 10).Shape()
+    with pytest.raises(K.KernelError) as ei:
+        K.fillet(box, _edges_at(box, 10), 15.0)
+    msg = str(ei.value)
+    assert msg.startswith("Fillet failed on these edges. "), msg
+    assert "no smaller radius" not in msg and "works here" not in msg, msg
+
+
+def test_search_apart_gives_the_last_value_reported_and_whether_the_search_finished():
+    def whole(report):
+        report(1.0)
+        report(2.5)
+    assert K._search_apart(whole, 30.0) == (2.5, True)
+    assert K._search_apart(lambda report: None, 30.0) == (None, True)
+    if not (sys.platform.startswith("linux") and hasattr(os, "fork")):
+        return
+
+    def broke(report):
+        report(0.5)
+        raise RuntimeError("a trial broke")
+    assert K._search_apart(broke, 30.0) == (0.5, False)             # what it had found is kept; it did not finish

@@ -1175,17 +1175,14 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
               onSelect={api.selectFeature}
               onSelectPart={api.selectPart}
               onCollapsedChange={setPanelCollapsed}
-              origin={
-                desktop
-                  ? {
-                      hidden: new Set(viewState.hiddenPlanes),
-                      toggle: tabView.toggleDefaultPlane,
-                      // a click on Top, Front or Right acts as a click on the plane in the view (FS-78)
-                      pick: (n) => selection.listPick(planeItem(n)),
-                      selected: new Set(picked.items.flatMap((i) => (i.kind === 'plane' && i.key !== null ? [i.key] : []))),
-                    }
-                  : undefined
-              }
+              // both modes: a touch user had no way to hide the default planes without these rows' eyes (FS-78)
+              origin={{
+                hidden: new Set(viewState.hiddenPlanes),
+                toggle: tabView.toggleDefaultPlane,
+                // a click on Top, Front or Right acts as a click on the plane in the view (FS-78)
+                pick: (n) => selection.listPick(planeItem(n)),
+                selected: new Set(picked.items.flatMap((i) => (i.kind === 'plane' && i.key !== null ? [i.key] : []))),
+              }}
               partActions={desktop ? { isolate: (id) => void tabView.toggleIsolate([id]), remove: (id) => startTool('delete_part', [{ part: id, kind: 'part' }]) } : undefined}
             />
             )}

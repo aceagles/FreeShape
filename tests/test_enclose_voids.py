@@ -90,12 +90,25 @@ def test_an_enclose_from_before_keeps_the_part_material_in():
     assert _volumes(doc) == [18000, 24000]           # as before: the whole block, the void filled, material and all
 
 
-def test_new_encloses_fill_voids_and_the_dialog_says_keep_tools():
+def test_a_new_enclose_is_the_forks_form_and_the_dialog_says_keep_tools():
+    """A new Enclose keeps the fork's keys (merge decision R60): `entities`, no `items` or `voids`. Upstream's
+    form (`items`, `voids`) is built from files and scripts that carry it, as the tests above do."""
     from freeshape.ui import dialogs as D
-    assert Document().make_feature("enclose")["params"]["voids"] is True
+    p = Document().make_feature("enclose")["params"]
+    assert "entities" in p and "items" not in p and "voids" not in p
     spec = {s.get("key"): s for s in D.SCHEMAS["enclose"]}
     assert spec["keep_tools"]["label"] == "Keep tools"
-    assert spec["items"]["label"].startswith("Parts, surfaces")
+    assert spec["entities"]["label"].startswith("Surface parts")
+
+
+def test_the_forks_form_fills_a_hollow_part_and_keeps_it():
+    """The fork's Enclose takes a solid as a wall and never uses it up. It makes a solid for every volume the
+    walls surround: the closed void, and the material itself (upstream's `voids` form gives the void alone)."""
+    doc = Document()
+    pid = _hollow(doc)
+    _add(doc, "enclose", entities=[{"kind": "part", "ref": pid}], keep_tools=False)
+    assert not doc.errors, doc.errors
+    assert pid in doc.state.parts and _volumes(doc) == [6000, 18000, 18000]
 
 
 def test_the_space_between_two_halves_of_a_case():
@@ -121,7 +134,9 @@ def test_keep_tools_off_uses_the_solid_parts_up():
     assert pid not in doc.state.parts and _volumes(doc) == [6000]
 
 
-def test_picking_a_solid_ticks_keep_tools_unless_you_set_it():
+def test_picking_a_solid_leaves_keep_tools_as_you_set_it():
+    """The fork's Enclose never deletes a solid part, so picking one does not tick Keep tools (upstream ticks it,
+    #101, in its own `items` dialog, which a new Enclose here does not show: R60)."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from test_nav import _window
     app, w, vp = _window()
@@ -130,16 +145,8 @@ def test_picking_a_solid_ticks_keep_tools_unless_you_set_it():
     app.processEvents()
     d = w.dialog
     assert not d.feature["params"]["keep_tools"]
-    d.fields["items"].items = [("part", pid)]
-    d.fields["items"].changed.emit()
-    assert d.feature["params"]["keep_tools"] and d.widgets["keep_tools"].isChecked()
-    w.cancel_dialog()
-    w.start_feature("enclose")
-    app.processEvents()
-    d = w.dialog
-    d.widgets["keep_tools"].setChecked(True)
-    d.widgets["keep_tools"].setChecked(False)              # you turned it off yourself
-    d.fields["items"].items = [("part", pid)]
-    d.fields["items"].changed.emit()
-    assert not d.feature["params"]["keep_tools"]
+    d.fields["entities"].items = [("part", pid)]
+    d.fields["entities"].changed.emit()
+    assert d.feature["params"]["entities"] == [{"kind": "part", "ref": pid}]
+    assert not d.feature["params"]["keep_tools"] and not d.widgets["keep_tools"].isChecked()
     w.cancel_dialog()

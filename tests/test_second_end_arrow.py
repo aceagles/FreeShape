@@ -81,13 +81,15 @@ def test_second_end_same_side_makes_the_slab_between():
 def test_no_second_arrow_without_a_blind_second_end():
     app, w, d = _open(False)
     assert len(d.manipulators()) == 1
+    plain = np.asarray(d.manipulators()[0]["dir"])
     w.cancel_dialog()
     app, w, d = _open(True, end2="through")
     assert len(d.manipulators()) == 1
     w.cancel_dialog()
     app, w, d = _open(True, flip=True)                         # flipped first end: the second still goes opposite
     first, second = d.manipulators()
-    assert first["value"] < 0
+    # the arrow points the way the extrude went, its length positive (card 4: the fork's recorded direction)
+    assert float(np.asarray(first["dir"]) @ plain) < 0 and first["value"] > 0
     tip1 = np.asarray(first["dir"]) * first["value"]
     tip2 = np.asarray(second["dir"]) * second["value"]
     assert float(tip1 @ tip2) < 0

@@ -421,6 +421,12 @@ fillet `FLT` (`/opt/freecad-src/src/Mod/Part/App/TopoShapeExpansion.cpp:3962`), 
 * A fillet or chamfer face is generated from the edge it replaces, so it is named from that edge
   (`;:G`); the faces the blend trims are modified (`;:M`). With `stamp=True` every other face is
   re-encoded with the blend's op code and tag, as in section 2.
+* A full round is the exception to "the history of one maker". When two rounds of a fillet use up the
+  whole face between them (radius r on both long edges of a face 2r wide), OpenCascade's fillet does
+  not build, so `kernel._fillet_full_round` cuts the rounds from the solid instead. Its history is the
+  cut's for every element except the two edges, and each edge is recorded as generating its own round.
+  The rounds are therefore named `<edge name>;:G;FLT…` like any fillet face, the faces they trim are
+  `;:M`, and the face between them is removed and has no name (section 6).
 * A shell's faces are modified copies of the source faces (outer) or generated from them (inner,
   offset). A face the shell removes has no image in the history, so it has no name (section 6).
 * A draft modifies the drafted faces; their names keep the source face name plus the `DFT` fragment.

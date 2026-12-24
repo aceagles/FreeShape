@@ -1527,12 +1527,312 @@ def _nice_down(x):
     return math.floor(x / step) * step
 
 
+# ---------------------------------------------------------------------------------- full round (FS-78)
+# Two rounds of one fillet that use up the whole face between them. OpenCascade's fillet stops building when the
+# strip of that face left between the rounds reaches zero width, so this case is built here instead.
+
+_FULL_ROUND_TOL = 1e-6      # mm: a strip narrower than this between two rounds counts as gone
+
+
+def _outward_normal(face):
+    """The outward unit normal of a planar face, or None for any other face."""
+    face = _as_face(face)
+    ad = BRepAdaptor_Surface(face)
+    if ad.GetType() != GeomAbs_Plane:
+        return None
+    n = _np(ad.Plane().Axis().Direction())
+    return -n if face.Orientation() == TopAbs_REVERSED else n
+
+
+def _line_ends(edge):
+    """(start, end) of a straight edge as xyz arrays, or None for any other edge."""
+    edge = _as_edge(edge)
+    if BRep_Tool.Degenerated_s(edge) or BRepAdaptor_Curve(edge).GetType() != GeomAbs_Line:
+        return None
+    v0, v1 = TopExp.FirstVertex_s(edge), TopExp.LastVertex_s(edge)
+    if v0.IsNull() or v1.IsNull():
+        return None
+    return _vertex_xyz(v0), _vertex_xyz(v1)
+
+
+def _full_round_pair(shape, faces_of, edges_at, e1, e2, radius):
+    """The geometry of the full round that rounds of `radius` on `e1` and `e2` make, or None when they do not
+    make one. They do when all of this holds:
+
+      * e1 and e2 are straight, parallel and both convex, and both bound one planar face (the strip) whose only
+        other edges are two straight ends;
+      * the neighbouring face across each edge is planar. It need not be perpendicular to the strip: a round of
+        radius r on an edge whose faces meet at the inside angle t touches each face r / tan(t / 2) from the
+        edge, and the strip vanishes when those two distances add up to its width (2 r for square neighbours).
+        Both rounds then lie on one cylinder that touches the strip's plane along a single line;
+      * the face across each end of the strip is planar and not along the edges, and three edges meet at each
+        corner of the strip, so the rounds simply stop on those two faces.
+
+    The radius is fitted to the width (it differs from `radius` by less than _FULL_ROUND_TOL), so the rounds are
+    exactly tangent to the neighbours and to each other."""
+    l1, l2 = _line_ends(e1), _line_ends(e2)
+    if l1 is None or l2 is None:
+        return None
+    a = l1[1] - l1[0]
+    length = float(np.linalg.norm(a))
+    b = l2[1] - l2[0]
+    if length < 1e-7 or float(np.linalg.norm(np.cross(a, b))) > 1e-9 * length * float(np.linalg.norm(b)):
+        return None
+    a = a / length
+    f1, f2 = faces_of(e1), faces_of(e2)
+    if len(f1) != 2 or len(f2) != 2:
+        return None
+    shared = [f for f in f1 if any(f.IsSame(g) for g in f2)]
+    if len(shared) != 1:
+        return None
+    strip = shared[0]
+    side1 = [f for f in f1 if not f.IsSame(strip)][0]
+    side2 = [f for f in f2 if not f.IsSame(strip)][0]
+    n, m1, m2 = _outward_normal(strip), _outward_normal(side1), _outward_normal(side2)
+    if n is None or m1 is None or m2 is None:
+        return None
+    across = (l2[0] - l1[0]) - float((l2[0] - l1[0]) @ a) * a
+    width = float(np.linalg.norm(across))
+    if width < 1e-7:
+        return None
+    u = across / width
+    reach = []                                  # per edge: (tangent distance for radius 1, direction down its side face)
+    for m, inward in ((m1, u), (m2, -u)):
+        if abs(float(n @ m)) > 1 - 1e-9:
+            return None
+        t = np.cross(a, m)
+        if float(t @ n) > 0:                    # a convex edge: its side face drops away below the strip
+            t = -t
+        cos = float(inward @ t)
+        sin = math.sqrt(max(0.0, 1 - cos * cos))
+        if sin < 1e-6:
+            return None
+        reach.append(((1 + cos) / sin, t))
+    if abs(float(radius) * (reach[0][0] + reach[1][0]) - width) > _FULL_ROUND_TOL:
+        return None                             # the strip does not vanish: the ordinary fillet's job
+    fit = width / (reach[0][0] + reach[1][0])
+    for (p0, p1), m in ((l1, m1), (l2, m2)):    # convex: just outside the strip's plane, over the side face, is empty
+        out = n - m
+        probe = (p0 + p1) / 2 + min(1e-3, 0.01 * fit) * out / float(np.linalg.norm(out))
+        if material_at(shape, probe):
+            return None
+    if len(_sub_shapes(strip, TopAbs_WIRE)) != 1:
+        return None
+    ends = [e for e in _sub_shapes(strip, TopAbs_EDGE) if not e.IsSame(e1) and not e.IsSame(e2)]
+    if len(ends) != 2 or any(_line_ends(e) is None for e in ends):
+        return None
+    for v in _sub_shapes(e1, TopAbs_VERTEX) + _sub_shapes(e2, TopAbs_VERTEX):
+        if edges_at(v) != 3:
+            return None
+    trims, square = [], True                    # the planes of the two end faces: (a point on it, its normal)
+    for e in ends:
+        fs = [f for f in faces_of(e) if not f.IsSame(strip)]
+        k = _outward_normal(fs[0]) if len(fs) == 1 else None
+        if k is None or abs(float(k @ a)) < 0.1:
+            return None
+        square = square and abs(float(k @ a)) > 1 - 1e-12
+        trims.append((_line_ends(e)[0], k))
+    along = [0.0, length, float((l2[0] - l1[0]) @ a), float((l2[1] - l1[0]) @ a)]
+    s0, s1 = min(along), max(along)
+    if not (square and abs(min(along[2:]) - s0) < 1e-9 and abs(max(along[2:]) - s1) < 1e-9):
+        grow = 1.0 + 10 * (width + fit * (reach[0][0] + reach[1][0]))     # leaning ends: overshoot, then trim
+        s0, s1 = s0 - grow, s1 + grow
+    else:
+        trims = []
+    d1, d2 = fit * reach[0][0], fit * reach[1][0]
+    return {"edges": (e1, e2), "strip": strip, "sides": (side1, side2), "radius": fit, "axis": a,
+            "origin": l1[0] + s0 * a, "span": s1 - s0, "u": u, "n": n, "width": width,
+            "reach": (d1, d2), "down": (reach[0][1], reach[1][1]), "trims": trims,
+            "inside": np.asarray(face_info(_as_face(strip))["c"], float)}
+
+
+def _full_round_tools(g):
+    """The two solids a full round removes, one per edge: the sliver between the corner and its round, along the
+    whole strip. In section each is the corner, the point where the round leaves the strip, the point where it
+    meets the side face, and the arc between those two. They touch along the line where the rounds meet."""
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeHalfSpace
+    r, u, n, a = g["radius"], g["u"], g["n"], g["axis"]
+    (d1, d2), (t1, t2) = g["reach"], g["down"]
+    b1 = g["origin"]
+    b2 = b1 + g["width"] * u
+    top = b1 + d1 * u                           # where both rounds leave the strip's plane
+    centre = top - r * n
+    tools = []
+    for corner, foot in ((b1, b1 + d1 * t1), (b2, b2 + d2 * t2)):
+        toward = corner - centre
+        mid = centre + r * toward / float(np.linalg.norm(toward))
+        arc = GC_MakeArcOfCircle(_pnt(top), _pnt(mid), _pnt(foot)).Value()
+        wire = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(_pnt(corner), _pnt(top)).Edge(),
+                                       BRepBuilderAPI_MakeEdge(arc).Edge(),
+                                       BRepBuilderAPI_MakeEdge(_pnt(foot), _pnt(corner)).Edge()).Wire()
+        tool = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(wire).Face(), _vec(g["span"] * a)).Shape()
+        for point, k in g["trims"]:
+            plane = BRepBuilderAPI_MakeFace(gp_Pln(_pnt(point), _dir(k))).Face()
+            op = BRepAlgoAPI_Common(tool, BRepPrimAPI_MakeHalfSpace(plane, _pnt(g["inside"])).Solid())
+            if not op.IsDone():
+                return None
+            tool = op.Shape()
+        if len(solids(tool)) != 1 or not is_valid(tool) or volume(tool) < 1e-12:
+            return None
+        tools.append(tool)
+    return tools
+
+
+def _fillet_full_round(shape, edge_list, radius, with_history=False):
+    """The fillet of `edge_list` when two of its rounds use up the whole face between them, or None when that is
+    not the case or is a case this does not build (the caller then runs the ordinary fillet, whose error stands).
+
+    Handled: any number of pairs that `_full_round_pair` accepts, each edge in one pair at most, plus other
+    selected edges that share no vertex with a pair's edges (they are filleted afterwards, on the result). The
+    rounds are cut from the solid, one cylinder face per edge, meeting along one tangent edge where the strip was.
+
+    Not handled, so None: concave edges (a slot's floor), curved edges or strips, a neighbouring or end face that
+    is not planar, a strip with more than two end edges or with a hole, an edge with a vanishing strip on both
+    sides (four edges of a square bar: a full cylinder), other selected edges that touch a pair, and a radius
+    too large for the side faces (the round would run off them).
+
+    with_history=True returns (shape, history). The history is the cut's for every element of `shape` except
+    the paired edges, each of which generates its round, as OpenCascade's fillet reports it; the rounds are
+    then named from their edges like any other fillet face (docs/reference/element-naming.md, I1.8)."""
+    try:
+        return _full_round(shape, edge_list, radius, with_history)
+    except Exception:
+        return None
+
+
+def _full_round(shape, edge_list, radius, with_history):
+    lines = [e for e in edge_list if _line_ends(e) is not None]
+    if len(lines) < 2 or len(solids(shape)) != 1:
+        return None
+    ef = TopTools_IndexedDataMapOfShapeListOfShape()
+    TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, ef)
+    ve = TopTools_IndexedDataMapOfShapeListOfShape()
+    TopExp.MapShapesAndAncestors_s(shape, TopAbs_VERTEX, TopAbs_EDGE, ve)
+
+    def faces_of(e):
+        out = []
+        for f in (ef.FindFromKey(e) if ef.Contains(e) else []):
+            if not any(f.IsSame(o) for o in out):
+                out.append(f)
+        return out
+
+    def edges_at(v):
+        out = []
+        for e in (ve.FindFromKey(v) if ve.Contains(v) else []):
+            if not any(e.IsSame(o) for o in out):
+                out.append(e)
+        return len(out)
+
+    own = [faces_of(e) for e in lines]
+    pairs = []
+    for i in range(len(lines)):
+        for j in range(i + 1, len(lines)):
+            if not any(f.IsSame(g) for f in own[i] for g in own[j]):
+                continue
+            g = _full_round_pair(shape, faces_of, edges_at, lines[i], lines[j], radius)
+            if g is not None:
+                pairs.append(g)
+    if not pairs:
+        return None
+    paired = [e for g in pairs for e in g["edges"]]
+    if any(paired[i].IsSame(paired[j]) for i in range(len(paired)) for j in range(i + 1, len(paired))):
+        return None                             # an edge with a vanishing strip on both sides
+    rest = [e for e in edge_list if not any(e.IsSame(p) for p in paired)]
+    corners = [v for p in paired for v in _sub_shapes(p, TopAbs_VERTEX)]
+    if any(v.IsSame(c) for e in rest for v in _sub_shapes(e, TopAbs_VERTEX) for c in corners):
+        return None                             # the rounds would have to turn a corner together
+
+    tools = []
+    for g in pairs:
+        made = _full_round_tools(g)
+        if made is None:
+            return None
+        tools += made
+    op = BRepAlgoAPI_Cut()
+    op.SetArguments(_list([shape]))
+    op.SetTools(_list(tools))
+    op.Build()
+    if not op.IsDone():
+        return None
+    out = op.Shape()
+    if not _blend_ok(shape, out):
+        return None
+    removed, expected = volume(shape) - volume(out), sum(volume(t) for t in tools)
+    if abs(removed - expected) > 1e-6 * max(1.0, expected):
+        return None                             # a sliver reached outside the solid: the radius does not fit
+    kept = []                                   # what is left of the faces the solid had
+    for f in faces(shape):
+        if not op.IsDeleted(f):
+            kept += list(op.Modified(f)) or [f]
+    for g in pairs:
+        if not op.IsDeleted(g["strip"]) or any(op.IsDeleted(s) for s in g["sides"]):
+            return None
+    fresh = [f for f in faces(out) if not any(f.IsSame(k) for k in kept)]
+    rounds = [f for f in fresh if face_info(f)["type"] == int(GeomAbs_Cylinder)]
+    caps = [f for f in fresh if not any(f.IsSame(r) for r in rounds)]
+    if len(rounds) != len(paired):
+        return None                             # the cut made something other than one round per edge
+    made_by = []                                # per paired edge, the one round nearest to it
+    for g in pairs:
+        ax_p, ax_d = g["origin"] + g["reach"][0] * g["u"] - g["radius"] * g["n"], g["axis"]
+        for e in g["edges"]:
+            p0 = _line_ends(e)[0]
+            best = None
+            for f in rounds:
+                info = face_info(f)
+                off = np.asarray(info["axis_p"], float) - ax_p
+                if abs(info["r"] - g["radius"]) > 1e-7 or float(np.linalg.norm(np.cross(info["axis"], ax_d))) > 1e-7 \
+                        or float(np.linalg.norm(off - float(off @ ax_d) * ax_d)) > 1e-6:
+                    continue                    # another pair's cylinder
+                c = np.asarray(info["c"], float) - p0
+                dist = float(np.linalg.norm(c - float(c @ ax_d) * ax_d))
+                if best is None or dist < best[0]:
+                    best = (dist, f)
+            if best is None or any(best[1].IsSame(f) for _, f in made_by):
+                return None
+            made_by.append((e, best[1]))
+
+    hist = BRepTools_History()
+    for kind in _HISTORY_KINDS:
+        for s in _sub_shapes(shape, kind):
+            if not any(s.IsSame(p) for p in paired):
+                _maker_images(hist, op, s, False)
+    for e, f in made_by:
+        hist.AddGenerated(e, f)
+    if caps:
+        # Where a round stops on a face that carries on past the strip (a rib that runs into a wall), the end
+        # of its sliver is left as a separate patch in that face's plane. Merge across the edges of those
+        # patches only: every other edge is pinned, so the rounds stay two faces and the rest is untouched.
+        loose = [e for c in caps for e in edges(c)]
+        pins = [e for e in edges(out) if not any(e.IsSame(x) for x in loose)]
+        pins += [_as_vertex(v) for e in pins for v in _sub_shapes(e, TopAbs_VERTEX)]
+        u = _unify(out, pins)
+        merged = u.Shape()
+        if _count(merged, TopAbs_FACE) != _count(out, TopAbs_FACE) - len(caps) or not _blend_ok(shape, merged):
+            return None
+        out, hist = merged, _chain(hist, u.History())
+    if rest:                                    # the other selected edges, on the solid that now has its full rounds
+        later = []
+        for e in rest:
+            if hist.IsRemoved(e):
+                return None
+            later += [_as_edge(x) for x in (list(hist.Modified(e)) or [e])]
+        more = _try_blend(BRepFilletAPI_MakeFillet, out, later, radius, True)
+        if more is None:
+            return None
+        out, hist = more[0], _chain(hist, more[1])
+    return (out, hist) if with_history else out
+
+
 def fillet(shape, edge_list, radius: float, with_history=False):
     """with_history=True returns (shape, history of the maker whose result is used)."""
     if not edge_list:
         raise KernelError("Select edges to fillet")
     if radius <= 0:
         raise KernelError("Radius must be positive")
+    full = _fillet_full_round(shape, edge_list, radius, with_history)      # FS-78: a face the rounds use up
+    if full is not None:
+        return full
     why = {}
     out = _try_blend(BRepFilletAPI_MakeFillet, shape, edge_list, radius, with_history, why=why)
     if out is None:

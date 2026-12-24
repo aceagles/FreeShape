@@ -109,7 +109,8 @@ Routes (an exact table; no part of a request is ever joined to a file path):
   person's role. The owner and admins (the config's `admins`) may do everything, an edit grant gives view and edit, a
   view grant gives view. Without view the answer is 404 (a socket gets the error of a Document that is not open), so
   the Document's existence is not revealed; with view but not the action it is 403. GET /files, /files/<root>, POST
-  /files/<root>/rescan and the export-to-root POST answer 404 "not available in hosted mode" (ADR 0020).
+  /files/<root>/rescan and the export-to-root POST answer 404 "not available in hosted mode" (ADR 0020). The
+  downloads (GET .../export and GET .../drawing.svg|dxf|pdf) write nothing on the server and are views.
   Sharing (I2.4, hosted only): GET /documents/<id>/shares (view) -> {"owner": {id, name, email}, "grants": [{kind,
   id, name, email, role}]}; PUT /documents/<id>/shares (the share action: owner or admin) body {"grants": [{"kind":
   "person", "email", "role"} | {"kind": "team", "id", "role"}]} replaces the list (role view|edit; 400 on anything
@@ -692,6 +693,7 @@ _EDGE_METHODS = {"outputs": "GET", "mesh.json": "GET", "edit": "POST", "rename":
 _DOC_ACTIONS = {
     "open": "view", "close": "view", "tabs": "view", "archive": "view", "outputs": "view", "mesh.json": "view",
     "refs": "view", "measure": "view", "assembly/types": "view", "export": "view", "images.get": "view",
+    "drawing.svg": "view", "drawing.dxf": "view", "drawing.pdf": "view",     # I4.10, I4.11: a download, as export is
     "take-over": "edit", "save": "edit", "recover": "edit", "discard-autosave": "edit", "rename": "edit",
     "tabs.add": "edit", "tab": "edit", "edit": "edit", "import": "edit", "images.upload": "edit",
     "export.save": "edit",

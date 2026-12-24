@@ -13,6 +13,7 @@ import aiohttp
 import pytest
 
 from freeshape import serve as SV
+from freeshape.engine import wire
 from freeshape.hosted import db
 from freeshape.hosted.access import Access, Forbidden, NotFound
 from freeshape.hosted.people import Person
@@ -184,44 +185,50 @@ def test_the_file_routes_and_the_export_to_root_post_are_404_in_hosted_mode(host
 
 # --------------------------------------------------------------------------- every Document route is checked
 
-_DOC_PATTERNS = {"_DOC_PATH", "_HOSTED_DOC_PATH", "_DIALOG_PATH", "_MATE_PATH", "_IMPORT_PATH", "_IMAGE_PATH",
-                 "_EXPORT_PATH"}
-
-
 def _verbs(pattern):
     """The words of the last alternation group of a route pattern, e.g. (update|accept|cancel)."""
     return re.findall(r"\(([a-z]+(?:\|[a-z]+)+)\)", pattern.pattern)[-1].split("|")
 
 
+# One entry per pattern of Document paths in serve (a module-level re.Pattern that starts "^/documents/("): paths that
+# between them reach every route `_match` resolves from that pattern. `d` is "/documents/<id>", `t` its tab T1. A new
+# pattern in serve gets a line here and its routes an action in serve._DOC_ACTIONS; the tests below then cover it.
+_DOC_PATTERN_PATHS = {
+    "_HOSTED_DOC_PATH": lambda d, t: [d],
+    "_DOC_PATH": lambda d, t: [t] + [f"{d}/{v}" for v in SV._DOC_VERBS] + [f"{t}/{e}" for e in SV._EDGE_METHODS],
+    "_IMPORT_PATH": lambda d, t: [f"{t}/import"],
+    "_IMAGE_PATH": lambda d, t: [f"{t}/images", f"{t}/images/{IMAGE}"],
+    "_EXPORT_PATH": lambda d, t: [f"{t}/export"],
+    "_DRAWING_EXPORT_PATH": lambda d, t: [f"{t}/drawing.{v}" for v in _verbs(SV._DRAWING_EXPORT_PATH)],
+    "_DIALOG_PATH": lambda d, t: [f"{t}/features/F2/dialog", f"{t}/features/dialog", f"{t}/features/types"]
+    + [f"{t}/dialog/{DIALOG}/{v}" for v in _verbs(SV._DIALOG_PATH)],
+    "_MATE_PATH": lambda d, t: [f"{t}/mates/dialog"] + [f"{t}/mates/dialog/{DIALOG}/{v}" for v in _verbs(SV._MATE_PATH)],
+}
+# `_respond` turns another method on these routes into a route of its own: route -> (that route, its method).
+_METHOD_ROUTES = {"tabs": ("tabs.add", "POST"), "export": ("export.save", "POST"), "shares": ("shares.put", "PUT")}
+
+
 def _document_routes(doc="d0c"):
     """[(route, method, path)] for every route serve's route table resolves with a Document id under --hosted."""
-    t = f"/documents/{doc}/tabs/T1"
-    paths = [f"/documents/{doc}", t, f"{t}/import", f"{t}/images", f"{t}/images/{IMAGE}", f"{t}/export",
-             f"{t}/features/F2/dialog", f"{t}/features/dialog", f"{t}/features/types", f"{t}/mates/dialog"]
-    paths += [f"/documents/{doc}/{v}" for v in SV._DOC_VERBS]
-    paths += [f"{t}/{e}" for e in SV._EDGE_METHODS]
-    paths += [f"{t}/dialog/{DIALOG}/{v}" for v in _verbs(SV._DIALOG_PATH)]
-    paths += [f"{t}/mates/dialog/{DIALOG}/{v}" for v in _verbs(SV._MATE_PATH)]
+    d = f"/documents/{doc}"
     fake = types.SimpleNamespace(hosted=object(), _single=None)
     found = []
-    for path in paths:
-        route, doc_id, _, want = SV._Server._match(fake, path)
-        assert doc_id == doc, path
-        found.append((route, want, path))
-        if route == "tabs":                                    # `_respond` turns these POSTs into their own routes
-            found.append(("tabs.add", "POST", path))
-        if route == "export":
-            found.append(("export.save", "POST", path))
-        if route == "shares":                                  # and a PUT replaces the grants (I2.4)
-            found.append(("shares.put", "PUT", path))
+    for name, paths in _DOC_PATTERN_PATHS.items():
+        for path in paths(d, f"{d}/tabs/T1"):
+            assert getattr(SV, name).match(path), (name, path)
+            route, doc_id, _, want = SV._Server._match(fake, path)
+            assert doc_id == doc, path
+            found.append((route, want, path))
+            if route in _METHOD_ROUTES:
+                found.append((*_METHOD_ROUTES[route], path))
     return found
 
 
 def test_every_document_route_pattern_is_known_to_this_test():
-    """A new pattern of Document paths must be added to `_document_routes`, so its routes get an access action."""
+    """A new pattern of Document paths must be added to `_DOC_PATTERN_PATHS`, so its routes get an access action."""
     patterns = {name for name, value in vars(SV).items()
                 if isinstance(value, re.Pattern) and value.pattern.startswith("^/documents/(")}
-    assert patterns == _DOC_PATTERNS
+    assert patterns == set(_DOC_PATTERN_PATHS)
 
 
 def test_every_document_route_has_an_access_action():
@@ -252,6 +259,30 @@ def test_a_stranger_gets_404_and_a_viewer_403_on_every_route_that_needs_more(hos
     assert hosted.microversions() == before
     _open(hosted)                                              # the viewer may have closed it: close is a view
     assert hosted.request("GET", f"/documents/{doc}/tabs")[0] == 200            # the owner is untouched
+
+
+def test_a_viewer_downloads_a_drawing_sheet_and_a_stranger_gets_404(hosted):
+    """I4.10, I4.11 under --hosted: the drawing downloads read the open session and write nothing, so they are views."""
+    hosted.start()
+    doc = _open(hosted)
+    part = wire.from_wire(hosted.request("GET", f"/documents/{doc}/tabs/T1/outputs")[1]).parts[0].id
+    status, body = hosted.request("POST", f"/documents/{doc}/tabs", None, {"kind": "drawing", "name": "Sheet"})
+    assert status == 201, body
+    tab = json.loads(body)["tab"]["id"]
+    source = {"kind": "studio", "tab": "T1", "part": part, "studio_name": "bracket"}
+    for op in ({"op": "set_source", "source": source}, {"op": "auto_layout"}):
+        status, body = hosted.request("POST", f"/documents/{doc}/tabs/{tab}/edit", None, op)
+        assert status == 200, body
+    viewer = {"X-Dev-Person": "viewer@example.test"}
+    hosted.grant("viewer@example.test", "view")
+    before = hosted.microversions()
+    for ext, starts in (("svg", b"<"), ("dxf", b""), ("pdf", b"%PDF")):
+        path = f"/documents/{doc}/tabs/{tab}/drawing.{ext}"
+        assert hosted.request("GET", path, AS_BOB)[0] == 404
+        status, body = hosted.request("GET", path, viewer)
+        assert status == 200 and len(body) > 100 and body.lstrip().startswith(starts), (ext, status, body[:200])
+    assert hosted.request("GET", f"/documents/{doc}/tabs/T1/drawing.svg", viewer)[0] == 400    # not a Drawing tab
+    assert hosted.microversions() == before
 
 
 # --------------------------------------------------------------------------- access.check itself

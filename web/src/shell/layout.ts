@@ -14,6 +14,30 @@ export function viewportWidth(windowWidth: number, collapsed: boolean): number {
 /** Below this window width the top bar is compact: a phone on its side, a small tablet upright (shell.css has the same 960 px). */
 export const COMPACT_BELOW = 960
 
+/** Below this window width an upright screen is a phone's (the widest phones are about 440 px upright; an iPad mini is 744). */
+export const PHONE_BELOW = 600
+
+/** A phone held upright: under 600 px wide and taller than wide. There the left column is a drawer over the view (Tablet mode). */
+export function phoneUpright(windowWidth: number, windowHeight: number): boolean {
+  return windowWidth < PHONE_BELOW && windowHeight > windowWidth
+}
+
+/** The open drawer's width: the panel's 280 px, or less on a very narrow screen so a rail's width of the view stays to tap. */
+export function drawerWidth(windowWidth: number): number {
+  return Math.max(0, Math.min(screens['1024'].panelWidth, windowWidth - size.rail))
+}
+
+/**
+ * How the left column stands on a phone held upright: a drawer, shut ('closed': the view has the whole width) or over
+ * the view ('open'). null: not a drawer. That is every other screen, and the phone too while something is open in the
+ * column (`busy`: a feature dialog, Export, a mate, Insert, the file explorer): the column is then in the row at its
+ * usual width, so the view beside it shows what its picks land on.
+ */
+export function drawerState(phone: boolean, open: boolean, busy: boolean): 'open' | 'closed' | null {
+  if (!phone || busy) return null
+  return open ? 'open' : 'closed'
+}
+
 /** localStorage key holding the width the left column was dragged to on this device (Desktop mode). */
 export const LEFT_WIDTH_KEY = 'freeshape.leftWidth'
 /** The desktop program's width for its left column. */

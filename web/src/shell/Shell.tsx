@@ -87,7 +87,7 @@ import { paletteEntries } from './paletteEntries'
 import type { PaletteEnv } from './paletteEntries'
 import { Shortcuts } from './Shortcuts'
 import { ModeProvider, useMode } from './mode'
-import { clampLeftWidth, columnWidth, COMPACT_BELOW, desktopColumnWidth, readLeftWidth, storeLeftWidth } from './layout'
+import { clampLeftWidth, columnWidth, COMPACT_BELOW, desktopColumnWidth, drawerState, drawerWidth, phoneUpright, readLeftWidth, storeLeftWidth } from './layout'
 import { Splitter } from './Splitter'
 import { isRunnable, MENU_BAR, STANDARD_VIEW_ITEMS } from './menus'
 import { useContextMenu } from './Menu'
@@ -102,14 +102,14 @@ import './shell.css'
 /** Below this window width the desktop's Home and Search tools show their icons only. */
 const NARROW_BELOW = 1180
 
-function useWindowWidth(): number {
-  const [width, setWidth] = useState(() => window.innerWidth)
+function useWindowSize(): { width: number; height: number } {
+  const [box, setBox] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }))
   useEffect(() => {
-    const on = () => setWidth(window.innerWidth)
+    const on = () => setBox((b) => (b.width === window.innerWidth && b.height === window.innerHeight ? b : { width: window.innerWidth, height: window.innerHeight }))
     window.addEventListener('resize', on)
     return () => window.removeEventListener('resize', on)
   }, [])
-  return width
+  return box
 }
 
 interface DialogState {
@@ -183,6 +183,10 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const picked = useSelection(selection)
   const [pickedFeature, setPickedFeature] = useState<{ tab: string; id: string; revision: number } | null>(null)
   const [collapsed, setCollapsed] = useState(false)
+  // FS-78, a phone held upright: the column is a drawer over the view, shut until its button in the top bar opens it.
+  // Kept apart from `collapsed`, so the phone turned on its side finds the column as it was left there.
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [drawerShut, setDrawerShut] = useState(false)
   // Desktop mode: the width the left column was dragged to (kept per device), and the viewport a dialog floats over
   const [leftWidth, setLeftWidth] = useState(readLeftWidth)
   const [viewportEl, setViewportEl] = useState<HTMLElement | null>(null)
@@ -268,7 +272,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   // the Search tools palette (card I9.11): Desktop mode only; nothing in Tablet mode opens it
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [saving, setSaving] = useState(false)
-  const width = useWindowWidth()
+  const { width, height } = useWindowSize()
 
   const currentTab = tabs.some((t) => t.id === selected) ? selected : (tabs[0]?.id ?? null)
   const currentTabRef = useRef(currentTab)
@@ -719,6 +723,20 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     setInsertNote(null)
     setInserting(currentTab)
   }
+  // FS-78: the left column on a phone held upright (Tablet mode). Something open in the column puts it back in the row
+  // (layout.ts drawerState); that, and a sketch opening, shut the drawer, so the view has its width when they are done.
+  const phone = !desktop && phoneUpright(width, height)
+  const columnBusy = dialog !== null || editingHere !== null || (exporting !== null && exporting.tab === currentTab) || mating || insertOpen || exploring !== null
+  const drawer = drawerState(phone, drawerOpen, columnBusy)
+  const shutDrawer = columnBusy || sketchHere
+  if (shutDrawer !== drawerShut) {
+    setDrawerShut(shutDrawer)
+    if (shutDrawer) setDrawerOpen(false)
+  }
+  // the panel is whole inside the drawer (shut, the column is hidden and there is no rail); elsewhere it follows `collapsed`
+  const panelCollapsed = phone ? false : collapsed
+  const setPanelCollapsed = (next: boolean) => (phone ? setDrawerOpen(!next) : setCollapsed(next))
+  const columnPx = drawer !== null ? drawerWidth(width) : phone ? columnWidth(width, false) : column
   const finishExport = (r: ExportResult | null) => {
     setExporting(null)
     setSavedNote(r !== null && r.root !== undefined ? `Saved ${r.name} to ${r.root}` : null)
@@ -998,7 +1016,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   return (
     <ShellContext.Provider value={api}>
       <DialogHost value={viewportEl}>
-      <div className="shell" style={tokenVars()} data-testid="shell" data-mode={mode}>
+      <div className="shell" style={tokenVars()} data-testid="shell" data-mode={mode} data-phone={phone ? 'upright' : undefined}>
         <TopBar
           store={store}
           currentTab={currentTab}
@@ -1023,6 +1041,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
           palette={{ open: paletteOpen, toggle: () => setPaletteOpen((o) => !o), shortcuts: () => setModal({ kind: 'shortcuts' }) }}
           narrow={width < NARROW_BELOW}
           compact={width < COMPACT_BELOW}
+          panel={phone ? { open: drawer === 'open', disabled: drawer === null, toggle: () => setDrawerOpen((o) => !o) } : undefined}
         />
         {savedNote !== null && <SavedNote text={savedNote} onDismiss={dismissSaved} />}
         {dropping !== null && (
@@ -1094,10 +1113,12 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
           />
         )}
         <div className="shell-main">
-          <div className="left-column" data-region="left-column" data-testid="left-column" style={{ width: column }}>
+          {/* a tap beside the open drawer shuts it */}
+          {drawer === 'open' && <div className="drawer-scrim" data-testid="drawer-scrim" onClick={() => setDrawerOpen(false)} />}
+          <div className="left-column" data-region="left-column" data-testid="left-column" data-drawer={drawer ?? undefined} hidden={drawer === 'closed'} style={{ width: columnPx }}>
             {tabKind === 'assembly' ? (
               <AssemblyPanel
-                collapsed={collapsed}
+                collapsed={panelCollapsed}
                 locked={dialog !== null || mating}
                 outputs={assembly.outputs}
                 failed={assembly.loadError !== null}
@@ -1108,11 +1129,11 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
                 // a connector row (FS-78): one end of the mate being made, else its instance, as the desktop's list does
                 onConnector={(i, c) => (mating ? selection.commit(connectorItem(i.id, c.id)) : selection.set([instanceItem(i.id, i.part)]))}
                 onContext={onAssemblyRowContext}
-                onCollapsedChange={setCollapsed}
+                onCollapsedChange={setPanelCollapsed}
               />
             ) : (
             <FeaturePanel
-              collapsed={collapsed}
+              collapsed={panelCollapsed}
               locked={dialog !== null || editingHere !== null}
               tabKind={tabKind}
               outputs={studio}
@@ -1123,7 +1144,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
               onEdit={studio !== null && !editingHere && dialog === null && !sketch.open ? startEdit : undefined}
               onSelect={api.selectFeature}
               onSelectPart={api.selectPart}
-              onCollapsedChange={setCollapsed}
+              onCollapsedChange={setPanelCollapsed}
               origin={desktop ? { hidden: new Set(viewState.hiddenPlanes), toggle: tabView.toggleDefaultPlane } : undefined}
               partActions={desktop ? { isolate: (id) => void tabView.toggleIsolate([id]), remove: (id) => startTool('delete_part', [{ part: id, kind: 'part' }]) } : undefined}
             />

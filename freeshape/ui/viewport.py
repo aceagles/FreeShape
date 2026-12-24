@@ -324,6 +324,7 @@ class Viewport(QOpenGLWidget):
         self.snap_provider = None
         self.snap_base: Pick | None = None
         self.snap_points: list = []
+        self.snap_lock = False         # Shift is held over snap dots: they stay while the mouse moves to one
         self.snap_hi: dict | None = None
         self._press = None
         self._last = None
@@ -3417,8 +3418,10 @@ class Viewport(QOpenGLWidget):
         xy = getattr(self, "_hover_xy", None)
         if xy is None or self._press is not None or self.sketcher or self.hover_through:
             return
-        if self.snap_provider is not None and self.snap_points and self._snap_near(*xy) is not None:
-            # a dot is under the cursor: keep the hovered face/edge so the dots do not vanish at its boundary
+        if self.snap_provider is not None and self.snap_points and (self.snap_lock
+                                                                   or self._snap_near(*xy) is not None):
+            # a dot is under the cursor: keep the hovered face/edge so the dots do not vanish at its boundary.
+            # Shift held (snap_lock, as Onshape and upstream #87): the dots stay wherever the mouse goes
             self._update_snap_hi(*xy)
             self.update()
             return
@@ -3471,6 +3474,7 @@ class Viewport(QOpenGLWidget):
 
     def clear_snaps(self):
         self.snap_base, self.snap_points, self.snap_hi = None, [], None
+        self.snap_lock = False
 
     def _draw_snaps(self, p: QPainter):
         if not self.snap_points:
@@ -3885,7 +3889,16 @@ class Viewport(QOpenGLWidget):
         tool = getattr(sk, "tool", "select") if sk else "select"
         self.setCursor(cursors.tool_cursor(tool))
 
+    def keyReleaseEvent(self, e):
+        if e.key() == Qt.Key_Shift and not e.isAutoRepeat() and self.snap_lock:
+            self.snap_lock = False
+            self._hover_pending = True
+            self._do_hover()                              # the dots follow the mouse again
+        super().keyReleaseEvent(e)
+
     def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Shift and self.snap_provider is not None and self.snap_points:
+            self.snap_lock = True                         # the face's snap dots are locked while Shift is down
         if self.calibrating is not None and e.key() == Qt.Key_Escape:
             self.calibrating.cancel()
             return

@@ -2196,8 +2196,10 @@ def run_mate_connector(state, f):
     The element is found by name (`resolve`); the frame comes from assembly.connector_frame (or snap_frame for a
     snap point) and X is rebuilt from the stored `x_ref` (I1.14), so an edit that changes which face edge is
     longest does not turn X round. `flip` reverses Z and keeps X. A missing element or owner part is an error."""
-    if "on" in f["params"] and not f["params"].get("ref"):       # card 8: 'on' = upstream's form, 'ref' = the fork's
-        return _run_mate_connector_on(state, f)
+    p = f["params"]
+    upstream_only = ("align_z", "align_x", "rotate", "dx", "dy", "dz", "point")     # (no `on`: the studio origin)
+    if not p.get("ref") and ("on" in p or any(p.get(k) for k in upstream_only)):    # card 8: 'on' = upstream's form,
+        return _run_mate_connector_on(state, f)                                     # 'ref' = the fork's
     return _run_mate_connector_ref(state, f)
 
 
@@ -5955,7 +5957,9 @@ def split_tool_shape(state, tool, around, size, trim=False):
         if part is None:
             raise K.KernelError("The surface to split with is gone - pick it again")
         if not K.is_surface(part.shape):
-            raise K.KernelError(f"{part.name} is a solid - pick a surface part, or one of its faces")
+            # a solid picked as the tool (upstream #102; the dialog saves every part pick as "surface"): it cuts
+            # with its faces, as a "part" tool does
+            return split_tool_shape(state, dict(tool, kind="part"), around, size, trim)
         return part.shape
     if kind == "path":
         if ref.get("kind") != "sketch_chain":

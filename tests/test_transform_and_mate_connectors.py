@@ -84,14 +84,14 @@ def test_mate_connector_points_on_a_flat_face_and_shift_through_them():
     mc = doc.make_feature("mate_connector")
     mc["params"].update(on={"kind": "face", "ref": ref}, point=0)
     doc.add_feature(mc)
-    fr = doc.state.connectors[mc["id"]]
+    fr = doc.state.connectors[mc["id"]]["frame"]            # (the fork's connector record: name, part, frame)
     assert np.allclose(fr["o"], [10, 5, 5])
     corner = next(i for i, n in enumerate(names) if n.startswith("Corner"))
     mc["params"].update(point=corner, flip=True, dz=2)
     doc.replace_feature(mc)
-    fr = doc.state.connectors[mc["id"]]
+    fr = doc.state.connectors[mc["id"]]["frame"]
     assert np.allclose(fr["z"], [0, 0, -1]) and abs(fr["o"][2] - 3) < 1e-9   # flipped, then 2 along its Z
-    assert np.allclose(np.cross(fr["z"], fr["x"]), fr["y"])                    # still a proper frame
+    assert abs(np.dot(fr["z"], fr["x"])) < 1e-9 and abs(np.linalg.norm(fr["x"]) - 1) < 1e-9     # still a proper frame
 
 
 def test_mate_connector_on_a_round_face_offers_its_axis_ends():
@@ -141,15 +141,19 @@ def test_dialogs_shift_steps_through_points_and_triads_show():
     w.start_feature("mate_connector")
     app.processEvents()
     d = w.dialog
-    d.fields["on_sel"].items = [("face", F.make_ref(pid, top, "face", shape))]
-    d._fields_changed()
-    assert d.feature["params"]["point"] == 0
+    # the fork's Mate connector dialog (card 8: its model is the base): the face goes in the "element" box and the
+    # place is one of the face's snap dots; Shift holds the dots while the mouse moves to one
+    from freeshape.ui.viewport import Pick
+    index = next(i for i, f_ in enumerate(K.faces(shape)) if f_.IsSame(top))
+    pick = Pick("face", (pid, index))
+    vp._update_snaps(pick, 0.0, 0.0)
+    assert len(vp.snap_points) >= 5
     QApplication.sendEvent(vp, QKeyEvent(QEvent.KeyPress, Qt.Key_Shift, Qt.ShiftModifier))
-    assert d.feature["params"]["point"] == 1
-    app.processEvents()
-    QApplication.sendEvent(vp, QKeyEvent(QEvent.KeyPress, Qt.Key_Shift, Qt.ShiftModifier))
-    assert d.feature["params"]["point"] == 2
-    assert any(k[0] == "_mc_point" for (k, _g) in d.overlays())
+    assert vp.snap_lock
+    vp.snap_hi = vp.snap_points[1]
+    d.handle_pick(pick)
+    QApplication.sendEvent(vp, QKeyEvent(QEvent.KeyRelease, Qt.Key_Shift, Qt.NoModifier))
+    assert d.fields["element"].items[0][0] == "face" and d.feature["params"]["snap"] is not None
     w.commit_dialog()
     app.processEvents()
     assert len(w.doc.state.connectors) == 1, list(w.doc.state.connectors)

@@ -225,7 +225,7 @@ def test_mate_connector_axes_realign():
                         align_x={"kind": "plane_normal", "plane": {"kind": "std", "name": "Front"}})
     doc.add_feature(mc)
     assert not doc.errors, doc.errors
-    fr = doc.state.connectors[mc["id"]]
+    fr = doc.state.connectors[mc["id"]]["frame"]            # (the fork's connector record: name, part, frame)
     assert np.allclose(fr["z"], [1, 0, 0])
     assert np.allclose(np.abs(fr["x"]), [0, 1, 0])
 
@@ -433,5 +433,7 @@ def test_split_dialog_takes_a_part_from_the_parts_list():
     d.activate(d.fields["tools"])
     w._part_clicked(pid, None)
     app.processEvents()
-    assert d.feature["params"]["tools"][0]["kind"] == "part" and d.feature["params"]["tools"][0]["ref"] == pid
+    tool = d.feature["params"]["tools"][0]              # (the fork's dialog saves a part pick as a "surface" tool;
+    assert tool["kind"] in ("part", "surface") and tool["ref"] == pid       # a solid cuts with its faces all the same)
+    assert K.faces(F.split_tool_shape(w.doc.state, tool, np.zeros(3), 100.0))
     w.cancel_dialog()

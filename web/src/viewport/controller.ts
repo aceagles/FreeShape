@@ -200,7 +200,7 @@ export function lookAlong(view: ViewCamera, normal: Vector3 | null, anchor: Vect
 const reportItem = (i: SelectionItem): SelectionItemReport => ({ kind: i.kind, part: i.part, index: i.index, name: i.name, key: i.key })
 
 /** The two cameras look at the same place the same way: target, zoom, direction and roll (the view's size is not compared). */
-function sameView(a: CameraState, b: CameraState): boolean {
+export function sameView(a: CameraState, b: CameraState): boolean {
   const near = (x: number, y: number) => Math.abs(x - y) <= 1e-9 * Math.max(1, Math.abs(x), Math.abs(y))
   return near(a.scale, b.scale) && near(a.roll, b.roll) && [0, 1, 2].every((i) => near(a.target[i]!, b.target[i]!) && near(a.back[i]!, b.back[i]!))
 }

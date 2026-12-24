@@ -220,7 +220,7 @@ The view turns to face the sketch plane.
 | Sketch fillet | | click a corner where two lines meet, type the radius — the shape keeps its dimensions |
 | Offset | `O` | click a line, arc or circle to offset its whole connected outline; type the distance (negative = inside). The Both sides button (shown while Offset is active) offsets to both sides at once |
 | Slot | | click the two end centres, type the width; or click an existing line, arc or chain and type the width to get a closed slot round it (the chain becomes construction geometry) |
-| Mirror | | select geometry, then click the line to mirror about — the copy stays linked to the original |
+| Mirror | | click the line to mirror about, then each entity to mirror; Esc or Enter finishes. Each copy is one undo step and stays linked to the original |
 | Insert DXF or SVG | | pick a `.dxf` or `.svg` file; its curves arrive selected and unconstrained, in one undo step. Text, images, hatches and DWG are skipped. Open ends are reported in the status bar |
 | Linear / circular pattern | | select geometry, then click a direction line (copies go towards where you click) or a centre point; type the count and spacing / angle |
 

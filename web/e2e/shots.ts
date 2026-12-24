@@ -3210,6 +3210,99 @@ export const shots: ShotState[] = [
       await discardAutosaveOf(page.request, 'Hinge')
     },
   },
+  {
+    // FS-78: Desktop mode, the Top row of the feature list clicked: the row and the Top plane in the view are selected
+    name: 'desktop-origin-selected',
+    mode: 'desktop',
+    desktop: 'desktop-studio',
+    steps: async (page) => {
+      await openApp(page)
+      await page.locator('[data-origin="Top"]').click()
+      await page.waitForFunction(() => window.__freeshapeViewport?.selection.items.some((i) => i.kind === 'plane' && i.key === 'Top'))
+      await settled(page)
+    },
+  },
+  {
+    // FS-78: two_boxes.step inserted into the Hinge's Assembly by From file…: the view is fitted to take in the new boxes
+    name: 'assembly-insert-fitted',
+    mock: null, // the layout has no Assembly
+    steps: async (page) => {
+      await openApp(page, { document: 'Hinge', model: false })
+      const before = (await openAssemblyTab(page)).drawn
+      await page.locator('[data-strip="assembly"] [data-tool="insert"]').click()
+      const chooser = page.waitForEvent('filechooser')
+      await page.getByTestId('insert-panel').getByRole('button', { name: 'From file…' }).click()
+      await (await chooser).setFiles(new URL('./fixtures/two_boxes.step', import.meta.url).pathname)
+      await page.getByTestId('insert-said').filter({ hasText: 'Inserted 2 parts' }).waitFor()
+      await page.waitForFunction((n) => (window.__freeshapeAssembly?.drawn ?? 0) >= n + 2, before)
+      await settledAssembly(page)
+    },
+  },
+  {
+    // FS-78: Mirror takes the line first: a line of the bracket profile picked as the mirror line, the pen resting on the opposite line: the hint asks for each entity and shows the ghost of its copy
+    name: 'sketch-mirror-each',
+    mock: 'sketch',
+    steps: async (page) => {
+      const opened = editOpened(page)
+      await openApp(page)
+      await openSketchFeature(page, 'Bracket profile')
+      await settledSketch(page)
+      const sk = opened().sketch
+      const lines = Object.keys(sk.entities).filter((k) => sk.entities[k]!.type === 'line')
+      const mid = async (id: string) => {
+        const a = await screenOf(page, 'point', sk.entities[id]!.p1!)
+        const b = await screenOf(page, 'point', sk.entities[id]!.p2!)
+        return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+      }
+      await page.locator('.tool-strip').getByRole('button', { name: /^Draw/ }).click()
+      await page.locator('.group-row[data-tool="sk_mirror"]').click()
+      await page.getByTestId('copy-hint').waitFor()
+      await place(page, await mid(lines[0]!))
+      await page.getByTestId('copy-hint').filter({ hasText: 'each entity' }).waitFor()
+      const at = await mid(lines[2]!)
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 10, x: at.x - 40, y: at.y },
+        { phase: 'move', kind: 'pen', id: 10, ...at },
+      ])
+      await page.locator('.sketch-layer g[data-preview="copies"]').waitFor({ state: 'attached' })
+    },
+    after: closeAllDiscard,
+  },
+  {
+    // FS-78: Desktop mode, Mirror with its line picked and the mouse resting on another line: the hint says Esc or Enter finishes, and the ghost shows the copy
+    name: 'desktop-sketch-mirror-each',
+    mode: 'desktop',
+    desktop: 'desktop-sketch',
+    steps: async (page) => {
+      await openApp(page)
+      await openNewSketch(page, 'Top')
+      const bar = page.locator('[data-strip="sketch"]')
+      const click = (p: { x: number; y: number }) =>
+        sendPointer(page, [
+          { phase: 'move', kind: 'mouse', id: 20, ...p },
+          { phase: 'down', kind: 'mouse', id: 20, ...p, button: 0 },
+          { phase: 'up', kind: 'mouse', id: 20, ...p, button: 0 },
+        ])
+      await bar.getByRole('button', { name: 'Line', exact: true }).click()
+      const a = await screenFor(page, 0, -20)
+      const b = await screenFor(page, 0, 20)
+      for (const p of [a, b, b]) await click(p)
+      const c = await screenFor(page, 15, -10)
+      const d = await screenFor(page, 30, 10)
+      for (const p of [c, d, d]) await click(p)
+      await page.waitForFunction(() => (window.__freeshapeViewport?.sketch?.stats.lines ?? 0) >= 2)
+      await bar.getByRole('button', { name: 'Select', exact: true }).click()
+      await bar.getByRole('button', { name: 'Mirror', exact: true }).click()
+      await click(await screenFor(page, 0, 5))
+      await page.getByTestId('copy-hint').filter({ hasText: 'each entity' }).waitFor()
+      const on = await screenFor(page, 22.5, 0)
+      await sendPointer(page, [{ phase: 'move', kind: 'mouse', id: 20, x: on.x - 40, y: on.y }])
+      await sendPointer(page, [{ phase: 'move', kind: 'mouse', id: 20, ...on }])
+      await page.locator('.sketch-layer g[data-preview="copies"]').waitFor({ state: 'attached' })
+      await settledSketch(page)
+    },
+    after: closeAllDiscard,
+  },
 ]
 
 /** I11.14: the server lists an export root "shared" (the shots server has none); a save answers 409 exists when `taken`, else 201. */

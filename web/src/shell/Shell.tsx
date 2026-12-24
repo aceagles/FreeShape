@@ -38,7 +38,7 @@ import { MeasureReadout } from '../measure/MeasureReadout'
 import { useMeasure } from '../measure/useMeasure'
 import { SelectionChip } from '../selection/SelectionChip'
 import { filterKinds, FILTER_KEYS } from '../selection/filter'
-import { itemOf, partItem, SelectionStore } from '../selection/store'
+import { itemOf, partItem, planeItem, SelectionStore } from '../selection/store'
 import { useSelection } from '../selection/useSelection'
 import { ASSEMBLY_TOOLBAR, DESKTOP_TOOLBAR, FEATURE_STRIP } from '../tools/defs'
 import { picksOf } from '../tools/picks'
@@ -93,7 +93,7 @@ import { isRunnable, MENU_BAR, STANDARD_VIEW_ITEMS } from './menus'
 import { useContextMenu } from './Menu'
 import { assemblyViewMenu, instanceMenu, mateMenu, sketchViewMenu, studioViewMenu } from './contextMenus'
 import type { Commands, MenuItem, MenuState } from './menus'
-import { runViewCommand, viewOnScreen } from '../viewport/viewCommands'
+import { fitToInserted, runViewCommand, viewOnScreen } from '../viewport/viewCommands'
 import { ViewVisibility } from '../viewport/visibility'
 import { anyPlaneShown, visibilityCommands } from './visibilityCommands'
 import { tokenVars } from './vars'
@@ -657,6 +657,8 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const insertedStep = (reply: StepInsertReply, said: string) => {
     store.setTabs(reply.tabs)
     setInsertNote(said)
+    // the desktop fits the view after an insert: what came in may land outside it (FS-78)
+    fitToInserted(reply.instances.map((i) => i.id))
   }
   const importedFile = (reply: ImportReply, newTab: boolean) => {
     store.setTabs(reply.tabs)
@@ -1145,7 +1147,17 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
               onSelect={api.selectFeature}
               onSelectPart={api.selectPart}
               onCollapsedChange={setPanelCollapsed}
-              origin={desktop ? { hidden: new Set(viewState.hiddenPlanes), toggle: tabView.toggleDefaultPlane } : undefined}
+              origin={
+                desktop
+                  ? {
+                      hidden: new Set(viewState.hiddenPlanes),
+                      toggle: tabView.toggleDefaultPlane,
+                      // a click on Top, Front or Right acts as a click on the plane in the view (FS-78)
+                      pick: (n) => selection.listPick(planeItem(n)),
+                      selected: new Set(picked.items.flatMap((i) => (i.kind === 'plane' && i.key !== null ? [i.key] : []))),
+                    }
+                  : undefined
+              }
               partActions={desktop ? { isolate: (id) => void tabView.toggleIsolate([id]), remove: (id) => startTool('delete_part', [{ part: id, kind: 'part' }]) } : undefined}
             />
             )}

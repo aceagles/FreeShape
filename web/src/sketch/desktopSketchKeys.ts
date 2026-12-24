@@ -43,6 +43,13 @@ export function sketchKeyCommands(store: SketchStore, constraints: ConstraintSto
   const out: Record<string, KeyCommand> = {
     'sketch.construction': () => (store.toggleConstruction(), true),
     'sketch.selectAll': () => (store.selectAll(), true),
+    // Enter ends Mirror, as Esc does (the desktop's key_press); it does nothing here with another tool on
+    'sketch.finishMirror': () => {
+      const s = store.getState()
+      if (!s.open || s.tool !== 'sk_mirror') return false
+      store.chooseTool('select')
+      return true
+    },
   }
   for (const [command, tool] of SKETCH_TOOL_COMMANDS) out[command] = () => toolKey(store, constraints, tool)
   return out

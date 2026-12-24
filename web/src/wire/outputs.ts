@@ -86,9 +86,17 @@ function array(x: unknown, where: string, dtype: string, cols: number): NdArray 
   return ok ? a : fail(`${where}: expected shape ${cols === 0 ? '[n]' : `[n, ${cols}]`}, got [${a.shape.join(', ')}]`)
 }
 
+// The parts that hold one decoded name map or mesh (a "share" and its "ref"s on the wire, see decode.ts) get one
+// ElementNames / PartMesh between them: converted the first time, found here after that. Keyed by the decoded node, so an
+// entry goes when its payload does.
+const namesOf = new WeakMap<object, ElementNames>()
+const meshOf = new WeakMap<object, PartMesh>()
+
 /** Engine 1-based element names -> 0-based. */
 function names(x: unknown, where: string): ElementNames {
   const r = record(x, where)
+  const known = namesOf.get(r)
+  if (known) return known
   const kind = (k: ElementKind): Map<number, string> => {
     const out = new Map<number, string>()
     for (const [i, name] of intKeyMap(r[k] ?? {})) {
@@ -97,11 +105,15 @@ function names(x: unknown, where: string): ElementNames {
     }
     return out
   }
-  return { face: kind('face'), edge: kind('edge'), vertex: kind('vertex') }
+  const out: ElementNames = { face: kind('face'), edge: kind('edge'), vertex: kind('vertex') }
+  namesOf.set(r, out)
+  return out
 }
 
 function mesh(x: unknown, where: string): PartMesh {
   const f = dc(x, 'MeshOut', where)
+  const known = meshOf.get(f)
+  if (known) return known
   const positions = array(f['verts'], `${where}.verts`, '<f4', 3).data as Float32Array
   const normals = array(f['normals'], `${where}.normals`, '<f4', 3).data as Float32Array
   const indices = array(f['tris'], `${where}.tris`, '<u4', 3).data as Uint32Array
@@ -122,7 +134,9 @@ function mesh(x: unknown, where: string): PartMesh {
   const edges = list(f['edge_polys'], `${where}.edge_polys`).map(
     (e, i) => array(e, `${where}.edge_polys[${i}]`, '<f4', 3).data as Float32Array,
   )
-  return { positions, normals, indices, triangleFace, faceRanges, edges, vertices }
+  const out: PartMesh = { positions, normals, indices, triangleFace, faceRanges, edges, vertices }
+  meshOf.set(f, out)
+  return out
 }
 
 function part(x: unknown, where: string): Part {

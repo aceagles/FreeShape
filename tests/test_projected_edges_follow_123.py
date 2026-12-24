@@ -143,6 +143,8 @@ def test_a_sketch_saved_before_this_stays_put():
     d = Sketch.from_dict(old["params"]["sketch"]).to_dict()
     for c in d["constraints"]:
         c.pop("src", None)
+    for e in d["entities"].values():      # the merged Use tool links the entity (the fork's "src"), not the fixes
+        e.pop("src", None)
     old["params"]["sketch"] = d
     doc.replace_feature(old)
     _resize(doc, f, lambda: _square(15))

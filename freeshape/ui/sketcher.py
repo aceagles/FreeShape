@@ -60,7 +60,6 @@ TOOL_HINTS = {
     "polygon_out": "Click the centre, then the middle of a side; type the number of sides. The sides touch a "
                    "construction circle (its diameter is the size across flats).",
     "circle": "Click the centre, then click to set the radius.",
-    "polygon": "Click the centre, then a corner (hold Shift for a polygon around the circle), then type the sides.",
     "arc3": "Click the start point, the end point, then a point on the arc.",
     "arc_center": "Click the centre, the start point, then sweep to the end point.",
     "point": "Click to place a point (used by Hole).",
@@ -700,7 +699,7 @@ class Sketcher:
             qs = SS.guide_crossings(self.sk, h[1], uv, axis)
             if qs:
                 q = min(qs, key=lambda q: np.linalg.norm(screen(q) - xy))
-                if np.linalg.norm(screen(q) - xy) <= 12:
+                if np.linalg.norm(screen(q) - xy) <= self.ALIGNED_ON_PX and self.ALIGNED_ON_PX > 0:
                     return q, ("on", h[1])
         if pick and len(pick) == 2 and h and self.sk.entities[h[1]]["type"] in ("line", "circle", "arc"):
             on = self._aligned_on(vp, h[1], uv, pick, x, y)     # level and plumb, and on the curve (fork)
@@ -1735,6 +1734,7 @@ class Sketcher:
         """One Esc, as in Onshape, and never one that changes nothing you can see:
         - a value the user is editing (a dimension opened with a double-click, or an offered box they have
           typed into) is cancelled, and nothing else changes;
+        - a sketch pattern being placed goes back one step (to its start point, then to selecting);
         - otherwise a tool other than Select is left, together with what it had half drawn, its picks and any
           box it offered (a spline keeps the points clicked so far; a live value prompt keeps its value);
         - with Select active, the selection is cleared."""
@@ -1751,6 +1751,14 @@ class Sketcher:
             return
         if self.tool in ("spline", "spline_cp") and len(self.temp) >= 2:
             self._finish_spline()             # Esc keeps the curve drawn so far, like the line chain
+        if self._placing():                   # placing a pattern (upstream): one step back, the ghost shows it
+            if self._pat["start"] is not None:
+                self._pat["start"] = None
+            elif self._pat["step"] == "second":
+                self._finish_pick_tool()      # (a finished first direction is kept)
+            else:
+                self._pat["step"] = "select"
+            return
         if self.tool != "select":
             self.set_tool("select")           # also drops the half-drawn shape, the picks and the selection
         else:
@@ -4205,6 +4213,7 @@ class Sketcher:
 
     def draw_gl(self, vp):
         pl = self.plane
+        sk = self.sk
         GL.glDisable(GL.GL_DEPTH_TEST)
         GL.glDisable(GL.GL_LIGHTING)
         # faint sketch plane grid, over all of the plane that's on screen (#108)

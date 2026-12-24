@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import aiohttp  # noqa: E402
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
+from PySide6.QtCore import Qt  # noqa: E402
 
 from freeshape import sketch_ops as OPS  # noqa: E402
 from freeshape.sketch import Sketch  # noqa: E402
@@ -88,26 +89,71 @@ def _type(s, text):
     s._editor.returnPressed.emit()
 
 
+class _Key:
+    def __init__(self, key):
+        self._k = key
+
+    def key(self):
+        return self._k
+
+    def modifiers(self):
+        return Qt.NoModifier
+
+
+def _desk_place(s, vp, sel, tool, click_at):
+    """The desktop's pattern tool (upstream's, since the v3.4 merge) up to its first value box: select, choose the
+    tool, Enter to start placing, click the direction line or the centre."""
+    s.selection = list(sel)
+    s.set_tool(tool)
+    s.key_press(vp, _Key(Qt.Key_Return))
+    assert s._placing()
+    s.mouse_move(vp, *_px(*click_at), _Ev())
+    s.mouse_press(vp, *_px(*click_at), _Ev())
+    assert s._editor is not None
+
+
 def _desk_pattern(d, sel, tool, click_at, first, second):
-    """Drive the desktop: select, choose the tool, click, type `first` and Enter, `second` and Enter."""
+    """Drive the desktop: select, choose the tool, place, type `first` and Enter, `second` and Enter (and Enter
+    again for no second direction)."""
     from PySide6.QtWidgets import QApplication
     QApplication.instance() or QApplication([])
     vp = _QtVP()
     try:
         s = _sketcher(Sketch.from_dict(d))
-        s.selection = list(sel)
-        s.set_tool(tool)
-        s.mouse_move(vp, *_px(*click_at), _Ev())
-        s.mouse_press(vp, *_px(*click_at), _Ev())
-        assert s._editor is not None
+        _desk_place(s, vp, sel, tool, click_at)
         _type(s, first)
         assert s._editor is not None
         _type(s, second)
+        if s.tool == tool:
+            s.key_press(vp, _Key(Qt.Key_Return))
         assert s._editor is None and s.tool == "select"
         return s
     finally:
         vp.close()
         vp.deleteLater()
+
+
+def _desk_copies(sk):
+    """The copies of the desktop's one live pattern, in the order they were made."""
+    (pat,) = OPS.pattern_lines(sk).values()
+    return list(pat["copies"])
+
+
+def _shape(sk, e):
+    ent = sk.entities[e]
+    return ent["type"], bool(ent.get("construction")), [np.round(np.asarray(q, float), 6).tolist()
+                                                         for q in sk.polylines(e, 16)]
+
+
+def _same_copies_as_desktop(desk, ses, made):
+    """The desktop's patterns are live since the v3.4 merge (a pattern line, a dimension and constraints of their own;
+    notes sketch.md), the served sketch's are plain copies: the copies themselves are the same shapes in the same
+    places, in the same order, and the session adds nothing else."""
+    theirs = _desk_copies(desk.sk)
+    assert len(theirs) == len(made)
+    for a, b in zip(theirs, made):
+        _equal(_shape(desk.sk, a), _shape(ses.sk, b), f"copy {a}/{b}")
+    assert len(ses.undo_stack) == 1
 
 
 def _new(sketch, variables=None):
@@ -179,6 +225,13 @@ def test_mirror_links_the_copies_shares_the_axis_point_and_copies_no_dimension()
 
 
 # ---------------------------------------------------------------------- linear pattern
+def _plain_linear(d, sel, line, side, count, spacing):
+    """The fork's plain pattern on its own (sketch_ops.linear_pattern_plain): what the session must store."""
+    sk = Sketch.from_dict(d)
+    OPS.linear_pattern_plain(sk, sel, OPS.pattern_direction(sk, sel, line, [0, side]), count, spacing)
+    return sk.to_dict()
+
+
 @pytest.mark.parametrize("side", [-15, 20])
 def test_linear_pattern_matches_the_desktop_and_a_click_on_the_other_side_reverses_it(side):
     d, n = _scene()
@@ -186,7 +239,9 @@ def test_linear_pattern_matches_the_desktop_and_a_click_on_the_other_side_revers
     desk = _desk_pattern(d, sel, "sk_lpattern", (0, side), "4", "12")
     s = _new(d)
     made = s.linear_pattern({"ids": sel, "line": n["axis"], "at": [0, side], "count": 4, "spacing": 12})
-    _same_as_desktop(desk, s, d, made["entities"])
+    _same_copies_as_desktop(desk, s, made["entities"])
+    assert sorted(made["entities"]) == sorted(set(s.sk.entities) - set(d["entities"]))      # plain: nothing else
+    _equal(_plain_linear(d, sel, n["axis"], side, 4, 12), s.sk.to_dict())
     assert made["count"] == 4 and made["spacing"] == 12.0
     # the copies lie along the axis, up for a click above the selection's middle, down for one below
     first = s.sk.entities[made["entities"][0]]
@@ -204,11 +259,9 @@ def test_linear_pattern_defaults_are_three_and_the_spacing_the_desktop_prompt_op
     try:
         s = _sketcher(Sketch.from_dict(d))
         floor = s._nice(vp, 40)
-        s.selection = list(sel)
-        s.set_tool("sk_lpattern")
-        s.mouse_press(vp, *_px(0, 20), _Ev())
-        assert s._editor is not None and len(s.sk.entities) == len(d["entities"]) + 2 * len(sel)      # 3 instances
-        opened = s.sk.P(s.sk.entities[[k for k in s.sk.entities if k not in d["entities"]][0]]["p1"]) \
+        _desk_place(s, vp, sel, "sk_lpattern", (0, 20))
+        assert len(_desk_copies(s.sk)) == 2 * len(sel)                                               # 3 instances
+        opened = s.sk.P(s.sk.entities[_desk_copies(s.sk)[0]]["p1"]) \
             - Sketch.from_dict(d).P(Sketch.from_dict(d).entities[n["l1"]]["p1"])
         s._end_editor()
     finally:
@@ -239,13 +292,11 @@ def test_the_desktop_direction_and_opening_spacing_are_the_shared_functions_on_e
         for sel in ([n["l1"], n["circle"]], _everything(n)):
             for side in (-15, 20):
                 s = _sketcher(Sketch.from_dict(d))
-                s.selection = list(sel)
-                s.set_tool("sk_lpattern")
-                s.mouse_press(vp, *_px(0, side), _Ev())
+                _desk_place(s, vp, sel, "sk_lpattern", (0, side))
                 base = Sketch.from_dict(d)
                 d_ = OPS.pattern_direction(base, sel, n["axis"], np.array([0.0, side]))
                 spacing = OPS.pattern_spacing(base, sel, d_, s._nice(vp, 40))
-                first = [k for k in s.sk.entities if k not in d["entities"] and s.sk.entities[k]["type"] == "line"][0]
+                first = _desk_copies(s.sk)[0]
                 offset = s.sk.P(s.sk.entities[first]["p1"]) - base.P(base.entities[sel[0]]["p1"])
                 assert offset == pytest.approx(d_ / np.linalg.norm(d_) * spacing, abs=1e-6)
                 s._end_editor()
@@ -264,7 +315,11 @@ def test_circular_pattern_matches_the_desktop(centre, count, angle):
     s = _new(d)
     pick = {"at": list(at), "point": n["P"]} if centre == "point" else list(at)
     made = s.circular_pattern({"ids": sel, "centre": pick, "count": count, "angle": angle})
-    _same_as_desktop(desk, s, d, made["entities"])
+    _same_copies_as_desktop(desk, s, made["entities"])
+    assert sorted(made["entities"]) == sorted(set(s.sk.entities) - set(d["entities"]))      # plain: nothing else
+    plain = Sketch.from_dict(d)
+    OPS.circular_pattern_plain(plain, sel, list(at), count, angle)
+    _equal(plain.to_dict(), s.sk.to_dict())
     assert made["count"] == count and made["angle"] == angle and made["centre"] == list(at)
     # 360 divides by the count, any other angle by the count less one: the last copy of the circle's centre
     c0 = np.array(Sketch.from_dict(d).P(s.sk.entities[n["circle"]]["c"])) - np.array(at)

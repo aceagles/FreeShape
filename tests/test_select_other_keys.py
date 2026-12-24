@@ -188,7 +188,8 @@ def test_sketch_letters_go_to_sketch_tools():
     planes_on = w.act_planes.isChecked()
     for key, mods, tool in ((Qt.Key_P, Qt.NoModifier, "point"), (Qt.Key_M, Qt.NoModifier, "trim"),
                             (Qt.Key_X, Qt.NoModifier, "sk_extend"), (Qt.Key_B, Qt.NoModifier, "parallel"),
-                            (Qt.Key_X, Qt.ShiftModifier, "polygon"), (Qt.Key_F, Qt.ShiftModifier, "sk_fillet"),
+                            (Qt.Key_R, Qt.NoModifier, "center_rect"), (Qt.Key_G, Qt.NoModifier, "rect"),
+                            (Qt.Key_F, Qt.ShiftModifier, "sk_fillet"),
                             (Qt.Key_S, Qt.ShiftModifier, "point"), (Qt.Key_L, Qt.ShiftModifier, "perpendicular"),
                             (Qt.Key_A, Qt.ShiftModifier, "arc_tan")):
         w.sketcher.set_tool("select")
@@ -197,6 +198,9 @@ def test_sketch_letters_go_to_sketch_tools():
     assert w.act_planes.isChecked() == planes_on               # P in a sketch didn't hide the planes
     assert w.mode == "sketch"                                  # and Shift+F didn't start a 3D fillet
     assert Sketcher.key_tool(ord("Q"), Qt.ShiftModifier) == "symmetric"
+    # merge ruling on shortcuts: Shift+X is the section view and S the S menu, also in a sketch; the polygon and
+    # Select stay on the toolbar. R is the centre rectangle and G the corner one (upstream had R = corner).
+    assert Sketcher.key_tool(ord("X"), Qt.ShiftModifier) is None and Sketcher.key_tool(ord("S"), Qt.NoModifier) is None
     assert Sketcher.key_tool(ord("L"), Qt.ControlModifier) is None
     w.cancel_sketch()
 

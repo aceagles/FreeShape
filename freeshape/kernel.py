@@ -1041,6 +1041,13 @@ def BRepTools_OuterWire(face):
     return BRepTools.OuterWire_s(face)
 
 
+def point_inside_face(face, p, tol=1e-7) -> bool:
+    """True when point `p` lies strictly inside `face`: not on its boundary, not in a hole of it."""
+    from OCP.BRepClass import BRepClass_FaceClassifier
+    from OCP.TopAbs import TopAbs_IN
+    return BRepClass_FaceClassifier(face, _pnt(p), tol).State() == TopAbs_IN
+
+
 def _vertices_np(shape):
     m = TopTools_IndexedMapOfShape()
     TopExp.MapShapes_s(shape, TopAbs_VERTEX, m)

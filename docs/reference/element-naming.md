@@ -300,6 +300,19 @@ the result and their history entries are skipped (section 3). A region reference
 and resolves by it alone. A reference with no name is a legacy one: it is matched by its geometric
 signature and the consuming feature is marked recovered.
 
+One case is not a lost region though no region has the stored name: curves drawn since have cut the
+region into pieces, or cut a curve of its outline (which renames it). A feature that merges its
+profiles (extrude, revolve, sweep) asks `resolve_regions(split=True)` for the pieces
+(`_split_region_pieces`). The entity ids of the outline are read from the name; while all are still
+in the sketch, the regions of those curves alone are built, and the one whose outside runs along
+the same curves is the picked region as its curves lie now. The regions of the whole sketch inside
+it are used, provided their areas add up to its area. The stored name is not looked up there: the
+suffix of a curve's piece depends on the other curves of the sketch. Regions the same curves bound
+(the two sides of a chord) are therefore used only when the feature picked every one of them.
+Nothing is matched by position, so this is not a nearest match. It is not tried for a region picked
+with a hole (the name covers the outer loop only), nor by a feature that treats each region on its
+own (a thin wall, a loft profile, a sheet): those report the lost region.
+
 **How a pad's elements get their names.** The pad feeds the sketch face to `BRepPrimAPI_MakePrism`
 and names the result through `MapperMaker`
 (`/opt/freecad-src/src/Mod/Part/App/TopoShapeExpansion.cpp:4214`). The three passes of section 2

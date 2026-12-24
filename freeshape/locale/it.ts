@@ -1602,6 +1602,22 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
+        <source>• could not check {a}  ×  {b}</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Interference could not be checked for {k} pair(s).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Interference could not be checked for {k} pair(s) of parts:</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Not checked:</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Hide {n} parts</source>
         <translation>Nascondi {n} parti</translation>
     </message>
@@ -2067,6 +2083,10 @@
         <translation>Questo gruppo è vuoto e non ci sono altre schede da aggiungere.</translation>
     </message>
     <message>
+        <source>“{name}” belongs to the open Document, so it stays in the tab strip.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Group “{name}”: {tabs}</source>
         <translation>Gruppo «{name}»: {tabs}</translation>
     </message>
@@ -2081,10 +2101,6 @@
     <message>
         <source>Delete group (its tabs stay open)</source>
         <translation>Elimina gruppo (le sue schede restano aperte)</translation>
-    </message>
-    <message>
-        <source>Move to group</source>
-        <translation>Sposta in un gruppo</translation>
     </message>
     <message>
         <source>New group…</source>
@@ -5144,6 +5160,10 @@
     </message>
     <message>
         <source>Constraint</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Apply limit position</source>
         <translation type="unfinished"></translation>
     </message>
     <message>

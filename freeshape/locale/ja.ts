@@ -3000,6 +3000,10 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
+        <source>Apply limit position</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Context</source>
         <translation type="unfinished"></translation>
     </message>
@@ -4332,6 +4336,22 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
+        <source>• could not check {a}  ×  {b}</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Interference could not be checked for {k} pair(s).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Interference could not be checked for {k} pair(s) of parts:</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Not checked:</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Hide {n} parts</source>
         <translation>{n} 個のパーツを非表示</translation>
     </message>
@@ -5646,6 +5666,10 @@
         <translation>このグループは空で、追加できる他のタブもありません。</translation>
     </message>
     <message>
+        <source>“{name}” belongs to the open Document, so it stays in the tab strip.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Group “{name}”: {tabs}</source>
         <translation>グループ「{name}」: {tabs}</translation>
     </message>
@@ -5660,10 +5684,6 @@
     <message>
         <source>Delete group (its tabs stay open)</source>
         <translation>グループを削除 (タブは開いたまま)</translation>
-    </message>
-    <message>
-        <source>Move to group</source>
-        <translation>グループに移動</translation>
     </message>
     <message>
         <source>New group…</source>

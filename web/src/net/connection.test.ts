@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { ConnectionStore, type SocketLike } from './connection'
+import { ConnectionStore, defaultBackoff, type SocketLike } from './connection'
 
 class FakeSocket implements SocketLike {
   static all: FakeSocket[] = []
@@ -217,7 +217,7 @@ it('sends the id kept for this tab on every connect, including after a reload', 
   const first = new ConnectionStore({ createSocket: create, visible: () => true })
   first.start()
   FakeSocket.all[0]!.drop()
-  vi.advanceTimersByTime(600)
+  vi.advanceTimersByTime(1000)
   first.stop()
   const reloaded = new ConnectionStore({ createSocket: create, visible: () => true })    // a new page, same tab
   reloaded.start()
@@ -227,4 +227,111 @@ it('sends the id kept for this tab on every connect, including after a reload', 
   expect(ids[0]).toMatch(/^[0-9a-f]{32}$/)
   expect(new Set(ids).size).toBe(1)
   expect(urls[0]).toMatch(/^ws:\/\/[^/]+\/ws\?client=/)
+})
+
+// I7.5: recover from a host restart
+const reply = (revision: number) => ({ document: { id: 'd', name: 'Bracket' }, tabs: [tab(revision)], read_only: false, holder: null })
+const flush = async () => {
+  for (let i = 0; i < 10; i++) await Promise.resolve()
+}
+
+function makeRestart() {
+  const health = { up: false, calls: 0 }
+  const reopen = vi.fn((id: string) => Promise.resolve(reply(id === '' ? 0 : 1)))
+  const fetchTabs = vi.fn((id: string) => Promise.resolve(reply(id === '' ? 0 : 1)))
+  const post = vi.fn()
+  const m = make({
+    backoff: (n) => Math.min(1000 * 2 ** n, 15000),
+    checkHealth: async () => {
+      health.calls++
+      return health.up
+    },
+    reopen,
+    fetchTabs,
+    post,
+  })
+  return { ...m, health, reopen, fetchTabs, post }
+}
+
+it('backs off from 1 s doubling to 15 s by default', () => {
+  expect([0, 1, 2, 3, 4, 5, 9].map(defaultBackoff)).toEqual([1000, 2000, 4000, 8000, 15000, 15000, 15000])
+})
+
+it('shows Reconnecting when the socket closes and /health fails, and keeps asking /health until it answers', async () => {
+  const { store, health } = makeRestart()
+  store.watch('d')
+  store.start()
+  FakeSocket.all[0]!.open()
+  FakeSocket.all[0]!.say(hello(3))
+  expect(store.getState().reconnecting).toBe(false)
+  FakeSocket.all[0]!.drop()
+  await flush()
+  expect(store.getState()).toMatchObject({ connected: false, reconnecting: true })
+  await vi.advanceTimersByTimeAsync(1000)
+  await vi.advanceTimersByTimeAsync(2000)
+  await vi.advanceTimersByTimeAsync(4000)
+  expect(FakeSocket.all.length).toBe(1)          // the socket is not retried while /health fails
+  expect(health.calls).toBeGreaterThanOrEqual(4)
+  health.up = true
+  await vi.advanceTimersByTimeAsync(8000)
+  expect(FakeSocket.all.length).toBe(2)
+  store.stop()
+})
+
+it('reopens the Document, refetches the tab list and the outputs, and re-sends an unacknowledged edit once with its base', async () => {
+  const { store, health, reopen, fetchTabs, post } = makeRestart()
+  const { ApiError } = await import('./api')
+  post.mockRejectedValueOnce(new ApiError(0, 'down')).mockResolvedValue({ rebuilt: ['T1'] })
+  store.watch('d')
+  store.start()
+  FakeSocket.all[0]!.open()
+  FakeSocket.all[0]!.say(hello(3))
+  const epoch = store.getState().epoch
+  const done = store.edit('T1', { op: 'set_param', value: 13 })
+  await flush()
+  FakeSocket.all[0]!.drop()
+  await flush()
+  expect(store.getState().reconnecting).toBe(true)
+  expect(post).toHaveBeenCalledTimes(1)
+  health.up = true
+  await vi.advanceTimersByTimeAsync(1000)
+  FakeSocket.all[1]!.open()
+  FakeSocket.all[1]!.say({ type: 'hello', client: 'c', document: null, tabs: [] })
+  await flush()
+  expect(reopen).toHaveBeenCalledWith('d')
+  expect(fetchTabs).toHaveBeenCalledWith('d')
+  expect(store.getState()).toMatchObject({ connected: true, reconnecting: false, tabs: [{ id: 'T1' }] })
+  expect(store.getState().epoch).toBeGreaterThan(epoch)       // the panels fetch their outputs again
+  await expect(done).resolves.toEqual({ rebuilt: ['T1'] })
+  expect(post).toHaveBeenCalledTimes(2)
+  expect(post.mock.calls[1]).toEqual(post.mock.calls[0])       // same Document, tab, edit, client and original base 3
+  expect(post.mock.calls[1]![4]).toBe(3)
+  // a later hello does not send it a third time
+  FakeSocket.all[1]!.say(hello(1))
+  await flush()
+  expect(post).toHaveBeenCalledTimes(2)
+  store.stop()
+})
+
+it('does not re-send an edit a second time when the re-send fails too', async () => {
+  const { store, health, post } = makeRestart()
+  const { ApiError } = await import('./api')
+  post.mockRejectedValue(new ApiError(0, 'down'))
+  store.watch('d')
+  store.start()
+  FakeSocket.all[0]!.open()
+  FakeSocket.all[0]!.say(hello(3))
+  const done = store.edit('T1', { op: 'x' })
+  const outcome = done.then(() => 'ok', (e: unknown) => e)
+  await flush()
+  FakeSocket.all[0]!.drop()
+  await flush()
+  health.up = true
+  await vi.advanceTimersByTimeAsync(1000)
+  FakeSocket.all[1]!.open()
+  FakeSocket.all[1]!.say(hello(1))
+  await flush()
+  expect(await outcome).toBeInstanceOf(ApiError)
+  expect(post).toHaveBeenCalledTimes(2)
+  store.stop()
 })

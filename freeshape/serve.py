@@ -2298,7 +2298,9 @@ class _Server:
     async def _edit(self, d, tab, edit, client, base, reply=None):
         """Apply one edit, record who made it, push `changed` (and `tabs` when states moved); the rebuilt ids.
         `reply` (a dict, optional): for an Assembly's move_to it gets "placements", {instance id: 4x4} of only the
-        instances the move changed (F17), so a drag can be drawn from the edit's answer without fetching the outputs."""
+        instances the move changed (F17), so a drag can be drawn from the edit's answer without fetching the outputs.
+        Hosted (I7.5): submit_edit returns only after the Microversion's transaction has committed, and nothing below
+        (`changed`, the HTTP reply, the socket's `edited`) is sent before that, so an acknowledged edit is durable."""
         moving = reply is not None and isinstance(edit, dict) and edit.get("op") == "move_to"
 
         def work():

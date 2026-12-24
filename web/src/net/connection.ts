@@ -1,4 +1,4 @@
-import { postEdit } from './api'
+import { ApiError, fetchDocumentTabs, openDocument, postEdit } from './api'
 import type { DocumentReply, Holder } from './api'
 import { getClientId } from './clientId'
 import { RttLog, type RttSummary } from './rtt'
@@ -31,6 +31,8 @@ export interface ConnectionState {
   epoch: number
   /** Why the Document being watched is gone: closed on the server (`idle`: after nobody was connected), or not open there any more. */
   ended: 'closed' | 'idle' | 'not-open' | null
+  /** The socket is closed and /health does not answer: the host is down or restarting (I7.5). Cleared once the Document is reopened. */
+  reconnecting: boolean
 }
 
 /** The part of the browser's WebSocket the store uses; tests pass a fake. */
@@ -55,6 +57,14 @@ export interface ConnectionOptions {
   visible?: () => boolean
   /** Post one batch of drag timings (the body of POST /diagnostics/drag); a failure is dropped. Tests pass a fake. */
   postDragSamples?: (body: DragUpload) => Promise<unknown>
+  /** True when the server answers /health (default: GET /health). */
+  checkHealth?: () => Promise<boolean>
+  /** Open the Document again on the server after a restart (default: POST /documents/<id>/open). */
+  reopen?: (id: string) => Promise<DocumentReply>
+  /** Fetch the tab list (default: GET /documents/<id>/tabs). */
+  fetchTabs?: (id: string) => Promise<DocumentReply>
+  /** Post one edit (default: postEdit). */
+  post?: typeof postEdit
 }
 
 /** The body of POST /diagnostics/drag. */
@@ -80,8 +90,27 @@ function defaultPostDragSamples(body: DragUpload): Promise<unknown> {
 const OPEN = 1
 export const PING_MS = 250
 
+/** 1 s after the first failure, doubling to 15 s (I7.5). */
 export function defaultBackoff(attempt: number): number {
-  return Math.min(500 * 2 ** attempt, 8000)
+  return Math.min(1000 * 2 ** attempt, 15000)
+}
+
+async function defaultCheckHealth(): Promise<boolean> {
+  try {
+    return (await fetch('/health')).ok
+  } catch {
+    return false
+  }
+}
+
+/** An edit whose HTTP call got no answer: it waits here for the server to come back, then goes out once more. */
+interface ParkedEdit {
+  doc: string
+  tab: string
+  edit: Record<string, unknown>
+  base: number | null
+  resolve: (r: { rebuilt: string[] }) => void
+  reject: (e: unknown) => void
 }
 
 function defaultUrl(clientId: string): string {
@@ -127,6 +156,9 @@ export class ConnectionStore {
   private retry: ReturnType<typeof setTimeout> | null = null
   private pinger: ReturnType<typeof setInterval> | null = null
   private attempts = 0
+  private parked: ParkedEdit[] = []
+  /** The socket closed while /health failed: the next hello means the host came back and the Document must be reopened. */
+  private hostWasDown = false
   private wanted: string | null = null
   private stopped = true
   private readonly url: string
@@ -136,6 +168,10 @@ export class ConnectionStore {
   private readonly now: () => number
   private readonly visible: () => boolean
   private readonly postDrag: (body: DragUpload) => Promise<unknown>
+  private readonly checkHealth: () => Promise<boolean>
+  private readonly reopen: (id: string) => Promise<DocumentReply>
+  private readonly fetchTabs: (id: string) => Promise<DocumentReply>
+  private readonly post: typeof postEdit
 
   constructor(options: ConnectionOptions = {}) {
     const client = options.clientId ?? getClientId()
@@ -146,6 +182,10 @@ export class ConnectionStore {
     this.now = options.now ?? (() => performance.now())
     this.visible = options.visible ?? (() => typeof document === 'undefined' || document.visibilityState !== 'hidden')
     this.postDrag = options.postDragSamples ?? defaultPostDragSamples
+    this.checkHealth = options.checkHealth ?? defaultCheckHealth
+    this.reopen = options.reopen ?? openDocument
+    this.fetchTabs = options.fetchTabs ?? fetchDocumentTabs
+    this.post = options.post ?? postEdit
     this.state = {
       connected: false,
       client,
@@ -157,6 +197,7 @@ export class ConnectionStore {
       holder: null,
       epoch: 0,
       ended: null,
+      reconnecting: false,
     }
   }
 
@@ -274,11 +315,60 @@ export class ConnectionStore {
     this.update({ epoch: this.state.epoch + 1 })
   }
 
-  /** One edit of `tab`, made by this client on the revision it last heard of. */
-  edit(tab: string, edit: Record<string, unknown>): Promise<{ rebuilt: string[] }> {
+  /**
+   * One edit of `tab`, made by this client on the revision it last heard of. When the server does not answer at all,
+   * the edit waits for the host to come back and is sent once more, with the same base (I7.5); that answer settles the promise.
+   */
+  async edit(tab: string, edit: Record<string, unknown>): Promise<{ rebuilt: string[] }> {
     const doc = this.wanted ?? this.state.document?.id
-    if (!doc) return Promise.reject(new Error('no Document is open'))
-    return postEdit(doc, tab, edit, this.state.client, this.state.revisions[tab] ?? null)
+    if (!doc) throw new Error('no Document is open')
+    const base = this.state.revisions[tab] ?? null
+    try {
+      return await this.post(doc, tab, edit, this.state.client, base)
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.status !== 0 || this.stopped) throw e
+      return new Promise((resolve, reject) => this.parked.push({ doc, tab, edit, base, resolve, reject }))
+    }
+  }
+
+  /** Send each parked edit once more, with its original base. A second failure is the edit's answer. */
+  private resendParked(): void {
+    const edits = this.parked
+    this.parked = []
+    for (const p of edits) this.post(p.doc, p.tab, p.edit, this.state.client, p.base).then(p.resolve, p.reject)
+  }
+
+  /** The host came back after being down: open the Document again, refetch the tab list, and have the panels load their outputs. */
+  private async recover(): Promise<void> {
+    const id = this.wanted
+    try {
+      if (id !== null) {
+        const reopened = await this.reopen(id)
+        if (this.stopped || this.wanted !== id) return
+        this.apply(reopened, false)
+        const tabs = await this.fetchTabs(id)
+        if (this.stopped || this.wanted !== id) return
+        this.apply(tabs, false)
+        this.sendSubscribe()
+      }
+      this.hostWasDown = false
+      this.update({ reconnecting: false, epoch: this.state.epoch + 1 })
+    } catch (e) {
+      // the host went away again (a new close finds that out), or no longer has the Document
+      if (this.stopped) return
+      if (e instanceof ApiError && e.status !== 0) {
+        this.hostWasDown = false
+        this.update({ reconnecting: false, document: null, tabs: [], revisions: {}, readOnly: false, holder: null, ended: 'not-open' })
+      }
+    }
+  }
+
+  /** The socket closed: when /health does not answer either, the host is down; say so until it is back. */
+  private async noteClose(): Promise<void> {
+    const up = await this.checkHealth()
+    if (this.stopped || up || this.socket !== null) return
+    this.hostWasDown = true
+    this.update({ reconnecting: true })
   }
 
   private sendSubscribe(): void {
@@ -302,6 +392,9 @@ export class ConnectionStore {
     if (this.retry !== null) clearTimeout(this.retry)
     if (this.pinger !== null) clearInterval(this.pinger)
     this.retry = this.pinger = null
+    const parked = this.parked
+    this.parked = []
+    for (const p of parked) p.reject(new ApiError(0, 'The connection was stopped before the edit was sent again.'))
     document.removeEventListener?.('visibilitychange', this.onVisible)
     const socket = this.socket
     this.socket = null
@@ -309,7 +402,7 @@ export class ConnectionStore {
       socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null
       socket.close()
     }
-    this.update({ connected: false })
+    this.update({ connected: false, reconnecting: false })
   }
 
   private readonly onVisible = (): void => {
@@ -322,6 +415,7 @@ export class ConnectionStore {
 
   private open(): void {
     this.retry = null
+    if (this.socket !== null) return
     let socket: SocketLike
     try {
       socket = this.create(this.url)
@@ -339,6 +433,7 @@ export class ConnectionStore {
       if (this.socket !== socket) return
       this.socket = null
       this.update({ connected: false })
+      void this.noteClose()
       this.scheduleRetry()
     }
     socket.onerror = () => {
@@ -349,7 +444,18 @@ export class ConnectionStore {
   private scheduleRetry(): void {
     if (this.stopped || this.retry !== null) return
     const delay = this.backoff(this.attempts++)
-    this.retry = setTimeout(() => this.open(), delay)
+    this.retry = setTimeout(() => void this.retryOpen(), delay)
+  }
+
+  /** The backoff timer fired. While the host is down, only /health is asked; the socket is opened once it answers. */
+  private async retryOpen(): Promise<void> {
+    this.retry = null
+    if (this.stopped) return
+    if (this.state.reconnecting && !(await this.checkHealth())) {
+      if (!this.stopped && this.socket === null) this.scheduleRetry()
+      return
+    }
+    if (!this.stopped && this.socket === null) this.open()
   }
 
   private ping(): void {
@@ -384,6 +490,8 @@ export class ConnectionStore {
           this.update({ connected: true })
         }
         this.helloListeners.forEach((l) => l())
+        if (this.hostWasDown) void this.recover().then(() => this.resendParked())
+        else this.resendParked()
         break
       }
       case 'tabs':

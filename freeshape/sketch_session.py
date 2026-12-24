@@ -912,7 +912,7 @@ class SketchSession:
     def _drag_try(self, base, frm, uv):
         """Solve the drag for the pointer at `uv`, starting from the solved Sketch `frm`: the dragged items are put at
         their drag-start place (in `base`) plus the offset and held heavily. The solved Sketch, or None when the
-        constraints are not met there or the solve does not give finite numbers."""
+        constraints are not met there, the solve does not give finite numbers or it folded a line to a point."""
         d = self.drag
         work = frm.copy()
         sk, kind, i = work, d["kind"], d["id"]
@@ -945,9 +945,26 @@ class SketchSession:
             if not sk.status.get("ok", True):
                 return None
             self._check_finite(work)
+            if self._collapsed(base, work):
+                return None
         except (SketchError, ValueError, KeyError, IndexError, TypeError, ZeroDivisionError, ArithmeticError):
             return None
         return work
+
+    @staticmethod
+    def _collapsed(base, cur):
+        """True when a line of `base` has shrunk to a point in `cur`. Parallel and
+        perpendicular are measured against the lines' lengths when the solve started (sketch.py, upstream v3.4), so a
+        line of no length meets them all: a solve asked to go too far in one step can end there, with a rectangle
+        folded flat. That is not a place the drag reached; drag_move then walks there in smaller steps (FS-78)."""
+        for k, e in base.entities.items():
+            if e["type"] != "line" or k not in cur.entities:
+                continue
+            was = math.hypot(*(float(a) - float(b) for a, b in zip(base.points[e["p1"]], base.points[e["p2"]])))
+            now = math.hypot(*(float(a) - float(b) for a, b in zip(cur.points[e["p1"]], cur.points[e["p2"]])))
+            if was > 1e-6 and now < 1e-6 * max(1.0, was):
+                return True
+        return False
 
     @staticmethod
     def _radius_held(sk, eid):

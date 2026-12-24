@@ -799,6 +799,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     undo: assembly.edits.undo,
     redo: assembly.edits.redo,
     setFixedAll: assembly.edits.setFixedAll,
+    addOriginConnector: assembly.edits.addOriginConnector,
     view: (c) => void runViewCommand(c),
     say: failText,
     mateType: mating ? (mateView?.type ?? ('type' in mateStart.what ? mateStart.what.type : null)) : null,

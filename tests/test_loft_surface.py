@@ -356,7 +356,11 @@ def _solid_loft_doc(**extra):
 
 def test_a_loft_with_no_creation_key_builds_as_before():
     doc, f = _solid_loft_doc()
-    assert "creation" not in f["params"] and "curves" not in f["params"]
+    assert "curves" not in f["params"]
+    # (a new loft's defaults now carry upstream's `creation: "solid"`; a loft saved before has no such key)
+    f = dict(f, params={k: v for k, v in f["params"].items() if k != "creation"})
+    doc.replace_feature(f)
+    assert not doc.errors, doc.errors
     p = only(doc)
     want = K.loft([doc.state.sketches[s].regions[0] for s in doc.state.sketches])
     assert p.name == "Part 1" and len(K.faces(p.shape)) == len(K.faces(want)) == 6
@@ -429,7 +433,7 @@ def test_the_dialog_shows_create_and_curve_picking_and_greys_the_conditions(make
     w = make_win(doc)
     w.start_feature("loft")
     dlg = w.dialog
-    assert list(_segments(dlg, "creation")) == ["Solid", "Surface"]
+    assert list(_segments(dlg, "creation")) == ["Solid", "Surface", "Thin"]      # Thin: upstream's loft (v3.4)
     assert list(_segments(dlg, "op")) == ["New", "Add", "Remove", "Intersect"]
     assert dlg.fields["profiles"].isVisibleTo(dlg) and not dlg.fields["curves"].isVisibleTo(dlg)
     assert _row(dlg, "start_cond").isEnabled()

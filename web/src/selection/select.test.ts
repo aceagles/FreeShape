@@ -207,8 +207,19 @@ describe('a finger', () => {
   })
 
   it('a touch of 250 ms or more, or one that moved more than 10 px, selects nothing', () => {
-    const { faces } = spots(r, 'touch')
-    const a = faces[0]!
+    // a face with room around the spot: the 12 px move below turns the camera a little, and the last tap ends 9 px away
+    const faceAt = (x: number, y: number) => {
+      const h = r.index.pick(r.view, x, y, 'touch')
+      return h?.kind === 'face' ? h : null
+    }
+    let a: { x: number; y: number; hit: PickHit } | null = null
+    for (let y = 10; y < 768 && !a; y += 14) {
+      for (let x = 10; x < 1024 && !a; x += 14) {
+        const hit = faceAt(x, y)
+        if (hit && [[20, 0], [-20, 0], [0, 20], [0, -20]].every(([dx, dy]) => faceAt(x + dx!, y + dy!)?.index === hit.index)) a = { x, y, hit }
+      }
+    }
+    if (!a) throw new Error('no face with room in the view')
     r.fire('pointerdown', finger(1, a.x, a.y, 1000))
     r.fire('pointerup', finger(1, a.x, a.y, 1260))
     expect(names(r)).toEqual([])

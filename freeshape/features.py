@@ -21,6 +21,7 @@ import numpy as np
 
 from . import kernel as K
 from . import naming as N
+from .i18n import N_, filled
 from .sketch import Sketch
 from .expr import parse_number, var_names
 
@@ -83,12 +84,13 @@ FEATURE_LABELS = {
     "sketch": "Sketch", "extrude": "Extrude", "revolve": "Revolve", "fillet": "Fillet",
     "chamfer": "Chamfer", "shell": "Shell", "plane": "Plane", "axis": "Axis", "mirror": "Mirror",
     "linear_pattern": "Linear pattern", "circular_pattern": "Circular pattern",
-    "boolean": "Boolean", "import": "Import", "hole": "Hole", "variable": "Variable",
+    "curve_pattern": "Curve pattern", "point_pattern": "Point pattern",
+    "boolean": "Boolean", "import": "Import", "hole": "Hole", "variable": "Variable", "measure_value": "Variable",
     "variable_studio_ref": "Variable Studio reference",
     "derived": "Derived",
     "mate_connector": "Mate connector",
     "context": "Context",
-    "sweep": "Sweep", "rib": "Rib", "loft": "Loft", "draft": "Draft", "split": "Split", "move": "Move", "thread": "Thread",
+    "sweep": "Sweep", "rib": "Rib", "loft": "Loft", "draft": "Draft", "split": "Split", "move": "Transform", "thread": "Thread",
     "sm_base": "Sheet metal", "sm_flange": "Flange", "sm_hem": "Hem", "sm_jog": "Jog", "sm_tab": "Tab",
     "sm_convert": "Convert to sheet metal", "delete_face": "Delete face", "move_face": "Move face", "offset_surface": "Offset surface",
     "thicken": "Thicken", "enclose": "Enclose", "fill": "Fill",
@@ -110,6 +112,34 @@ COUNTERBORE = {"M1.6": (3.5, 1.7), "M2": (4.4, 2.2), "M2.5": (5.5, 2.7), "M3": (
                "M20": (33.0, 20.6), "M22": (36.0, 22.8), "M24": (40.0, 24.8)}  # socket head
 COUNTERSINK = {"M1.6": 3.6, "M2": 4.4, "M2.5": 5.5, "M3": 6.3, "M4": 9.4, "M5": 10.4, "M6": 12.6, "M8": 17.3, "M10": 20.0,
                "M12": 24.0, "M14": 30.8, "M16": 33.6, "M20": 40.3}  # 90° flat head; no standard value above M20 (ISO 10642)
+# nuts: (width across flats, thickness) — hex ISO 4032, square DIN 562
+HEX_NUT = {"M2": (4.0, 1.6), "M2.5": (5.0, 2.0), "M3": (5.5, 2.4), "M4": (7.0, 3.2), "M5": (8.0, 4.7),
+           "M6": (10.0, 5.2), "M8": (13.0, 6.8), "M10": (16.0, 8.4), "M12": (18.0, 10.8)}
+SQUARE_NUT = {"M2": (4.0, 1.2), "M2.5": (5.0, 1.6), "M3": (5.5, 1.8), "M4": (7.0, 2.2), "M5": (8.0, 2.7),
+              "M6": (10.0, 3.2), "M8": (13.0, 4.0), "M10": (17.0, 5.0), "M12": (19.0, 6.0)}
+NUT_TYPES = [("none", "None"), ("hex", "Hex nut"), ("square", "Square nut")]
+
+# Thread feature: flank angle (included, degrees) and radial room for printed threads (mm per part)
+THREAD_PROFILES = [("iso", "60° ISO / UN"), ("bsp", "55° BSP / Whitworth"), ("custom", "Custom angle")]
+THREAD_PROFILE_ANGLE = {"iso": 60.0, "bsp": 55.0}
+THREAD_FITS = [("none", "Exact size"), ("close", "Close (0.1 mm)"), ("normal", "Normal (0.15 mm)"),
+               ("loose", "Loose (0.25 mm)"), ("custom", "Custom")]
+THREAD_FIT_CLEARANCE = {"none": 0.0, "close": 0.1, "normal": 0.15, "loose": 0.25}
+
+
+def thread_angle(p):
+    """Included flank angle a Thread feature's params ask for (60° for threads from before the option)."""
+    prof = p.get("profile", "iso")
+    return float(p.get("angle", 60.0)) if prof == "custom" else THREAD_PROFILE_ANGLE.get(prof, 60.0)
+
+
+def thread_clearance(p):
+    """Radial clearance (mm) a Thread feature's params ask for. Threads from before the presets have
+    no "fit" and keep their own clearance number."""
+    fit = p.get("fit", "custom")
+    if fit in THREAD_FIT_CLEARANCE:
+        return THREAD_FIT_CLEARANCE[fit]
+    return float(p.get("clearance", 0) or 0)
 
 
 def hole_centres(sketch):
@@ -127,13 +157,20 @@ def hole_centres(sketch):
 
 
 def hole_dims(p):
-    """(drill diameter, counterbore (dia, depth) or None, countersink dia or None, label)."""
+    """(drill diameter, counterbore (dia, depth) or None, countersink dia or None, label). An ISO hole with "Own
+    counterbore / countersink sizes" ticked takes those sizes from the boxes, like a custom one."""
     std = p.get("standard", "custom")
+    if std in ("clearance", "tapped") and p.get("own_dims") and p.get("size", "M4") in TAP_DRILL:
+        d, _cb, _cs, label = hole_dims(dict(p, own_dims=False))
+        style = p.get("style", "simple")
+        cb = (float(p.get("counterbore_dia", 9)), float(p.get("counterbore_depth", 3))) if style == "counterbore" else None
+        cs = float(p.get("countersink_dia", 10)) if style == "countersink" else None
+        return d, cb, cs, label
     if std == "sketch":
         style = p.get("style", "simple")
         cb = (float(p.get("counterbore_dia", 9)), float(p.get("counterbore_depth", 3))) if style == "counterbore" else None
         cs = float(p.get("countersink_dia", 10)) if style == "countersink" else None
-        return 1.0, cb, cs, "Size of the sketch circles"
+        return 1.0, cb, cs, N_("Size of the sketch circles")
     size = p.get("size", "M4")
     style = p.get("style", "simple")
     if std == "custom" or size not in TAP_DRILL:
@@ -142,10 +179,10 @@ def hole_dims(p):
         return float(p.get("diameter", 5)), cb, cs, f"Ø{float(p.get('diameter', 5)):g}"
     if std == "tapped":
         d = TAP_DRILL[size]
-        label = f"{size} tapped"
+        label = filled(N_("{size} tapped"), size=size)
     else:
         d = CLEARANCE[size][{"close": 0, "normal": 1, "loose": 2}.get(p.get("fit", "normal"), 1)]
-        label = f"{size} clearance"
+        label = filled(N_("{size} clearance"), size=size)
     cb = COUNTERBORE[size] if style == "counterbore" else None
     cs = None
     if style == "countersink":
@@ -290,6 +327,7 @@ class ModelState:
     names: dict = field(default_factory=dict)
     # mate_connector feature id -> {name, part, frame {o, z, x}}: the connectors a Part Studio publishes,
     # in the coordinates of the studio (the frames are plain lists, so the mapping is JSON-ready).
+    # `connector_frame(state, fid)` gives one as upstream's {o, x, y, z, name} for Transform and patterns.
     connectors: dict = field(default_factory=dict)
     # feature id -> (state before it, state after it): what a "features" pattern or mirror repeats (upstream 2.0)
     history: dict = field(default_factory=dict)
@@ -302,13 +340,37 @@ class ModelState:
     # extrude feature id -> the unit direction its first end went, after every flip the runner applies (a negative
     # depth, Opposite direction, a cut going into the part). The dialog's drag arrow reads it from the preview.
     extrude_dirs: dict = field(default_factory=dict)
+    measured: dict = field(default_factory=dict)    # Measure value feature id -> its value
+    var_kinds: dict = field(default_factory=dict)   # variable name -> length | angle | area | volume | number | any
+    # the last fillet(s) done to each part: part id -> {"base": the shape before them, "specs": [(edge of base,
+    # radius, radius2)], "result": the shape they made}. A later fillet that runs into their corner is redone
+    # together with them (see run_fillet).
+    blends: dict = field(default_factory=dict)
+    # frames (see frames.py): part id -> what a frame segment, gusset or end cap is (profile, cut length, end
+    # angles, axis …), for Frame trim and the cut list
+    frames: dict = field(default_factory=dict)
+    # sketch feature id -> its Tag profile (standard, description, columns, alignment points)
+    profile_tags: dict = field(default_factory=dict)
+    # Extrude cuts that missed everything the way they were set, so went the other way (run_extrude): feature ids.
+    # The Extrude dialog turns its "Opposite direction" on for one, so its arrow shows where the cut goes (#143).
+    # extrude_dirs above records the same turn as the direction used.
+    turned: set = field(default_factory=set)
+    # features that worked but left something out: feature id -> what (#111: a fillet's edges that are gone)
+    warnings: dict = field(default_factory=dict)
+    # Cut list feature id -> its table
+    cut_lists: dict = field(default_factory=dict)
 
     def copy(self):
         return ModelState(dict(self.parts), dict(self.sketches), dict(self.planes), self.part_counter,
-                          dict(self.vars), dict(self.sheet), dict(self.feature_part_counts), dict(self.old_ids),
-                          set(self.recovered), {k: v for k, v in self.names.items() if k in self.parts},
-                          dict(self.connectors), dict(self.history), dict(self.axes), self.surface_counter,
-                          dict(self.canvases), dict(self.extrude_dirs))
+                          dict(self.vars), dict(self.sheet), feature_part_counts=dict(self.feature_part_counts),
+                          old_ids=dict(self.old_ids), recovered=set(self.recovered),
+                          names={k: v for k, v in self.names.items() if k in self.parts},
+                          connectors=dict(self.connectors), history=dict(self.history), axes=dict(self.axes),
+                          surface_counter=self.surface_counter, canvases=dict(self.canvases),
+                          extrude_dirs=dict(self.extrude_dirs), measured=dict(self.measured),
+                          var_kinds=dict(self.var_kinds), blends=dict(self.blends), frames=dict(self.frames),
+                          profile_tags=dict(self.profile_tags), cut_lists=dict(self.cut_lists),
+                          turned=set(self.turned), warnings=dict(self.warnings))
 
     def named(self, pid):
         """The element map of part `pid`, or None when it has none or the part's shape has since been
@@ -351,6 +413,12 @@ class ModelState:
 
 # --------------------------------------------------------------------------- reference resolution
 
+def ref_outward(ref) -> bool:
+    """Does this face pick mean the way the face really looks? On a mirrored face, picks made before that was put
+    right (#150) went the other way, into the part: the sketches and extrudes made from them stay as they were."""
+    return bool(ref.get("out"))
+
+
 def make_ref(part_id, sub, kind, part_shape=None, named=None):
     """A reference to one face or edge: its signature (flat fields) and, when `named` (the part's
     NamedShape, i.e. `state.named(part_id)`) holds a name for `sub`, that name under `name`.
@@ -360,10 +428,112 @@ def make_ref(part_id, sub, kind, part_shape=None, named=None):
     name = named.name_of(sub) if named is not None else None
     if name:
         ref["name"] = name
+    if kind == "face" and "n" in info:
+        ref["out"] = True
     if part_shape is not None:
         lo, hi = K.bbox(part_shape)
         ref["bb"] = [lo.tolist(), hi.tolist()]
+        try:                                   # where it sits in the part (see kernel.edge_context)
+            ref["ctx"] = K.face_context(part_shape, sub) if kind == "face" else K.edge_context(part_shape, sub)
+        except Exception:
+            pass
     return ref
+
+
+def _same_curve(a, b, tol) -> bool:
+    """Do two edges (K.edge_info of each) run along the same line or the same circle?"""
+    if a["type"] != b["type"]:
+        return False
+    if "d" in a and "d" in b:
+        d = np.asarray(a["d"], float)
+        off = np.asarray(b["c"], float) - np.asarray(a["c"], float)
+        return abs(abs(float(np.dot(a["d"], b["d"]))) - 1) <= 1e-9 and np.linalg.norm(off - (off @ d) * d) <= tol
+    if "r" in a and "r" in b:
+        return (abs(a["r"] - b["r"]) <= tol and np.linalg.norm(np.subtract(a["center"], b["center"])) <= tol
+                and abs(abs(float(np.dot(a["axis"], b["axis"]))) - 1) <= 1e-9)
+    return False
+
+
+def _split_edge_pieces(state, ref, fid):
+    """The pieces of a named edge whose exact element is gone because a sketch edit cut the curve it came from
+    in pieces (a notch drawn across it; naming.split_pieces), [(part id, edge)]: only when every piece runs along
+    one line or circle. Marks the feature recovered. Empty when there are none."""
+    own = ref.get("part")
+    pids = [own] if own in state.parts else [p for p, pt in state.parts.items() if not pt.reference]
+    pid, pieces = None, []
+    for pid in pids:
+        pieces = N.split_pieces(state.named(pid), str(ref["name"]), N.EDGE)
+        if pieces:
+            break
+    if not pieces:
+        return []
+    edges = [K._as_edge(s) for s, _n in pieces]
+    infos = [K.edge_info(e) for e in edges]
+    tol = 1e-6 * (1.0 + float(np.linalg.norm(np.subtract(*K.bbox(state.parts[pid].shape)))))
+    if not all(_same_curve(infos[0], b, tol) for b in infos[1:]):
+        return []
+    if fid is not None:
+        state.recovered.add(fid)
+    return [(pid, e) for e in edges]
+
+
+def resolve_pieces(state, ref, kind, fid=None):
+    """Like resolve, but an edge split in two since it was picked gives every piece (upstream #111). A split by a
+    later boolean: the element map names the pieces `<name>` and `<name>;D<n>` (naming.DUP), and the pieces kept
+    are those on the same part running along the same line or circle. A split by a sketch edit (the exact name is
+    gone): naming.split_pieces, the feature marked recovered. [(part id, edge)]."""
+    try:
+        best = resolve(state, ref, kind, fid)
+    except K.KernelError:
+        if kind == "edge" and isinstance(ref, dict) and ref.get("name"):
+            got = _split_edge_pieces(state, ref, fid)
+            if got:
+                return got
+        raise
+    if kind != "edge" or not ref.get("name") or best[0] is None:
+        return [best]
+    nm = state.named(best[0])
+    if nm is None:
+        return [best]
+    prefix = str(ref["name"]) + N.DUP
+    same = [(best[0], K._as_edge(s)) for s, name in nm.named(N.EDGE) if str(name).startswith(prefix)]
+    if not same:
+        return [best]
+    a = K.edge_info(best[1])
+    tol = 1e-6 * (1.0 + float(np.linalg.norm(np.subtract(*K.bbox(state.parts[best[0]].shape)))))
+    return [best] + [(pid, e) for pid, e in same if not e.IsSame(best[1]) and _same_curve(a, K.edge_info(e), tol)]
+
+
+# how much each unit of (1 - cos) between a stored edge's face normals and a candidate's adds to its score: faces
+# turned right round add 0.6 each (no match); turned 45° (an edited rotation upstream), about 0.18 in all
+_ADJ_WEIGHT = 0.3
+
+
+def context_penalty(shape, sub, kind, ref) -> float:
+    """What a candidate face / edge adds to its match score for not sitting in the part the way the picked one did:
+    0 when it agrees (or the reference is from before references kept their context), 1e9 when it can't be the same
+    one — an outside corner for an inside one, a pocket floor for a top face, a face pointing the other way."""
+    ctx = ref.get("ctx")
+    if kind == "face":
+        if "n" in ref:
+            info = K.face_info(sub)
+            if "n" in info and float(np.dot(info["n"], ref["n"])) < -0.5:
+                return 1e9
+        if not ctx or ctx.get("outline") not in ("convex", "concave"):
+            return 0.0
+        got = K.face_context(shape, sub).get("outline")
+        return 1e9 if got in ("convex", "concave") and got != ctx["outline"] else 0.0
+    if not ctx:
+        return 0.0
+    got = K.edge_context(shape, sub)
+    if ctx.get("convex") is not None and got["convex"] is not None and got["convex"] != ctx["convex"]:
+        return 1e9
+    pen = 0.0
+    if ctx.get("adj") and got["adj"]:
+        for n in ctx["adj"]:
+            best = max(float(np.dot(n, m)) for m in got["adj"])
+            pen += (1.0 - best) * _ADJ_WEIGHT
+    return pen
 
 
 def _norm_pos(c, bb):
@@ -443,6 +613,13 @@ def resolve(state: ModelState, ref, kind, fid=None):
     an error naming the lost element, never a nearest match. Only a legacy reference with no name uses
     the geometric `_score` matcher, and then feature `fid` (default: the feature running) is flagged
     recovered."""
+    if kind == "edge" and ref.get("kind") == "sketch_curve":
+        # a sketch curve picked where an edge is wanted (a plane's line, #89): no part, the curve itself
+        k2, shp = resolve_sketch_curve(state, ref)
+        es = K.edges(shp) if k2 == "edge" else []
+        if not es:
+            raise K.KernelError("That sketch curve is gone — pick it again")
+        return None, es[0]
     if ref.get("name"):
         hit = _named_lookup(state, ref, N.FACE if kind == "face" else N.EDGE)
         if hit is None:
@@ -465,6 +642,8 @@ def resolve(state: ModelState, ref, kind, fid=None):
         for s in subs:
             info = K.face_info(s) if kind == "face" else K.edge_info(s)
             sc = _score(info, ref, scale, bb)
+            if sc < min(best_s, 0.6):
+                sc += context_penalty(p.shape, s, kind, ref)      # only worked out for close candidates
             if sc < best_s:
                 best, best_s = (p.id, s), sc
     if best is None or best_s > 0.6:
@@ -486,7 +665,7 @@ def resolve_plane(state: ModelState, ref, out=None) -> K.Plane:
         pid, f = resolve(state, ref["face"], "face")
         if out is not None:
             out["part"] = pid
-        pl = K.planar_face_plane(f)
+        pl = K.planar_face_plane(f, ref_outward(ref["face"]))
         if pl is None:
             raise K.KernelError("Face is not planar")
         # keep the stored sketch origin/x so sketches don't jump when the face changes size
@@ -519,9 +698,49 @@ def _vertex_pos(v):
     return K._np(K.BRep_Tool.Pnt_s(K._as_vertex(v)))
 
 
+def sketch_point_ref(sr, fid, point_id) -> dict:
+    """A vertex reference to a point of a sketch (a line end, a circle centre, a sketch point). It follows the
+    sketch point by its id; "c" is where it was when picked."""
+    return {"kind": "sketch_point", "sketch": fid, "point": point_id,
+            "c": [float(x) for x in sr.plane.to_world(*sr.sketch.points[point_id])]}
+
+
+def resolve_sketch_curve(state: ModelState, ref):
+    """("edge", TopoDS_Edge or compound) for one curve of a sketch, or ("vertex", TopoDS_Vertex) for a sketch
+    point entity. ref = {"sketch": fid, "entity": eid}."""
+    sr = state.sketches.get(ref.get("sketch"))
+    if sr is None or ref.get("entity") not in sr.sketch.entities:
+        raise K.KernelError("A measured sketch curve no longer exists")
+    e = sr.sketch.entities[ref["entity"]]
+    if e["type"] == "point":
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+        from OCP.gp import gp_Pnt
+        p = sr.plane.to_world(*sr.sketch.points[e["p"]])
+        return "vertex", BRepBuilderAPI_MakeVertex(gp_Pnt(*[float(x) for x in p])).Vertex()
+    tmp = Sketch.from_dict(sr.sketch.to_dict())
+    tmp.entities = {ref["entity"]: dict(e, construction=False)}
+    edges = K.make_sketch_edges(sr.plane, tmp.curves())
+    if not edges:
+        raise K.KernelError("Couldn't make an edge from this sketch curve")
+    if len(edges) == 1:
+        return "edge", edges[0]
+    from OCP.BRep import BRep_Builder
+    from OCP.TopoDS import TopoDS_Compound
+    comp, b = TopoDS_Compound(), BRep_Builder()
+    b.MakeCompound(comp)
+    for x in edges:
+        b.Add(comp, x)
+    return "edge", comp
+
+
 def resolve_point(state: ModelState, ref, fid=None) -> np.ndarray:
     """The position of the vertex a stored vertex reference points at. Same policy as `resolve`: a
     name is found or the feature errors; a nameless reference is matched by position and flagged."""
+    if ref.get("kind") == "sketch_point":
+        sr = state.sketches.get(ref.get("sketch"))
+        if sr is None or ref.get("point") not in sr.sketch.points:
+            raise K.KernelError("Missing vertex reference: the sketch point is gone")
+        return np.asarray(sr.plane.to_world(*sr.sketch.points[ref["point"]]), float)
     if ref.get("name"):
         hit = _named_lookup(state, ref, N.VERTEX)
         if hit is None:
@@ -877,6 +1096,22 @@ def _axis_line(state, kind, ref):
     return np.asarray(o, float), d / np.linalg.norm(d)
 
 
+def connector_frame(state, fid):
+    """A mate connector built above this feature as upstream's flat frame {o, x, y, z, name} (plain lists), or None.
+    ModelState.connectors keeps the fork's record {name, part, frame {o, z, x}}; upstream's Transform by connectors,
+    point pattern and axis-by-connector code read the flat form through this."""
+    c = state.connectors.get(fid)
+    if c is None:
+        return None
+    fr = c.get("frame") if "frame" in c else c
+    if fr is None or "o" not in fr or "z" not in fr:
+        return None
+    z, x = np.asarray(fr["z"], float), np.asarray(fr["x"], float)
+    y = np.asarray(fr["y"], float) if "y" in fr else np.cross(z, x)
+    return {"o": [float(v) for v in fr["o"]], "x": [float(v) for v in x], "y": [float(v) for v in y],
+            "z": [float(v) for v in z], "name": c.get("name", "")}
+
+
 def _connector_axis(state, fid, which="z"):
     """(origin, unit direction) of one axis of a mate connector's frame: z, x, or y = z cross x."""
     c = state.connectors.get(fid)
@@ -1001,9 +1236,89 @@ def build_axis(state, p):
     return {"o": [float(x) for x in o], "d": [float(x) for x in d], "span": span}
 
 
-def region_signature(face):
+def region_signature(face, outer=None):
+    """What identifies a sketch region: where it is and how big, and — when known — `outer`, the ids of the sketch
+    curves its outside boundary runs along. Curve ids survive edits to the sketch, so a region keeps being found
+    after holes are drawn inside it or it is resized, as in Onshape."""
     info = K.face_info(face)
-    return {"c": info["c"], "area": info["area"], "loops": K.face_loops(face), "edges": len(K.edges(face))}
+    sig = {"c": info["c"], "area": info["area"], "loops": K.face_loops(face), "edges": len(K.edges(face))}
+    if outer:
+        sig["outer"] = outer
+        lo, hi = K.bbox(face)
+        sig["box"] = [[float(x) for x in lo], [float(x) for x in hi]]      # where it was, for a later split
+    return sig
+
+
+def _split_pieces(r, pairs):
+    """The region of ref r after a line was drawn across it: the regions that each run along some of its old
+    outline curves, lie where it was, and between them run along all of those curves with about its area (less
+    for any holes drawn at the same time). Nearest first, so a neighbour that merely shares an edge is left out.
+    None if no such set."""
+    want = set(r["outer"])
+    box = r.get("box")
+    pad = 0.0
+    if box:
+        lo, hi = np.asarray(box[0], float), np.asarray(box[1], float)
+        pad = 0.02 * float(np.linalg.norm(hi - lo)) + 1e-6
+    cands = []
+    for f, info in pairs:
+        o = set(info.get("outer") or ())
+        if not (o & want):
+            continue
+        c = np.asarray(info["c"], float)
+        if box and (np.any(c < lo - pad) or np.any(c > hi + pad)):
+            continue
+        cands.append((float(np.linalg.norm(c - np.asarray(r["c"], float))), f, info))
+    cands.sort(key=lambda t: t[0])
+    got, area, covered = [], 0.0, set()
+    for _d, f, info in cands:
+        if area + info["area"] > r["area"] * 1.02 + 1e-9:
+            continue
+        got.append(f)
+        area += info["area"]
+        covered |= set(info["outer"])
+        if want <= covered:
+            break
+    return got if len(got) > 1 and want <= covered else None
+
+
+def _joined(faces_):
+    """Pieces of a split region as the one face they make together (the line across it dropped), or None."""
+    try:
+        sh = faces_[0]
+        for q in faces_[1:]:
+            sh = K.fuse(sh, q)
+        fs = K.faces(K.clean(sh))
+        total = sum(K.face_info(q)["area"] for q in faces_)
+        if len(fs) == 1 and abs(K.face_info(fs[0])["area"] - total) < 1e-6 * max(total, 1.0):
+            return fs[0]
+    except Exception:
+        pass
+    return None
+
+
+def region_outers(sk, plane, regions):
+    """For each region face: the sorted ids of the sketch curves its outer boundary runs along, or None when an
+    edge of it can't be put down to one curve (text outlines, say)."""
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepTools import BRepTools
+    from .naming import CurveLocator
+    loc = CurveLocator(sk)
+    if not loc.owners or not regions:
+        return [None] * len(regions)
+    out = []
+    for face in regions:
+        ids = set()
+        for e in K.edges(BRepTools.OuterWire_s(face)):
+            ad = BRepAdaptor_Curve(e)
+            mid = ad.Value((ad.FirstParameter() + ad.LastParameter()) / 2)
+            cid = loc.find(plane.to_local(np.array([mid.X(), mid.Y(), mid.Z()])))
+            if cid is None:
+                ids = None
+                break
+            ids.add(cid)
+        out.append(sorted(ids) if ids else None)
+    return out
 
 
 def _region_score(info, r, bb):
@@ -1018,29 +1333,116 @@ def _region_score(info, r, bb):
     return s
 
 
+def _note_twins(infos):
+    """Regions bounded by the very same curves (the two halves of a circle with a line across it) can only be told
+    apart by where they lie: each is given all their places, so that when the sketch is resized they can be matched
+    up together (#150)."""
+    groups = {}
+    for info in infos:
+        if info.get("outer"):
+            groups.setdefault(tuple(info["outer"]), []).append(info)
+    for same in groups.values():
+        if len(same) > 1:
+            places = [[*map(float, i["c"]), float(i["area"])] for i in same]
+            for i, info in enumerate(same):
+                info["twins"], info["twin"] = places, i
+    return infos
+
+
+def _match_twins(places, bb0, infos, bb1):
+    """Which region each of `places` ([x, y, z, area], as they were picked) is now, matched all together so that no
+    two get the same one, as indices into infos. Squared distances: the best match then keeps the regions in the same
+    order however far they all moved."""
+    from scipy.optimize import linear_sum_assignment
+    old, new = np.array([q[:3] for q in places], float), np.array([i["c"] for i in infos], float)
+    a0, a1 = np.array([q[3] for q in places], float), np.array([i["area"] for i in infos], float)
+    size = ((a0[:, None] - a1[None, :]) / np.maximum(np.maximum(a0[:, None], a1[None, :]), 1e-9)) ** 2
+    scale = max(float(np.mean(a0)), 1e-9)
+    costs = [((old[:, None] - new[None, :]) ** 2).sum(2) / scale + size]
+    if bb0 is not None and bb1 is not None:                  # (or by where they lie within the whole sketch)
+        u, v = np.array([_norm_pos(q, bb0) for q in old]), np.array([_norm_pos(q, bb1) for q in new])
+        costs.append(((u[:, None] - v[None, :]) ** 2).sum(2) + size)
+    picks = [(float(c[rows, cols].sum()), cols) for c in costs for rows, cols in [linear_sum_assignment(c)]]
+    return [int(i) for i in min(picks, key=lambda t: t[0])[1]]
+
+
+def _twin_of(r, refs, same, bb):
+    """The face for ref r among `same` regions [(face, info)], all bounded by the same curves as it was: matched
+    together with the others like it. None when there's nothing to match it with."""
+    infos = [info for _f, info in same]
+    if len(r.get("twins") or ()) == len(same):
+        return same[_match_twins(r["twins"], r.get("bb"), infos, bb)[r["twin"]]][0]
+    places = []                                              # (files from before the twins were noted down)
+    for q in refs:
+        at = [*map(float, q["c"]), float(q["area"])]
+        if q["sketch"] == r["sketch"] and q.get("outer") == r["outer"] and at not in places:
+            places.append(at)
+    if not 1 < len(places) <= len(same):
+        return None
+    mine = places.index([*map(float, r["c"]), float(r["area"])])
+    return same[_match_twins(places, r.get("bb"), infos, bb)[mine]][0]
+
+
+def _outer_match(r, refs, pairs, bb, guess):
+    """The region face whose outside runs along the sketch curves ref r's did (r["outer"]), upstream's matching:
+    the same curves (however much it changed inside or in size), else a region whose outside still runs along every
+    one of them (a notch cut in, corners filleted), else its pieces joined back into one face (a line drawn across).
+    With `guess`, regions that share the same curves are told apart by where they lie (twins). Returns (face or
+    None, the pairs a position match should still look at)."""
+    same = [(f, info) for f, info in pairs if info.get("outer") == r["outer"]]
+    if not same:
+        want = set(r["outer"])
+        same = [(f, info) for f, info in pairs if info.get("outer") and want <= set(info["outer"])]
+    if len(same) == 1:
+        return same[0][0], pairs
+    if same:
+        if guess:
+            twin = _twin_of(r, refs, same, bb)
+            if twin is not None:
+                return twin, same
+        return None, same
+    pieces = _split_pieces(r, pairs)
+    whole = _joined(pieces) if pieces else None
+    return whole, pairs
+
+
 def resolve_regions(state: ModelState, refs, fid=None):
     """The region faces a list of region references point at.
 
-    A reference that carries a name resolves to the region of that name and to nothing else: a name
-    missing from the rebuilt sketch is an error naming the lost region (ADR 0003,
-    docs/reference/element-naming.md § 6), never a nearest match. Only a legacy reference with no name
-    falls back to the geometric `_region_score` matcher, and then feature `fid` is flagged recovered."""
+    A reference that carries a name resolves to the region of that name first (ADR 0003). When no region has that
+    name any more, the region whose outline still runs along the same sketch curves is looked for (a containing
+    outline, or the pieces of a split region joined back: card 2 of the upstream merge); a hit flags feature `fid`
+    recovered, and without one the reference is an error naming the lost region, never a nearest match. A legacy
+    reference with no name falls back to the curve matching and then to the geometric `_region_score` matcher,
+    and feature `fid` is flagged recovered."""
     out = []
     for r in refs:
         sk = state.sketches.get(r["sketch"])
         if sk is None:
             raise K.KernelError("Missing sketch")
+        pairs = list(zip(sk.regions, sk.region_info))
         name = r.get("name")
         if name:
-            if name not in sk.region_names:
+            if name in sk.region_names:
+                out.append(sk.regions[sk.region_names.index(name)])
+                continue
+            face = _outer_match(r, refs, pairs, sk.bb, guess=False)[0] if r.get("outer") else None
+            if face is None:
                 raise K.KernelError(f"Sketch region {name} is gone: the sketch no longer has a region "
                                     "bounded by those curves")
-            out.append(sk.regions[sk.region_names.index(name)])
+            if fid is not None:
+                state.recovered.add(fid)
+            out.append(face)
             continue
         if fid is not None:
             state.recovered.add(fid)
+        if r.get("outer"):
+            face, pairs = _outer_match(r, refs, pairs, sk.bb, guess=True)
+            if face is not None:
+                out.append(face)
+                continue
         best, best_s = None, 1e9
-        for f, info in zip(sk.regions, sk.region_info):
+        for f, info in pairs:
             s = _region_score(info, r, sk.bb)
             if s < best_s:
                 best, best_s = f, s
@@ -1055,8 +1457,10 @@ def region_ref(state_or_result, sketch_fid, face):
     sr = state_or_result
     if isinstance(sr, ModelState):
         sr = sr.sketches.get(sketch_fid)
-    ref = {"sketch": sketch_fid, **region_signature(face)}
-    i = sr.region_index(face) if sr is not None else None
+    info, i = None, sr.region_index(face) if sr is not None else None
+    if i is not None and i < len(sr.region_info):
+        info = dict(sr.region_info[i])
+    ref = {"sketch": sketch_fid, **(info or region_signature(face))}
     if i is not None and i < len(sr.region_names) and sr.region_names[i]:
         ref["name"] = sr.region_names[i]
     if sr is not None and sr.bb is not None:
@@ -1133,17 +1537,64 @@ def resolve_axis(state: ModelState, ref):
         return np.array(ax["o"], float), np.array(ax["d"], float)
     if kind == "connector":
         return _connector_axis(state, ref.get("fid"), ref.get("axis") or "z")
+    if kind == "face":                         # a round face: the axis it turns about
+        _, f = resolve(state, ref["face"], "face")
+        ax = K.face_axis(f)
+        if ax is None:
+            raise K.KernelError("Axis face must be round (a cylinder, cone or other turned face)")
+        return ax[0], ax[1]                    # (face_axis also gives the face's span along it)
+    if kind == "face_normal":                  # a flat face, as a direction (#91): square to it
+        _, f = resolve(state, ref["face"], "face")
+        pl = K.planar_face_plane(f, ref_outward(ref["face"]))
+        if pl is None:
+            raise K.KernelError("That face isn't flat — pick a flat face, a plane, an edge or an axis")
+        return np.asarray(K.face_info(f)["c"], float), np.asarray(pl.normal, float)
+    if kind == "plane_normal":                 # a plane, as a direction (#91): its normal
+        pl = resolve_plane(state, ref.get("plane") or {})
+        return np.asarray(pl.origin, float), np.asarray(pl.normal, float)
+    if kind == "mate_connector":               # its Z axis
+        if "inline" in ref:                    # one made in the feature's own dialog (#67)
+            fr = inline_connector(state, ref["inline"])
+            return np.asarray(fr["o"], float), np.asarray(fr["z"], float)
+        fr = connector_frame(state, ref.get("fid"))
+        if fr is None:
+            raise K.KernelError("Missing axis: the mate connector is gone")
+        return np.asarray(fr["o"], float), np.asarray(fr["z"], float)
     raise K.KernelError("Select an axis")
 
 
 # --------------------------------------------------------------------------- applying a body to the part set
 
+def is_compound_part(part) -> bool:
+    """A compound of solids (from the Compound feature): one part made of several solids that share their
+    touching faces. Every other part is a single solid."""
+    return part is not None and len(K.solids(part.shape)) > 1
+
+
+def part_kind(part) -> str:
+    """"solid", "compound" (several solids), "surface" or "curve" (only edges: a helix, a projected curve …)."""
+    n = len(K.solids(part.shape))
+    if n:
+        return "compound" if n > 1 else "solid"
+    return "surface" if K.has_faces(part.shape) else "curve"
+
+
 def set_part_shape(state: ModelState, part: Part, shape, named=None):
-    """Store a new shape for a part; disjoint solids become separate parts (like Onshape).
+    """Store a new shape for a part; disjoint solids become separate parts (like Onshape) — except a compound,
+    which stays one part and is glued again so its solids keep sharing their touching faces.
 
     `named` is the NamedShape of `shape` (from `name_feature`): each piece keeps the names of its own
-    elements. Without it the part has no names until a feature names it."""
+    elements. Without it the part has no names until a feature names it. A re-glued compound is a new shape
+    the names do not describe, so it keeps none."""
     pieces = K.bodies(shape)
+    if is_compound_part(state.parts.get(part.id)) and len(K.solids(shape)) > 1:
+        try:
+            glued = K.glue_solids(K.solids(shape))
+        except K.KernelError:
+            glued = K.make_compound(K.solids(shape))
+        state.parts[part.id] = Part(part.id, part.name, glued, part.color)
+        state.set_named(part.id, named if named is not None and named.shape is not None and named.shape.IsSame(glued) else None)
+        return
     if len(pieces) <= 1:
         one = pieces[0] if K.solids(shape) else shape      # an open result with no solid keeps its form
         state.parts[part.id] = Part(part.id, part.name, one, part.color)
@@ -1252,14 +1703,18 @@ def apply_body(state: ModelState, body, op: str, fid: str, scope=None, named=Non
     if not sols and not surfs:
         raise K.KernelError("Feature produced no solid")
     tool = [] if named is None else list(named) if isinstance(named, (list, tuple)) else [named]
+    # an unscoped feature leaves Context bodies alone (I5.3); curves (helixes) aren't material: never merge into them
     targets = [state.parts[p] for p in (scope or [i for i, q in state.parts.items() if not q.reference])
-               if p in state.parts]      # an unscoped feature leaves Context bodies alone (I5.3)
+               if p in state.parts and K.faces(state.parts[p].shape)]
     if not sols:
         if op in ("remove", "intersect"):
             raise K.KernelError("Remove and Intersect are not available for surfaces")
         _apply_surfaces(state, surfs, op, fid, [p for p in targets if K.is_surface(p.shape)], tool)
         return
     targets = [p for p in targets if not K.is_surface(p.shape)]    # parts merge with parts, surfaces with surfaces
+    if op == "add":
+        # a compound keeps its separate solids: Add would fuse them into one, so new material isn't merged into it
+        targets = [p for p in targets if not is_compound_part(p)]
     if op == "new" or (op == "add" and not targets):
         for s in sols:
             state.set_named(state.new_part(s, fid).id, _piece(tool, s))
@@ -1362,14 +1817,35 @@ NUMERIC_KEYS = {"depth", "depth2", "angle", "radius", "distance", "thickness", "
                 "diameter", "counterbore_dia", "counterbore_depth", "dx", "dy", "dz", "rotate",
                 "draft", "pitch", "twist", "scale_end", "major", "length", "clearance", "thread_clearance",
                 "countersink_dia", "k", "relief_scale",
-                "scale",
-                "count2", "spacing2",
-                "distance2",
-                "thickness1", "thickness2"}
+                # second-direction / other-side boxes, transform scale and helix: every number box a feature dialog
+                # has must be listed here, or an expression typed in it reaches the geometry as text
+                "thickness1", "thickness2", "offset2", "draft_angle", "draft_angle2", "angle2", "radius2", "distance2", "spacing2",
+                "count2", "scale", "turns", "height", "start_angle"}
+
+# number boxes that hold a whole count
+WHOLE_KEYS = {"count", "count2"}
+
+
+# what each numeric param holds, for unit checking: angles, plain numbers; the rest are lengths
+ANGLE_KEYS = {"angle", "rotate", "draft", "twist", "angle2", "draft2", "start_angle", "pressure_angle",
+              "draft_angle", "draft_angle2"}
+NUMBER_KEYS = {"count", "count2", "k", "relief_scale", "scale_end", "turns", "ray_index", "teeth", "scale"}
+ANY_KEYS = {"round_to", "density", "module"}
+
+
+def param_kind(key) -> str:
+    if key in ANGLE_KEYS:
+        return "angle"
+    if key in NUMBER_KEYS:
+        return "number"
+    if key in ANY_KEYS:
+        return "any"
+    return "length"
 
 
 # numeric params of plugin features: feature type -> set of keys (filled in by freeshape.plugins)
-EXTRA_NUMERIC: dict = {}
+EXTRA_NUMERIC: dict = {"measure_value": {"round_to", "ray_offset", "ray_index", "density"}, "compound": {"tolerance"},
+                       "constrained_surface": {"tolerance"}}
 
 
 def prepare(f, state):
@@ -1384,11 +1860,20 @@ def prepare(f, state):
     for k in keys:
         v = p2.get(k)
         if isinstance(v, str):
-            val = parse_number(v, angle=(k in ("angle", "rotate", "draft", "twist")), variables=state.vars)
+            want = param_kind(k) if k in NUMERIC_KEYS else "any"      # plugin fields: not checked
+            from .expr import text_problem
+            why = text_problem(v, state.vars)
+            if why:
+                raise K.KernelError(f"{k.replace('_', ' ').capitalize()} '{v}': {why}")
+            val = parse_number(v, angle=(want == "angle"), variables=state.vars)
             if val is None:
                 bad = [n for n in var_names(v) if n not in state.vars]
                 raise K.KernelError(f"Unknown variable #{bad[0]}" if bad else f"Can't read '{v}'")
-            p2[k] = int(round(val)) if k == "count" else val
+            from .expr import check_units
+            why = check_units(v, want, state.var_kinds)
+            if why:
+                raise K.KernelError(f"{k.replace('_', ' ').capitalize()} '{v}': {why}")
+            p2[k] = int(round(val)) if k in WHOLE_KEYS else val
     return dict(f, params=p2)
 
 
@@ -1402,6 +1887,12 @@ def run_variable(state, f):
         bad = [n for n in var_names(p.get("expr", "")) if n not in state.vars]
         raise K.KernelError(f"Unknown variable #{bad[0]}" if bad else "Enter a value or expression")
     state.vars[name] = val
+    state.var_kinds[name] = "any"          # (the old Variable feature has no unit: never checked)
+
+
+def run_measure_value(state, f):
+    from . import measure_value as MV
+    MV.run(state, f)
 
 
 def run_variable_studio_ref(state, f):
@@ -1626,12 +2117,87 @@ def _derived_sketch(out, fid, label):
                         named, names)
 
 
+def _connector_adjust(state, p, o, x, z):
+    """Upstream's realign (`align_z`, `align_x`, #87), `flip`, `rotate` about Z and offset (`dx`, `dy`, `dz`
+    along the frame's own axes) on a connector frame, as mate_connectors.build does them. With none set it only
+    flips Z (keeping X), as the fork's connector always did."""
+    import math
+    from . import mate_connectors as MC
+    o, x, z = np.asarray(o, float), np.asarray(x, float), np.asarray(z, float)
+    if p.get("align_z"):
+        nz = MC._unit(resolve_axis(state, p["align_z"])[1])
+        if float(nz @ z) < 0:
+            nz = -nz
+        xs = x - nz * float(x @ nz)
+        if np.linalg.norm(xs) < 1e-6:
+            xs = z - nz * float(z @ nz)
+        z, x = nz, MC._unit(xs)
+    if p.get("align_x"):
+        nx = np.asarray(resolve_axis(state, p["align_x"])[1], float)
+        nx = nx - z * float(nx @ z)
+        if np.linalg.norm(nx) < 1e-6:
+            raise K.KernelError("The secondary axis can't lie along the main axis — pick something across it")
+        nx = MC._unit(nx)
+        x = -nx if float(nx @ x) < 0 else nx
+    if p.get("flip"):
+        z = -z
+    ang = math.radians(float(p.get("rotate", 0) or 0))
+    if abs(ang) > 1e-12:
+        y = np.cross(z, x)
+        x = x * math.cos(ang) + y * math.sin(ang)
+    y = np.cross(z, x)
+    o = o + x * float(p.get("dx", 0) or 0) + y * float(p.get("dy", 0) or 0) + z * float(p.get("dz", 0) or 0)
+    return o, MC._unit(x), MC._unit(z)
+
+
+def _run_mate_connector_on(state, f):
+    """A Mate connector saved in upstream's form (`on` {kind, ref}, `point` = which candidate, flip / rotate /
+    offset / realign; on nothing, the studio origin). Stored as the fork's record: the part is the one the
+    picked face or edge is on (none for a vertex or the origin), the name the feature's or the candidate's."""
+    from . import mate_connectors as MC
+    p = f["params"]
+    fr = MC.build(state, p)
+    pid = None
+    on = p.get("on") or {}
+    if on.get("kind") in ("face", "edge"):
+        pid = resolve(state, on["ref"], on["kind"])[0]
+    owner = p.get("owner")
+    if owner in state.parts:
+        pid = owner
+    rec = {"name": str(p.get("name") or f.get("name") or fr.get("name") or ""), "part": pid,
+           "frame": {"o": [float(a) for a in fr["o"]], "z": [float(a) for a in fr["z"]],
+                     "x": [float(a) for a in fr["x"]]}}
+    if owner in state.sketches and owner not in state.parts:
+        rec["sketch"] = owner
+    state.connectors[f["id"]] = rec
+
+
 def run_mate_connector(state, f):
     """A Mate connector on a face or edge of a part (or on the studio origin, owned by a part). It belongs to the
     picked element's part (for sketch geometry: the part whose face the sketch is on, else the sketch) unless `owner` names another part or sketch (Onshape's Owner part).
     The element is found by name (`resolve`); the frame comes from assembly.connector_frame (or snap_frame for a
     snap point) and X is rebuilt from the stored `x_ref` (I1.14), so an edit that changes which face edge is
     longest does not turn X round. `flip` reverses Z and keeps X. A missing element or owner part is an error."""
+    if "on" in f["params"] and not f["params"].get("ref"):       # card 8: 'on' = upstream's form, 'ref' = the fork's
+        return _run_mate_connector_on(state, f)
+    return _run_mate_connector_ref(state, f)
+
+
+def adopt_upstream_connector(params: dict) -> dict:
+    """An upstream Mate connector's params (`on` {kind, ref}, `point`, flip / rotate / offset / realign) for this
+    fork (migrate_upstream, card 8). run_mate_connector builds that form as it is: `point` (which candidate)
+    and a vertex pick have no equal in the fork's `ref` form, so the upstream keys stay, `ref` is never added
+    (it would send the feature to the fork's runner), and only the fork's own keys are filled in."""
+    out = dict(params or {})
+    out.setdefault("name", "")
+    out.setdefault("owner", None)
+    if "ref" in out and not out["ref"]:
+        del out["ref"]
+    return out
+
+
+def _run_mate_connector_ref(state, f):
+    """The fork's Mate connector (see run_mate_connector)."""
     from . import assembly as AS
     p = f["params"]
     ref = p.get("ref")
@@ -1678,10 +2244,9 @@ def run_mate_connector(state, f):
             raise K.KernelError(f"Part {owner} is gone: the mate connector has no owner")
     z = AS.unit(fr["z"])
     x = AS.unit(np.asarray(fr["x"], float) - (np.asarray(fr["x"], float) @ z) * z)
-    if p.get("flip"):
-        z = -z
+    o, x, z = _connector_adjust(state, p, np.asarray(fr["o"], float), x, z)
     state.connectors[f["id"]] = {"name": str(p.get("name") or f.get("name") or ""), "part": pid,
-                                 "frame": {"o": [float(a) for a in fr["o"]], "z": [float(a) for a in z],
+                                 "frame": {"o": [float(a) for a in o], "z": [float(a) for a in z],
                                            "x": [float(a) for a in x]}}
     if sketch_fid is not None:
         state.connectors[f["id"]]["sketch"] = sketch_fid
@@ -1960,23 +2525,51 @@ def run_sketch(state, f):
     on = {}
     plane = resolve_plane(state, p["plane"], on)
     sk = Sketch.from_dict(p["sketch"])
+    # projected part edges go where their edges are now (#123)
+    from .sketch_links import follow_links
+    linked = follow_links(sk, state, plane)
     # dimensions driven by variables are re-evaluated and the sketch re-solved
     driven = [c for c in sk.constraints if isinstance(c.get("expr"), str)]
+    from .expr import eval_text, text_problem
     for c in driven:
+        why = text_problem(c["expr"], state.vars)
+        if why:
+            raise K.KernelError(f"Dimension '{c['expr']}': {why}")
         val = parse_number(c["expr"], angle=(c["type"] == "angle"), variables=state.vars)
         if val is None:
             bad = [n for n in var_names(c["expr"]) if n not in state.vars]
             raise K.KernelError(f"Unknown variable #{bad[0]}" if bad else f"Can't read '{c['expr']}'")
         c["value"] = val
-    # part edges used in the sketch are projected again from the model as it is now
-    if refresh_used_edges(state, plane, sk) or driven:
-        sk.solve()
+    # part edges used in the sketch through the fork's Use tool (`src` on the entity) are projected again from the
+    # model as it is now; upstream's projected edges (`src` on their fix constraints, #123) followed above
+    used = refresh_used_edges(state, plane, sk)
+    if (driven or linked or used) and not sk.solve():
+        # a variable gave a dimension a value the sketch can't take (it would break its other constraints): say so,
+        # rather than building regions from geometry that doesn't match its own dimensions. (A clash the sketch
+        # already had, among dimensions no variable drives, is left as it was before.)
+        failing = [c for c in driven if c["id"] in sk.status.get("bad", ())]
+        if failing:
+            dims = ", ".join(f"'{c['expr']}'" for c in failing[:3]) + (" …" if len(failing) > 3 else "")
+            raise K.KernelError(f"The sketch can't be solved with these variable values — check dimension {dims}")
+        if linked:
+            raise K.KernelError("The sketch can't follow the part edges it projects — check its dimensions and "
+                                "constraints")
+    for e in sk.entities.values():             # text that comes from variables: "PN-" + #part
+        if e["type"] == "text" and e.get("expr"):
+            try:
+                e["text"] = eval_text(e["expr"], state.vars)
+            except ValueError as err:
+                raise K.KernelError(f"Sketch text {e['expr']}: {err}")
+            if not e["text"].strip():
+                raise K.KernelError(f"Sketch text {e['expr']} is empty")
+    sk.update_driven()                          # driven (reference) dimensions show the sizes as they are now (#131)
     state.sketches[f["id"]] = sketch_result(f["id"], plane, sk)
     state.sketches[f["id"]].face_part = on.get("part")
 
 
 def sketch_result(fid, plane, sk) -> SketchResult:
-    """The SketchResult of the solved sketch `sk` on `plane`: its region faces, their signatures and names."""
+    """The SketchResult of the solved sketch `sk` on `plane`: its region faces, their signatures (with the ids of
+    the sketch curves each one's outside runs along, and twins noted: upstream's region matching) and names."""
     regions, history, edges = K.sketch_regions(plane, sk.curves(), with_history=True)
     bb = K.bbox(K.compound(regions)) if regions else None
     try:
@@ -1984,7 +2577,9 @@ def sketch_result(fid, plane, sk) -> SketchResult:
         names = [named.name_of(r) for r in regions]
     except N.NamingError:
         named, names = None, [None] * len(regions)     # unnameable ids: references fall back to signatures
-    return SketchResult(plane, sk, regions, [region_signature(r) for r in regions], bb, named, names)
+    outers = region_outers(sk, plane, regions)
+    infos = _note_twins([region_signature(r, o) for r, o in zip(regions, outers)])
+    return SketchResult(plane, sk, regions, infos, bb, named, names)
 
 
 def _profiles(state, p, fid=None, labels=None):
@@ -2088,7 +2683,7 @@ def _profile_normal(state, p, profs):
         return _curve_normal(state, p)
     if p.get("regions"):
         return state.sketches[p["regions"][0]["sketch"]].plane.normal
-    pl = K.planar_face_plane(profs[0])
+    pl = K.planar_face_plane(profs[0], bool(p.get("faces")) and ref_outward(p["faces"][0]))
     if pl is None:
         raise K.KernelError("Profile face must be planar")
     return pl.normal
@@ -2228,17 +2823,91 @@ def _drafted_two_ways(state, fid, p, profs, direction, depth, depth2, symmetric,
 def _unit_tuple(v):
     v = np.asarray(v, float)
     return tuple(float(x) for x in v / (np.linalg.norm(v) or 1.0))
+def extrude_way(state, p, n):
+    """The way an Extrude goes before any flip: the profile's normal, or (Onshape's Direction, #77) along the
+    edge / sketch line / axis picked, turned to the profile's side."""
+    n = np.asarray(n, float) / np.linalg.norm(n)
+    ref = p.get("direction") if p.get("own_direction") else None
+    if not ref:
+        return n
+    _a, dv = resolve_axis(state, ref)
+    dv = np.asarray(dv, float)
+    dv = dv / np.linalg.norm(dv)
+    if abs(float(dv @ n)) < 1e-6:
+        raise K.KernelError("That direction lies in the sketch plane — pick an edge, axis, face or plane that "
+                            "leaves it")
+    return dv if float(dv @ n) > 0 else -dv
+
+
+def extrude_start_shift(p, way):
+    """How far the profiles move before extruding: Onshape's Starting offset (#77), along the way the extrusion
+    goes (extrude_way: the profile's normal, or the Direction picked — so a slanted extrusion slides along its
+    direction rather than lifting off it)."""
+    if not p.get("start_offset"):
+        return np.zeros(3)
+    dist = float(p.get("start_dist", 0.0) or 0.0)
+    way = np.asarray(way, float) / np.linalg.norm(way)
+    return way * (-dist if p.get("start_flip") else dist)
+
+
+def _fork_thin(p) -> bool:
+    """A Thin body in the fork's form (Thickness 1 / Thickness 2 / Mid plane / Flip wall, `_thin_profiles`), not
+    upstream's body_options form (thickness / thin_side / thickness2). The fork's dialog always writes thickness1."""
+    return "thickness1" in p or "mid_plane" in p or "flip_wall" in p
+
+
+def _fork_curves(p) -> bool:
+    """A Surface body the fork's `_curve_wires` builds (sketch chains and model edges only, named curve by curve);
+    region outlines, region edges, part of a chain (`only`) or picked regions need upstream's body_options."""
+    return not (p.get("regions") or p.get("faces")) and all(
+        r.get("kind") in ("sketch_chain", "edge") and not r.get("only") for r in p.get("curves") or [])
+
+
+def _draft_angles(p):
+    """(first end's draft angle, second end's) in degrees, signed: positive narrows away from the sketch (Draft the
+    other way negates both). A file without `draft2` (the fork's, I1.4) drafts a second end with the first angle."""
+    if not p.get("draft"):
+        return 0.0, 0.0
+    sign = -1.0 if p.get("draft_flip") else 1.0
+    a1 = sign * float(p.get("draft_angle", 5.0))
+    if "draft2" not in p:
+        return a1, a1
+    return a1, (sign * float(p.get("draft_angle2", 0.0)) if p.get("draft2") else 0.0)
+
+
+def _extrude_needs_ends(p, end, surface) -> bool:
+    """Does an Extrude use one of upstream's per-end options (v2.3-3.4: start offset, a second end that is not a
+    plain blind one, its own Opposite direction or draft angle, Direction with an up-to end, a draft through all)?
+    Those are built by upstream's per-end runner; everything else by the fork's runner, which names every face
+    from the kernel's history."""
+    if p.get("start_offset") and abs(float(p.get("start_dist", 0.0) or 0.0)) > 1e-12:
+        return True
+    if p.get("own_direction") and p.get("direction") and end not in ("blind", "symmetric", "through"):
+        return True
+    second = bool(p.get("second")) and end not in ("symmetric", "through") and (end == "blind" or "end2" in p)
+    if second:
+        a1, a2 = _draft_angles(p)
+        if end != "blind" or p.get("end2", "blind") != "blind" or p.get("flip2") or abs(a1 - a2) > 1e-12:
+            return True
+    return bool(p.get("draft")) and end == "through" and not surface
 
 
 def run_extrude(state, f):
+    """Extrude (card 4 of the upstream merge). The profiles come from the fork's Thin / Surface code or upstream's
+    body_options (see `_fork_thin`, `_fork_curves`); the body from the fork's runner, or upstream's per-end runner
+    for its extra options (`_extrude_needs_ends`). Either way a negative depth goes the other way, a blind cut that
+    misses everything turns round (noted in `state.turned`, #143), and `state.extrude_dirs` records the way the first
+    end went, so the drag arrow, the cut ghost and the result agree (#57)."""
+    from . import body_options as BO
     p = legacy_up_to(f["params"])
-    creation = p.get("creation", "solid")
-    thin = creation == "thin"                   # runs the solid path on a thin face (every end, op and up-to works)
+    creation = BO.creation(p)
+    thin = creation == "thin" and _fork_thin(p)      # the fork's thin face: every end, op and up-to works
     surface = creation == "surface"
+    end = p.get("end", "blind")
     if surface:
         if p.get("op", "add") in ("remove", "intersect"):
             raise K.KernelError("Remove and Intersect are not available for surfaces")
-        if p.get("end") in UP_TO or p.get("end") == "to_face":
+        if end in UP_TO or end == "to_face":
             raise K.KernelError("A surface extrude needs a Blind, Symmetric or Through all end")
         if p.get("draft"):
             raise K.KernelError("Draft is not available for a surface extrude")
@@ -2246,21 +2915,38 @@ def run_extrude(state, f):
     thin_hist, thin_seeds = None, []
     if thin:
         profs, thin_hist, thin_seeds = _thin_profiles(state, p, f["id"])
+    elif surface and _fork_curves(p):
+        profs = _profiles(state, p, f["id"], curve_labels)
+    elif creation in ("surface", "thin"):           # upstream's body options (thin_side, outlines, networks)
+        faces = resolve_regions(state, p.get("regions", []), f["id"]) + [resolve(state, fr, "face")[1]
+                                                                         for fr in p.get("faces", [])]
+        profs = BO.profiles(state, p, faces)
     else:
         profs = _profiles(state, p, f["id"], curve_labels)
     if not profs:
         raise K.KernelError("Select sketch curves to extrude" if surface or thin
                             else "Select sketch regions or a planar face")
-    n = _profile_normal(state, p, profs)
-    op = p.get("op", "add")
-    end = p.get("end", "blind")
+    if creation == "thin" and not thin or surface and not _fork_curves(p):
+        n = BO.profile_normal(state, p, profs)
+    else:
+        n = _profile_normal(state, p, profs)
+    n = np.asarray(n, float)
+    way = extrude_way(state, p, n)                   # the normal, or the Direction picked (#77)
+    op = _body_op(p, surface)
     depth, flip = signed_extent(p.get("depth", 10), p.get("flip", False))
-    symmetric = end == "symmetric"
     cutting = op in ("remove", "intersect")
     from_sketch = bool(p.get("regions") or (thin and p.get("curves")))
     if cutting and not from_sketch:
         # cutting from a face goes into the part by default
         flip = not flip
+    sources = _profile_names(state, p) + thin_seeds
+    if _extrude_needs_ends(p, end, surface):
+        body, used = _extrude_ends(state, f["id"], p, profs, n, way, depth, flip, end, cutting, from_sketch)
+        state.extrude_dirs[f["id"]] = _unit_tuple(used)
+        named = name_feature(state, f["id"], sources, body, None, "extrude")
+        apply_body(state, body, op, f["id"], p.get("scope"), named)
+        return
+    symmetric = end == "symmetric"
 
     drafted = {}     # set by make() when the tool body was drafted: the undrafted body and the draft's history
     #                  (the two-halves path stores its finished `named` map instead)
@@ -2303,14 +2989,14 @@ def run_extrude(state, f):
             drafted.update(undrafted=undrafted, history=h2)
         return body, hist
 
-    d = -n if flip else n
+    d = -way if flip else way
     if end in UP_TO:
         dist = _up_to_blind(state, p, profs, n)
         if dist is not None:
             state.extrude_dirs[f["id"]] = _unit_tuple(n if dist > 0 else -n)
             body, hist = K.extrude(profs, n if dist > 0 else -n, abs(dist), with_history=True)
-            named = name_feature(state, f["id"], _profile_names(state, p) + thin_seeds, body,
-                                 K._chain(thin_hist, hist) if thin else hist, "extrude")
+            named = name_feature(state, f["id"], sources, body, K._chain(thin_hist, hist) if thin else hist,
+                                 "extrude")
             apply_body(state, body, op, f["id"], p.get("scope"), named)
             return
         state.extrude_dirs[f["id"]] = _unit_tuple(d)
@@ -2327,6 +3013,7 @@ def run_extrude(state, f):
             alt, alt_hist = make(-d)
             if any(K.intersects(t.shape, alt) for t in targets):
                 body, hist, used = alt, alt_hist, -d
+                state.turned.add(f["id"])
             else:
                 drafted.clear()
                 drafted.update(first)
@@ -2334,13 +3021,150 @@ def run_extrude(state, f):
     if "named" in drafted:
         named = drafted["named"]
     else:
-        seeded = _curve_names(f["id"], profs, curve_labels) if surface else None
-        named = name_feature(state, f["id"], _profile_names(state, p) + ([seeded] if seeded else []) + thin_seeds,
+        seeded = _curve_names(f["id"], profs, curve_labels) if surface and curve_labels else None
+        named = name_feature(state, f["id"], sources + ([seeded] if seeded else []),
                              drafted.get("undrafted", body), K._chain(thin_hist, hist) if thin else hist,
                              "extrude")
         if drafted:
             named = _named_after_draft(named, body, drafted["history"])
     apply_body(state, body, op, f["id"], p.get("scope"), named)
+
+
+def _extrude_ends(state, fid, p, profs, n, way, depth, flip, end, cutting, from_sketch):
+    """Upstream's per-end Extrude runner (v3.4 run_extrude): a starting offset, the second end's own end type,
+    Opposite direction and draft, a Direction with an up-to end, a draft through all. The body is built from
+    composite operations without one kernel history, so its faces get no history names (`name_feature` with no
+    history): picks on them are matched by signature. Returns (body, the way the first end went)."""
+    from . import body_options as BO
+    shift = extrude_start_shift(p, way)
+    if np.linalg.norm(shift) > 1e-12:
+        profs = [K.translate(fc, shift) for fc in profs]
+
+    def origin():
+        return _profile_origin(state, p, profs) + (shift if p.get("regions") else 0.0)
+    symmetric = end == "symmetric"
+    # (files from before per-end options only had a Blind second end, and only after a Blind first end)
+    second = bool(p.get("second")) and end not in ("symmetric", "through") and (end == "blind" or "end2" in p)
+    end2 = p.get("end2", "blind") if second else None
+    # the second end's own Opposite direction: it goes out the same way as the first end, and the extrusion is
+    # what lies between the two ends (like a starting offset)
+    same_side = second and bool(p.get("flip2")) and end2 not in ("symmetric", "through")
+    a1, a2 = _draft_angles(p)
+    a1 = a1 if end not in UP_TO else 0.0
+    a2 = a2 if end2 not in UP_TO else 0.0
+    through_both = end == "through" and (p.get("both", False) or (cutting and from_sketch))
+
+    def through_len():
+        lo, hi = np.full(3, 1e18), np.full(3, -1e18)
+        for part in state.parts.values():
+            a, b = K.bbox(part.shape)
+            lo, hi = np.minimum(lo, a), np.maximum(hi, b)
+        return float(np.linalg.norm(hi - lo)) * 2 + 10 if state.parts else depth
+
+    def one_side(direction, end_type, length, up_to, offset, angle):
+        """One end of the extrusion, from the sketch outwards: blind, through all or up to something — the
+        same code for the first and the second end."""
+        if end_type in UP_TO:
+            q = dict(p, end=end_type, up_to=up_to, offset=offset)
+            body = K.swept_together(profs, lambda prof: _sweep_up_to(state, q, prof, "extrude", direction)[0])
+        else:
+            body = K.extrude(profs, direction, through_len() if end_type == "through" else length)
+        if angle:
+            body = BO.taper(body, origin(), n, direction, angle)
+        return body
+
+    mirror_end = second and end2 == "symmetric"
+
+    def mirror_plane():
+        nn = np.asarray(n, float) / np.linalg.norm(n)
+        x = np.cross(nn, [0, 0, 1] if abs(nn[2]) < 0.9 else [1, 0, 0])
+        return K.Plane(origin(), x / np.linalg.norm(x), nn)
+
+    def make(direction):
+        if mirror_end:
+            # second end "Symmetric": whatever the first end is (up to a vertex, a draft…), the other side is its
+            # mirror image over the sketch plane — like extruding one way then Mirror → Add
+            body = one_side(direction, end, depth, p.get("up_to"), p.get("offset", 0.0), a1)
+            return K.combine([body, K.mirror(body, mirror_plane())])
+        side1 = ("blind" if symmetric else end, depth / 2 if symmetric else depth, p.get("up_to"),
+                 p.get("offset", 0.0), a1)
+        if symmetric:
+            side2 = ("blind", depth / 2, None, 0.0, a1)
+        elif through_both:
+            side2 = ("through", 0.0, None, 0.0, a1)
+        elif second:
+            side2 = (end2, float(p.get("depth2", 0)), p.get("up_to2"), p.get("offset2", 0.0), a2)
+        else:
+            side2 = None
+        if same_side:
+            # both start at the sketch and go the same way, so the one that goes further holds the other
+            solid = all(f.ShapeType() == 4 for f in profs)
+            size = (lambda b: K.volume(b)) if solid else (lambda b: K.mass_props(b)["area"])
+            near, far = sorted((one_side(direction, *side1), one_side(direction, *side2)), key=size)
+            if size(far) - size(near) <= 1e-9 * max(size(far), 1.0):
+                raise K.KernelError("Both ends are in the same place — the second end has to stop short of the "
+                                    "first (or turn its arrow round)")
+            body = K.cut(far, near)
+            if body is None or (all(f.ShapeType() == 4 for f in profs) and K.volume(body) <= 1e-9):
+                raise K.KernelError("Nothing is left between the two ends")
+            return body
+        plain = not (a1 or a2) and end not in UP_TO and (side2 is None or side2[0] in ("blind", "through"))
+        if plain:
+            # one prism from end to end (as files made before per-end options always did)
+            if end == "through":
+                dd = through_len()
+                return K.extrude(profs, direction, dd, depth2=dd if through_both else 0.0)
+            depth2 = float(p.get("depth2", 0)) if second else 0.0
+            return K.extrude(profs, direction, depth, symmetric=symmetric, depth2=depth2)
+        body = one_side(direction, *side1)
+        start = crossing_start(direction)
+        if start is not None:
+            # the second end's vertex is on the first end's side (Onshape's trick: both ends up to the same
+            # vertex, the second stopping short by X → a slab X thick ending at the vertex): the extrusion
+            # starts out there instead of at the sketch
+            if start > 0:
+                body = K.cut(body, K.extrude(profs, direction, start))
+            elif start < 0:
+                body = K.combine([body, K.extrude(profs, -direction, -start)])
+            if body is None or (all(f.ShapeType() == 4 for f in profs) and K.volume(body) <= 1e-9):
+                raise K.KernelError("The second end is past the first end — make it stop short by less")
+            return body
+        if side2 is not None:
+            body = K.combine([body, one_side(-direction, *side2)])
+        return body
+
+    def crossing_start(direction):
+        """Where the extrusion starts (along `direction`, from the sketch) when the second end is up to a vertex
+        that lies on the first end's side; None when it doesn't (the usual case)."""
+        if same_side or not (second and end2 == "up_to_vertex" and (p.get("up_to2") or {}).get("kind") == "vertex"):
+            return None
+        q = resolve_point(state, p["up_to2"]["ref"])
+        dn = np.asarray(direction, float) / np.linalg.norm(direction)
+        reach = float((q - origin()) @ dn)      # how far along the first end's way
+        if reach <= 1e-9:
+            return None
+        return reach - float(p.get("offset2", 0.0) or 0.0)    # stopping short: back towards the sketch
+
+    d = -way if flip else way
+    body, used = make(d), d
+    if cutting and end == "blind" and not second and state.parts:
+        # like Onshape, a cut that misses everything is tried in the other direction
+        targets = [state.parts[i] for i in (p.get("scope") or state.parts) if i in state.parts]
+        if not any(K.intersects(t.shape, body) for t in targets):
+            alt = make(-d)
+            if any(K.intersects(t.shape, alt) for t in targets):
+                body, used = alt, -d
+                state.turned.add(fid)
+    return body, used
+
+
+def _profile_origin(state, p, profs):
+    """A point on the plane the profiles lie in (where an extrusion starts)."""
+    if p.get("regions"):
+        return np.asarray(state.sketches[p["regions"][0]["sketch"]].plane.origin, float)
+    lo, hi = K.bbox(K.compound(profs))
+    return (lo + hi) / 2
+
 
 
 def _model_size(state, extra=()):
@@ -2372,6 +3196,96 @@ def _named_up_to(state, fid, p, profs, kind, how, thin=(None, ())):
     return body, name_feature(state, fid, [n for _, n in pieces], body, hist, "fuse_all", stamp=False)
 
 
+def up_to_side(state, ftype, p, which=1) -> int:
+    """Which way an Extrude / Revolve "Up to …" end has to go to reach its target: +1 the way it points without
+    Opposite direction, -1 the other way, 0 if that can't be told (or either way works). which=2: the extrude's
+    second end (its +1 is still the first end's way, as the second end always runs opposite the first). Used by
+    the dialog to turn the arrow towards the face / vertex / part picked, as Onshape does."""
+    from . import body_options as BO
+    end = p.get("end") if which == 1 else p.get("end2")
+    target = (p.get("up_to") if which == 1 else p.get("up_to2")) or {}
+    if end not in UP_TO:
+        return 0
+    try:
+        profs = BO.profiles(state, p, _profiles(state, p))
+        if not profs:
+            return 0
+        solid_profs = [f for f in profs if f.ShapeType() == 4]
+
+        def target_point():
+            if end == "up_to_vertex" and target.get("kind") == "vertex":
+                return resolve_point(state, target["ref"])
+            if end == "up_to_face" and target.get("kind") == "face":
+                return np.asarray(K.face_info(resolve(state, target["ref"], "face")[1])["c"], float)
+            if end == "up_to_part" and target.get("kind") == "part" and target.get("id") in state.parts:
+                lo, hi = K.bbox(state.parts[target["id"]].shape)
+                return (np.asarray(lo, float) + np.asarray(hi, float)) / 2
+            return None
+        if ftype == "revolve":
+            if end == "up_to_next" or not solid_profs:
+                return 0
+            a, d = resolve_axis(state, p.get("axis", {}))
+            q = target_point()
+            if q is None and end == "up_to_face" and target.get("kind") == "plane":
+                return 0
+            if q is None:
+                return 0
+            ang = K.angle_about(K.interior_point(solid_profs[0]), q, a, d)
+            if ang < 1e-6 or abs(ang - 180) < 1e-6:
+                return 0
+            return 1 if ang < 180 else -1
+        n0 = np.asarray(BO.profile_normal(state, p, profs), float)
+        n = extrude_way(state, p, n0)
+        cutting = p.get("op", "add") in ("remove", "intersect")
+        if cutting and not p.get("regions"):
+            n = -n                                         # (as run_extrude: cuts from a face go into the part)
+        o = _profile_origin(state, p, profs) + extrude_start_shift(p, extrude_way(state, p, n0))
+        if end == "up_to_face" and target.get("kind") == "plane":
+            pl = resolve_plane(state, target["ref"])
+            pn = np.asarray(pl.normal, float)
+            den = float(n @ pn)
+            if abs(den) < 1e-6:
+                return 0
+            t = float((np.asarray(pl.origin, float) - o) @ pn) / den
+        elif end in ("up_to_face", "up_to_vertex"):
+            q = target_point()
+            if q is None:
+                return 0
+            t = float((q - o) @ n)
+        else:                                              # up to next / up to a part: which way meets it
+            if not solid_profs:
+                return 0
+            pid = target.get("id") if end == "up_to_part" and target.get("kind") == "part" else None
+            if end == "up_to_part" and pid not in state.parts:
+                return 0
+            parts = [state.parts[pid]] if pid else list(state.parts.values())
+            size = _model_size(state, solid_profs) * 2 + 10
+            start = K.interior_point(solid_profs[0])
+            eps = max(size * 1e-6, 1e-5)
+
+            def meets(direction):
+                sweep = K.extrude(solid_profs, direction, size)
+                for pt in parts:
+                    # building onto a part from its own face: that part isn't "the next one" that way
+                    if not cutting and K._point_in(pt.shape, start + direction * eps):
+                        continue
+                    if K.intersects(pt.shape, sweep):
+                        return True
+                return False
+            fwd, back = meets(n), meets(-n)
+            return 0 if fwd == back else (1 if fwd else -1)
+        if abs(t) < 1e-7:
+            return 0
+        return 1 if t > 0 else -1
+    except (K.KernelError, KeyError, IndexError, ValueError, TypeError):
+        return 0
+
+
+def _first_point(wire):
+    from . import body_options as BO
+    return BO._ends(wire)[0]
+
+
 def _sweep_up_to(state, p, face, kind, how):
     """One profile swept (extrude: along direction `how`; revolve: about axis `how` = (point, dir)) until it
     meets what p["up_to"] names: the next part in the way, a face (or plane), a part, or a vertex.
@@ -2381,7 +3295,8 @@ def _sweep_up_to(state, p, face, kind, how):
     end = p.get("end")
     target = p.get("up_to") or {}
     offset = float(p.get("offset", 0.0) or 0.0)
-    start = K.interior_point(face)
+    sheet = face.ShapeType() != 4             # a curve (wire) making a surface, not a face making a solid
+    start = _first_point(face) if sheet else K.interior_point(face)     # a point on the profile
     size = _model_size(state, [face]) * 2 + 10
 
     if kind == "extrude":
@@ -2389,12 +3304,18 @@ def _sweep_up_to(state, p, face, kind, how):
 
         def sweep_long():
             return K.extrude([face], d, size, with_history=True)
+
+        def far_end():
+            return K.translate(face, d * size)
         seed = start + d * max(size * 1e-5, 1e-4)
     else:
         ap, ad = np.asarray(how[0], float), np.asarray(how[1], float)
 
         def sweep_long():
             return K.revolve([face], ap, ad, 359.0, with_history=True)
+
+        def far_end():
+            return K.rotate(face, ap, ad, 359.0)
         step = 0.05 if np.linalg.norm(np.cross(start - ap, ad)) > 1e-9 else 0.0
         seed = K.rotate_point(start, ap, ad, step)
 
@@ -2405,11 +3326,11 @@ def _sweep_up_to(state, p, face, kind, how):
         if kind == "extrude":
             depth = float((q - start) @ d) - offset
             if depth <= 1e-9:
-                raise K.KernelError("That vertex is behind the profile — tick Opposite direction")
+                raise K.KernelError("That vertex is behind the profile — click the direction arrow to flip it")
             return (*K.extrude([face], d, depth, with_history=True), [])
         ang = K.angle_about(start, q, ap, ad)
         if ang <= 1e-6:
-            raise K.KernelError("That vertex is behind the profile — tick Opposite direction")
+            raise K.KernelError("That vertex is behind the profile — click the direction arrow to flip it")
         return (*K.revolve([face], ap, ad, ang, with_history=True), [])
 
     if end == "up_to_face":
@@ -2430,7 +3351,23 @@ def _sweep_up_to(state, p, face, kind, how):
             raise K.KernelError("There are no parts for it to reach")
         tool = K.compound([pt.shape for pt in state.parts.values()])
     long_body, hist = sweep_long()
-    return K.keep_piece_from(long_body, tool, seed, hist)
+    if sheet:                       # a curve making a surface (upstream): no history through the trim
+        body, hist, ends = K.keep_sheet_from(long_body, tool, face), None, []
+    else:
+        body, hist, ends = K.keep_piece_from(long_body, tool, seed, hist)
+    if K.reaches_end(body, far_end()):                      # it went round what should stop it (#179)
+        raise K.KernelError("What it goes up to covers only part of the profile, so it can't stop there — use a "
+                            "smaller profile, or another end type such as Up to face")
+    if kind == "extrude" and end in ("up_to_part", "up_to_next") and abs(offset) > 1e-12:
+        # stop short by: the extrusion less its last `offset` along the way it goes (#77). The trim has no history
+        # to name from, so the piece's faces are named by the lower/upper passes only.
+        if offset < 0:
+            raise K.KernelError("Up to part / next can only stop short (a positive offset)")
+        short = K.common(body, K.translate(body, -d * offset))
+        if short is None or (not sheet and K.volume(short) <= 1e-9):
+            raise K.KernelError("Stopping that short leaves nothing — use a smaller offset")
+        body, hist, ends = short, None, []
+    return body, hist, ends
 
 
 def _surface_creation(p, what, ends_msg):
@@ -2448,20 +3385,40 @@ def _surface_creation(p, what, ends_msg):
     return True
 
 
+def _body_op(p, surface) -> str:
+    """The boolean a body feature's result goes in with. An upstream-style surface (body_options) has its own
+    `surface_op` (New unless Add is picked); the fork's surfaces and every solid use `op`."""
+    if surface and not _fork_curves(p):
+        return "add" if p.get("surface_op") == "add" else "new"
+    return p.get("op", "add")
+
+
+def _body_profiles(state, p, fid, curve_labels):
+    """(profile faces or wires, thin history, thin seeds) of an Extrude / Revolve: the fork's Thin (`_fork_thin`)
+    and Surface (`_fork_curves`) code where the params are in its form, upstream's body_options otherwise."""
+    from . import body_options as BO
+    creation = BO.creation(p)
+    if creation == "thin" and _fork_thin(p):
+        return _thin_profiles(state, p, fid)
+    if creation == "solid" or (creation == "surface" and _fork_curves(p)):
+        return _profiles(state, p, fid, curve_labels), None, []
+    faces = resolve_regions(state, p.get("regions", []), fid) + [resolve(state, fr, "face")[1]
+                                                                 for fr in p.get("faces", [])]
+    return BO.profiles(state, p, faces), None, []
+
+
 def run_revolve(state, f):
+    from . import body_options as BO
     p = f["params"]
     surface = _surface_creation(p, "revolve", "A surface revolve needs a Full, One direction or Symmetric end")
     curve_labels = []
-    thin = p.get("creation") == "thin"
-    thin_hist, thin_seeds = None, []
-    if thin:
-        profs, thin_hist, thin_seeds = _thin_profiles(state, p, f["id"])
-        if not profs:
-            raise K.KernelError("Select sketch curves or regions to revolve")
-    else:
-        profs = _profiles(state, p, f["id"], curve_labels)
-    if surface and not profs:
-        raise K.KernelError("Select sketch curves to revolve")
+    thin = p.get("creation") == "thin" and _fork_thin(p)
+    profs, thin_hist, thin_seeds = _body_profiles(state, p, f["id"], curve_labels)
+    if not profs:
+        raise K.KernelError("Select sketch curves to revolve" if surface
+                            else "Select sketch curves or regions to revolve" if p.get("creation") == "thin"
+                            else "Select sketch regions or a planar face")
+    op = _body_op(p, surface)
     a, d = resolve_axis(state, p.get("axis", {}))
     for r in (p.get("curves", []) if surface else []):          # a model edge has no sketch plane to check
         sr = state.sketches.get(r.get("sketch"))
@@ -2476,22 +3433,88 @@ def run_revolve(state, f):
     if flip:
         d = -d
     if end in UP_TO:
-        body, named = _named_up_to(state, f["id"], p, profs, "revolve", (a, d), (thin_hist, thin_seeds))
-        apply_body(state, body, p.get("op", "add"), f["id"], p.get("scope"), named)
+        if p.get("mirror_end"):
+            # symmetric (upstream): the same revolve mirrored over the sketch plane (the plane of the profile and
+            # axis). Built from a mirror and a combine, so no history names its faces.
+            body = K.swept_together(profs, lambda prof: _sweep_up_to(state, p, prof, "revolve", (a, d))[0])
+            nn = BO.profile_normal(state, p, profs)
+            nn = np.asarray(nn, float) / np.linalg.norm(nn)
+            x = np.cross(nn, [0, 0, 1] if abs(nn[2]) < 0.9 else [1, 0, 0])
+            pl = K.Plane(_profile_origin(state, p, profs), x / np.linalg.norm(x), nn)
+            body = K.combine([body, K.mirror(body, pl)])
+            named = name_feature(state, f["id"], _profile_names(state, p) + thin_seeds, body, None, "revolve")
+        else:
+            body, named = _named_up_to(state, f["id"], p, profs, "revolve", (a, d), (thin_hist, thin_seeds))
+        apply_body(state, body, op, f["id"], p.get("scope"), named)
         return
-    body, hist = K.revolve(profs, a, d, angle, symmetric=(end == "symmetric"), with_history=True)
-    seeded = _curve_names(f["id"], profs, curve_labels) if surface else None
+    back = 0.0
+    if end == "two":                                   # two directions (upstream): angle one way, angle2 the other
+        back = float(p.get("angle2", 90))
+        if angle + back > 360 + 1e-9:
+            raise K.KernelError("The two angles add up to more than 360°")
+        angle += back
+    body, hist = K.revolve(profs, a, d, angle, symmetric=(end == "symmetric"), back=back, with_history=True)
+    seeded = _curve_names(f["id"], profs, curve_labels) if surface and curve_labels else None
     named = name_feature(state, f["id"], _profile_names(state, p) + ([seeded] if seeded else []) + thin_seeds,
                          body, K._chain(thin_hist, hist) if thin else hist, "revolve")
-    apply_body(state, body, p.get("op", "add"), f["id"], p.get("scope"), named)
+    apply_body(state, body, op, f["id"], p.get("scope"), named)
 
 
-def _group_by_part(state, refs, kind):
+def _group_by_part(state, refs, kind, lost=None):
+    """{part id: [faces / edges]} the references name. With `lost` (a list), a reference that can't be found any
+    more is noted there (its index) and left out, rather than failing the feature (#111)."""
     groups = {}
-    for r in refs:
-        pid, sub = resolve(state, r, kind)
-        _need_solid_part(state, pid)
-        groups.setdefault(pid, []).append(sub)
+    for i, r in enumerate(refs):
+        try:
+            pieces = resolve_pieces(state, r, kind)
+        except K.KernelError:
+            if lost is None:
+                raise
+            lost.append(i)
+            continue
+        for pid, sub in pieces:
+            _need_solid_part(state, pid)
+            got = groups.setdefault(pid, [])
+            if not any(sub.IsSame(x) for x in got):
+                got.append(sub)
+    return groups
+
+
+def _note_lost(state, f, lost, total, what="edges"):
+    """A fillet or chamfer that left out picks it can't find any more (#111): it still rounds the rest, and says so
+    (orange in the feature list); with none of them left it fails."""
+    if not lost:
+        return
+    if len(lost) >= total:
+        raise K.KernelError(f"None of the {what} picked can be found any more (the part has changed) — edit it and "
+                            f"pick them again")
+    state.warnings[f["id"]] = (f"{len(lost)} of the {total} {what} picked can't be found any more (the part has "
+                               f"changed), so they were left out — edit it to pick them again or take them out")
+
+
+def _drop_smooth(state, f, groups, what="round"):
+    """Smooth joins picked — where an earlier round meets a flat face — have no corner to round or chamfer, and
+    OpenCascade quietly does nothing with them (#150 case 9): leave them out and say so; with only those picked,
+    it's an error that says what to do instead."""
+    total = sum(len(es) for es in groups.values())
+    dropped = 0
+    for pid in list(groups):
+        es = groups[pid]
+        flags = K.smooth_edges(state.parts[pid].shape, es)
+        keep = [e for e, sm in zip(es, flags) if not sm]
+        dropped += len(es) - len(keep)
+        if keep:
+            groups[pid] = keep
+        else:
+            del groups[pid]
+    if dropped and not groups:
+        raise K.KernelError(f"Those edges are smooth joins (where a round meets a flat face), so there is no corner "
+                            f"to {what} — to make an earlier round bigger, edit that fillet instead")
+    if dropped:
+        msg = (f"{dropped} of the {total} edges picked are smooth joins (where a round meets a flat face), so there "
+               f"was no corner to {what} there — they were left out")
+        old = state.warnings.get(f["id"])
+        state.warnings[f["id"]] = f"{old}; {msg}" if old else msg
     return groups
 
 
@@ -2517,7 +3540,9 @@ def _attach_failure_refs(err, state, pid, part):
 
 def run_fillet(state, f):
     p = f["params"]
-    groups = _group_by_part(state, p.get("edges", []), "edge")
+    lost = []
+    groups = _group_by_part(state, p.get("edges", []), "edge", lost)
+    _note_lost(state, f, lost, len(p.get("edges", [])))
     if not groups:
         raise K.KernelError("Select edges to fillet")
     variable = p.get("fillet_type") == "variable"
@@ -2542,23 +3567,64 @@ def run_fillet(state, f):
                 err.element_name = getattr(exc, "element_name", None)
                 raise err from exc
             vradii.append((pos, float(r)))
+    groups = _drop_smooth(state, f, groups)
     for pid, es in groups.items():
         part = state.parts[pid]
+        r = float(p.get("radius", 1))
+        r2 = float(p.get("radius2", 1)) if p.get("variable") else None      # upstream: radius r -> r2 along the edge
+        propagate = p.get("tangent", True) is not False
         try:
             es, warns = K.fillet_prechecks(part.shape, es)      # a seam or smooth edge is left out, with a warning
             for w in warns:
                 import logging
                 logging.getLogger(__name__).warning("fillet %s: %s", f["id"], w)
-            if variable:
-                res, hist = K.fillet_variable(part.shape, es, float(p.get("radius", 1)), vradii, with_history=True)
+            if variable:                                         # the fork's radius by vertex
+                res, hist = K.fillet_variable(part.shape, es, r, vradii, with_history=True)
+                state.blends.pop(pid, None)
+            elif not propagate:
+                res, hist = K.fillet(part.shape, es, r, r2, propagate=False, with_history=True)
+                state.blends.pop(pid, None)
             else:
-                res, hist = K.fillet(part.shape, es, float(p.get("radius", 1)), with_history=True)
+                try:
+                    res, hist = K.fillet(part.shape, es, r, r2, with_history=True)
+                    state.blends[pid] = {"base": part.shape, "specs": [(e, r, r2) for e in es], "result": res}
+                except K.BlendStuck:
+                    raise
+                except K.KernelError as err:
+                    # redone together with the part's last fillet (upstream): no single history to name from
+                    res, hist = _fillet_into_corner(state, pid, es, r, r2), None
+                    if res is None:
+                        raise err
         except K.KernelError as err:
             _attach_failure_refs(err, state, pid, part)
             raise
+        # (the volume alone can stay the same: inside corners add just what outside ones take away, #179)
+        if math.isclose(K.volume(res), K.volume(part.shape), rel_tol=1e-9, abs_tol=1e-9) and math.isclose(
+                K.mass_props(res)["area"], K.mass_props(part.shape)["area"], rel_tol=1e-9, abs_tol=1e-9):
+            raise K.KernelError("The fillet didn't change the part — pick sharp edges to round")   # (#150)
         named = name_feature(state, f["id"], [pid], res, hist, "fillet")
         state.parts[pid] = Part(pid, part.name, res, part.color)
         state.set_named(pid, named)
+
+
+def _fillet_into_corner(state, pid, es, r, r2):
+    """A fillet OpenCascade can't add on its own — typically an edge running into a corner an earlier fillet
+    rounded, with a radius as big as that fillet's or bigger (Onshape's kernel lets it overflow into the round).
+    If the part's last change was a fillet, do both together on the part as it was before it: rounded in one go,
+    OpenCascade blends the corner. Fillet 1 and Fillet 2 stay separate features. None if that doesn't apply."""
+    rec = state.blends.get(pid)
+    part = state.parts[pid]
+    if rec is None or not rec["result"].IsSame(part.shape):
+        return None                         # something else has changed the part since that fillet
+    mapped = K.edges_on(rec["base"], es)
+    if mapped is None:
+        return None                         # an edge the earlier fillet made: there's nothing to redo it on
+    specs = rec["specs"] + [(e, r, r2) for e in mapped]
+    out = K.fillet_specs(rec["base"], specs)
+    if out is None:
+        return None
+    state.blends[pid] = {"base": rec["base"], "specs": specs, "result": out}
+    return out
 
 
 def _chamfer_faces(state, pid, edges, flip):
@@ -2583,18 +3649,28 @@ def _chamfer_faces(state, pid, edges, flip):
 
 def run_chamfer(state, f):
     p = f["params"]
-    groups = _group_by_part(state, p.get("edges", []), "edge")
+    lost = []
+    groups = _group_by_part(state, p.get("edges", []), "edge", lost)
+    _note_lost(state, f, lost, len(p.get("edges", [])))
+    if groups:
+        groups = _drop_smooth(state, f, groups, "chamfer")
     if not groups:
         raise K.KernelError("Select edges to chamfer")
-    kind = p.get("chamfer_type") or "equal"
+    # the fork saves the type as `chamfer_type`, upstream as `type`: both are read
+    kind = (p.get("chamfer_type") if "chamfer_type" in p else p.get("type")) or "equal"
     for pid, es in groups.items():
         part = state.parts[pid]
-        if kind == "equal":
-            res, hist = K.chamfer(part.shape, es, float(p.get("distance", 1)), with_history=True)
-        else:
+        tp = p.get("tangent")                     # None: a chamfer from before the option (see K.chamfer)
+        tp = None if tp is None else bool(tp)
+        if "chamfer_type" in p and kind != "equal":
+            # the fork's form: the measured face is chosen by element name (_chamfer_faces), so a rebuild keeps it
             second = float(p.get("distance2", 1)) if kind == "two" else float(p.get("angle", 45))
-            res, hist = K.chamfer(part.shape, es, float(p.get("distance", 1)), with_history=True, kind=kind,
-                                  second=second, faces=_chamfer_faces(state, pid, es, bool(p.get("flip"))))
+            res, hist = K.chamfer(part.shape, es, float(p.get("distance", 1)), propagate=tp, with_history=True,
+                                  kind=kind, second=second, faces=_chamfer_faces(state, pid, es, bool(p.get("flip"))))
+        else:
+            # upstream's form: `type`, with Flip picking which face is measured from
+            res, hist = K.chamfer(part.shape, es, float(p.get("distance", 1)), kind, float(p.get("distance2", 1)),
+                                  float(p.get("angle", 45)), bool(p.get("flip")), tp, with_history=True)
         named = name_feature(state, f["id"], [pid], res, hist, "chamfer")
         state.parts[pid] = Part(pid, part.name, res, part.color)
         state.set_named(pid, named)
@@ -2910,37 +3986,86 @@ def _repeat_features(state, f, copies, op):
     index (an int, a pair for a grid, or None for the single copy of a mirror), move(shape) is
     (moved shape, its history). Each copy of a piece is named from the piece's map under the tag
     `<feature id>_<k>` (`_pattern_instance_name`), as a whole-part pattern's copies are, so the faces
-    of copy 3 keep their names when the count changes."""
-    changes = _feature_changes(state, f["id"], f["params"].get("features", []))
-    adds, rems = {}, {}            # part id -> [(shape, names)] of every copy of what was added / removed
-    for k, move in copies:
-        for pid, add, add_n, rem, rem_n in changes:
-            for piece, piece_n, into in ((add, add_n, adds), (rem, rem_n, rems)):
-                if piece is not None:
-                    c, h = move(piece)
-                    into.setdefault(pid, []).append(
-                        (c, _pattern_instance_name(state, f["id"], piece_n, c, h, op, k)))
-    for pid in list(adds) + [q for q in rems if q not in adds]:
-        part = state.parts.get(pid)
-        if part is None:                      # the feature made a part that has since gone: new parts
-            for s_, _ in adds.get(pid, []):
-                for sol in K.bodies(s_):
-                    state.new_part(sol, f["id"], surface=K.is_surface(sol))
+    of copy 3 keep their names when the count changes.
+
+    One feature after another in the order they were made, whatever order they were picked in, so a boss
+    standing in a pocket isn't cut away by the pocket's copy (upstream #179)."""
+    made = {fid: i for i, fid in enumerate(state.history)}
+    fids = sorted(f["params"].get("features", []), key=lambda fid: made.get(fid, -1))
+    changes = _feature_changes(state, f["id"], fids)
+    shapes = {}                    # part id -> (shape, element map) so far
+    for pid, add, add_n, rem, rem_n in changes:
+        if pid not in state.parts:            # the feature made a part that has since gone: new parts
+            if add is not None:
+                for k, move in copies:
+                    for sol in K.bodies(move(add)[0]):
+                        state.new_part(sol, f["id"], surface=K.is_surface(sol))
             continue
         # through the named boolean helpers, so the part keeps its element names (as apply_body does)
-        shape, named = part.shape, state.named(pid)
-        for pieces, how, boolean in ((adds.get(pid), "fuse", K.fuse), (rems.get(pid), "cut", K.cut)):
-            if not pieces:
+        shape, named = shapes.get(pid, (state.parts[pid].shape, state.named(pid)))
+        for piece, piece_n, how, boolean in ((add, add_n, "fuse", K.fuse), (rem, rem_n, "cut", K.cut)):
+            if piece is None:
                 continue
+            pieces = []
+            for k, move in copies:
+                c, h = move(piece)
+                pieces.append((c, _pattern_instance_name(state, f["id"], piece_n, c, h, op, k)))
             tool, h = K.fuse_all([c for c, _ in pieces], with_history=True)
             tool_n = name_feature(state, f["id"], [n for _, n in pieces], tool, h, "fuse_all", stamp=False)
             shape, h = boolean(shape, tool, with_history=True)
             named = name_feature(state, f["id"], [named, tool_n], shape, h, how, stamp=False)
-        set_part_shape(state, part, shape, named)
+        shapes[pid] = (shape, named)
+    for pid, (shape, named) in shapes.items():
+        set_part_shape(state, state.parts[pid], shape, named)
 
 
 def _features_mode(p):
     return p.get("type") == "features"
+
+
+def face_feature_bodies(state, refs):
+    """For 'pattern / mirror faces': the material the picked faces make — a boss, rib or pocket — found by healing
+    those faces away (as Delete face does) and comparing. {part id: (added material, removed material)}."""
+    out = {}
+    for pid, fs in _group_by_part(state, refs, "face").items():
+        part = state.parts[pid]
+        healed = K.delete_faces(part.shape, fs, "heal")
+        added = K.cut(part.shape, healed)
+        removed = K.cut(healed, part.shape)
+        add_s, rem_s = K.solids(added), K.solids(removed)
+        if not add_s and not rem_s:
+            raise K.KernelError("Those faces don't make a boss or pocket that can be repeated — pick all the "
+                                "faces of one (e.g. a boss's side and top)")
+        out[pid] = (K.compound(add_s) if add_s else None, K.compound(rem_s) if rem_s else None)
+    if not out:
+        raise K.KernelError("Select the faces to repeat")
+    return out
+
+
+def repeat_faces(state, p, moves):
+    """Copy the material made by the picked faces with each of `moves` (shape -> moved shape), into its part."""
+    for pid, (added, removed) in face_feature_bodies(state, p.get("faces", [])).items():
+        part = state.parts[pid]
+        shape = part.shape
+        for mv in moves:
+            if added is not None:
+                shape = K.fuse(shape, mv(added))
+        for mv in moves:
+            if removed is not None:
+                shape = K.cut(shape, mv(removed))
+        set_part_shape(state, part, shape)
+
+
+def _faces_mode(p):
+    return p.get("type") == "faces"
+
+
+def _carry_frames(state, made):
+    """Copies of frame segments (a mirror, a pattern) are frame segments too, so the cut list counts them.
+    made: [(the part copied, its copy's shape, the move that made it)]."""
+    if state.frames:
+        from . import frames as FR
+        FR.carry_copies(state, made)
 
 
 def run_mirror(state, f):
@@ -2948,6 +4073,10 @@ def run_mirror(state, f):
     if _features_mode(p):
         plane = resolve_plane(state, p["plane"])
         _repeat_features(state, f, [(None, lambda s_: K.mirror(s_, plane, with_history=True))], "mirror")
+        return
+    if _faces_mode(p):
+        plane = resolve_plane(state, p["plane"])
+        repeat_faces(state, p, [lambda s_: K.mirror(s_, plane)])
         return
     ids = _selected_parts(state, p)
     plane = resolve_plane(state, p["plane"])
@@ -2957,7 +4086,9 @@ def run_mirror(state, f):
         named.append(name_feature(state, f["id"], [i], body, h, "mirror"))
         bodies.append(body)
     body = K.compound(bodies)
-    apply_body(state, body, p.get("op", "add"), f["id"], ids if p.get("op", "add") == "add" else None, named)
+    op = p.get("op", "add")
+    apply_body(state, body, op, f["id"], p.get("scope") or (ids if op == "add" else None), named)
+    _carry_frames(state, [(i, b, lambda s_: K.mirror(s_, plane)) for i, b in zip(ids, bodies)])
 
 
 def _pattern_instance_name(state, fid, pid, copy, history, op, k):
@@ -2973,65 +4104,72 @@ def _pattern_instance_name(state, fid, pid, copy, history, op, k):
     return name_feature(state, f"{fid}_{tag}", [pid], copy, history, op)
 
 
+def _linear_grid(state, p, sp):
+    """The linear pattern's second direction: (count 2, unit direction 2, spacing 2), or (1, 0, 0) without one.
+    Upstream turns it on with `second` (`direction2`); the fork with `dir2_on` (`dir2`) and a count 2 above 1. A
+    fork file from before `dir2_on` existed had the grid whenever count 2 was above 1."""
+    if p.get("second"):
+        _, d2 = resolve_axis(state, p.get("direction2") or p.get("dir2") or {"kind": "std", "name": "Y"})
+        n2, sp2 = int(p.get("count2", 2)), float(p.get("spacing2", 20))
+        if n2 < 1:
+            raise K.KernelError("Second count must be at least 1")
+    else:
+        n2 = int(p.get("count2", 1))
+        if not (n2 > 1 and p.get("dir2_on", "second" not in p)):
+            return 1, np.zeros(3), 0.0
+        _, d2 = resolve_axis(state, p.get("dir2") or {"kind": "std", "name": "Y"})
+        sp2 = float(p.get("spacing2", sp))
+    d2 = np.asarray(d2, float)
+    return n2, (-d2 if p.get("flip2") else d2), sp2
+
+
 def run_linear_pattern(state, f):
     p = f["params"]
-    ids = [] if _features_mode(p) else _selected_parts(state, p)
+    ids = [] if _features_mode(p) or _faces_mode(p) else _selected_parts(state, p)
     dref = p.get("direction", {"kind": "std", "name": "X"})
     _, d = resolve_axis(state, dref)
     if p.get("flip"):
         d = -d
     n = int(p.get("count", 3))
     sp = float(p.get("spacing", 20))
-    n2 = int(p.get("count2", 1))
-    grid = n2 > 1 and p.get("dir2_on", True)
-    if grid:
-        _, d2 = resolve_axis(state, p.get("dir2") or {"kind": "std", "name": "Y"})
-        if p.get("flip2"):
-            d2 = -d2
-        sp2 = float(p.get("spacing2", sp))
+    # a second direction makes a grid: every step one way combined with every step the other way
+    n2, d2, sp2 = _linear_grid(state, p, sp)
+    steps = [(k1, k2) for k1 in range(n) for k2 in range(n2) if (k1, k2) != (0, 0)]
+    if not steps:
+        raise K.KernelError("Count must be at least 2")
+
+    def index(k1, k2):
+        return (k1, k2) if n2 > 1 else k1      # a single index keeps the names a one-way pattern always had
+
+    if _faces_mode(p):                          # upstream: repeat a boss or pocket picked by its faces
+        repeat_faces(state, p, [lambda s_, v=d * sp * k1 + d2 * sp2 * k2: K.translate(s_, v) for k1, k2 in steps])
+        return
     if _features_mode(p):
-        if grid:        # the second direction applies to repeated features as it does to parts
-            if n * n2 < 2:
-                raise K.KernelError("Count must be at least 2")
-            _repeat_features(state, f, [((k1, k2), lambda s_, v=d * sp * k1 + d2 * sp2 * k2:
-                                         K.pattern_translate(s_, v, with_history=True))
-                                        for k1 in range(n) for k2 in range(n2) if (k1, k2) != (0, 0)],
-                             "linear_pattern")
-            return
-        if n < 2:
-            raise K.KernelError("Count must be at least 2")
-        _repeat_features(state, f, [(k, lambda s_, k=k: K.pattern_translate(s_, d * sp * k, with_history=True))
-                                    for k in range(1, n)], "linear_pattern")
+        _repeat_features(state, f, [(index(k1, k2), lambda s_, v=d * sp * k1 + d2 * sp2 * k2:
+                                     K.pattern_translate(s_, v, with_history=True)) for k1, k2 in steps],
+                         "linear_pattern")
         return
-    if grid:
-        copies, named = [], []
-        for i in ids:
-            for k1 in range(n):
-                for k2 in range(n2):
-                    if k1 == 0 and k2 == 0:
-                        continue      # the seed is instance (0, 0)
-                    c, h = K.pattern_translate(state.parts[i].shape, d * sp * k1 + d2 * sp2 * k2,
-                                               with_history=True)
-                    named.append(_pattern_instance_name(state, f["id"], i, c, h, "linear_pattern", (k1, k2)))
-                    copies.append(c)
-        apply_body(state, K.compound(copies), p.get("op", "add"), f["id"], None, named)
-        return
-    copies, named = [], []
+    copies, named, made = [], [], []
     for i in ids:
-        for k in range(1, n):
-            c, h = K.pattern_translate(state.parts[i].shape, d * sp * k, with_history=True)
-            named.append(_pattern_instance_name(state, f["id"], i, c, h, "linear_pattern", k))
+        for k1, k2 in steps:
+            v = d * sp * k1 + d2 * sp2 * k2
+            c, h = K.pattern_translate(state.parts[i].shape, v, with_history=True)
+            named.append(_pattern_instance_name(state, f["id"], i, c, h, "linear_pattern", index(k1, k2)))
             copies.append(c)
+            made.append((i, c, lambda s_, v=v: K.translate(s_, v)))
     if not copies:
         raise K.KernelError("Count must be at least 2")
-    apply_body(state, K.compound(copies), p.get("op", "add"), f["id"], None, named)
+    apply_body(state, K.compound(copies), p.get("op", "add"), f["id"], p.get("scope"), named)
+    _carry_frames(state, made)
 
 
 def run_circular_pattern(state, f):
     p = f["params"]
-    ids = [] if _features_mode(p) else _selected_parts(state, p)
+    ids = [] if _features_mode(p) or _faces_mode(p) else _selected_parts(state, p)
     a, d = resolve_axis(state, p.get("axis", {"kind": "std", "name": "Z"}))
     n = int(p.get("count", 4))
+    if n < 2:                                  # (before the step: a count of 0 would divide by zero)
+        raise K.KernelError("Count must be at least 2")
     total = float(p.get("angle", 360))
     step = total / n if abs(total - 360) < 1e-9 else total / max(n - 1, 1)
     if _features_mode(p):
@@ -3040,15 +4178,126 @@ def run_circular_pattern(state, f):
         _repeat_features(state, f, [(k, lambda s_, k=k: K.pattern_rotate(s_, a, d, step * k, with_history=True))
                                     for k in range(1, n)], "circular_pattern")
         return
-    copies, named = [], []
+    if _faces_mode(p):                          # upstream: repeat a boss or pocket picked by its faces
+        repeat_faces(state, p, [lambda s_, k=k: K.rotate(s_, a, d, step * k) for k in range(1, n)])
+        return
+    copies, named, made = [], [], []
     for i in ids:
         for k in range(1, n):
             c, h = K.pattern_rotate(state.parts[i].shape, a, d, step * k, with_history=True)
             named.append(_pattern_instance_name(state, f["id"], i, c, h, "circular_pattern", k))
             copies.append(c)
+            made.append((i, c, lambda s_, k=k: K.rotate(s_, a, d, step * k)))
     if not copies:
         raise K.KernelError("Count must be at least 2")
-    apply_body(state, K.compound(copies), p.get("op", "add"), f["id"], None, named)
+    apply_body(state, K.compound(copies), p.get("op", "add"), f["id"], p.get("scope"), named)
+    _carry_frames(state, made)
+
+
+def _pattern_moves(state, f, ids, moves, empty_msg="Count must be at least 2"):
+    """Copy the parts / features / faces of a pattern with each of `moves` (shape -> moved shape)."""
+    p = f["params"]
+    if not moves:
+        raise K.KernelError(empty_msg)
+    if _faces_mode(p):
+        repeat_faces(state, p, moves)
+        return
+    if _features_mode(p):
+        # the fork's _repeat_features takes (index, move -> (shape, history)): these moves keep no history, so the
+        # copies are named by the lower/upper passes only
+        _repeat_features(state, f, [(k, lambda s_, mv=mv: (mv(s_), None)) for k, mv in enumerate(moves, 1)],
+                         f.get("type", "pattern"))
+        return
+    made = [(i, mv(state.parts[i].shape), mv) for i in ids for mv in moves]
+    copies = [shape for _i, shape, _mv in made]
+    if not copies:
+        raise K.KernelError("Select the parts to pattern")
+    apply_body(state, K.compound(copies), p.get("op", "add"), f["id"], p.get("scope"))
+    _carry_frames(state, made)
+
+
+def _pattern_seed_box(state, f, ids):
+    """The middle of what a pattern copies (its parts, the material its features or faces make)."""
+    p = f["params"]
+    if _faces_mode(p):
+        shapes = [s_ for a, r in face_feature_bodies(state, p.get("faces", [])).values() for s_ in (a, r) if s_]
+    elif _features_mode(p):
+        shapes = [s_ for _pid, a, _an, r, _rn in _feature_changes(state, f["id"], p.get("features", [])) for s_ in (a, r)
+                  if s_]
+    else:
+        shapes = [state.parts[i].shape for i in ids]
+    if not shapes:
+        raise K.KernelError("Select what to pattern")
+    lo, hi = K.bbox(K.compound(shapes))
+    return (np.asarray(lo, float) + np.asarray(hi, float)) / 2
+
+
+def run_curve_pattern(state, f):
+    """Copies spaced along a path (sketch curves or edges), turning with it as Onshape's Curve pattern does (or
+    keeping their orientation). The first copy is the seed where it is; the others move as the path's start
+    would move to each place along it."""
+    p = f["params"]
+    ids = [] if _features_mode(p) or _faces_mode(p) else _selected_parts(state, p)
+    if not p.get("path"):
+        raise K.KernelError("Pick the path to pattern along")
+    wire = _path_wire(state, p["path"])
+    n = int(p.get("count", 4))
+    if n < 2:
+        raise K.KernelError("Count must be at least 2")
+    _f, length, closed = K.wire_frames(wire, [0.0])
+    if p.get("spacing_mode", "fit") == "distance":
+        step = float(p.get("spacing", 20))
+        if step <= 0:
+            raise K.KernelError("Spacing must be more than 0")
+        if step * (n - 1) > length + 1e-6:
+            raise K.KernelError(f"{n} copies {step:g} mm apart need a path {step * (n - 1):g} mm long; "
+                                f"this one is {length:.4g} mm")
+    else:
+        step = length / n if closed else length / (n - 1)       # spread along it all (round a closed one)
+    frames, _l, _c = K.wire_frames(wire, [step * k for k in range(n)], bool(p.get("flip")))
+    (p0, t0), rest = frames[0], frames[1:]
+    normal = None                                       # a flat path turns everything about its plane's normal
+    samples, _l, _c = K.wire_frames(wire, np.linspace(0, length, 24))
+    sp = np.array([q for q, _t in samples])
+    sp = sp - sp.mean(axis=0)
+    _u, sv, vt = np.linalg.svd(sp)
+    if sv[0] > 1e-9 and sv[-1] < 1e-6 * sv[0]:
+        normal = vt[-1]
+    moves = []
+    for q, t in rest:
+        ang, axis = 0.0, None
+        if not p.get("keep_orientation"):
+            if normal is not None:
+                ang = math.degrees(math.atan2(float(np.cross(t0, t) @ normal), float(t0 @ t)))
+                axis = normal
+            else:
+                cr = np.cross(t0, t)
+                if np.linalg.norm(cr) > 1e-9:
+                    axis = cr / np.linalg.norm(cr)
+                    ang = math.degrees(math.atan2(np.linalg.norm(cr), float(t0 @ t)))
+        if axis is None or abs(ang) < 1e-9:
+            moves.append(lambda s_, v=q - p0: K.translate(s_, v))
+        else:
+            moves.append(lambda s_, v=q - p0, a=ang, ax=axis: K.transform(s_, v, p0, ax, a))
+    _pattern_moves(state, f, ids, moves)
+
+
+def run_point_pattern(state, f):
+    """A copy at each picked point (vertices or sketch points): moved by how far each point is from the reference
+    point — or, with none picked, from the middle of what's copied."""
+    p = f["params"]
+    ids = [] if _features_mode(p) or _faces_mode(p) else _selected_parts(state, p)
+    locs = p.get("locations") or []
+    if not locs:
+        raise K.KernelError("Pick the points to copy to")
+    ref = p.get("reference")
+    origin = resolve_point(state, ref) if ref else _pattern_seed_box(state, f, ids)
+    moves = []
+    for r in locs:
+        v = resolve_point(state, r) - origin
+        if np.linalg.norm(v) > 1e-9:                    # the seed's own place: it's already there
+            moves.append(lambda s_, v=v: K.translate(s_, v))
+    _pattern_moves(state, f, ids, moves, "Pick points away from the reference point")
 
 
 def run_boolean(state, f):
@@ -3065,15 +4314,43 @@ def run_boolean(state, f):
         keep = state.parts[allp[0]]
         shape, maps = keep.shape, [state.named(keep.id)]
         for i in allp[1:]:
-            other = state.named(i)
-            shape, h = K.fuse(shape, state.parts.pop(i).shape, with_history=True)
+            if p.get("keep_tools"):             # Keep tools (#84): the parts stay as they were
+                other_part, other = state.parts[i], state.named(i)
+            else:
+                other = state.named(i)
+                other_part = state.parts.pop(i)
+            shape, h = K.fuse(shape, other_part.shape, with_history=True)
             maps = [name_feature(state, f["id"], maps + [other], shape, h, "fuse", stamp=False)]
+        if p.get("keep_tools"):
+            # Keep tools (#84): the parts stay as they were, and the union is a new part
+            state.set_named(state.new_part(shape, f["id"]).id, maps[0])
+            return
         set_part_shape(state, keep, shape, maps[0])
         return
     if not tools or not targets:
         raise K.KernelError("Select tool and target parts")
-    body = K.compound([state.parts[i].shape for i in tools])
-    tool_names = [state.named(i) for i in tools]
+    shapes = [state.parts[i].shape for i in tools]
+    if p.get("offset"):
+        # Onshape's Offset (#84): the tools grow (Opposite direction: shrink) before they cut — all their faces, or
+        # the faces picked — e.g. a clearance round a part subtracted from another
+        dist = float(p.get("offset_dist", 0.0) or 0.0) * (-1 if p.get("offset_flip") else 1)
+        if abs(dist) > 1e-12:
+            if p.get("offset_all", True):
+                shapes = [K.offset_solid(sh, dist) for sh in shapes]
+            else:
+                picked = {}
+                for r in p.get("offset_faces") or []:
+                    pid, face = resolve(state, r, "face")
+                    if pid not in tools:
+                        raise K.KernelError("Pick faces of the tool parts to offset")
+                    picked.setdefault(pid, []).append(face)
+                if not picked:
+                    raise K.KernelError("Pick the tool faces to offset (or tick Offset all)")
+                shapes = [K.offset_solid(state.parts[i].shape, dist, picked[i]) if i in picked
+                          else state.parts[i].shape for i in tools]
+    body = K.compound(shapes)
+    # a tool's element map still describes it unless the offset rebuilt it
+    tool_names = [state.named(i) if s_ is state.parts[i].shape else None for i, s_ in zip(tools, shapes)]
     if not p.get("keep_tools"):
         for i in tools:
             state.parts.pop(i)
@@ -3131,6 +4408,8 @@ def run_import(state, f):
 
 def _read_import(p):
     """[(shape, name or None, colour or None, {face index: colour})] read from the imported file itself."""
+    if p.get("brep"):              # saved as exact geometry (upstream): no STEP to translate
+        return [(shape, name, color, fcols) for shape, name, color, fcols in K.unpack_import(p["brep"], p.get("meta") or [])]
     if p.get("blob"):           # the imported file in the blobs (I4.9): PartStudioDoc.compute hands in `get`
         try:
             data = p["resolved"](p["blob"])
@@ -3370,44 +4649,264 @@ def _tool_names(state, fid, shape, label):
         return N.seed(shape, fid, N.OP_MAKER, labels)
     except N.NamingError:
         return N.NamedShape(shape, {})
+def hole_places(state, p):
+    """Where the holes go: [(world centre, sketch plane normal, circle diameter or None, flipped?)] — every point
+    and circle centre of the chosen sketch, then the sketch points picked one by one (from any sketches)."""
+    out = []
+    flips = [np.asarray(resolve_point(state, r), float) for r in p.get("flip_points") or [] if _ok_point(state, r)]
+
+    def flipped(c):
+        return any(float(np.linalg.norm(c - q)) < 1e-6 for q in flips)
+
+    def add(c, n, size):
+        c = np.asarray(c, float)
+        if any(float(np.linalg.norm(c - q[0])) < 1e-6 for q in out):
+            return                                  # the same place twice (a point picked from the chosen sketch)
+        out.append((c, np.asarray(n, float), size, flipped(c)))
+    sk = state.sketches.get(p.get("sketch")) if p.get("sketch") else None
+    if p.get("sketch") and sk is None:
+        raise K.KernelError("The sketch with the hole centres is gone — pick another, or pick points")
+    if sk is not None:
+        centres, sizes = hole_centres(sk.sketch)
+        for (u, v), size in zip(centres, sizes):
+            add(sk.plane.to_world(u, v), sk.plane.normal, size)
+    for ref in p.get("points") or []:
+        if ref.get("kind") != "sketch_point":
+            raise K.KernelError("Holes go at sketch points — pick points or circle centres in a sketch")
+        sr = state.sketches.get(ref.get("sketch"))
+        if sr is None or ref.get("point") not in sr.sketch.points:
+            raise K.KernelError("A picked hole point is gone (its sketch changed) — pick it again")
+        size = next((2 * float(e["r"]) for e in sr.sketch.entities.values()
+                     if e["type"] == "circle" and e.get("c") == ref["point"] and not e.get("construction")), None)
+        add(sr.plane.to_world(*sr.sketch.points[ref["point"]]), sr.plane.normal, size)
+    return out
+
+
+def _ok_point(state, ref):
+    try:
+        resolve_point(state, ref)
+        return True
+    except K.KernelError:
+        return False
+
+
+def nut_dims(p):
+    """(nut kind, width across flats, thickness), with the print clearance added; None for no nut pocket."""
+    kind = p.get("nut", "none")
+    if kind not in ("hex", "square"):
+        return None
+    table = HEX_NUT if kind == "hex" else SQUARE_NUT
+    size = p.get("size", "M4")
+    if p.get("standard") in ("clearance", "tapped") and size in table and not p.get("nut_own"):
+        w, t = table[size]
+    else:
+        w, t = float(p.get("nut_width", 7.0)), float(p.get("nut_thickness", 3.2))
+    c = float(p.get("nut_clearance", 0.0) or 0.0)
+    if w <= 0 or t <= 0:
+        raise K.KernelError("The nut's width and thickness must be positive")
+    return kind, w + 2 * c, t + c
+
+
+def _nut_pocket(p, nut, c, d, hd, depth, through, shapes, big):
+    """A hex or square pocket for a nut around the hole at c (going along d): measured from where the hole goes
+    into the material or from where it comes out (through several parts: the last one), at an offset; as thick as
+    the nut, a set depth, or right out to that face (to slide the nut in)."""
+    kind, w, t = nut
+    rn = w / math.sqrt(3.0) if kind == "hex" else w / math.sqrt(2.0)      # the nut's corner radius
+    # where the whole nut is in the material (#80): on a curved face the pocket goes deep enough that every part
+    # of the nut is at least its thickness in — measured from the innermost point of the face under it
+    reach = _footprint_reach(shapes, c, d, rn)
+    if reach is None:
+        raise K.KernelError("The hole doesn't go into any part, so there's nowhere for the nut")
+    (z_in, z_in_outer), (z_out, z_out_outer) = reach
+    open_out = through or z_out <= depth + 1e-9     # (a blind hole's far end is in the material: nothing to open)
+    if not open_out:
+        z_out = z_out_outer = min(z_out, depth)
+    open_in = z_in_outer > 1e-9 or not any(K.material_at(sh, c - d * 1e-3) for sh in shapes)
+    off = float(p.get("nut_offset", 0.0) or 0.0)
+    mode = p.get("nut_depth_mode", "nut")
+    thick = float(p.get("nut_depth", t) or t) if mode == "blind" else t
+    if thick <= 0:
+        raise K.KernelError("The nut pocket's depth must be positive")
+    clear = max(rn, 1.0)
+    if p.get("nut_from", "start") == "end":
+        z1 = z_out - off
+        z0 = z1 - thick
+        if mode == "through":
+            z0, z1 = z1 - thick, z_out + big * 0.01 + 1.0
+        elif off <= 1e-9 and open_out:
+            z1 = max(z1, z_out_outer + clear)        # open right out of a curved face (the nut goes in there)
+    else:
+        z0 = z_in + off
+        z1 = z0 + thick
+        if mode == "through":
+            z0 = z_in - big * 0.01 - 1.0
+        elif off <= 1e-9 and open_in:
+            z0 = min(z0, z_in_outer - clear)
+    if z1 - z0 <= 1e-9:
+        raise K.KernelError("The nut pocket has no depth")
+    # the nut's flats line up with the sketch's x direction, turned by the angle asked for
+    x = np.cross(d, [0, 0, 1.0]) if abs(d[2]) < 0.9 else np.cross(d, [1.0, 0, 0])
+    x = x / np.linalg.norm(x)
+    y = np.cross(d, x)
+    a = math.radians(float(p.get("nut_angle", 0.0) or 0.0))
+    x, y = x * math.cos(a) + y * math.sin(a), y * math.cos(a) - x * math.sin(a)
+    if kind == "hex":
+        r = w / math.sqrt(3.0)                         # corner radius of a hexagon w across the flats
+        pts = [x * r * math.cos(math.radians(30 + 60 * i)) + y * r * math.sin(math.radians(30 + 60 * i))
+               for i in range(6)]
+    else:
+        pts = [(x * sx + y * sy) * (w / 2) for sx, sy in ((1, 1), (-1, 1), (-1, -1), (1, -1))]
+    base = c + d * z0
+    return K.prism_from_points([base + q for q in pts], d * (z1 - z0))
+
+
+def _hole_depth_up_to(state, p, c, d, shapes):
+    """How deep a hole at c (going along d) goes for an up-to end: to where it next comes out of the material,
+    or to a face / plane / vertex — less any 'stop short by' offset."""
+    end = p.get("end")
+    target = p.get("up_to") or {}
+    offset = float(p.get("offset", 0.0) or 0.0)
+    if end == "up_to_next":
+        hits = sorted({round(t, 9) for sh in shapes for t in K.ray_hits(sh, c, d) if t > 1e-6})
+        for t in hits:
+            if not any(K.material_at(sh, c + d * (t + 1e-4)) for sh in shapes):
+                return t - offset
+        raise K.KernelError("The hole doesn't come out of the part — use Through all or Blind")
+    if end == "up_to_vertex":
+        if target.get("kind") != "vertex":
+            raise K.KernelError("Pick the vertex the hole goes up to")
+        t = float((resolve_point(state, target["ref"]) - c) @ d)
+    else:
+        if target.get("kind") == "face":
+            _pid, face = resolve(state, target["ref"], "face")
+            surf = K.termination_face(face, 0.0, c)
+        elif target.get("kind") == "plane":
+            surf = K.termination_plane(resolve_plane(state, target["ref"]), 0.0, c)
+        else:
+            raise K.KernelError("Pick the face or plane the hole goes up to")
+        hits = [t for t in K.ray_hits(surf, c, d) if t > 1e-6]
+        if not hits:
+            raise K.KernelError("The hole never reaches that face — pick another")
+        t = hits[0]
+    t -= offset
+    if t <= 1e-6:
+        raise K.KernelError("That is behind the start of the hole")
+    return t
+
+
+def _material_spans(shapes, o, d):
+    """Where a line (o, d) runs through material: [(from, to)] distances along it, in order."""
+    spans = []
+    for sh in shapes:
+        hits = K.ray_hits(sh, o, d)
+        for a, b in zip(hits, hits[1:]):
+            if b - a > 1e-9 and K.material_at(sh, o + d * ((a + b) / 2)):
+                spans.append((a, b))
+    spans.sort()
+    out = []
+    for a, b in spans:                       # (touching parts: one run)
+        if out and a <= out[-1][1] + 1e-7:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
+def _footprint_lines(c, d, radius, rings=(0.5, 0.999), count=12):
+    """The hole's centre line and lines around it, out to `radius` (a head's or nut's footprint)."""
+    x = np.cross(d, [0, 0, 1.0]) if abs(d[2]) < 0.9 else np.cross(d, [1.0, 0, 0])
+    x = x / np.linalg.norm(x)
+    y = np.cross(d, x)
+    out = [np.asarray(c, float)]
+    for k in rings:
+        for i in range(count):
+            a = 2 * math.pi * (i + 0.5 * (k < 0.9)) / count
+            out.append(c + (x * math.cos(a) + y * math.sin(a)) * radius * k)
+    return out
+
+
+def _footprint_reach(shapes, c, d, radius):
+    """Along d from c, over a hole's footprint (radius): ((innermost, outermost) place it goes into the material,
+    (innermost, outermost) place it comes out of the last part) — innermost: where all of the footprint is in;
+    entering is never before c (0 if c is in the material already). None if it misses the parts."""
+    d = np.asarray(d, float) / np.linalg.norm(d)
+    ins, outs = [], []
+    for o in _footprint_lines(c, d, radius):
+        spans = [(a, b) for a, b in _material_spans(shapes, o, d) if b > 1e-9]
+        if not spans:
+            continue                         # (that side of it is off the edge of the part)
+        ins.append(max(spans[0][0], 0.0))
+        outs.append(spans[-1][1])
+    if not ins:
+        return None
+    return (max(ins), min(ins)), (min(outs), max(outs))
+
+
+def _hole_entry(shapes, c, d, radius):
+    """How far along d from c the hole has to start for its whole footprint (radius) to be in the material: 0 if c
+    is in the material already; None if it misses the parts."""
+    got = _footprint_reach(shapes, c, d, radius)
+    return None if got is None else got[0][0]
 
 
 def run_hole(state, f):
-    """Holes at sketch points: simple, counterbored or countersunk; custom size or ISO metric."""
+    """Holes at sketch points: simple, counterbored or countersunk; custom size or ISO metric; a hex or square nut
+    pocket along each one if asked for."""
     p = f["params"]
     live = [i for i, q in state.parts.items() if not q.reference]
     if live and not any(K.solids(state.parts[i].shape) for i in live):
         _need_solid_part(state, live[0])        # holes need a solid: every part is a surface body
-    sk = state.sketches.get(p.get("sketch"))
-    if sk is None:
-        raise K.KernelError("Select a sketch with points or circles for the hole centres (click it, or pick it above)")
-    centres, sizes = hole_centres(sk.sketch)
-    if not centres:
+    places = hole_places(state, p)
+    if not p.get("sketch") and not p.get("points"):
+        raise K.KernelError("Pick sketch points (or circle centres) for the holes — or a whole sketch above")
+    if not places:
         raise K.KernelError("Add sketch points or circles to place holes")
     if not state.parts:
         raise K.KernelError("There's no part to put holes in")
+    # the parts to drill (none picked: all) — and only they decide where a head or nut pocket goes (#80)
+    scope = [i for i in (p.get("scope") or []) if i in state.parts] or None
+    if p.get("scope") and not scope:
+        raise K.KernelError("The parts picked to drill are gone — pick them again")
     dia, cb, cs, _label = hole_dims(p)
     if dia <= 0:
         raise K.KernelError("Hole diameter must be positive")
-    through = p.get("end", "through") == "through"
-    depth = float(p.get("depth", 10))
-    n = np.asarray(sk.plane.normal, float)
+    end = p.get("end", "through")
+    through = end == "through"
+    depth0 = float(p.get("depth", 10))
     lo, hi = np.full(3, 1e18), np.full(3, -1e18)
     for part in state.parts.values():
         a_, b_ = K.bbox(part.shape)
         lo, hi = np.minimum(lo, a_), np.maximum(hi, b_)
     big = float(np.linalg.norm(hi - lo)) * 2 + 10
-    shapes = [pt.shape for pt in state.parts.values() if not K.is_surface(pt.shape)]
+    shapes = [pt.shape for pid, pt in state.parts.items()
+              if (not scope or pid in scope) and not K.is_surface(pt.shape)]
     back = max(dia * 0.02, 1e-3)      # start a hair above the surface for clean cuts
 
-    def material_on(direction):
-        probe = K.cylinder(sk.plane.to_world(*centres[0]), direction, dia / 2, min(big, max(depth, 1.0)))
+    def material_on(c, direction):
+        probe = K.cylinder(c, direction, dia / 2, min(big, max(depth0, 1.0)))
         return sum(K.volume(K.common(sh, probe)) for sh in shapes if K.intersects(sh, probe))
 
-    d = -n if material_on(-n) >= material_on(n) else n
+    holes = []                       # (start, direction, circle diameter or None, depth, sketch point)
+    head_r = max([dia] + ([cb[0]] if cb else []) + ([cs] if cs else [])) / 2
+    for c, n, size, flip in places:
+        # each hole goes into the material (as Onshape: away from the side it's open to); a flipped one the other way
+        d = -n if material_on(c, -n) >= material_on(c, n) else n
+        d = -d if flip else d
+        # as Onshape, a hole starts where it goes into the part, not at a sketch point off in the air (#80) — and on
+        # a curved face, deep enough that the whole head (counterbore / countersink) is in the material
+        z0 = 0.0
+        if not p.get("start_from_sketch"):
+            r = size / 2 if p.get("standard") == "sketch" and size else head_r
+            z0 = _hole_entry(shapes, c, d, r) or 0.0
+        holes.append([c + d * z0, d, size, depth0, c])
+    if end in ("up_to_next", "up_to_face", "up_to_vertex"):
+        # the shared up-to ends: each hole goes as deep as its own centre needs
+        for h in holes:
+            h[3] = _hole_depth_up_to(state, p, h[0], h[1], shapes)
     modelled = p.get("standard") == "tapped" and p.get("model_thread") and p.get("size") in K.ISO_PITCH
     if modelled:
-        _model_hole_threads(state, f, p, sk, centres, d, through, depth, back, big)
+        _model_hole_threads(state, f, p, holes, through, back, big)
     tools = []
     seeds = []       # one NamedShape per tool; `tool()` records it, so tool k has the same label every rebuild
 
@@ -3415,39 +4914,52 @@ def run_hole(state, f):
         tools.append(shape)
         seeds.append(_tool_names(state, f["id"], shape, f"h{len(tools)}{role}"))
     from_circles = p.get("standard") == "sketch"
-    if from_circles and not any(sizes):
+    if from_circles and not any(h[2] for h in holes):
         raise K.KernelError("“Size of the sketch circles” needs circles in the sketch")
-    for (u, v), circle_d in zip(centres, sizes):
+    cs_angle = float(p.get("countersink_angle", 90.0) or 90.0)
+    if cs and not (1.0 < cs_angle < 179.0):
+        raise K.KernelError("The countersink angle must be between 1° and 179°")
+    nut = nut_dims(p)
+    for c, d, circle_d, depth, at in holes:
+        hd = dia
+        clear = float((c - at) @ d) + back         # from the sketch point (off the part) down to where it starts
         if from_circles:
             if not circle_d:
                 continue                              # a plain point: no size to take
-            dia = circle_d
-        c = np.asarray(sk.plane.to_world(u, v), float)
+            hd = circle_d
         start = c - d * back
+        if clear > back + 1e-9 and (cb or cs):
+            # the head's start is below the part's (curved) face: clear the way down to it
+            tool(K.cylinder(at - d * back, d, (cb[0] if cb else cs) / 2, clear), "clear")
         if modelled:
             pass                                  # the threaded bore itself was cut above
         elif through:
-            tool(K.cylinder(c - d * big, d, dia / 2, big * 2), "bore")
+            tool(K.cylinder(c - d * big, d, hd / 2, big * 2), "bore")
         else:
-            tool(K.cylinder(start, d, dia / 2, depth + back), "bore")
+            tool(K.cylinder(start, d, hd / 2, depth + back), "bore")
         if not through and p.get("tip", True):
             # 118° drill point at the bottom of a blind hole
-            tip_h = (dia / 2) / math.tan(math.radians(59))
-            tool(K.cone(c + d * depth, d, dia / 2, 0.0, tip_h), "tip")
+            tip_h = (hd / 2) / math.tan(math.radians(59))
+            tool(K.cone(c + d * depth, d, hd / 2, 0.0, tip_h), "tip")
         if cb:
             cdia, cdep = cb
-            if cdia <= dia:
+            if cdia <= hd:
                 raise K.KernelError("Counterbore must be wider than the hole")
             tool(K.cylinder(start, d, cdia / 2, cdep + back), "bore2")
         if cs:
-            if cs <= dia:
+            if cs <= hd:
                 raise K.KernelError("Countersink must be wider than the hole")
-            h = (cs - dia) / 2                       # 90° countersink
-            tool(K.cone(c - d * back, d, cs / 2 + back, dia / 2, h + back), "sink")
+            half = math.radians(cs_angle) / 2               # (90° — the usual flat head — unless set)
+            h = (cs - hd) / 2 / math.tan(half)
+            tool(K.cone(c - d * back, d, cs / 2 + back * math.tan(half), hd / 2, h + back), "sink")
+        if nut is not None:
+            pocket = _nut_pocket(p, nut, c, d, hd, depth, through, shapes, big)
+            if pocket is not None:
+                tool(pocket, "nut")
     if tools:
         body, hist = K.fuse_all(tools, with_history=True)
         named = name_feature(state, f["id"], seeds, body, hist, "fuse_all", stamp=False)
-        apply_body(state, body, "remove", f["id"], None, named)
+        apply_body(state, body, "remove", f["id"], scope, named)
 
 
 def _material_range(shapes, origin, axis, radius, big):
@@ -3463,20 +4975,21 @@ def _material_range(shapes, origin, axis, radius, big):
     return (min(zs), max(zs)) if zs else None
 
 
-def _model_hole_threads(state, f, p, sk, centres, d, through, depth, back, big):
+def _model_hole_threads(state, f, p, holes, through, back, big):
     """Tapped holes with real ISO thread geometry, cut straight into the parts."""
     size = p.get("size")
     major, pitch = float(size[1:]), K.ISO_PITCH[size]
     clearance = float(p.get("thread_clearance", 0) or 0)
-    for ci, (u, v) in enumerate(centres, 1):
-        c = np.asarray(sk.plane.to_world(u, v), float)
-        rng = _material_range([pt.shape for pt in state.parts.values()], c, d, major / 2 + pitch, big)
+    scope = [i for i in (p.get("scope") or []) if i in state.parts]
+    parts = [state.parts[i] for i in scope] if scope else [q for q in state.parts.values() if not q.reference]
+    for ci, (c, d, _size, depth, *_at) in enumerate(holes, 1):
+        rng = _material_range([pt.shape for pt in parts], c, d, major / 2 + pitch, big)
         if rng is None:
             continue
         z0, z1 = (rng[0], rng[1]) if through else (max(rng[0], -back), min(rng[1], depth))
         if z1 - z0 < 1e-6:
             continue
-        for part in [q for q in state.parts.values() if not q.reference]:
+        for part in [state.parts[pt.id] for pt in parts if pt.id in state.parts and not state.parts[pt.id].reference]:
             probe = K.cylinder(c + d * z0, d, major / 2 + pitch, z1 - z0)
             if not K.intersects(part.shape, probe):
                 continue
@@ -3513,18 +5026,24 @@ def thread_spec(state, p, face):
 
 
 def run_thread(state, f):
-    """Real (modelled) ISO threads on round faces: tap a hole, or thread a shaft."""
+    """Real (modelled) threads on round faces: tap a hole, or thread a shaft."""
     p = f["params"]
     groups = _group_by_part(state, p.get("faces", []), "face")
     if not groups:
         raise K.KernelError("Select round faces (holes or shafts) to thread")
     left = bool(p.get("left_hand"))
-    clearance = float(p.get("clearance", 0) or 0)
+    clearance = thread_clearance(p)
+    angle = thread_angle(p)
+    starts = int(round(float(p.get("starts", 1) or 1)))
+    if not 1 <= starts <= 8:
+        raise K.KernelError("Number of starts must be 1 to 8")
+    lead_in = bool(p.get("lead_in", False))      # threads from before the option have none
     for pid, fs in groups.items():
         specs = [thread_spec(state, p, face) for face in fs]
         part = state.parts[pid]
         shape = part.shape
         named = state.named(pid)       # follows `shape` through the threads, one map per thread
+        chamfers = []              # lead-in rings for the open ends, cut once every thread is made
         for si, sp in enumerate(specs, 1):
             P, ax, p0 = sp["pitch"], sp["axis"], sp["p0"]
             z0, z1 = sp["zmin"], sp["zmax"]
@@ -3544,21 +5063,46 @@ def run_thread(state, f):
                 else:
                     z0 = max(z0, z1 - L)
                     open_lo = False
+            depth = K.thread_depth(P, angle)
             if sp["internal"]:
-                core = sp["r"] + 0.002 if abs(sp["r"] - (sp["major"] / 2 - K.THREAD_H * P)) < 0.01 * P else sp["r"]
+                core = sp["r"] + 0.002 if abs(sp["r"] - (sp["major"] / 2 - depth)) < 0.01 * P else sp["r"]
+                # one tap at a time, with its history, so the thread's faces are named (upstream cuts them all
+                # in one go, K.cut_internal_threads, which keeps no history)
                 shape, hist, tools = K.cut_internal_thread(shape, p0, ax, sp["major"], P, z0, z1, core_r=core,
                                                            extend=(open_lo, open_hi), left=left,
-                                                           clearance=clearance, with_history=True)
+                                                           clearance=clearance, angle=angle, starts=starts,
+                                                           with_history=True)
                 op = "cut"
+                rmaj = sp["major"] / 2 + clearance
+                rmin = max(rmaj - depth, core)
             else:
                 if abs(sp["major"] / 2 - sp["r"]) > 0.25 * P:
                     raise K.KernelError(f"Shaft Ø{2 * sp['r']:.4g} doesn't suit {sp['size']} — pick the size or use Custom")
                 shape, hist, tools = K.external_thread(shape, p0, ax, sp["r"], P, z0, z1, left=left,
-                                                       clearance=clearance, with_history=True)
+                                                       clearance=clearance, angle=angle, starts=starts,
+                                                       with_history=True)
                 op = "fuse"
+                rmaj = sp["r"] - clearance
+                rmin = rmaj - depth
             seeds = [_tool_names(state, f["id"], g, f"s{si}t{n}") for n, g in enumerate(tools, 1)]
             named = name_feature(state, f["id"], [named] + seeds, shape, hist, op, stamp=False)
-        set_part_shape(state, part, shape, named)
+            if lead_in:
+                for z_end, out, is_open in ((z0, -1, open_lo), (z1, +1, open_hi)):
+                    if is_open:
+                        chamfers.append((f"s{si}lead{out + 1}",
+                                         K.lead_in_tool(p0, ax, rmin, rmaj, z_end, out, sp["internal"], P)))
+        for label, tool in chamfers:
+            shape, hist = K.cut(shape, tool, check=True, with_history=True)
+            named = name_feature(state, f["id"], [named, _tool_names(state, f["id"], tool, label)], shape, hist,
+                                 "cut", stamp=False)
+        # threads can leave a solid OpenCascade flags as invalid (later fillets would then fail at any size):
+        # check and repair each solid on its own. A repaired solid is a new shape the names don't describe.
+        sols = K.solids(shape)
+        pieces = [K.heal(sol) for sol in sols] or [shape]
+        if all(a.IsSame(b) for a, b in zip(pieces, sols)):
+            set_part_shape(state, part, shape, named)
+        else:
+            set_part_shape(state, part, pieces[0] if len(pieces) == 1 else K.compound(pieces))
 
 
 # --------------------------------------------------------------------------- sweep / loft / draft / split / move
@@ -3583,6 +5127,8 @@ def _ref_edges(state, r):
             else:
                 chain, _closed = sketch_ops._chain(sk, r["entity"], splines=True)
                 ids = {k for k, _ in chain}
+                if r.get("only"):                     # just these curves of the chain (picked one by one, upstream)
+                    ids &= set(r["only"])
             tmp = Sketch.from_dict(sk.to_dict())
             tmp.entities = {k: dict(v, construction=False) for k, v in tmp.entities.items() if k in ids}
             curves = tmp.curves()
@@ -3597,7 +5143,16 @@ def _ref_edges(state, r):
 def _path_wire(state, refs):
     edges = []
     for r in refs:
-        edges += [e for _, e in _ref_edges(state, r)[1]]
+        if r.get("kind") == "region_edge":         # (upstream) one edge of a sketch region
+            edges.append(region_edge(state, r))
+        elif r.get("kind") == "outline":
+            # the boundary of a region / flat face (its outer loop here; body_options takes the holes too)
+            from OCP.BRepTools import BRepTools
+            if len(refs) == 1:
+                return BRepTools.OuterWire_s(outline_face(state, r))
+            edges += K.edges(BRepTools.OuterWire_s(outline_face(state, r)))
+        else:
+            edges += [e for _, e in _ref_edges(state, r)[1]]
     return K.make_wire(edges)
 
 
@@ -3701,32 +5256,56 @@ def _sweep_control(state, p):
             raise K.KernelError(K.SWEEP_NO_DIRECTION)
         return ("lock", resolve_axis(state, p["lock_dir"])[1])
     raise K.KernelError("Unknown profile control")
+def region_edge(state, ref):
+    """One edge of a sketch region's boundary ({"kind": "region_edge", "region": region ref, "c": its middle}):
+    the region's edge nearest that middle point."""
+    face = resolve_regions(state, [ref["region"]])[0]
+    c = np.asarray(ref["c"], float)
+    best, best_d = None, 1e18
+    for e in K.edges(face):
+        d = float(np.linalg.norm(np.asarray(K.edge_info(e)["c"]) - c))
+        if d < best_d:
+            best, best_d = e, d
+    lo, hi = K.bbox(face)
+    if best is None or best_d > 0.05 * float(np.linalg.norm(np.asarray(hi) - np.asarray(lo))) + 1e-6:
+        raise K.KernelError("An edge of the sketch region is missing")
+    return best
+
+
+def outline_face(state, ref):
+    """The region or face an 'outline' curve ref is the boundary of."""
+    if ref.get("of") == "region":
+        return resolve_regions(state, [ref["ref"]])[0]
+    return resolve(state, ref["ref"], "face")[1]
 
 
 def run_sweep(state, f):
+    from . import body_options as BO
     p = f["params"]
     surface = _surface_creation(p, "sweep", None)
     curve_labels = []
-    thin = p.get("creation") == "thin"
-    thin_hist, thin_seeds = None, []
-    if thin:
-        profs, thin_hist, thin_seeds = _thin_profiles(state, p, f["id"])
-        if not profs:
-            raise K.KernelError("Select sketch curves or regions to sweep")
-    else:
-        profs = _profiles(state, p, f["id"], curve_labels)
-    if surface and not profs:
-        raise K.KernelError("Select sketch curves to sweep")
+    thin = p.get("creation") == "thin" and _fork_thin(p)
+    profs, thin_hist, thin_seeds = _body_profiles(state, p, f["id"], curve_labels)
+    if not profs:
+        raise K.KernelError("Select sketch curves to sweep" if surface
+                            else "Select sketch curves or regions to sweep" if p.get("creation") == "thin"
+                            else "Select a profile to sweep")
     if not p.get("path"):
         raise K.KernelError("Select the path to sweep along")
     path_wire = _path_wire(state, p["path"])
     if thin:
         _check_thin_sweep_bends(profs, path_wire)
-    body, hist = K.sweep(profs, path_wire, with_history=True, control=_sweep_control(state, p))
-    seeded = _curve_names(f["id"], profs, curve_labels) if surface else None
+    # profile control: the fork's ("" / keep / lock, _sweep_control) or upstream's (none / lock_direction /
+    # lock_faces / guide, sweep_control); the kernel takes either form
+    if p.get("control") in (None, "", "keep", "lock"):
+        control = _sweep_control(state, p)
+    else:
+        control = sweep_control(state, p)
+    body, hist = K.sweep(profs, path_wire, with_history=True, control=control)
+    seeded = _curve_names(f["id"], profs, curve_labels) if surface and curve_labels else None
     named = name_feature(state, f["id"], _profile_names(state, p) + ([seeded] if seeded else []) + thin_seeds,
                          body, K._chain(thin_hist, hist) if thin else hist, "sweep")
-    apply_body(state, body, p.get("op", "add"), f["id"], p.get("scope"), named)
+    apply_body(state, body, _body_op(p, surface), f["id"], p.get("scope"), named)
 
 
 # --------------------------------------------------------------------------- rib
@@ -3912,6 +5491,87 @@ def run_rib(state, f):
         named = name_feature(state, fid, [sheet_named], piece, hist2, "extrude", roles=roles)
         apply_body(state, piece, "add" if p.get("merge", True) else "new", fid, [pid], named)
 
+def sweep_control(state, p):
+    """How a swept profile turns along the path (Sweep's 'Profile control')."""
+    mode = p.get("control", "none")
+    if mode == "lock_direction":
+        ref = p.get("lock_dir") or {"kind": "std", "name": p.get("lock_std") or "Z"}
+        return {"mode": mode, "dir": resolve_axis(state, ref)[1]}
+    if mode == "lock_faces":
+        fs = [resolve(state, r, "face")[1] for r in p.get("support", [])]
+        if not fs:
+            raise K.KernelError("Select the faces the path runs on")
+        return {"mode": mode, "support": K.compound(fs)}
+    if mode == "guide":
+        if not p.get("guide"):
+            raise K.KernelError("Select the guide curve")
+        return {"mode": mode, "guide": _path_wire(state, p["guide"])}
+    return {"mode": mode}
+
+
+def sweep_control(state, p):
+    """How a swept profile turns along the path (Sweep's 'Profile control')."""
+    mode = p.get("control", "none")
+    if mode == "lock_direction":
+        ref = p.get("lock_dir") or {"kind": "std", "name": p.get("lock_std") or "Z"}
+        return {"mode": mode, "dir": resolve_axis(state, ref)[1]}
+    if mode == "lock_faces":
+        fs = [resolve(state, r, "face")[1] for r in p.get("support", [])]
+        if not fs:
+            raise K.KernelError("Select the faces the path runs on")
+        return {"mode": mode, "support": K.compound(fs)}
+    if mode == "guide":
+        if not p.get("guide"):
+            raise K.KernelError("Select the guide curve")
+        return {"mode": mode, "guide": _path_wire(state, p["guide"])}
+    return {"mode": mode}
+
+
+LOFT_CONDITIONS = [("none", "Default"), ("normal", "Normal to profile")]
+
+
+def _loft_point(state, ref):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    q = resolve_point(state, ref)
+    return BRepBuilderAPI_MakeVertex(K._pnt(q)).Vertex()
+
+
+def _section_centre(sec):
+    lo, hi = K.bbox(sec)
+    return (np.asarray(lo, float) + np.asarray(hi, float)) / 2
+
+
+def _with_end_conditions(p, sections, normals):
+    """Onshape's start / end conditions, "Normal to profile": an extra copy of the end profile a little way out
+    along its normal, so the loft leaves (or arrives at) that profile square to it. Magnitude: how far, as a share
+    of the way to the next profile (1 = a tenth of it)."""
+    out = list(sections)
+    for which, idx, nxt in (("start", 0, 1), ("end", len(sections) - 1, len(sections) - 2)):
+        if p.get(which + "_cond", "none") != "normal" or len(sections) < 2:
+            continue
+        sec, n = sections[idx], normals[idx]
+        if sec.ShapeType() == K.TopAbs_VERTEX:
+            raise K.KernelError("A point profile has no normal — use Default at that end")
+        if n is None:
+            pl = K.planar_face_plane(K.BRepBuilderAPI_MakeFace(K._caster("Wire")(sec), True).Face())
+            if pl is None:
+                raise K.KernelError("“Normal to profile” needs a flat profile at that end")
+            n = np.asarray(pl.normal, float)
+        n = np.asarray(n, float) / np.linalg.norm(n)
+        gap = _section_centre(sections[nxt]) - _section_centre(sec)
+        if float(gap @ n) < 0:
+            n = -n
+        reach = abs(float(gap @ n)) or float(np.linalg.norm(gap))
+        m = float(p.get(which + "_mag", 1.0) or 0.0)
+        if m <= 0:
+            continue
+        copy_ = K._caster("Wire")(K.translate(sec, n * reach * 0.1 * min(m, 5.0)))
+        if which == "start":
+            out.insert(1, copy_)
+        else:
+            out.insert(len(out) - 1, copy_)
+    return out
+
 
 def run_loft(state, f):
     """A loft; a Boundary surface (I7.9) is the same loft with the `front` marker, only its errors are reworded."""
@@ -3925,6 +5585,8 @@ def run_loft(state, f):
 
 def _run_loft(state, f):
     p = f["params"]
+    if _loft_upstream(p):
+        return _run_loft_ends(state, f)
     if _surface_creation(p, "loft", None):       # I7.8: a surface loft takes sketch curves and part edges
         return _run_loft_surface(state, f)
     profs, owners = [], []
@@ -4084,6 +5746,78 @@ def _loft_names(state, p):
     return _profile_names(state, {"regions": regions, "faces": faces})
 
 
+def _loft_upstream(p) -> bool:
+    """Does a Loft use one of upstream's options (a curve or path profile, a path, start / end conditions by
+    `start_cond` / `end_cond`, a body_options thin wall, a surface lofted from picked profiles rather than the
+    fork's `curves`)? Those are built by `_run_loft_ends`; the rest by the fork's loft, which names its faces."""
+    c = p.get("creation", "solid")
+    return bool(any(it.get("kind") == "path" for it in p.get("profiles", []))
+                or p.get("path")
+                or any(p.get(k, "none") not in (None, "", "none") for k in ("start_cond", "end_cond"))
+                or (c == "thin" and not _fork_thin(p))
+                or (c == "surface" and not p.get("curves") and p.get("profiles")))
+
+
+def _run_loft_ends(state, f):
+    """Upstream's Loft (v3.4): profiles of any kind (regions, faces, curves, points), along a path, Normal to
+    profile start / end conditions, thin walls and surfaces. Built without one kernel history, so its faces get
+    no history names (name_feature with no history): picks on them are matched by signature."""
+    from . import body_options as BO
+    from OCP.BRepTools import BRepTools
+    p = f["params"]
+    profs, normals = [], []                           # faces (regions / faces), wires (curves) or vertices (points)
+    for item in p.get("profiles", []):
+        ref = item["ref"]
+        if item["kind"] == "region":
+            got = resolve_regions(state, [ref])
+        elif item["kind"] == "path":
+            got = [_path_wire(state, [ref])]
+        elif item["kind"] == "vertex":
+            got = [_loft_point(state, ref)]
+        else:
+            got = [resolve(state, ref, "face")[1]]
+        sk = state.sketches.get(ref.get("sketch")) if isinstance(ref, dict) and item["kind"] != "vertex" else None
+        profs += got
+        normals += [np.asarray(sk.plane.normal, float) if sk else None] * len(got)
+    c = BO.creation(p)
+    path = _path_wire(state, p["path"]) if p.get("path") else None
+    ruled = p.get("ruled", False)
+    points = any(x.ShapeType() == K.TopAbs_VERTEX for x in profs)
+    conds = any(p.get(k, "none") != "none" for k in ("start_cond", "end_cond"))
+    if (points or conds) and path is not None:
+        raise K.KernelError("Points and start / end conditions don't go with a path — clear the path")
+    wires = [BRepTools.OuterWire_s(x) if x.ShapeType() == 4 else x for x in profs]
+    for i, x in enumerate(profs):
+        if x.ShapeType() == 4 and normals[i] is None:
+            pl = K.planar_face_plane(x)
+            normals[i] = np.asarray(pl.normal, float) if pl is not None else None
+    if conds:
+        wires = _with_end_conditions(p, wires, normals)
+    if c == "solid" and path is None and not points and not conds and all(x.ShapeType() == 4 for x in profs):
+        body = K.loft(profs, ruled)                       # as before
+    elif c == "solid":
+        body = K.loft_wires(wires, True, ruled, path)
+    elif c == "surface":
+        body = K.loft_wires(wires, False, ruled, path)
+    else:                                             # thin: loft the wall's outer outlines, less the inner ones
+        if points:
+            raise K.KernelError("A thin loft can't go to a point — use Solid or Surface")
+        if conds:
+            raise K.KernelError("Start / end conditions work on Solid and Surface lofts")
+        rings = [BO.thin_outlines(w, p.get("thickness", 2.0), p.get("thin_side", "mid"), nrm,
+                                  p.get("thickness2", p.get("thickness", 2.0))) for w, nrm in zip(wires, normals)]
+        if len({inner is None for _o, inner in rings}) > 1:
+            raise K.KernelError("Thin loft profiles must be all closed or all open")
+        body = K.loft_wires([o for o, _i in rings], True, ruled, path)
+        if rings[0][1] is not None:
+            body = K.cut(body, K.loft_wires([i for _o, i in rings], True, ruled, path))
+    op = ("add" if p.get("surface_op") == "add" else "new") if c == "surface" else p.get("op", "add")
+    named = name_feature(state, f["id"], _loft_names(state, dict(p, profiles=[it for it in p.get("profiles", [])
+                                                                             if it["kind"] != "path"])),
+                         body, None, "loft")
+    apply_body(state, body, op, f["id"], p.get("scope"), named)
+
+
 def run_draft(state, f):
     p = f["params"]
     groups = _group_by_part(state, p.get("faces", []), "face")
@@ -4112,15 +5846,27 @@ def split_tools(p):
     return []
 
 
-def split_tool_shape(state, tool, around, size):
+def split_tool_shape(state, tool, around, size, trim=False):
     """The surface a Split tool cuts with, made big enough to go right through (a surface part, or a face
-    with "trim", is used as it is)."""
+    with Trim to face boundaries — the feature's `trim` or the tool's own — is used as it is)."""
     kind, ref = tool["kind"], tool["ref"]
     if kind == "plane":
         return K.plane_face(resolve_plane(state, ref), around, size)
+    if kind == "part":
+        # a whole part as the tool (#102): a surface body — even one inside the part, or hidden — or a solid,
+        # which cuts with its faces. A one-face surface is extended to cut right through unless Trim is ticked.
+        if ref not in state.parts:
+            raise K.KernelError("A part picked to split with is gone — pick it again")
+        shp = state.parts[ref].shape
+        fs = K.faces(shp)
+        if not fs:
+            raise K.KernelError("That part has no faces to split with")
+        if len(fs) == 1 and not K.solids(shp) and not trim:
+            return K.extended_face(fs[0], size)
+        return shp
     if kind == "face":
         face = resolve(state, ref, "face")[1]
-        return face if tool.get("trim") else K.extended_face(face, size)
+        return face if trim or tool.get("trim") else K.extended_face(face, size)
     if kind == "surface":
         part = state.parts.get(ref)
         if part is None:
@@ -4140,27 +5886,38 @@ def split_tool_shape(state, tool, around, size):
     raise K.KernelError("Pick planes, faces, sketch curves or surfaces to split with")
 
 
+SPLIT_TYPES = [("part", "Part"), ("face", "Face")]
+
+
 def run_split(state, f):
-    """Cut parts with any number of planes, faces (flat or curved — extended to cut right through, unless
-    "trim"), surface parts (as they are) or sketch curves (pushed out into a surface). Each tool keeps both
-    sides, or only the side its arrow points to. keep_tools leaves the surface parts; otherwise they go."""
+    """Part split: cut parts or surfaces with any number of planes, faces (flat or curved — extended to cut right
+    through, unless Trim to face boundaries), surface parts (as they are), whole parts (#102) or sketch curves
+    (pushed out into a surface). Each tool keeps both sides, or only the side its arrow points to. The fork's
+    surface tools go unless keep_tools; surface parts whose faces were upstream tools go only with keep_tools off.
+    Face split (#86): the picked faces are divided where the tools cross them; the part stays one part."""
     p = f["params"]
+    if p.get("type", "part") == "face":
+        _split_faces(state, p)
+        return
     tools = split_tools(p)
     if not tools:
-        raise K.KernelError("Pick planes, faces, sketch curves or surfaces to split with")
+        raise K.KernelError("Pick planes, faces, surfaces or sketch curves to split with")
     tool_parts = {t["ref"] for t in tools if t["kind"] == "surface"}
     ids = [i for i in _selected_parts(state, p) if i not in tool_parts]
     if not ids:
         raise K.KernelError("Select parts")
+    if any(t["kind"] == "part" and t["ref"] in ids for t in tools):
+        raise K.KernelError("A part can't split itself — take it out of the parts to split or the tools")
     lo, hi = np.full(3, 1e18), np.full(3, -1e18)
     for pid in ids:
         a, b = K.bbox(state.parts[pid].shape)
         lo, hi = np.minimum(lo, a), np.maximum(hi, b)
     size = float(np.linalg.norm(hi - lo)) * 2 + 10
     around = (lo + hi) / 2
-    shapes = [split_tool_shape(state, t, around, size) for t in tools]
+    trim = bool(p.get("trim"))
+    shapes = [split_tool_shape(state, t, around, size, trim) for t in tools]
     all_both = all(t.get("both", True) for t in tools)
-    bounded = any(t["kind"] == "surface" or (t["kind"] == "face" and t.get("trim")) for t in tools)
+    bounded = trim or any(t["kind"] in ("surface", "part") or (t["kind"] == "face" and t.get("trim")) for t in tools)
     done = []
     for pid in ids:
         part = state.parts[pid]
@@ -4178,14 +5935,14 @@ def run_split(state, f):
     if not done:
         if bounded:
             raise K.KernelError("The surface must pass completely through the part - make it larger, or pick "
-                                "one of its faces to use the extended face")
+                                "one of its faces to use the extended face (untick Trim to face boundaries)")
         raise K.KernelError("The splitting surfaces don't cut through the part")
     for pid, part, pieces, hist in done:
         whole = K.compound(pieces) if len(pieces) > 1 else pieces[0]
         # the splitter's pieces are named together; set_part_shape gives each piece the names of its own
         # elements. The first tool keeps the label "cut" a one-plane split always had; the rest are numbered.
         # A surface part brings its own names, so the cut faces keep them when the surface is edited.
-        tool_names = [(state.named(t["ref"]) if t["kind"] == "surface" else None)
+        tool_names = [(state.named(t["ref"]) if t["kind"] in ("surface", "part") else None)
                       or _tool_names(state, f["id"], sh, "cut" if i == 0 else f"cut{i + 1}")
                       for i, (t, sh) in enumerate(zip(tools, shapes))]
         named = name_feature(state, f["id"], [pid] + tool_names, whole, hist, "split")
@@ -4195,35 +5952,256 @@ def run_split(state, f):
             state.parts.pop(i, None)
             state.names.pop(i, None)
             state.sheet.pop(i, None)
+    if not p.get("keep_tools", True):
+        # Onshape's Keep tools off: a surface whose faces did the cutting is used up (solid parts are never removed)
+        for t in tools:
+            owner = t["ref"].get("part") if t["kind"] == "face" and isinstance(t["ref"], dict) else None
+            if t["kind"] == "part":
+                owner = t["ref"]
+            if owner in state.parts and owner not in ids and not K.solids(state.parts[owner].shape):
+                del state.parts[owner]
+                state.names.pop(owner, None)
 
 
-def run_move(state, f):
-    p = f["params"]
-    ids = _selected_parts(state, p)
+def _split_faces(state, p):
+    """Face split: each picked face is divided along the curves where the tools (planes, faces, sketch curves)
+    cross it. The part keeps its shape; it just has more faces to pick (for a draft, a colour, a mate …)."""
+    refs = p.get("faces") or []
+    if not refs:
+        raise K.KernelError("Pick the faces to split")
+    tools = split_tools(p)
+    if not tools:
+        raise K.KernelError("Pick planes, faces or sketch curves to split the faces with")
+    groups = _group_by_part(state, refs, "face")
+    lo, hi = np.full(3, 1e18), np.full(3, -1e18)
+    for pid in groups:
+        a, b = K.bbox(state.parts[pid].shape)
+        lo, hi = np.minimum(lo, a), np.maximum(hi, b)
+    size = float(np.linalg.norm(hi - lo)) * 2 + 10
+    shapes = [split_tool_shape(state, t, (lo + hi) / 2, size, bool(p.get("trim"))) for t in tools]
+    for pid, fs in groups.items():
+        part = state.parts[pid]
+        out = K.split_faces(part.shape, fs, shapes)
+        if out is None:
+            raise K.KernelError("The tools don't cross the picked faces")
+        set_part_shape(state, part, out)
+
+
+def inline_connector(state, mc):
+    """The frame of a mate connector made inside another feature's dialog (#67, Onshape's implicit mate
+    connector): mc is {"on": {"kind", "ref"}, "point": k, "flip": bool}, as a Mate connector feature's params."""
+    from . import mate_connectors as MC
+    if not mc or not mc.get("on"):
+        raise K.KernelError("Pick a face, edge or vertex for the new mate connector")
+    return MC.build(state, mc)
+
+
+MOVE_TYPES = [("line", "Translate by line"), ("distance", "Translate by distance"), ("xyz", "Translate by XYZ"),
+              ("mates", "Transform by mate connectors"), ("rotate", "Rotate"), ("copy", "Copy in place"),
+              ("scale", "Scale"), ("points", "Translate from point to point")]
+
+
+def _axis_segment(state, ref):
+    """The two ends of a straight edge or sketch line picked as an axis (None for a world axis or a round edge)."""
+    kind = (ref or {}).get("kind")
+    if kind == "sketch_line":
+        sk = state.sketches.get(ref["sketch"])
+        if sk is None or ref["line"] not in sk.sketch.entities:
+            raise K.KernelError("Missing line")
+        e = sk.sketch.entities[ref["line"]]
+        return (np.asarray(sk.plane.to_world(*sk.sketch.points[e["p1"]]), float),
+                np.asarray(sk.plane.to_world(*sk.sketch.points[e["p2"]]), float))
+    if kind == "edge":
+        _, e = resolve(state, ref["edge"], "edge")
+        info = K.edge_info(e)
+        if "p0" in info:
+            return np.asarray(info["p0"], float), np.asarray(info["p1"], float)
+    return None
+
+
+def move_function(state, p):
+    """What a Transform (Move) feature does to each part, as a function shape -> moved shape. Its types follow
+    Onshape's Transform: by XYZ (and an optional turn, as files before 2.5 had), by a line's length and direction,
+    by a distance along a direction, from one point to another, a rotation, one mate connector onto another, or a
+    uniform scale."""
+    t = p.get("type", "xyz")
+    flip = -1.0 if p.get("flip") else 1.0
+    if t == "line":
+        seg = _axis_segment(state, p.get("axis"))
+        if seg is None and p.get("from_point") and p.get("to_point"):      # or two points standing for the line
+            seg = (resolve_point(state, p["from_point"]), resolve_point(state, p["to_point"]))
+        if seg is None:
+            raise K.KernelError("Pick a straight edge or sketch line to move along (it moves by its length), or "
+                                "two points")
+        v = (seg[1] - seg[0]) * flip
+        return lambda s_: K.translate(s_, v)
+    if t == "distance":
+        _a, d = resolve_axis(state, p.get("axis") or {"kind": "std", "name": "X"})
+        v = np.asarray(d, float) * float(p.get("distance", 0) or 0) * flip
+        return lambda s_: K.translate(s_, v)
+    if t == "points":
+        a, b = p.get("from_point"), p.get("to_point")
+        if not a or not b:
+            raise K.KernelError("Pick the point to move from and the point to move to")
+        v = resolve_point(state, b) - resolve_point(state, a)
+        return lambda s_: K.translate(s_, v)
+    if t == "rotate":
+        a, d = resolve_axis(state, p.get("axis") or {"kind": "std", "name": "Z"})
+        ang = float(p.get("rotate", 0) or 0) * flip
+        return lambda s_: K.transform(s_, (0, 0, 0), a, d, ang)
+    if t == "mates":
+        from . import mate_connectors as MC
+        new = p.get("new_mc") or {}
+        fa, fb = [inline_connector(state, new.get(k)) if p.get(k) == "new" else connector_frame(state, p.get(k))
+                  for k in ("from_mc", "to_mc")]
+        if fa is None or fb is None:
+            raise K.KernelError("Choose the mate connector to move from and the one to move to (add them with "
+                                "Mate connector first)")
+        if p.get("flip"):                          # land the other way up: Z against Z
+            fb = dict(fb, z=[-float(x) for x in fb["z"]], y=[-float(x) for x in fb["y"]])
+        return MC.move_between(fa, fb)
+    if t == "copy":
+        return lambda s_: s_
+    if t == "scale":
+        k = float(p.get("scale", 1) or 0)
+        if k <= 0:
+            raise K.KernelError("The scale must be more than 0")
+        pt = p.get("about")
+        return lambda s_: K.scale(s_, resolve_point(state, pt) if pt else np.zeros(3), k)
     v = (float(p.get("dx", 0)), float(p.get("dy", 0)), float(p.get("dz", 0)))
     ang = float(p.get("rotate", 0))
     a, d = (np.zeros(3), np.array([0, 0, 1.0]))
+    if abs(ang) > 1e-12:
+        a, d = resolve_axis(state, p.get("axis") or {"kind": "std", "name": "Z"})
+    sc = float(p.get("scale", 1))                  # the fork's uniform scale about `center` (Move, I2.x)
+    if sc != 1.0:
+        if not sc > 0:
+            raise K.KernelError("The scale must be more than 0")
+        c = tuple(resolve_point(state, p["center"])) if p.get("center") else (0.0, 0.0, 0.0)
+        return lambda s_: K.transform(s_, v, a, d, ang, scale=sc, scale_center=c)
+    return lambda s_: K.transform(s_, v, a, d, ang)
+
+
+def _rigid_matrix(move):
+    """The 4x4 rigid motion a shape function makes (found by moving four points through it), or None if it isn't
+    one (a scale)."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.gp import gp_Pnt
+    got = []
+    for q in ((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)):
+        pts = K.vertex_points(move(BRepBuilderAPI_MakeVertex(gp_Pnt(*q)).Vertex()))
+        if len(pts) != 1:
+            return None
+        got.append(np.asarray(pts[0], float))
+    o = got[0]
+    R = np.column_stack([got[1] - o, got[2] - o, got[3] - o])
+    if not np.allclose(R.T @ R, np.eye(3), atol=1e-9) or np.linalg.det(R) < 0:
+        return None
+    M = np.eye(4)
+    M[:3, :3], M[:3, 3] = R, o
+    return M
+
+
+def _moved_sheet(model, M):
+    """A sheet metal part's model after the part is moved rigidly by M: its panels (and where its flat pattern
+    lies) move with it. None for a motion that isn't rigid — the part is then plain solid geometry, and sheet
+    metal features on it say so instead of building from where the sheet used to be."""
+    if model is None or M is None:
+        return None
+    m = model.copy()
+    for panel in m.panels:
+        panel["fold"] = M @ np.asarray(panel["fold"], float)
+        panel["flat"] = M @ np.asarray(panel["flat"], float)
+    return m
+
+
+def _move_spec(state, p):
+    """A Transform as one K.transform call, (translation, axis point, axis direction, angle, scale, scale centre),
+    so the moved part is named through the transform's history; None for Transform by mate connectors, which
+    move_function builds. Covers upstream's types (#67 and before) and the fork's XYZ with a uniform `scale` about
+    `center` (I2.x)."""
+    t = p.get("type", "xyz")
+    flip = -1.0 if p.get("flip") else 1.0
+    zero, z = np.zeros(3), np.array([0, 0, 1.0])
+    if t in ("line", "distance", "points"):
+        moved = move_function(state, p)(K.make_vertex(zero))
+        v = np.asarray(K.vertex_points(moved)[0], float)
+        return v, zero, z, 0.0, 1.0, (0.0, 0.0, 0.0)
+    if t == "rotate":
+        a, d = resolve_axis(state, p.get("axis") or {"kind": "std", "name": "Z"})
+        return zero, a, d, float(p.get("rotate", 0) or 0) * flip, 1.0, (0.0, 0.0, 0.0)
+    if t == "copy":
+        return zero, zero, z, 0.0, 1.0, (0.0, 0.0, 0.0)
+    if t == "scale":
+        k = float(p.get("scale", 1) or 0)
+        if k <= 0:
+            raise K.KernelError("The scale must be more than 0")
+        pt = p.get("about")
+        return zero, zero, z, 0.0, k, tuple(resolve_point(state, pt)) if pt else (0.0, 0.0, 0.0)
+    if t == "mates":
+        return None
+    v = (float(p.get("dx", 0)), float(p.get("dy", 0)), float(p.get("dz", 0)))
+    ang = float(p.get("rotate", 0))
+    a, d = zero, z
     if abs(ang) > 1e-12:
         a, d = resolve_axis(state, p.get("axis") or {"kind": "std", "name": "Z"})
     sc, c = float(p.get("scale", 1)), (0.0, 0.0, 0.0)
     if not sc > 0:
         raise K.KernelError("The scale must be more than 0")
     if sc != 1.0 and p.get("center"):
-        c = tuple(resolve_point(state, p["center"], f["id"]))
+        c = tuple(resolve_point(state, p["center"]))
+    return v, a, d, ang, sc, c
+
+
+def _carried_names(state, pid, moved):
+    """The part's names on `moved`, a copy of it moved by a transform that keeps its sub-shape order (a Transform
+    by mate connectors has no history to name through). None when the part has no names."""
+    nm = state.named(pid)
+    if nm is None:
+        return None
+    out = N.NamedShape(moved, dict(nm.names))
+    out.stamped_from = nm.stamped_from
+    return out
+
+
+def run_move(state, f):
+    p = f["params"]
+    ids = _selected_parts(state, p)
+    move = move_function(state, p)
+    spec = _move_spec(state, p)
+    M = _rigid_matrix(move) if any(pid in state.sheet for pid in ids) else None
     for pid in ids:
         part = state.parts[pid]
-        if sc == 1.0:
-            moved, hist = K.transform(part.shape, v, a, d, ang, with_history=True)
+        if spec is None:
+            moved = move(part.shape)
+            named = _carried_names(state, pid, moved)
         else:
-            moved, hist = K.transform(part.shape, v, a, d, ang, with_history=True, scale=sc, scale_center=c)
-        named = name_feature(state, f["id"], [pid], moved, hist, "move")
-        if p.get("copy"):
+            v, a, d, ang, sc, c = spec
+            if sc == 1.0:
+                moved, hist = K.transform(part.shape, v, a, d, ang, with_history=True)
+            else:
+                moved, hist = K.transform(part.shape, v, a, d, ang, with_history=True, scale=sc, scale_center=c)
+            named = name_feature(state, f["id"], [pid], moved, hist, "move")
+        sheet = _moved_sheet(state.sheet.get(pid), M)
+        if p.get("copy") or p.get("type") == "copy":
             np_ = state.new_part(moved, f["id"], part.color)
             state.parts[np_.id] = Part(np_.id, part.name + " (copy)", moved, part.color, part.face_colors)
             state.set_named(np_.id, named)
+            if sheet is not None:
+                state.sheet[np_.id] = sheet          # a copy of a sheet metal part is sheet metal too
+            if pid in state.frames:                  # and a copy of a frame segment is a frame segment
+                from . import frames as FR
+                FR.carry(state, pid, part.shape, np_.id, move)
         else:
             state.parts[pid] = Part(pid, part.name, moved, part.color, part.face_colors)
             state.set_named(pid, named)
+            if pid in state.frames:                  # its frame record (axis, cut length) moves with it
+                from . import frames as FR
+                FR.carry(state, pid, part.shape, pid, move)
+            if sheet is not None:
+                state.sheet[pid] = sheet
+            else:
+                state.sheet.pop(pid, None)
 
 
 def run_sm_base(state, f):
@@ -4382,12 +6360,40 @@ def run_sm_flange(state, f):
         state.sheet[pid] = model
 
 
+def _separately(run):
+    """'Separate' on Extrude / Revolve / Sweep (New, Solid): each picked area or face is made on its own, so areas
+    that touch — a square cut into four by a cross — give one part each instead of one fused part (as SALOME does,
+    and Onshape's Sweep Separate custom feature)."""
+    def go(state, f):
+        from . import body_options as BO
+        p = f["params"]
+        items = [("regions", r) for r in p.get("regions", [])] + [("faces", x) for x in p.get("faces", [])]
+        if not p.get("separate") or p.get("op", "add") != "new" or BO.creation(p) != "solid" or len(items) < 2:
+            return run(state, f)
+        before = set(state.parts)
+        for kind, item in items:
+            q = dict(p, regions=[item] if kind == "regions" else [], faces=[item] if kind == "faces" else [],
+                     separate=False)
+            run(state, dict(f, params=q))
+        if p.get("separate_colors"):
+            # each new part its own colour, to tell them apart (the Auto colour palette: no highlight oranges)
+            new = [pid for pid in state.parts if pid not in before]
+            for pid, col in zip(new, auto_colors(len(new))):
+                old = state.parts[pid]
+                state.parts[pid] = Part(old.id, old.name, old.shape, tuple(col), old.face_colors)
+    go.__name__ = run.__name__
+    go.__doc__ = run.__doc__
+    return go
+
+
 RUNNERS = {
     "sketch": run_sketch, "extrude": run_extrude, "revolve": run_revolve, "fillet": run_fillet,
     "chamfer": run_chamfer, "shell": run_shell, "plane": run_plane, "axis": run_axis, "mirror": run_mirror,
     "linear_pattern": run_linear_pattern, "circular_pattern": run_circular_pattern,
     "boolean": run_boolean, "import": run_import, "hole": run_hole, "variable": run_variable,
     "variable_studio_ref": run_variable_studio_ref,
+    "curve_pattern": run_curve_pattern, "point_pattern": run_point_pattern,
+    "measure_value": run_measure_value,
     "derived": run_derived,
     "mate_connector": run_mate_connector,
     "context": run_context,
@@ -4399,26 +6405,91 @@ RUNNERS = {
     "delete_part": run_delete_part,
     "canvas": run_canvas,
 }
+for _k in ("extrude", "revolve", "sweep"):
+    RUNNERS[_k] = _separately(RUNNERS[_k])
+
+
+# Feature types both the fork (features.py) and upstream (more_features.py) implement, with different params: a
+# feature saved in upstream's form runs upstream's runner, every other one the fork's (which names its faces).
+_UPSTREAM_FORM = {
+    "thicken": lambda p: "items" in p,
+    "enclose": lambda p: "items" in p,
+    "rib": lambda p: "curves" in p or "direction" in p,
+    "fill": lambda p: "continuity" in p or "points" in p,
+}
+
+
+def _by_form(ftype, fork_fn, upstream_fn):
+    test = _UPSTREAM_FORM[ftype]
+
+    def run(state, f):
+        return (upstream_fn if test(f.get("params") or {}) else fork_fn)(state, f)
+    run.__name__ = getattr(fork_fn, "__name__", "run_" + ftype)
+    run.__doc__ = getattr(fork_fn, "__doc__", None)
+    return run
+
+
+def _more_features():
+    from . import more_features as MF
+    for k, fn in MF.RUNNERS.items():
+        if k in _UPSTREAM_FORM and k in RUNNERS:
+            RUNNERS[k] = _by_form(k, RUNNERS[k], fn)
+        RUNNERS.setdefault(k, fn)
+        FEATURE_LABELS.setdefault(k, MF.LABELS[k])
+
+
+_more_features()
+
+
+def _frame_features():
+    """Frame, Frame trim, Gusset, End cap, Tag profile and Cut list (frames.py)."""
+    from . import frames as FR
+    for k, fn in FR.RUNNERS.items():
+        RUNNERS.setdefault(k, fn)
+        FEATURE_LABELS.setdefault(k, FR.LABELS[k])
+        if k in FR.NUMERIC:
+            EXTRA_NUMERIC.setdefault(k, set(FR.NUMERIC[k]))
+
+
+_frame_features()
+
+
+def _MF_DEFAULTS():
+    import copy as _copy
+    from . import more_features as MF
+    from . import frames as FR
+    return _copy.deepcopy({**MF.DEFAULTS, **FR.DEFAULTS})
 
 
 def default_params(ftype: str, state: ModelState | None = None) -> dict:
     has_parts = bool(state and state.parts)
     op = "add" if has_parts else "new"
+    from . import measure_value as _MV
     if ftype.startswith("plugin:"):
         from . import plugins
         return plugins.default_params(ftype, has_parts)
     return {
         "sketch": {"plane": {"kind": "std", "name": "Top"}, "sketch": Sketch().to_dict()},
-        "extrude": {"regions": [], "faces": [], "end": "blind", "depth": 25.0, "depth2": 10.0,
-                    "second": False, "flip": False, "op": op},
-        "revolve": {"regions": [], "faces": [], "axis": {}, "end": "full", "angle": 180.0,
-                    "flip": False, "op": op},
-        "fillet": {"edges": [], "radius": 2.0},
-        "chamfer": {"edges": [], "distance": 1.0},
+        # (no thickness2 / draft2 / draft_angle2: when missing, the fork's Thin (thickness1, its dialog's
+        # thickness2 0) and two-way draft (second end at the first angle) keep their meaning; body_options takes
+        # a missing thickness2 as thickness, and the upstream dialog writes all three)
+        "extrude": {"creation": "solid", "regions": [], "faces": [], "curves": [], "thickness": 2.0,
+                    "thin_side": "mid", "end": "blind", "depth": 25.0, "depth2": 10.0,
+                    "second": False, "end2": "blind", "flip": False, "draft": False, "draft_angle": 3.0,
+                    "own_direction": False, "direction": None,
+                    "start_offset": False, "start_dist": 5.0, "start_flip": False, "flip2": False, "op": op},
+        "revolve": {"creation": "solid", "regions": [], "faces": [], "curves": [], "thickness": 2.0,
+                    "thin_side": "mid", "axis": {}, "end": "full", "angle": 180.0, "angle2": 90.0, "flip": False,
+                    "op": op},
+        "fillet": {"edges": [], "radius": 2.0, "variable": False, "radius2": 1.0, "tangent": True},
+        "chamfer": {"edges": [], "type": "equal", "distance": 1.0, "distance2": 2.0, "angle": 45.0, "flip": False,
+                    "tangent": True},
         "shell": {"faces": [], "thickness": 2.0, "outward": False},
         "delete_face": {"faces": [], "mode": "heal"},
         "move_face": {"faces": [], "distance": 2.0, "flip": False},
         "offset_surface": {"faces": [], "distance": 2.0, "flip": False},
+        # upstream's more_features / frames defaults first: the fork's own entries below override the types both have
+        **{k: dict(v, **({"op": op} if k == "thicken" else {})) for k, v in _MF_DEFAULTS().items()},
         "thicken": {"faces": [], "parts": [], "thickness1": 2.0, "thickness2": 0.0, "mid_plane": False,
                     "flip": False, "keep_tools": False, "op": "new", "scope": []},
         "enclose": {"entities": [], "keep_tools": False, "op": "new", "scope": []},
@@ -4431,11 +6502,16 @@ def default_params(ftype: str, state: ModelState | None = None) -> dict:
         "axis": {"type": "auto", "refs": [], "click": None, "flip": False, "connector_axis": "z"},
         "mirror": {"parts": [], "plane": {"kind": "std", "name": "Right"}, "op": "add"},
         "linear_pattern": {"parts": [], "direction": {"kind": "std", "name": "X"}, "count": 3,
-                           "spacing": 30.0, "flip": False, "op": "new",
-                           "dir2_on": False, "count2": 2, "spacing2": 30.0},
+                           "spacing": 30.0, "flip": False, "second": False, "dir2_on": False,
+                           "direction2": {"kind": "std", "name": "Y"}, "dir2_std": "Y", "count2": 2,
+                           "spacing2": 30.0, "flip2": False, "op": "new"},
         "circular_pattern": {"parts": [], "axis": {"kind": "std", "name": "Z"}, "count": 6,
                              "angle": 360.0, "op": "new"},
-        "boolean": {"op": "union", "tools": [], "targets": [], "keep_tools": False},
+        "curve_pattern": {"parts": [], "path": [], "count": 4, "spacing_mode": "fit", "spacing": 20.0,
+                          "flip": False, "keep_orientation": False, "op": "new"},
+        "point_pattern": {"parts": [], "locations": [], "reference": None, "op": "new"},
+        "boolean": {"op": "union", "tools": [], "targets": [], "keep_tools": False, "offset": False,
+                    "offset_all": True, "offset_faces": [], "offset_dist": 1.0, "offset_flip": False},
         "import": {"data": "", "filename": ""},
         "variable": {"name": "", "expr": "10"},
         "variable_studio_ref": {"source": {}},
@@ -4443,20 +6519,32 @@ def default_params(ftype: str, state: ModelState | None = None) -> dict:
         "mate_connector": {"name": "", "ref": None, "kind": "face", "click": None, "snap": None,
                            "x_ref": None, "flip": False, "owner": None},
         "context": {"assembly": "", "instance": "", "capture": ""},
+        "measure_value": dict(_MV.DEFAULTS, entities=[]),
         "thread": {"faces": [], "size": "auto", "major": 6.0, "pitch": 1.0, "length_mode": "full", "length": 10.0,
-                   "left_hand": False, "clearance": 0.0},
-        "hole": {"sketch": None, "standard": "clearance", "size": "M4", "fit": "normal", "diameter": 5.0,
+                   "left_hand": False, "profile": "iso", "angle": 60.0, "starts": 1, "fit": "none",
+                   "clearance": 0.15, "lead_in": True},
+        "hole": {"sketch": None, "points": [], "flip_points": [], "standard": "clearance", "size": "M4",
+                 "fit": "normal", "diameter": 5.0,
                  "model_thread": False, "thread_clearance": 0.0, "left_hand": False,
-                 "depth": 10.0, "end": "through", "style": "simple", "tip": True,
-                 "counterbore_dia": 9.0, "counterbore_depth": 3.0, "countersink_dia": 10.0},
-        "sweep": {"regions": [], "faces": [], "path": [], "op": op},
+                 "depth": 10.0, "end": "through", "style": "simple", "tip": True, "own_dims": False,
+                 "counterbore_dia": 9.0, "counterbore_depth": 3.0, "countersink_dia": 10.0,
+                 "countersink_angle": 90.0, "nut": "none", "nut_own": False, "nut_width": 7.0,
+                 "nut_thickness": 3.2, "nut_clearance": 0.0, "nut_from": "end", "nut_offset": 0.0,
+                 "nut_depth_mode": "nut", "nut_depth": 5.0, "nut_angle": 0.0, "start_from_sketch": False,
+                 "scope": None},
+        "sweep": {"creation": "solid", "regions": [], "faces": [], "curves": [], "thickness": 2.0,
+                  "thickness2": 1.0, "thin_side": "mid", "path": [], "control": "none", "lock_std": "Z",
+                  "support": [], "guide": [], "op": op},
         "rib": {"path": [], "parts": [], "thickness": 2.0, "mode": "parallel", "flip": False,
                 "extend": True, "merge": True},
-        "loft": {"profiles": [], "ruled": False, "op": op},
+        "loft": {"creation": "solid", "profiles": [], "thickness": 2.0, "thickness2": 1.0, "thin_side": "mid",
+                 "ruled": False, "path": [], "start_cond": "none", "start_mag": 1.0, "end_cond": "none",
+                 "end_mag": 1.0, "op": op},
         "draft": {"faces": [], "neutral": {"kind": "std", "name": "Top"}, "angle": 3.0, "flip": False},
-        "split": {"parts": [], "tools": []},
-        "move": {"parts": [], "dx": 0.0, "dy": 0.0, "dz": 0.0, "axis": {"kind": "std", "name": "Z"},
-                 "axis_std": "Z", "rotate": 0.0, "copy": False},
+        "split": {"type": "part", "parts": [], "faces": [], "tools": [], "trim": False, "keep_tools": True},
+        "move": {"type": "xyz", "parts": [], "dx": 0.0, "dy": 0.0, "dz": 0.0, "axis": {"kind": "std", "name": "Z"},
+                 "axis_std": "Z", "rotate": 0.0, "distance": 10.0, "flip": False, "from_point": None,
+                 "to_point": None, "from_mc": "", "to_mc": "", "scale": 1.0, "about": None, "copy": False},
         "sm_base": {"regions": [], "thickness": 1.5, "radius": 1.5, "k": 0.44, "flip": False, "relief": True,
                     "relief_scale": 1.5},
         "sm_hem": {"edges": [], "length": 10.0, "down": False, "own_radius": False, "radius": 0.75},

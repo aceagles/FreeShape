@@ -1,7 +1,14 @@
 """The feature dialogs' schema, without Qt: SCHEMAS (the rows of each feature's dialog), the builders that make them
 and the conversion between a feature's params and its selection fields. `freeshape.ui.dialogs` draws these rows with
-Qt; the Browser client gets them from `describe`, as plain data. Moved out of the Qt module unchanged (I5.1)."""
+Qt; the Browser client gets them from `describe`, as plain data. Moved out of the Qt module unchanged (I5.1).
+
+Upstream v3.4's schema (connectors made inside a dialog, Transform types, second ends, curve and point patterns,
+Measure value, Helix, Frames ...) was ported here in the v3.4 merge: its Qt pieces (_flip_look, _translated,
+_SegmentRow) stay in ui/dialogs.py. Text shown to the user goes through i18n.tr, which needs Qt only when the
+interface is in another language than English."""
 from __future__ import annotations
+
+import sys
 
 import numpy as np
 
@@ -11,6 +18,7 @@ from typing import NamedTuple
 from . import assembly as AS
 from . import features as F
 from . import kernel as K
+from .i18n import N_, tr
 from .picking import make_item
 from .expr import fmt
 
@@ -19,15 +27,53 @@ SURFACE_OP_LABELS = OP_LABELS[:2]        # Remove and Intersect are not availabl
 CREATE_LABELS = [("solid", "Solid"), ("surface", "Surface")]
 THIN_CREATE_LABELS = CREATE_LABELS + [("thin", "Thin")]            # Extrude, Revolve and Sweep
 
+def _fork_thin_form(p):
+    """A Thin body in the fork's form (Thickness 1 / 2, Mid plane, Flip wall) rather than upstream's (Thickness, Wall
+    goes, Second thickness): the runner's own test (features._fork_thin). The dialog writes the fork's form; a file
+    saved by upstream keeps its own rows."""
+    return F._fork_thin(p)
+
+
+def _fork_curves_form(p):
+    """A Surface the fork's curve code builds (features._fork_curves): its operation is `op`; upstream's surfaces
+    (region outlines, region edges) use `surface_op`."""
+    return F._fork_curves(p)
+
+
 def _thin_fields(what):
-    """The Thin rows of Extrude and Revolve, named as in Onshape. Thickness 2 and Flip wall go when Mid plane
-    splits Thickness 1 half each side."""
+    """The Thin rows of Extrude, Revolve and Sweep, named as in Onshape. Thickness 2 and Flip wall go when Mid plane
+    splits Thickness 1 half each side. An upstream-form Thin (no thickness1, mid_plane or flip_wall) shows upstream's
+    rows instead: Thickness, Wall goes, and Thickness 2 for a wall on both sides."""
     thin = lambda p: p.get("creation") == "thin"
+    mine = lambda p: thin(p) and _fork_thin_form(p)
+    theirs = lambda p: thin(p) and not _fork_thin_form(p)
     return [
-        _check("mid_plane", "Mid plane", visible=thin),
-        _num("thickness1", "Thickness 1", minimum=0, visible=thin),
-        _num("thickness2", "Thickness 2", minimum=0, visible=lambda p: thin(p) and not p.get("mid_plane")),
-        _check("flip_wall", "Flip wall", visible=lambda p: thin(p) and not p.get("mid_plane")),
+        _check("mid_plane", "Mid plane", visible=mine),
+        _num("thickness1", "Thickness 1", minimum=0, visible=mine),
+        _num("thickness", "Thickness", minimum=1e-6, visible=theirs),
+        _choice("thin_side", "Wall goes", _thin_sides(), visible=theirs),
+        _num("thickness2", "Thickness 2", minimum=0,
+             visible=lambda p: (mine(p) and not p.get("mid_plane")) or (theirs(p) and p.get("thin_side") == "two")),
+        _check("flip_wall", "Flip wall", visible=lambda p: mine(p) and not p.get("mid_plane")),
+    ]
+
+
+def _body_rows(what, profiles, curves):
+    """Operation, Creation, the profiles and curves boxes and the Thin rows of Extrude, Revolve and Sweep: the fork's
+    rows with upstream's Separate (one part per area) and, for an upstream-form surface, its own operation row."""
+    surface = lambda p: p.get("creation") == "surface"
+    solid = lambda p: p.get("creation", "solid") == "solid"
+    return [
+        {"t": "ops", "key": "op", "options": OP_LABELS, "visible": lambda p: not surface(p)},
+        {"t": "ops", "key": "op", "options": SURFACE_OP_LABELS,
+         "visible": lambda p: surface(p) and _fork_curves_form(p)},
+        {**_segments("surface_op", SURFACE_OPS, "new"), "visible": lambda p: surface(p) and not _fork_curves_form(p)},
+        {"t": "ops", "key": "creation", "options": THIN_CREATE_LABELS, "default": "solid"},
+        _sel("profiles", profiles, {"region", "face"}, visible=lambda p: not surface(p)),
+        _check("separate", "Separate: one part per area", visible=solid),
+        _check("separate_colors", "Colour each part differently", visible=lambda p: solid(p) and p.get("separate")),
+        _sel("curves", curves, {"path"}, visible=lambda p: p.get("creation") in ("surface", "thin")),
+        *_thin_fields(what),
     ]
 
 
@@ -56,6 +102,8 @@ def _same(a, b):
     if isinstance(ra, str) or isinstance(rb, str):
         return ra == rb
     if "c" in ra and "c" in rb:
+        if "part" in ra and "part" in rb and ra["part"] != rb["part"]:
+            return False                 # the same place on two parts that touch: two picks (#112)
         return np.linalg.norm(np.array(ra["c"]) - np.array(rb["c"])) < 1e-6 and ra.get("sketch") == rb.get("sketch")
     return ra == rb
 
@@ -74,12 +122,12 @@ def _plane_info(p):
     items = F.plane_items(p)
     typ = F.plane_type(p)
     if typ is None:
-        return "⚠ That selection doesn't fit a plane type. Try a plane or face, an edge, or vertices."
+        return "⚠ " + tr("That selection doesn't fit a plane type. Try a plane or face, an edge, or vertices.")
     name = F.PLANE_TYPE_NAMES.get(typ, typ)
     if (p.get("type") or "auto") == "auto":
         if not items:
-            return "Select a plane or face, an edge, or vertices — the plane type is picked from what you select."
-        return f"Type: {name}"
+            return tr("Select a plane or face, an edge, or vertices — the plane type is picked from what you select.")
+        return tr("Type: {name}").format(name=tr(name))
     return ""
 
 
@@ -88,33 +136,57 @@ def _axis_info(p):
     items = F.axis_items(p)
     typ = F.axis_type(p)
     if not items:
-        return ("Select an edge, a round or flat face, two points or two planes. The axis type is picked from what "
-                "you select.")
+        return tr("Select an edge, a round or flat face, two points or two planes. The axis type is picked from "
+                  "what you select.")
     if typ is None:
-        return ("⚠ That selection doesn't fit an axis type. Try an edge, a round or flat face, two points, two "
-                "planes, or a point and a face.")
+        return "⚠ " + tr("That selection doesn't fit an axis type. Try an edge, a round or flat face, two points, "
+                         "two planes, or a point and a face.")
     if (p.get("type") or "auto") == "auto":
-        return f"Type: {F.AXIS_TYPE_NAMES.get(typ, typ)}"
+        return tr("Type: {name}").format(name=tr(F.AXIS_TYPE_NAMES.get(typ, typ)))
     return ""
 
 
 def _canvas_info(p):
     """The Canvas dialog's first row: the image's file name."""
-    return str(p.get("filename") or "") or "No image: upload one first"
+    return str(p.get("filename") or "") or tr("No image: upload one first")
+
+
+def _own(p):
+    """Counterbore / countersink sizes come from the boxes (custom holes, or 'Own … size' ticked)."""
+    return p.get("standard") in ("custom", "sketch") or bool(p.get("own_dims"))
+
+
+def _nut(p):
+    return p.get("nut", "none") in ("hex", "square")
+
+
+def _nut_own(p):
+    return p.get("standard") in ("custom", "sketch") or bool(p.get("nut_own"))
 
 
 def _hole_info(p):
+    if not p.get("sketch") and not p.get("points"):
+        return ""                        # (the dialog's error line already says what to pick)
     if p.get("standard") == "sketch":
-        return "Each hole is the size of the circle you drew"
+        t = tr("Each hole is the size of the circle you drew")
+    else:
+        try:
+            d, cb, cs, label = F.hole_dims(p)
+        except Exception:
+            return ""
+        t = tr("{size}: drill Ø{d}").format(size=tr(label), d=fmt(d))
+        if cb:
+            t += tr(", counterbore Ø{d} × {depth} deep").format(d=fmt(cb[0]), depth=fmt(cb[1]))
+        if cs:
+            t += tr(", countersink Ø{d} × {angle}°").format(
+                d=fmt(cs), angle=fmt(float(p.get("countersink_angle", 90) or 90)))
     try:
-        d, cb, cs, label = F.hole_dims(p)
+        nut = F.nut_dims(p)
     except Exception:
-        return ""
-    t = f"{label}: drill Ø{fmt(d)}"
-    if cb:
-        t += f", counterbore Ø{fmt(cb[0])} × {fmt(cb[1])} deep"
-    if cs:
-        t += f", countersink Ø{fmt(cs)} × 90°"
+        nut = None
+    if nut:
+        t += (tr("; hex nut pocket {w} across × {h}") if nut[0] == "hex" else
+              tr("; square nut pocket {w} across × {h}")).format(w=fmt(nut[1]), h=fmt(nut[2]))
     return t
 
 
@@ -136,6 +208,13 @@ def _check(key, label, visible=None):
     return {"t": "check", "key": key, "label": label, "visible": visible}
 
 
+def _flip(key, label, inline=None, visible=None):
+    """An Onshape-style direction arrow button (instead of an "Opposite direction" tick box). inline: the key of
+    the row it sits at the right of (the end type, the distance …); without one it gets a row of its own. The
+    Browser client is told it is a tick box (`describe`)."""
+    return {"t": "flip", "key": key, "label": label, "inline": inline, "visible": visible}
+
+
 def _sel(key, label, want, multi=True, visible=None, number=False, tip=None):
     return {"t": "sel", "key": key, "label": label, "want": want, "multi": multi, "visible": visible,
             "number": number, "tip": tip}
@@ -151,6 +230,11 @@ SCOPE_FEATURES = ("extrude", "revolve", "sweep", "loft")
 
 
 SWEEP_CONTROLS = [("", "None"), ("keep", "Keep profile orientation"), ("lock", "Lock profile direction")]
+# the Profile control choice: upstream's controls (kernel.SWEEP_CONTROLS, "none" for none) and the fork's Lock to a
+# picked direction ("lock" + lock_dir); features.run_sweep takes either form
+SWEEP_CHOICES = [("none", "Normal to the path"), ("keep", "Keep profile orientation"),
+                 ("lock", "Lock to a picked direction"), ("lock_direction", "Lock to a world axis"),
+                 ("lock_faces", "Lock to faces"), ("guide", "Follow a guide curve")]
 LOFT_CONDITIONS = [("", "None"), ("normal", "Normal to profile"), ("tangent", "Tangent to profile")]
 LOFT_END_CHOICES = LOFT_CONDITIONS + [("match_tangent", "Match tangent")]     # I7.5: with Adjacent faces
 
@@ -182,14 +266,39 @@ def _loft_plain(p):
     return not (p.get("closed") or _loft_point(p))
 
 
+def _loft_cond(p, end):
+    """A loft end's condition as the dialog holds it: "" for none (upstream saves "none")."""
+    c = p.get(f"{end}_cond") or ""
+    return "" if c == "none" else c
+
+
+def _loft_profile_surface(p):
+    """An upstream-form surface loft: made from picked profiles, not the fork's `curves` (features._loft_upstream)."""
+    return _loft_surface(p) and bool(p.get("profiles")) and not p.get("curves")
+
+
+def _loft_upstream_shape(p):
+    """A loft only upstream's runner builds whatever its conditions (a curve profile, a path, an upstream thin wall,
+    a surface from profiles): it reads its end conditions flat (start_cond, start_mag), so they stay flat."""
+    return bool(any(isinstance(it, dict) and it.get("kind") == "path" for it in p.get("profiles") or [])
+                or p.get("path") or (p.get("creation") == "thin" and not _fork_thin_form(p))
+                or _loft_profile_surface(p))
+
+
 def _loft_unfold(p):
     """The dialog edits a loft's `start` and `end` ({cond, mag, faces}) as flat fields start_cond, start_mag,
-    start_faces, ..."""
+    start_faces, ... A loft saved by upstream has the flat fields already (no `start` / `end`): they are kept,
+    "none" read as no condition."""
     for end in ("start", "end"):
-        c = p.get(end) if isinstance(p.get(end), dict) else {}
-        p[f"{end}_cond"] = c.get("cond") or ""
-        p[f"{end}_mag"] = c.get("mag", 1.0)
-        p[f"{end}_faces"] = list(c.get("faces") or [])
+        if isinstance(p.get(end), dict):
+            c = p[end]
+            p[f"{end}_cond"] = c.get("cond") or ""
+            p[f"{end}_mag"] = c.get("mag", 1.0)
+            p[f"{end}_faces"] = list(c.get("faces") or [])
+        else:
+            p[f"{end}_cond"] = _loft_cond(p, end)
+            p[f"{end}_mag"] = p.get(f"{end}_mag", 1.0)
+            p[f"{end}_faces"] = list(p.get(f"{end}_faces") or [])
     p["guides_on"] = any(g for g in p.get("guides") or [])
 
 
@@ -214,14 +323,20 @@ def _loft_fold(p, strip=False):
     for end in ("start", "end"):
         if f"{end}_cond" not in p:
             continue
-        cond = "" if p.get("ruled") or not plain or _loft_surface(p) else p.get(f"{end}_cond") or ""
+        cond = "" if p.get("ruled") or not plain or _loft_surface(p) else _loft_cond(p, end)
         if cond:
             p[end] = {"cond": cond, "mag": p.get(f"{end}_mag", 1.0)}
             if cond == "match_tangent" and p.get(f"{end}_faces"):     # none picked: no key, the default faces
                 p[end]["faces"] = list(p[f"{end}_faces"])
         else:
             p.pop(end, None)
-        if strip:
+        if strip and _loft_upstream_shape(p):
+            # upstream's runner builds it and reads the conditions flat ("none" for none), not `start` / `end`
+            p[f"{end}_cond"] = cond or "none"
+            p.setdefault(f"{end}_mag", 1.0)
+            p.pop(f"{end}_faces", None)
+            p.pop(end, None)
+        elif strip:
             p.pop(f"{end}_cond", None)
             p.pop(f"{end}_mag", None)
             p.pop(f"{end}_faces", None)
@@ -250,13 +365,243 @@ def _ops(options=None):
 
 OWNER_PICK = "— select —"                              # Owner part: the origin connector has no default owner
 OWNER_SAME = "Same as the picked face or edge"         # ...any other connector defaults to its element's part
-def _pattern_of(what):
+
+
+SURFACE_OPS = [("new", "New"), ("add", "Add")]
+# features whose selection boxes are stored as they are: [[kind, ref], ...] per box. Upstream also stored Thicken,
+# Enclose, Rib, Delete part and Fill this way; the fork's runners for those win (features.RUNNERS), so they keep the
+# fork's params and rows here.
+PAIR_FEATURES = ("measure_value", "helix", "bounding_box", "compound", "explode_part", "constrained_surface",
+                 "frame", "frame_trim", "gusset", "end_cap", "tag_profile", "cut_list")
+
+
+def _segments(key, options, default=None):
+    """A row of push buttons for a short choice (like the New / Add / Remove buttons)."""
+    return {"t": "ops", "key": key, "options": options, "default": default}
+
+
+def _creation_fields(profiles):
+    """profiles: what the faces and regions box says. Creation type (Solid / Surface / Thin) and the thin-wall settings — shared by Extrude, Revolve and Sweep
+    (freeshape/body_options.py), so they look and behave the same in each."""
+    from . import body_options as BO
+    thin = lambda p: p.get("creation") == "thin"
+    curvy = lambda p: p.get("creation") in ("surface", "thin")
+    return [
+        _segments("creation", BO.CREATION_TYPES, "solid"),
+        {**_ops(), "visible": lambda p: p.get("creation", "solid") != "surface"},
+        {**_segments("surface_op", SURFACE_OPS, "new"), "visible": lambda p: p.get("creation", "solid") == "surface"},
+        _sel("profiles", profiles, {"region", "face"},
+             visible=lambda p: p.get("creation", "solid") == "solid"),
+        _check("separate", "Separate: one part per area",
+               visible=lambda p: p.get("creation", "solid") == "solid"),
+        _check("separate_colors", "Colour each part differently",
+               visible=lambda p: p.get("creation", "solid") == "solid" and p.get("separate")),
+        _sel("curves", "Sketch curves and edges", {"path"}, visible=curvy),
+        _num("thickness", "Thickness", visible=thin, minimum=1e-6),
+        _choice("thin_side", "Wall goes", BO.THIN_SIDES, visible=thin),
+        _num("thickness2", "Second thickness (other side)", visible=lambda p: thin(p) and p.get("thin_side") == "two",
+             minimum=0),
+        _scope_field(lambda p: p.get("creation", "solid") != "surface"),
+    ]
+
+
+def _scope_field(also=lambda p: True):
+    """Merge scope: which parts Add / Remove / Intersect act on (none picked: all of them). Shared by the
+    features that merge a body into the model. Upstream named the box `scope_sel`; the merge keeps the fork's
+    `scope` (the param's own name) for every feature, so ui/dialogs.py, the Browser client and the fork's tests read
+    one key."""
+    return _sel("scope", "Merge scope — parts to act on (none: all)", {"part"},
+                visible=lambda p: p.get("op", "new") != "new" and also(p))
+
+
+def _mt(p):
+    return p.get("type", "xyz")
+
+
+def _connector_options(dlg):
+    """The Part Studio's mate connectors (made before this feature) to choose from, then making a new one here.
+    `dlg` is the desktop's FeatureDialog, or (the server's `describe`) a stand-in with only `base_state`, or None:
+    without a dialog to place it, "New mate connector…" is not offered."""
+    out = [("", tr("— choose —"))]
+    state, doc = getattr(dlg, "base_state", None), getattr(dlg, "doc", None)
+    for fid, c in (getattr(state, "connectors", None) or {}).items():
+        f = doc.feature(fid) if doc is not None else None
+        name = f["name"] if f else (c.get("name") if isinstance(c, dict) else None) or fid
+        out.append((fid, name))
+    return out + ([(NEW_MC, tr("New mate connector…"))] if hasattr(dlg, "_mc_candidates") else [])
+
+
+def _axis_options(dlg):
+    """The world axes, then the Z axes of the Part Studio's mate connectors (made before this feature), then a new
+    mate connector made here (desktop dialog only, as in _connector_options)."""
+    mcs = [o for o in _connector_options(dlg)[1:] if o[0] != NEW_MC]
+    return [("", "—"), ("X", tr("X axis")), ("Y", tr("Y axis")), ("Z", tr("Z axis"))] + \
+        [(fid, tr("{name} (Z axis)").format(name=name)) for fid, name in mcs] + \
+        ([(NEW_MC, tr("New mate connector… (its Z axis)"))] if hasattr(dlg, "_mc_candidates") else [])
+
+
+def _axis_choice_ref(value, default=None):
+    """The axis a choice from _axis_options stands for ({} for none; a new mate connector is filled in by
+    _new_mc_params)."""
+    value = value or default
+    if not value or value == NEW_MC:
+        return {}
+    return {"kind": "std", "name": value} if value in ("X", "Y", "Z") else {"kind": "mate_connector", "fid": value}
+
+
+# #67, Onshape's implicit mate connector: where a feature asks for a mate connector (or an axis, which a mate
+# connector's Z gives), "New mate connector…" makes one right there, on a face, edge or vertex picked in the
+# dialog. It belongs to the feature (params["new_mc"][choice key]) and isn't listed for other features.
+NEW_MC = "new"
+MC_SLOTS = {"revolve": ("axis_std",), "circular_pattern": ("axis_std",), "move": ("axis_std", "from_mc", "to_mc")}
+
+
+def _new_mc_fields(slot, shown=None):
+    """The pick box, place note, Next point button and Z flip of the new mate connector for choice `slot`."""
+    def vis(p):
+        return p.get(slot) == NEW_MC and (shown is None or shown(p))
+    return [
+        _sel(f"{slot}_mc_sel", "On a face, edge or vertex", {"face", "edge", "vertex"},
+             multi=False, visible=vis),
+        {"t": "info", "key": f"_{slot}_mc_info", "text": lambda p, dlg=None: _new_mc_info(p, dlg, slot),
+         "dialog": True, "visible": vis},
+        {"t": "button", "key": f"_{slot}_mc_next", "label": "Next point  (Shift)", "on": "_mc_next_point",
+         "args": (slot,), "visible": lambda p: vis(p) and bool(_new_mc(p, slot).get("on"))},
+        _flip(f"{slot}_mc_flip", "Flip its Z axis", inline=f"_{slot}_mc_next",
+              visible=lambda p: vis(p) and bool(_new_mc(p, slot).get("on"))),
+    ]
+
+
+def _new_mc(p, slot):
+    return (p.get("new_mc") or {}).get(slot) or {}
+
+
+def _new_mc_info(p, dlg, slot):
+    mc = _new_mc(p, slot)
+    if not mc.get("on"):
+        return tr("Click a face, edge or vertex: it goes at the place on it nearest the click.")
+    names = [c["name"] for c in dlg._mc_candidates(slot=slot)] if dlg is not None else []
+    if not names:
+        return ""
+    k = int(mc.get("point", 0) or 0) % len(names)
+    more = " — " + tr("Shift for the next point") if len(names) > 1 else ""
+    return tr("At: {name}  ({k} of {n})").format(name=tr(names[k]), k=k + 1, n=len(names)) + more
+
+
+def _new_mc_params(ftype, fields, p):
+    """p["new_mc"] from the new mate connector boxes; an axis from a new mate connector points at it."""
+    new = {}
+    for slot in MC_SLOTS.get(ftype, ()):
+        if p.get(slot) != NEW_MC:
+            continue
+        cur = dict(_new_mc(p, slot))
+        sel = fields.get(f"{slot}_mc_sel")
+        if sel is not None:
+            on = {"kind": sel[0][0], "ref": sel[0][1]} if sel else None
+            if on != cur.get("on"):
+                cur["point"] = 0                     # a new face: start at its first place
+            cur["on"] = on
+        cur["flip"] = bool(p.get(f"{slot}_mc_flip"))
+        cur.setdefault("point", 0)
+        new[slot] = cur
+        if slot == "axis_std":
+            p["axis"] = {"kind": "mate_connector", "inline": cur} if cur.get("on") else {}
+    if new:
+        p["new_mc"] = new
+    else:
+        p.pop("new_mc", None)
+
+
+def _mc_info(p, dlg):
+    if not p.get("on"):
+        return tr("Pick where it goes. With nothing picked it sits at the origin.")
+    names = [c["name"] for c in dlg._mc_candidates()] if dlg is not None else []
+    if not names:
+        return ""
+    k = int(p.get("point", 0) or 0) % len(names)
+    more = " — " + tr("press Shift for the next point") if len(names) > 1 else ""
+    return tr("At: {name}  ({k} of {n})").format(name=tr(names[k]), k=k + 1, n=len(names)) + more
+
+
+def _pattern_of(label):
     """The 'Parts / Features' switch and feature picker shared by Mirror and the patterns."""
     return [
-        _choice("type", f"What to {what}", [("parts", "Parts"), ("features", "Features")]),
+        _choice("type", label, [("parts", "Parts"), ("features", "Features"), ("faces", "Faces")]),
         _sel("features", "Features (click them in the feature list)", {"feature"},
              visible=lambda p: p.get("type") == "features"),
+        _sel("faces", "Faces — all the faces of a boss, rib or pocket", {"face"},
+             visible=lambda p: p.get("type") == "faces"),
     ]
+
+
+def _mf():
+    from . import more_features
+    return more_features
+
+
+def _mv():
+    from . import measure_value
+    return measure_value
+
+
+def _creation_types():
+    from . import body_options as BO
+    return BO.CREATION_TYPES
+
+
+def _thin_sides():
+    from . import body_options as BO
+    return BO.THIN_SIDES
+
+
+def _second(p):
+    return bool(p.get("second")) and p.get("end") not in ("symmetric", "through")
+
+
+def _two_ways(p):
+    """A Linear pattern with a second direction: upstream's `second`, or the fork's `dir2_on`."""
+    return bool(p.get("second") or p.get("dir2_on"))
+
+
+def _chamfer_kind(p):
+    """A chamfer's type: the fork's `chamfer_type`, else upstream's `type` (features.run_chamfer's order)."""
+    return p.get("chamfer_type") or p.get("type") or "equal"
+
+
+def _draftable(p):
+    """An Extrude that can take a draft: not a surface, not an up-to end (Through all can: upstream's runner)."""
+    return p.get("creation", "solid") != "surface" and p.get("end") not in F.UP_TO
+
+
+def _thread_info(p):
+    """The Thread dialog's note: what it makes, and how fine to print it when the pitch is known."""
+    text = tr("Real thread geometry. Holes get an internal thread, shafts an external one.")
+    size = p.get("size", "auto")
+    try:                           # either can be a #variable expression while editing: then just skip the hint
+        pitch = float(p.get("pitch")) if size == "custom" else K.ISO_PITCH.get(size)
+        starts = max(1, int(round(float(p.get("starts", 1) or 1))))
+    except (TypeError, ValueError):
+        pitch, starts = None, 1
+    if pitch:
+        if starts > 1:
+            text += " " + tr("It advances {lead} mm per turn.").format(lead=f"{starts * pitch:.3g}")
+        text += " " + tr("To 3D print it cleanly, use layers no thicker than about {layer} mm.").format(
+            layer=f"{pitch / 6:.2g}")
+    return text
+
+
+def _variable_info(p):
+    """The Variable dialog's note: where its #name can be used."""
+    use = {
+        "fixed_length": tr("Use #{name} in any box that takes a length. A bare number is in the unit chosen here."),
+        "fixed_angle": tr("Use #{name} in any box that takes an angle. A bare number is in the unit chosen here."),
+        "fixed_number": tr("Use #{name} in any box that takes a number. A bare number is in the unit chosen here.")}
+    if p.get("mtype") == "expression":
+        return tr("Any expression: a number, a quantity with units (2 * 3 mm), or text in quotes (\"Rev B\", "
+                  "\"PN-\" + #n) for sketch text.")
+    text = use.get(p.get("mtype")) or tr("Measured again on every rebuild, so whatever uses #{name} follows the "
+                                         "model.")
+    return text.format(name=p.get("name") or "name")
 
 
 _UP_TO_FIELDS = [
@@ -268,7 +613,60 @@ _UP_TO_FIELDS = [
 ]
 
 
-SCHEMAS = {
+
+# Frame, Frame trim, Gusset, End cap, Tag profile and Cut list (upstream v3.4): their rows are built by
+# ui/frames_ui.py, which needs Qt (a profile picture widget). SCHEMAS takes them in the first time they are looked up
+# or listed in a process that has loaded PySide6 already (the desktop); the server, without Qt, has no Frame rows
+# (describe gives none) and never imports Qt for them.
+FRAME_TYPES = ("frame", "frame_trim", "gusset", "end_cap", "tag_profile", "cut_list")
+
+
+class _Schemas(dict):
+    """SCHEMAS: a plain dict of {feature type: rows}, plus the Frame rows on demand (see FRAME_TYPES)."""
+
+    def _frames(self):
+        if self.__dict__.get("_loaded") or "PySide6" not in sys.modules:
+            return
+        self.__dict__["_loaded"] = True
+        try:
+            rows = _frame_schemas()
+        except ImportError:
+            return
+        for k, v in rows.items():
+            self.setdefault(k, v)
+
+    def get(self, key, default=None):
+        if key in FRAME_TYPES:
+            self._frames()
+        return super().get(key, default)
+
+    def __getitem__(self, key):
+        if key in FRAME_TYPES:
+            self._frames()
+        return super().__getitem__(key)
+
+    def __contains__(self, key):
+        if key in FRAME_TYPES:
+            self._frames()
+        return super().__contains__(key)
+
+    def __iter__(self):
+        self._frames()
+        return super().__iter__()
+
+    def keys(self):
+        self._frames()
+        return super().keys()
+
+    def items(self):
+        self._frames()
+        return super().items()
+
+    def values(self):
+        self._frames()
+        return super().values()
+
+SCHEMAS = _Schemas({
     "sm_base": [
         _sel("profiles", "Sketch region(s) — the sheet's outline", {"region"}),
         _num("thickness", "Thickness", minimum=1e-6),
@@ -314,50 +712,67 @@ SCHEMAS = {
         _num("radius", "Bend radius (inside)", visible=lambda p: p.get("own_radius"), minimum=0),
     ],
     "extrude": [
-        {"t": "ops", "key": "op", "options": OP_LABELS, "visible": lambda p: p.get("creation") != "surface"},
-        {"t": "ops", "key": "op", "options": SURFACE_OP_LABELS, "visible": lambda p: p.get("creation") == "surface"},
-        {"t": "ops", "key": "creation", "options": THIN_CREATE_LABELS, "default": "solid"},
-        _sel("profiles", "Faces and sketch regions to extrude", {"region", "face"},
-             visible=lambda p: p.get("creation") != "surface"),
-        _sel("curves", "Sketch curves to extrude", {"path"},
-             visible=lambda p: p.get("creation") in ("surface", "thin")),
-        *_thin_fields("extrude"),
+        *_body_rows("extrude", "Faces and sketch regions to extrude", "Sketch curves to extrude"),
         _choice("end", "End type", [("blind", "Blind"), ("symmetric", "Symmetric"), ("through", "Through all")]
                 + F.UP_TO_LABELS),
         _num("depth", "Depth", visible=lambda p: p.get("end") not in ("through",) + F.UP_TO, signed=True),
         *_UP_TO_FIELDS,
         _num("offset", "Stop short by",
-             visible=lambda p: p.get("end") in ("up_to_face", "up_to_vertex")),
-        _check("flip", "Opposite direction", visible=lambda p: p.get("end") != "symmetric"),
-        _check("second", "Second end position", visible=lambda p: p.get("end") == "blind"),
-        _num("depth2", "Second depth", visible=lambda p: p.get("end") == "blind" and p.get("second")),
+             visible=lambda p: p.get("end") in F.UP_TO),
+        _flip("flip", "Opposite direction", inline="end", visible=lambda p: p.get("end") != "symmetric"),
+        _check("own_direction", "Direction (an edge, axis, face or plane)"),
+        _sel("dir_sel", "Direction (edge, sketch line, face or plane)", {"direction"}, multi=False,
+             visible=lambda p: p.get("own_direction")),
+        _check("start_offset", "Starting offset"),
+        _num("start_dist", "Start offset", minimum=0, visible=lambda p: p.get("start_offset")),
+        _flip("start_flip", "Opposite direction (starting offset)", inline="start_dist",
+              visible=lambda p: p.get("start_offset")),
+        _check("second", "Second end position", visible=lambda p: p.get("end") not in ("symmetric", "through")),
+        _choice("end2", "Second end type", [("blind", "Blind"), ("symmetric", "Symmetric (mirror of the first end)"),
+                                            ("through", "Through all")] + F.UP_TO_LABELS,
+                visible=_second),
+        _flip("flip2", "Opposite direction (second end)", inline="end2",
+              visible=lambda p: _second(p) and p.get("end2", "blind") != "symmetric"),
+        _num("depth2", "Second depth", visible=lambda p: _second(p) and p.get("end2", "blind") == "blind",
+             minimum=1e-6),
+        _sel("upto2_face", "Second end: face or plane to go up to", {"face", "plane"}, multi=False,
+             visible=lambda p: _second(p) and p.get("end2") == "up_to_face"),
+        _sel("upto2_part", "Second end: part to go up to", {"part"}, multi=False,
+             visible=lambda p: _second(p) and p.get("end2") == "up_to_part"),
+        _sel("upto2_vertex", "Second end: vertex to go up to", {"vertex"}, multi=False,
+             visible=lambda p: _second(p) and p.get("end2") == "up_to_vertex"),
+        _num("offset2", "Second end: stop short by",
+             visible=lambda p: _second(p) and p.get("end2") in ("up_to_face", "up_to_vertex")),
         _check("both", "Both directions", visible=lambda p: p.get("end") == "through"),
-        _check("draft", "Draft", visible=lambda p: p.get("end") in ("blind", "symmetric")),
-        _num("draft_angle", "Draft angle", unit="deg", minimum=1e-6,
-             visible=lambda p: p.get("end") in ("blind", "symmetric") and p.get("draft")),
-        _check("draft_flip", "Draft the other way",
-               visible=lambda p: p.get("end") in ("blind", "symmetric") and p.get("draft")),
+        # Draft: upstream's rule (not on a surface or an up-to end; Through all too) with the fork's Draft the other
+        # way. A file without `draft2` (the fork's) drafts a second end at the first angle, so its row shows ticked
+        # ("default"; features._draft_angles)
+        _check("draft", "Draft (taper the sides: + narrows, − widens)", visible=lambda p: _draftable(p)),
+        _num("draft_angle", "Draft angle", unit="deg", visible=lambda p: _draftable(p) and p.get("draft")),
+        _check("draft_flip", "Draft the other way", visible=lambda p: _draftable(p) and p.get("draft")),
+        {**_check("draft2", "Draft the second end", visible=lambda p: _draftable(p) and p.get("draft")
+                  and _second(p) and p.get("end2", "blind") not in F.UP_TO + ("symmetric",)), "default": True},
+        _num("draft_angle2", "Second draft angle", unit="deg",
+             visible=lambda p: _draftable(p) and p.get("draft") and p.get("draft2", True) and _second(p)
+             and p.get("end2", "blind") not in F.UP_TO + ("symmetric",)),
         _scope(),
     ],
     "revolve": [
-        {"t": "ops", "key": "op", "options": OP_LABELS, "visible": lambda p: p.get("creation") != "surface"},
-        {"t": "ops", "key": "op", "options": SURFACE_OP_LABELS, "visible": lambda p: p.get("creation") == "surface"},
-        {"t": "ops", "key": "creation", "options": THIN_CREATE_LABELS, "default": "solid"},
-        _sel("profiles", "Faces and sketch regions to revolve", {"region", "face"},
-             visible=lambda p: p.get("creation") != "surface"),
-        _sel("curves", "Sketch curves to revolve", {"path"},
-             visible=lambda p: p.get("creation") in ("surface", "thin")),
-        *_thin_fields("revolve"),
-        _sel("axis_sel", "Revolve axis (axis, sketch line or edge)", {"axis"}, multi=False),
-        _choice("axis_std", "…or world axis", [("", "—"), ("X", "X axis"), ("Y", "Y axis"), ("Z", "Z axis")]),
-        _choice("end", "Revolve type", [("full", "Full"), ("one", "One direction"), ("symmetric", "Symmetric")]
-                + F.UP_TO_LABELS),
-        _num("angle", "Revolve angle", unit="deg", visible=lambda p: p.get("end") in ("one", "symmetric"),
+        *_body_rows("revolve", "Faces and sketch regions to revolve", "Sketch curves to revolve"),
+        _sel("axis_sel", "Revolve axis (axis, sketch line, edge or round face)", {"axis"}, multi=False),
+        _choice("axis_std", "…or world axis / mate connector", _axis_options),
+        *_new_mc_fields("axis_std"),
+        _choice("end", "Revolve type", [("full", "Full"), ("one", "One direction"), ("symmetric", "Symmetric"),
+                                        ("two", "Two directions")] + F.UP_TO_LABELS),
+        _num("angle", "Revolve angle", unit="deg", visible=lambda p: p.get("end") in ("one", "symmetric", "two"),
              signed=True),
+        _num("angle2", "Second angle (other way)", unit="deg", visible=lambda p: p.get("end") == "two"),
         *_UP_TO_FIELDS,
         _num("offset", "Stop short by",
              visible=lambda p: p.get("end") == "up_to_face"),
-        _check("flip", "Opposite direction", visible=lambda p: p.get("end") == "one" or p.get("end") in F.UP_TO),
+        _check("mirror_end", "Symmetric (mirror it the other way too)", visible=lambda p: p.get("end") in F.UP_TO),
+        _flip("flip", "Opposite direction", inline="end",
+              visible=lambda p: p.get("end") in ("one", "two") or p.get("end") in F.UP_TO),
         _scope(),
     ],
     "fillet": [
@@ -367,15 +782,25 @@ SCHEMAS = {
         _sel("vertices", "Vertices (a radius at each)", {"vertex"}, number=True,
              tip="The radius changes smoothly between the vertices. Pick vertices at the ends of the selected edges.",
              visible=lambda p: p.get("fillet_type") == "variable"),
+        # upstream's variable radius: one radius at each end of the edge (the fork's by-vertex type above aside)
+        _check("variable", "Variable radius (changes along the edge)",
+               visible=lambda p: p.get("fillet_type") != "variable"),
+        _num("radius2", "Radius at the other end",
+             visible=lambda p: p.get("variable") and p.get("fillet_type") != "variable", minimum=1e-6),
+        _check("tangent", "Tangent propagation (carry on round smooth corners)"),
     ],
     "chamfer": [
         _sel("edges", "Edges or faces to chamfer", {"edge"}),
+        # the fork saved the type as chamfer_type, upstream as type; the runner reads chamfer_type first
         _choice("chamfer_type", "Type", [("equal", "Equal distance"), ("two", "Two distances"),
-                                         ("angle", "Distance and angle")]),
+                                         ("angle", "Distance and angle")], visible=lambda p: "chamfer_type" in p),
+        _choice("type", "Chamfer type", [("equal", "Equal distance"), ("two", "Two distances"),
+                                         ("angle", "Distance and angle")], visible=lambda p: "chamfer_type" not in p),
         _num("distance", "Distance", minimum=1e-6),
-        _num("distance2", "Distance 2", minimum=1e-6, visible=lambda p: p.get("chamfer_type") == "two"),
-        _num("angle", "Angle", unit="deg", visible=lambda p: p.get("chamfer_type") == "angle"),
-        _check("flip", "Flip (swap the faces)", visible=lambda p: p.get("chamfer_type") in ("two", "angle")),
+        _num("distance2", "Distance 2", minimum=1e-6, visible=lambda p: _chamfer_kind(p) == "two"),
+        _num("angle", "Angle", unit="deg", minimum=1e-6, visible=lambda p: _chamfer_kind(p) == "angle"),
+        _check("flip", "Flip (swap the faces)", visible=lambda p: _chamfer_kind(p) in ("two", "angle")),
+        _check("tangent", "Tangent propagation (carry on round smooth corners)"),
     ],
     "shell": [
         _sel("faces", "Faces to remove", {"face"}),
@@ -395,12 +820,12 @@ SCHEMAS = {
     "move_face": [
         _sel("faces", "Flat faces to move", {"face"}),
         _num("distance", "Distance (outwards)"),
-        _check("flip", "Flip direction"),
+        _flip("flip", "Flip direction", inline="distance"),
     ],
     "offset_surface": [
         _sel("faces", "Faces to offset", {"face"}),
         _num("distance", "Distance (outwards)"),
-        _check("flip", "Flip direction"),
+        _flip("flip", "Flip direction", inline="distance"),
     ],
     "thicken": [
         _ops(),
@@ -461,60 +886,94 @@ SCHEMAS = {
         {"t": "info", "key": "_info", "text": lambda p: _plane_info(p)},
         _num("offset", "Offset distance", visible=lambda p: F.plane_type(p) == "offset"),
         _num("angle", "Angle", unit="deg", visible=lambda p: F.plane_type(p) == "line_angle"),
-        _check("flip", "Flip direction", visible=lambda p: F.plane_type(p) is not None),
+        _flip("flip", "Flip direction", inline="type", visible=lambda p: F.plane_type(p) is not None),
     ],
     "mirror": [
-        *_pattern_of("mirror"),
-        {**_ops([("new", "New"), ("add", "Add")]), "visible": lambda p: p.get("type") != "features"},
-        _sel("parts", "Parts to mirror", {"part"}, visible=lambda p: p.get("type") != "features"),
+        *_pattern_of("What to mirror"),
+        {**_ops(), "visible": lambda p: p.get("type", "parts") == "parts"},
+        _scope_field(lambda p: p.get("type", "parts") == "parts"),
+        _sel("parts", "Parts to mirror", {"part"}, visible=lambda p: p.get("type", "parts") == "parts"),
         _sel("plane_sel", "Mirror plane", {"plane"}, multi=False),
     ],
     "linear_pattern": [
-        *_pattern_of("pattern"),
-        {**_ops([("new", "New"), ("add", "Add")]), "visible": lambda p: p.get("type") != "features"},
-        _sel("parts", "Parts to pattern", {"part"}, visible=lambda p: p.get("type") != "features"),
-        _sel("dir_sel", "Direction (axis, edge or sketch line)", {"axis"}, multi=False),
+        *_pattern_of("What to pattern"),
+        {**_ops(), "visible": lambda p: p.get("type", "parts") == "parts"},
+        _scope_field(lambda p: p.get("type", "parts") == "parts"),
+        _sel("parts", "Parts to pattern", {"part"}, visible=lambda p: p.get("type", "parts") == "parts"),
+        _sel("dir_sel", "Direction (axis, edge, sketch line, face or plane)", {"direction"}, multi=False),
         _choice("dir_std", "…or world axis", [("", "—"), ("X", "X axis"), ("Y", "Y axis"), ("Z", "Z axis")]),
         _num("spacing", "Distance"),
         _num("count", "Instance count", unit=""),
-        _check("flip", "Opposite direction"),
-        _check("dir2_on", "Second direction"),
-        _sel("dir2_sel", "Second direction (axis, edge or sketch line)", {"axis"}, multi=False,
-             visible=lambda p: p.get("dir2_on")),
+        _flip("flip", "Opposite direction", inline="spacing"),
+        # the second direction: upstream's `second` / `direction2`; a fork file turned it on with `dir2_on` / `dir2`
+        # (features._linear_grid reads both), and keeps its own tick
+        _check("second", "Second direction", visible=lambda p: not p.get("dir2_on")),
+        _check("dir2_on", "Second direction", visible=lambda p: bool(p.get("dir2_on"))),
+        _sel("dir2_sel", "Second direction (axis, edge, sketch line, face or plane)", {"direction"}, multi=False,
+             visible=_two_ways),
         _choice("dir2_std", "…or world axis", [("", "—"), ("X", "X axis"), ("Y", "Y axis"), ("Z", "Z axis")],
-                visible=lambda p: p.get("dir2_on")),
-        _num("spacing2", "Distance 2", visible=lambda p: p.get("dir2_on")),
-        _num("count2", "Instance count 2", unit="", visible=lambda p: p.get("dir2_on")),
-        _check("flip2", "Opposite second direction", visible=lambda p: p.get("dir2_on")),
+                visible=_two_ways),
+        _num("spacing2", "Second distance", visible=_two_ways),
+        _num("count2", "Second instance count", unit="", visible=_two_ways),
+        _flip("flip2", "Opposite second direction", inline="spacing2", visible=_two_ways),
     ],
     "circular_pattern": [
-        *_pattern_of("pattern"),
-        {**_ops([("new", "New"), ("add", "Add")]), "visible": lambda p: p.get("type") != "features"},
-        _sel("parts", "Parts to pattern", {"part"}, visible=lambda p: p.get("type") != "features"),
-        _sel("axis_sel", "Axis of pattern (axis, edge or sketch line)", {"axis"}, multi=False),
-        _choice("axis_std", "…or world axis", [("", "—"), ("X", "X axis"), ("Y", "Y axis"), ("Z", "Z axis")]),
+        *_pattern_of("What to pattern"),
+        {**_ops(), "visible": lambda p: p.get("type", "parts") == "parts"},
+        _scope_field(lambda p: p.get("type", "parts") == "parts"),
+        _sel("parts", "Parts to pattern", {"part"}, visible=lambda p: p.get("type", "parts") == "parts"),
+        _sel("axis_sel", "Axis of pattern (axis, edge, sketch line or round face)", {"axis"}, multi=False),
+        _choice("axis_std", "…or world axis / mate connector", _axis_options),
+        *_new_mc_fields("axis_std"),
         _num("angle", "Angle", unit="deg"),
         _num("count", "Instance count", unit=""),
+    ],
+    "curve_pattern": [
+        *_pattern_of("What to pattern"),
+        {**_ops(), "visible": lambda p: p.get("type", "parts") == "parts"},
+        _scope_field(lambda p: p.get("type", "parts") == "parts"),
+        _sel("parts", "Parts to pattern", {"part"}, visible=lambda p: p.get("type", "parts") == "parts"),
+        _sel("path", "Path to pattern along (sketch curves or edges)", {"path"}),
+        _num("count", "Instance count", unit=""),
+        _choice("spacing_mode", "Spacing", [("fit", "Spread along the whole path"), ("distance", "Distance apart")]),
+        _num("spacing", "Distance", visible=lambda p: p.get("spacing_mode") == "distance"),
+        _flip("flip", "Start from the other end", inline="spacing_mode"),
+        _check("keep_orientation", "Keep orientation (move only, don't turn with the path)"),
+    ],
+    "point_pattern": [
+        *_pattern_of("What to pattern"),
+        {**_ops(), "visible": lambda p: p.get("type", "parts") == "parts"},
+        _scope_field(lambda p: p.get("type", "parts") == "parts"),
+        _sel("parts", "Parts to pattern", {"part"}, visible=lambda p: p.get("type", "parts") == "parts"),
+        _sel("locations", "Points to copy to (vertices or sketch points)", {"vertex"}),
+        _sel("reference_sel", "Reference point (optional — else the middle of what's patterned)", {"vertex"},
+             multi=False),
     ],
     "boolean": [
         {"t": "ops", "key": "op", "options": [("union", "Union"), ("subtract", "Subtract"), ("intersect", "Intersect")]},
         _sel("tools", "Tools", {"part"}),
         _sel("targets", "Targets", {"part"}, visible=lambda p: p.get("op") != "union"),
-        _check("keep_tools", "Keep tools", visible=lambda p: p.get("op") != "union"),
+        _check("keep_tools", "Keep tools"),
+        # Onshape's Offset (#84): grow (or shrink) the tools before they cut — a clearance round what's subtracted
+        _check("offset", "Offset the tools", visible=lambda p: p.get("op") != "union"),
+        _check("offset_all", "Offset all their faces", visible=lambda p: p.get("op") != "union" and p.get("offset")),
+        _sel("offset_faces", "Tool faces to offset", {"face"},
+             visible=lambda p: p.get("op") != "union" and p.get("offset") and not p.get("offset_all")),
+        _num("offset_dist", "Offset distance", minimum=0,
+             visible=lambda p: p.get("op") != "union" and p.get("offset")),
+        _flip("offset_flip", "Opposite direction (shrink the tools)", inline="offset_dist",
+              visible=lambda p: p.get("op") != "union" and p.get("offset")),
     ],
     "sweep": [
-        {"t": "ops", "key": "op", "options": OP_LABELS, "visible": lambda p: p.get("creation") != "surface"},
-        {"t": "ops", "key": "op", "options": SURFACE_OP_LABELS, "visible": lambda p: p.get("creation") == "surface"},
-        {"t": "ops", "key": "creation", "options": THIN_CREATE_LABELS, "default": "solid"},
-        _sel("profiles", "Faces and sketch regions to sweep", {"region", "face"},
-             visible=lambda p: p.get("creation") != "surface"),
-        _sel("curves", "Sketch curves to sweep (open or closed)", {"path"},
-             visible=lambda p: p.get("creation") in ("surface", "thin")),
-        *_thin_fields("sweep"),
+        *_body_rows("sweep", "Faces and sketch regions to sweep", "Sketch curves to sweep (open or closed)"),
         _sel("path", "Sweep path (sketch curves or edges)", {"path"}),
-        _choice("control", "Profile control", SWEEP_CONTROLS),
+        _choice("control", "Profile control", SWEEP_CHOICES),
         _sel("lock_dir", "Direction (axis, edge or sketch line)", {"axis"}, multi=False,
              visible=lambda p: p.get("control") == "lock"),
+        _choice("lock_std", "Direction", [("X", "X axis"), ("Y", "Y axis"), ("Z", "Z axis")],
+                visible=lambda p: p.get("control") == "lock_direction"),
+        _sel("support_sel", "Faces the path runs on", {"face"}, visible=lambda p: p.get("control") == "lock_faces"),
+        _sel("guide_sel", "Guide curve", {"path"}, multi=False, visible=lambda p: p.get("control") == "guide"),
         _scope(),
     ],
     "rib": [
@@ -525,18 +984,27 @@ SCHEMAS = {
     ],
     "loft": [
         {"t": "ops", "key": "op", "options": OP_LABELS, "visible": lambda p: p.get("creation") != "surface"},
-        {"t": "ops", "key": "op", "options": SURFACE_OP_LABELS, "visible": lambda p: p.get("creation") == "surface"},
-        {"t": "ops", "key": "creation", "options": CREATE_LABELS, "default": "solid"},
-        _sel("profiles", "Profiles — pick them in order (a vertex or a sketch point may be the first or the last)",
-             {"region", "face", "vertex", "sketch_point"}, visible=lambda p: p.get("creation") != "surface"),
+        {"t": "ops", "key": "op", "options": SURFACE_OP_LABELS,
+         "visible": lambda p: _loft_surface(p) and not _loft_profile_surface(p)},
+        {**_segments("surface_op", SURFACE_OPS, "new"), "visible": _loft_profile_surface},
+        {"t": "ops", "key": "creation", "options": THIN_CREATE_LABELS, "default": "solid"},
+        _sel("profiles", "Profiles — pick them in order (regions, faces, curves; a vertex or a sketch point may be "
+                         "the first or the last)",
+             {"region", "face", "path", "vertex", "sketch_point"},
+             visible=lambda p: p.get("creation") != "surface" or _loft_profile_surface(p)),
         _sel("curves", "Sketch curves or edges to loft through — pick them in order", {"path"},
-             visible=lambda p: p.get("creation") == "surface"),
+             visible=lambda p: _loft_surface(p) and not _loft_profile_surface(p)),
+        # upstream's thin loft (body_options): the fork's loft has no Thin of its own
+        _num("thickness", "Thickness", visible=lambda p: p.get("creation") == "thin", minimum=1e-6),
+        _choice("thin_side", "Wall goes", _thin_sides(), visible=lambda p: p.get("creation") == "thin"),
+        _num("thickness2", "Second thickness (other side)",
+             visible=lambda p: p.get("creation") == "thin" and p.get("thin_side") == "two", minimum=0),
         _check("ruled", "Straight sides (ruled)"),
         {**_choice("start_cond", "Start profile condition", LOFT_END_CHOICES, visible=lambda p: not p.get("ruled")),
          "enabled": lambda p: not p.get("guides_on") and _loft_plain(p) and not _loft_surface(p),
          "why": _LOFT_GUIDES_WHY, "why_if": (_loft_surface, _LOFT_SURFACE_WHY)},
         _num("start_mag", "Magnitude", unit="", signed=True,
-             visible=lambda p: not p.get("ruled") and bool(p.get("start_cond"))),
+             visible=lambda p: not p.get("ruled") and bool(_loft_cond(p, "start"))),
         {**_sel("start_faces", "Adjacent faces", {"face"},
                 visible=lambda p: not p.get("ruled") and p.get("start_cond") == "match_tangent"),
          "enabled": lambda p: not p.get("guides_on") and _loft_plain(p) and not _loft_surface(p),
@@ -545,22 +1013,25 @@ SCHEMAS = {
          "enabled": lambda p: not p.get("guides_on") and _loft_plain(p) and not _loft_surface(p),
          "why": _LOFT_GUIDES_WHY, "why_if": (_loft_surface, _LOFT_SURFACE_WHY)},
         _num("end_mag", "Magnitude", unit="", signed=True,
-             visible=lambda p: not p.get("ruled") and bool(p.get("end_cond"))),
+             visible=lambda p: not p.get("ruled") and bool(_loft_cond(p, "end"))),
         {**_sel("end_faces", "Adjacent faces", {"face"},
                 visible=lambda p: not p.get("ruled") and p.get("end_cond") == "match_tangent"),
          "enabled": lambda p: not p.get("guides_on") and _loft_plain(p) and not _loft_surface(p),
          "why": _LOFT_GUIDES_WHY, "why_if": (_loft_surface, _LOFT_SURFACE_WHY)},
         {**_check("guides_on", "Guides and continuity", visible=lambda p: not p.get("ruled")),
-         "enabled": lambda p: (_loft_surface(p) or not (p.get("start_cond") or p.get("end_cond"))) and _loft_plain(p),
+         "enabled": lambda p: (_loft_surface(p) or not (_loft_cond(p, "start") or _loft_cond(p, "end")))
+         and _loft_plain(p),
          "why": "Guides cannot be combined with end conditions, a closed loft or a point profile yet: "
                 "clear the start and end profile conditions, Closed and the point first"},
         {**_check("closed", "Closed (the last profile joins the first)",
                   visible=lambda p: len(p.get("curves" if _loft_surface(p) else "profiles") or []) >= 3),
-         "enabled": lambda p: not (p.get("start_cond") or p.get("end_cond") or p.get("guides_on") or _loft_point(p)),
+         "enabled": lambda p: not (_loft_cond(p, "start") or _loft_cond(p, "end") or p.get("guides_on")
+                                   or _loft_point(p)),
          "why": "A closed loft cannot be combined with end conditions, guides or a point profile yet: "
                 "clear those first"},
         _sel_list("guides", "Guides — one pick is one guide (sketch curves or an edge)", {"path"},
                   visible=lambda p: not p.get("ruled") and bool(p.get("guides_on"))),
+        _sel("path", "Path to loft along (optional)", {"path"}),
         _scope(),
     ],
     # I7.9: a surface loft opened through its front door (params["front"] == "boundary_surface"): the loft's
@@ -580,31 +1051,63 @@ SCHEMAS = {
         _sel("faces", "Faces to draft", {"face"}),
         _sel("neutral_sel", "Neutral plane", {"plane"}, multi=False),
         _num("angle", "Draft angle", unit="deg"),
-        _check("flip", "Opposite direction"),
+        _flip("flip", "Opposite direction", inline="angle"),
     ],
     "split": [
-        _sel("parts", "Parts to split", {"part"}),
+        _segments("type", F.SPLIT_TYPES, "part"),
+        _sel("parts", "Parts or surfaces to split", {"part"}, visible=lambda p: p.get("type", "part") == "part"),
+        _sel("faces", "Faces to split", {"face"}, visible=lambda p: p.get("type") == "face"),
         _sel("tools", "Split with — planes, faces, sketch curves or surfaces", {"plane", "face", "path", "part"}),
-        {"t": "split_tools", "key": "_split_tools"},
-        _check("keep_tools", "Keep tools"),
-        {"t": "info", "key": "_info", "text": lambda p: "" if F.split_tools(p) else
-         "Pick one or more: each cuts right through. Untick “Keep both sides” to keep only the side its arrow "
-         "points to."},
+        {"t": "split_tools", "key": "_split_tools", "visible": lambda p: p.get("type", "part") == "part"},
+        _check("trim", "Trim to face boundaries",
+               visible=lambda p: any(t["kind"] in ("face", "part", "surface") for t in F.split_tools(p))),
+        _check("keep_tools", "Keep tools", visible=lambda p: p.get("type", "part") == "part"),
+        {"t": "info", "key": "_info", "text": lambda p: "" if F.split_tools(p) else (
+            tr("Pick one or more: each divides the faces where it crosses them; the part stays one part.")
+            if p.get("type") == "face" else
+            tr("Pick one or more: each cuts right through. Untick “Keep both sides” to keep only the side its "
+               "arrow points to."))},
     ],
     "move": [
-        _sel("parts", "Parts to move", {"part"}),
-        _num("dx", "Move X"),
-        _num("dy", "Move Y"),
-        _num("dz", "Move Z"),
-        _num("rotate", "Rotate", unit="deg"),
-        _sel("axis_sel", "Rotate about (axis, edge or sketch line)", {"axis"}, multi=False,
-             visible=lambda p: _isnum(p.get("rotate")) is not False),
-        _choice("axis_std", "…or world axis", [("", "—"), ("X", "X axis"), ("Y", "Y axis"), ("Z", "Z axis")],
-                visible=lambda p: _isnum(p.get("rotate")) is not False),
-        _num("scale", "Scale", unit="", minimum=1e-6),
+        _choice("type", "Type", F.MOVE_TYPES),
+        _sel("parts", "Parts to transform", {"part"}),
+        _num("dx", "Move X", visible=lambda p: _mt(p) == "xyz"),
+        _num("dy", "Move Y", visible=lambda p: _mt(p) == "xyz"),
+        _num("dz", "Move Z", visible=lambda p: _mt(p) == "xyz"),
+        _sel("axis_sel", "Line, direction or axis (axis, edge, sketch line or round face)",
+             {"axis"}, multi=False, visible=lambda p: _mt(p) in ("distance", "rotate")
+             or (_mt(p) == "xyz" and _isnum(p.get("rotate")) is not False)),
+        # Translate by line (#97): one box takes a line — moved by its length — or the point to move from; only
+        # once that's a point does a second box ask for the point to move to
+        _sel("line_sel", "Line, or point to move from (edge, sketch line or vertex)", {"axis", "vertex"},
+             multi=False, visible=lambda p: _mt(p) == "line"),
+        _sel("line_to_sel", "Point to move to", {"vertex"}, multi=False,
+             visible=lambda p: _mt(p) == "line" and bool(p.get("from_point"))),
+        _num("distance", "Distance", visible=lambda p: _mt(p) == "distance"),
+        _sel("from_sel", "Point to move from (vertex or sketch point)", {"vertex"}, multi=False,
+             visible=lambda p: _mt(p) == "points"),
+        _sel("to_sel", "Point to move to", {"vertex"}, multi=False, visible=lambda p: _mt(p) == "points"),
+        _num("rotate", "Rotate", unit="deg",
+             visible=lambda p: _mt(p) == "rotate" or (_mt(p) == "xyz" and _isnum(p.get("rotate")) is not False)),
+        _choice("axis_std", "…or world axis / mate connector", _axis_options,
+                visible=lambda p: _mt(p) in ("rotate", "distance")
+                or (_mt(p) == "xyz" and _isnum(p.get("rotate")) is not False)),
+        *_new_mc_fields("axis_std", lambda p: _mt(p) in ("rotate", "distance")
+                        or (_mt(p) == "xyz" and _isnum(p.get("rotate")) is not False)),
+        _choice("from_mc", "Mate connector to move from", _connector_options, visible=lambda p: _mt(p) == "mates"),
+        *_new_mc_fields("from_mc", lambda p: _mt(p) == "mates"),
+        _choice("to_mc", "Mate connector to move to", _connector_options, visible=lambda p: _mt(p) == "mates"),
+        *_new_mc_fields("to_mc", lambda p: _mt(p) == "mates"),
+        # Scale: upstream's own type (about a point), and the fork's scale in Translate by XYZ (about `center`)
+        _num("scale", "Scale", unit="", visible=lambda p: _mt(p) in ("scale", "xyz"), minimum=1e-9),
+        _sel("about_sel", "About this point (none: the origin)", {"vertex"}, multi=False,
+             visible=lambda p: _mt(p) == "scale"),
         _sel("center", "Scale about (vertex, default the origin)", {"vertex"}, multi=False,
-             visible=lambda p: _isnum(p.get("scale")) is not False and p.get("scale") not in (None, "", 1, 1.0, "1")),
-        _check("copy", "Keep the original (make a copy)"),
+             visible=lambda p: _mt(p) == "xyz" and _isnum(p.get("scale")) is not False
+             and p.get("scale") not in (None, "", 1, 1.0, "1")),
+        _flip("flip", "Opposite direction", inline="type", visible=lambda p: _mt(p) in ("line", "distance", "rotate",
+                                                                                         "mates")),
+        _check("copy", "Keep the original (make a copy)", visible=lambda p: _mt(p) != "copy"),
     ],
     "thread": [
         _sel("faces", "Round faces to thread (holes or shafts)", {"face"}),
@@ -614,11 +1117,94 @@ SCHEMAS = {
         _num("pitch", "Pitch", visible=lambda p: p.get("size") == "custom", minimum=1e-3),
         _choice("length_mode", "Length", [("full", "Whole face"), ("length", "Set length")]),
         _num("length", "Thread length", visible=lambda p: p.get("length_mode") == "length", minimum=1e-3),
+        _choice("profile", "Thread angle", F.THREAD_PROFILES),
+        _num("angle", "Angle", unit="deg", visible=lambda p: p.get("profile") == "custom", minimum=20),
+        dict(_num("starts", "Number of starts", unit="", minimum=1), int=True),
         _check("left_hand", "Left-hand thread"),
-        _num("clearance", "Print clearance"),
-        {"t": "info", "key": "_info", "text": lambda p: "Real ISO metric thread geometry. Holes get an internal "
-                                                       "thread, shafts an external one. For 3D printing, add "
-                                                       "about 0.1–0.2 mm clearance."},
+        _choice("fit", "Print fit", F.THREAD_FITS),
+        _num("clearance", "Clearance", visible=lambda p: p.get("fit", "custom") == "custom", minimum=0),
+        _check("lead_in", "Lead-in chamfer at open ends"),
+        {"t": "info", "key": "_info", "text": lambda p: _thread_info(p)},
+    ],
+    "constrained_surface": [
+        _sel("points", "Points it goes through", {"vertex"}),
+        _sel("parts", "…or parts (all their vertices — a point cloud or scan)", {"part"}),
+        _num("tolerance", "Tolerance (furthest a point may be)", minimum=1e-6),
+        _segments("surface_op", SURFACE_OPS, "new"),
+    ],
+    "helix": [
+        _sel("base", "Circle edge, cylinder or axis (optional)", {"edge", "face", "axis"}, multi=False),
+        _choice("axis_std", "…or world axis", [("X", "X axis"), ("Y", "Y axis"), ("Z", "Z axis")],
+                visible=lambda p: not p.get("base")),
+        _num("radius", "Radius", minimum=1e-6,
+             visible=lambda p: not p.get("base") or p["base"][0][0] == "axis"),
+        _choice("mode", "Size by", _mf().HELIX_MODES),
+        _num("turns", "Turns", unit="", minimum=1e-6, visible=lambda p: p.get("mode", "turns_pitch") != "height_pitch"),
+        _num("pitch", "Pitch (rise per turn)", minimum=1e-6,
+             visible=lambda p: p.get("mode", "turns_pitch") != "height_turns"),
+        _num("height", "Height", minimum=1e-6, visible=lambda p: p.get("mode", "turns_pitch") != "turns_pitch"),
+        _num("start_angle", "Start angle", unit="deg"),
+        _check("left_hand", "Left-handed (turns anticlockwise)"),
+        _flip("flip", "Direction"),
+    ],
+    "compound": [
+        _sel("parts", "Solid parts (none: all)", {"part"}),
+        _check("glue", "Glue faces — touching solids share their faces"),
+        _num("tolerance", "Glue tolerance (0 = exact)", visible=lambda p: p.get("glue", True), minimum=0),
+        {"t": "info", "key": "_info", "text": lambda p: (
+            "One part whose solids share the faces where they touch (a conformal mesh across them). "
+            "Right-click the part ▸ Shape info to see the counts. Export as BREP to keep the shared faces "
+            "(FreeShape's STEP export doesn't keep them yet).") if p.get("glue", True) else
+            "One part holding the solids as they are; touching faces are not shared."},
+    ],
+    "explode_part": [
+        _sel("parts", "Parts to explode", {"part"}),
+        _choice("what", "Explode into", [("solid", "Solids"), ("face", "Faces (as surfaces)"),
+                                         ("edge", "Edges (as curves)")]),
+        _check("keep", "Keep the original part"),
+        {"t": "info", "key": "_info", "text": lambda p: {
+            "solid": "Each solid becomes a part of its own — e.g. a compound back into its solids.",
+            "face": "Each face becomes a surface part.",
+            "edge": "Each edge becomes a curve part."}.get(p.get("what", "solid"), "")},
+    ],
+    "bounding_box": [
+        _sel("parts", "Parts to box (none: all)", {"part"}),
+        _num("clearance", "Clearance all round", minimum=0),
+    ],
+    "measure_value": [
+        {"t": "text", "key": "name", "label": "Name   #", "placeholder": "e.g. gap"},
+        _choice("mtype", "Type", _mv().TYPES),
+        {"t": "text", "key": "expr", "label": "Value", "placeholder": "e.g. 25, 1 m or #a * 2", "expr": True,
+         "visible": lambda p: p.get("mtype") in _mv().FIXED},
+        _choice("unit", "Unit", _mv().LENGTH_UNITS, visible=lambda p: p.get("mtype") == "fixed_length"),
+        _choice("aunit", "Unit", _mv().ANGLE_UNITS, visible=lambda p: p.get("mtype") == "fixed_angle"),
+        _sel("ray", "Ray (sketch line or edge from its start, round edge, cylinder)", {"axis", "face"},
+             multi=False, visible=lambda p: p.get("mtype") == "ray"),
+        _sel("entities", "Entities", {"vertex", "edge", "face", "part", "plane", "region", "sketch_line"},
+             visible=lambda p: p.get("mtype") not in _mv().FIXED),
+        _choice("method", "Measure method", _mv().METHODS, visible=lambda p: p.get("mtype", "distance") == "distance"),
+        _choice("component", "Value", _mv().COMPONENTS, visible=lambda p: p.get("mtype", "distance") == "distance"),
+        _num("ray_offset", "Ray origin offset", visible=lambda p: p.get("mtype") == "ray"),
+        _flip("ray_flip", "Opposite direction", inline="ray_offset", visible=lambda p: p.get("mtype") == "ray"),
+        _check("ray_closest", "Closest", visible=lambda p: p.get("mtype") == "ray"),
+        _check("ray_box", "Box intersection",
+               visible=lambda p: p.get("mtype") == "ray" and not p.get("ray_closest", True)),
+        _num("ray_index", "Intersection index (negative: from the far end)", unit="",
+             visible=lambda p: p.get("mtype") == "ray" and not p.get("ray_closest", True)),
+        _check("flip_angle", "Flip angle", visible=lambda p: p.get("mtype") == "angle"),
+        _choice("count_mode", "Count", _mv().COUNT_MODES, visible=lambda p: p.get("mtype") == "count"),
+        _choice("coord_type", "Coordinate type", _mv().COORD_TYPES, visible=lambda p: p.get("mtype") == "coordinate"),
+        _sel("frame", "Coordinate system (a plane) / direction", {"plane", "axis"}, multi=False,
+             visible=lambda p: (p.get("mtype") == "coordinate" and p.get("coord_type", "global") != "global")
+             or p.get("mtype") in ("size", "inertia")),
+        _choice("axis_c", "Axis", _mv().AXIS_COMPONENTS,
+                visible=lambda p: p.get("mtype") in ("centroid", "size", "inertia")
+                or (p.get("mtype") == "coordinate" and p.get("coord_type", "global") != "along")),
+        _num("density", "Density", unit="g/cm³", visible=lambda p: p.get("mtype") == "inertia", minimum=0),
+        {**_num("round_to", "Round to a multiple of (0 = don't)", minimum=0,
+                visible=lambda p: p.get("mtype") not in _mv().FIXED), "dims": "any"},
+        _check("hide_preview", "Hide preview", visible=lambda p: p.get("mtype") not in _mv().FIXED),
+        {"t": "info", "key": "_info", "text": lambda p: _variable_info(p)},
     ],
     "mate_connector": [
         {"t": "text", "key": "name", "label": "Name", "placeholder": "e.g. Hinge pin"},
@@ -652,31 +1238,69 @@ SCHEMAS = {
         {"t": "derived_base", "key": "placement", "label": "Placement base"},
     ],
     "hole": [
-        {"t": "sketch_choice", "key": "sketch", "label": "Sketch with hole centres"},
+        {"t": "sketch_choice", "key": "sketch", "label": "Whole sketch"},
+        _sel("points", "Hole points — sketch points or circle centres, from any sketches", {"sketch_vertex"}),
+        _sel("flip_points", "Drill these the other way (pick their points)", {"sketch_vertex"},
+             visible=lambda p: bool(p.get("sketch") or p.get("points"))),
+        _sel("scope", "Parts to drill (none: all)", {"part"}),
         _choice("standard", "Standard", [("clearance", "ISO clearance"), ("tapped", "ISO tapped"),
                                          ("custom", "Custom size"), ("sketch", "Size of the sketch circles")]),
         _choice("size", "Size", [(x, x) for x in F.HOLE_SIZES],
                 visible=lambda p: p.get("standard") not in ("custom", "sketch")),
-        _choice("fit", "Fit", [("close", "Close"), ("normal", "Normal"), ("loose", "Loose")],
+        _choice("fit", "Fit", [("close", N_("Close", "hole fit")), ("normal", N_("Normal", "hole fit")),
+                               ("loose", "Loose")],
                 visible=lambda p: p.get("standard") == "clearance"),
         _num("diameter", "Hole diameter", minimum=1e-6, visible=lambda p: p.get("standard") == "custom"),
         _choice("style", "Hole style", [("simple", "Simple"), ("counterbore", "Counterbore"),
                                         ("countersink", "Countersink")]),
-        _num("counterbore_dia", "Counterbore diameter",
-             visible=lambda p: p.get("style") == "counterbore" and p.get("standard") in ("custom", "sketch")),
-        _num("counterbore_depth", "Counterbore depth",
-             visible=lambda p: p.get("style") == "counterbore" and p.get("standard") in ("custom", "sketch")),
-        _num("countersink_dia", "Countersink diameter",
-             visible=lambda p: p.get("style") == "countersink" and p.get("standard") in ("custom", "sketch")),
+        _check("own_dims", "Own counterbore / countersink size",
+               visible=lambda p: p.get("style", "simple") != "simple" and p.get("standard") in ("clearance", "tapped")),
+        _num("counterbore_dia", "Counterbore diameter", visible=lambda p: p.get("style") == "counterbore" and _own(p)),
+        _num("counterbore_depth", "Counterbore depth", visible=lambda p: p.get("style") == "counterbore" and _own(p)),
+        _num("countersink_dia", "Countersink diameter", visible=lambda p: p.get("style") == "countersink" and _own(p)),
+        _num("countersink_angle", "Countersink angle", unit="deg", minimum=1.0,
+             visible=lambda p: p.get("style") == "countersink"),
         _check("model_thread", "Model the thread (real geometry — slower)", visible=lambda p: p.get("standard") == "tapped"),
         _num("thread_clearance", "Print clearance", visible=lambda p: p.get("standard") == "tapped" and p.get("model_thread")),
         _check("left_hand", "Left-hand thread", visible=lambda p: p.get("standard") == "tapped" and p.get("model_thread")),
-        _choice("end", "Termination", [("through", "Through all"), ("blind", "Blind")]),
+        _choice("end", "Termination", [("through", "Through all"), ("blind", "Blind"), ("up_to_next", "Up to next"),
+                                       ("up_to_face", "Up to face"), ("up_to_vertex", "Up to vertex")]),
         _num("depth", "Hole depth", visible=lambda p: p.get("end") == "blind"),
-        _check("tip", "Drill point (118°)", visible=lambda p: p.get("end") == "blind"),
+        _sel("upto_face", "Face or plane to go up to", {"face", "plane"}, multi=False,
+             visible=lambda p: p.get("end") == "up_to_face"),
+        _sel("upto_vertex", "Vertex to go up to", {"vertex"}, multi=False,
+             visible=lambda p: p.get("end") == "up_to_vertex"),
+        _num("offset", "Stop short by", visible=lambda p: p.get("end") in ("up_to_face", "up_to_vertex")),
+        _check("start_from_sketch", "Start from the sketch plane"),
+        _check("tip", "Drill point (118°)", visible=lambda p: p.get("end") != "through"),
+        _choice("nut", "Nut pocket", F.NUT_TYPES),
+        _check("nut_own", "Own nut size", visible=lambda p: _nut(p) and p.get("standard") in ("clearance", "tapped")),
+        _num("nut_width", "Nut width across flats", minimum=1e-6, visible=lambda p: _nut(p) and _nut_own(p)),
+        _num("nut_thickness", "Nut thickness", minimum=1e-6, visible=lambda p: _nut(p) and _nut_own(p)),
+        _num("nut_clearance", "Nut clearance", minimum=0, visible=_nut),
+        _choice("nut_from", "Measured from", [("end", "Hole's far end"), ("start", "Hole's start")], visible=_nut),
+        _num("nut_offset", "Nut offset", minimum=0, visible=_nut),
+        _choice("nut_depth_mode", "Pocket depth", [("nut", "Nut thickness"), ("blind", "Set depth"),
+                                                   ("through", "Out to the face")], visible=_nut),
+        _num("nut_depth", "Depth", minimum=1e-6,
+             visible=lambda p: _nut(p) and p.get("nut_depth_mode") == "blind"),
+        _num("nut_angle", "Turn the nut", unit="deg", visible=_nut),
         {"t": "info", "key": "_info", "text": lambda p: _hole_info(p)},
     ],
-}
+})
+
+
+def _frame_schemas():
+    """Frame, Frame trim, Gusset, End cap, Tag profile and Cut list (ui/frames_ui.py, which imports Qt: call it only
+    where Qt is loaded; SCHEMAS does so itself)."""
+    from .ui import frames_ui
+    return frames_ui.schemas(_num, _choice, _check, _flip, _sel, _segments)
+
+
+def _frame_corner_boxes():
+    """The Frame dialogs' corner boxes (ui/frames_ui.py; Qt)."""
+    from .ui import frames_ui
+    return frames_ui.CORNER_BOXES
 
 
 def params_to_fields(ftype, p):
@@ -688,29 +1312,46 @@ def params_to_fields(ftype, p):
             if spec["t"] == "sel":
                 f[spec["key"]] = [tuple(it) for it in p.get(spec["key"]) or []]
         return f
-    if ftype in ("mirror", "linear_pattern", "circular_pattern"):
+    if ftype in PAIR_FEATURES:
+        for spec in SCHEMAS.get(ftype, []):
+            if spec["t"] == "sel" and spec["key"] != "scope":
+                f[spec["key"]] = [tuple(it) for it in p.get(spec["key"]) or []]
+        f["scope"] = [("part", i) for i in p.get("scope") or []]
+    if ftype in ("mirror", "linear_pattern", "circular_pattern", "curve_pattern", "point_pattern"):
         f["features"] = [("feature", i) for i in p.get("features", [])]
-    if ftype in ("extrude", "revolve"):
-        u = p.get("up_to") or {}
-        f["upto_face"] = [(u["kind"], u["ref"])] if u.get("kind") in ("face", "plane") else []
-        f["upto_vertex"] = [("vertex", u["ref"])] if u.get("kind") == "vertex" else []
-        f["upto_part"] = [("part", u["id"])] if u.get("kind") == "part" else []
+        f["faces"] = [("face", r) for r in p.get("faces", []) or []]
+    if ftype == "extrude":
+        d = p.get("direction") or {}
+        f["dir_sel"] = [("axis", d)] if d else []
+    if ftype == "hole":
+        f["points"] = [("vertex", r) for r in p.get("points") or []]
+        f["flip_points"] = [("vertex", r) for r in p.get("flip_points") or []]
+    if ftype in ("extrude", "revolve", "hole"):
+        for pre, key in (("upto", "up_to"), ("upto2", "up_to2")):
+            u = p.get(key) or {}
+            f[pre + "_face"] = [(u["kind"], u["ref"])] if u.get("kind") in ("face", "plane") else []
+            f[pre + "_vertex"] = [("vertex", u["ref"])] if u.get("kind") == "vertex" else []
+            f[pre + "_part"] = [("part", u["id"])] if u.get("kind") == "part" else []
+    if ftype in SCOPE_FEATURES + ("boundary_surface", "mirror", "linear_pattern", "circular_pattern",
+                                  "curve_pattern", "point_pattern", "hole", "thicken", "fill", "enclose"):
+        f["scope"] = [("part", i) for i in p.get("scope") or []]
     if ftype in ("extrude", "revolve", "sweep"):
         f["profiles"] = [("region", r) for r in p.get("regions", [])] + [("face", r) for r in p.get("faces", [])]
     if ftype in ("extrude", "revolve", "sweep", "loft"):
-        f["curves"] = [("path", r) for r in p.get("curves", [])]
-    if ftype in SCOPE_FEATURES:
-        f["scope"] = [("part", i) for i in p.get("scope", [])]
+        f["curves"] = [("path", r) for r in p.get("curves", []) or []]
     if ftype in ("sm_base", "sm_tab"):
         f["profiles"] = [("region", r) for r in p.get("regions", [])]
     if ftype in ("sm_flange", "sm_hem", "sm_jog"):
         f["edges"] = [("edge", r) for r in p.get("edges", [])]
     if ftype == "sm_convert":
         f["faces"] = [("face", r) for r in p.get("faces", [])]
+    if ftype in ("sweep", "loft"):
+        f["path"] = [("path", r) for r in p.get("path", []) or []]
     if ftype == "sweep":
-        f["path"] = [("path", r) for r in p.get("path", [])]
         d = p.get("lock_dir") or {}
         f["lock_dir"] = [("axis", d)] if d and d.get("kind") != "std" else []
+        f["support_sel"] = [("face", r) for r in p.get("support", []) or []]
+        f["guide_sel"] = [("path", r) for r in p.get("guide", []) or []]
     if ftype == "rib":
         f["path"] = [("path", r) for r in p.get("path", [])]
         f["parts"] = [("part", i) for i in p.get("parts", [])]
@@ -730,13 +1371,23 @@ def params_to_fields(ftype, p):
         f["element"] = [(p.get("kind", "face"), ref)] if ref and not ref.get("origin") else []
     if ftype == "split":
         f["tools"] = [_split_item(t) for t in F.split_tools(p)]
+        f["faces"] = [("face", r) for r in p.get("faces") or []]
     if ftype == "move":
         a = p.get("axis") or {}
-        f["axis_sel"] = [("axis", a)] if a and a.get("kind") != "std" else []
+        f["axis_sel"] = [("axis", a)] if a and a.get("kind") not in ("std", "mate_connector") else []
         f["center"] = [("vertex", p["center"])] if p.get("center") else []
+        for key, fk in (("from_point", "from_sel"), ("to_point", "to_sel"), ("about", "about_sel")):
+            f[fk] = [("vertex", p[key])] if p.get(key) else []
+        f["line_sel"], f["line_to_sel"] = [], []
+        if p.get("type") == "line":
+            if f["axis_sel"]:
+                f["line_sel"] = list(f["axis_sel"])
+            elif p.get("from_point"):
+                f["line_sel"] = [("vertex", p["from_point"])]
+                f["line_to_sel"] = [("vertex", p["to_point"])] if p.get("to_point") else []
     if ftype == "revolve":
         ax = p.get("axis") or {}
-        f["axis_sel"] = [("axis", ax)] if ax and ax.get("kind") != "std" else []
+        f["axis_sel"] = [("axis", ax)] if ax and ax.get("kind") not in ("std", "mate_connector") else []
     if ftype in ("fillet", "chamfer"):
         f["edges"] = [("edge", r) for r in p.get("edges", [])]
     if ftype == "fillet":
@@ -747,14 +1398,11 @@ def params_to_fields(ftype, p):
         f["faces"] = [("face", r) for r in p.get("faces", [])]
     if ftype == "thicken":              # one field holds faces and surface parts
         f["faces"] = [("face", r) for r in p.get("faces", [])] + [("part", i) for i in p.get("parts", [])]
-        f["scope"] = [("part", i) for i in p.get("scope", [])]
     if ftype == "fill":                 # one field holds model edges and sketch curves; guides are vertices
         f["edges"] = [_fill_item(e) for e in p.get("edges", [])]
         f["guides"] = [("vertex", r) for r in p.get("guides", [])]
-        f["scope"] = [("part", i) for i in p.get("scope", [])]
     if ftype == "enclose":              # one field holds parts, faces and planes, one entity each
         f["entities"] = [(e["kind"], e["ref"]) for e in p.get("entities", [])]
-        f["scope"] = [("part", i) for i in p.get("scope", [])]
     if ftype == "plane":
         f["refs_sel"] = [(k, r) for k, r in F.plane_items(p)]
     if ftype == "axis":
@@ -770,16 +1418,33 @@ def params_to_fields(ftype, p):
         f["parts"] = [("part", i) for i in p.get("parts", [])]
         d = p.get("direction") or {}
         f["dir_sel"] = [("axis", d)] if d and d.get("kind") != "std" else []
-        d2 = p.get("dir2") or {}
+        d2 = _linear_dir2(p) or {}
         f["dir2_sel"] = [("axis", d2)] if d2 and d2.get("kind") != "std" else []
+    if ftype in ("curve_pattern", "point_pattern"):
+        f["parts"] = [("part", i) for i in p.get("parts", [])]
+        f["path"] = [("path", r) for r in p.get("path", []) or []]
+        f["locations"] = [("vertex", r) for r in p.get("locations", []) or []]
+        f["reference_sel"] = [("vertex", p["reference"])] if p.get("reference") else []
     if ftype == "circular_pattern":
         f["parts"] = [("part", i) for i in p.get("parts", [])]
         a = p.get("axis") or {}
-        f["axis_sel"] = [("axis", a)] if a and a.get("kind") != "std" else []
+        f["axis_sel"] = [("axis", a)] if a and a.get("kind") not in ("std", "mate_connector") else []
     if ftype == "boolean":
         f["tools"] = [("part", i) for i in p.get("tools", [])]
         f["targets"] = [("part", i) for i in p.get("targets", [])]
+        f["offset_faces"] = [("face", r) for r in p.get("offset_faces", [])]
+    for slot in MC_SLOTS.get(ftype, ()):
+        on = _new_mc(p, slot).get("on") or {}
+        f[f"{slot}_mc_sel"] = [(on["kind"], on["ref"])] if on.get("kind") else []
     return f
+
+
+def _linear_dir2(p):
+    """A Linear pattern's second direction ref: the fork's `dir2` when its `dir2_on` turned it on (and upstream's
+    `second` did not), else upstream's `direction2` (or `dir2`)."""
+    if p.get("dir2_on") and not p.get("second"):
+        return p.get("dir2") or p.get("direction2")
+    return p.get("direction2") or p.get("dir2")
 
 
 def _canvas_plane(item):
@@ -806,6 +1471,13 @@ def canvas_partner(p, key, value):
     return other, float(theirs) * float(value) / float(mine)
 
 
+def _keep(p, key, value):
+    """p[key] = value, unless the value is empty and p has no such key (a file from before the key existed stays as
+    it was saved)."""
+    if value or key in p:
+        p[key] = value
+
+
 def fields_to_params(ftype, fields, p):
     if ftype.startswith("plugin:"):
         from . import plugins
@@ -813,33 +1485,48 @@ def fields_to_params(ftype, fields, p):
             if spec["t"] == "sel":
                 p[spec["key"]] = [[k, r] for k, r in fields.get(spec["key"], [])]
         return
+    if ftype in PAIR_FEATURES:
+        for spec in SCHEMAS.get(ftype, []):
+            if spec["t"] == "sel" and spec["key"] != "scope":
+                p[spec["key"]] = [[k, r] for k, r in fields.get(spec["key"], [])]
+    # Merge scope: the fork's features save a list (empty: every part it touches), upstream's None for none
     if ftype in SCOPE_FEATURES:
         p["scope"] = [r for k, r in fields.get("scope", [])]
+    elif ftype in PAIR_FEATURES + ("mirror", "linear_pattern", "circular_pattern", "curve_pattern", "point_pattern",
+                                   "hole") and "scope" in fields:
+        p["scope"] = [r for k, r in fields.get("scope", []) if k == "part"] or None
     if ftype in ("sm_base", "sm_tab"):
         p["regions"] = [r for k, r in fields.get("profiles", []) if k == "region"]
     if ftype in ("sm_flange", "sm_hem", "sm_jog"):
         p["edges"] = [r for k, r in fields.get("edges", []) if k == "edge"]
     if ftype == "sm_convert":
         p["faces"] = [r for k, r in fields.get("faces", []) if k == "face"]
-    if ftype in ("mirror", "linear_pattern", "circular_pattern"):
+    if ftype in ("mirror", "linear_pattern", "circular_pattern", "curve_pattern", "point_pattern"):
         p["features"] = [r for k, r in fields.get("features", []) if k == "feature"]
-    if ftype in ("extrude", "revolve"):
-        key = {"up_to_face": "upto_face", "up_to_vertex": "upto_vertex", "up_to_part": "upto_part"}.get(p.get("end"))
-        sel = fields.get(key, []) if key else []
-        if sel:
-            k, r = sel[0]
-            p["up_to"] = {"kind": "part", "id": r} if k == "part" else {"kind": k, "ref": r}
-        else:
-            p.pop("up_to", None)             # no target picked, or an end that has none: keep no stale reference
+        _keep(p, "faces", [r for k, r in fields.get("faces", []) if k == "face"])
+    if ftype == "extrude":
+        sel = [r for k, r in fields.get("dir_sel", []) if k == "axis"]
+        _keep(p, "direction", sel[0] if sel else None)
+    if ftype == "hole":
+        p["points"] = [r for k, r in fields.get("points", []) if k == "vertex"]
+        p["flip_points"] = [r for k, r in fields.get("flip_points", []) if k == "vertex"]
+    if ftype in ("extrude", "revolve", "hole"):
+        for pre, endkey, key in (("upto", "end", "up_to"), ("upto2", "end2", "up_to2")):
+            fk = {"up_to_face": pre + "_face", "up_to_vertex": pre + "_vertex",
+                  "up_to_part": pre + "_part"}.get(p.get(endkey))
+            sel = fields.get(fk, []) if fk else []
+            if sel:
+                k, r = sel[0]
+                p[key] = {"kind": "part", "id": r} if k == "part" else {"kind": k, "ref": r}
+            else:
+                p.pop(key, None)             # no target picked, or an end that has none: keep no stale reference
     if ftype in ("extrude", "revolve", "sweep"):
         p["regions"] = [r for k, r in fields.get("profiles", []) if k == "region"]
         p["faces"] = [r for k, r in fields.get("profiles", []) if k == "face"]
     if ftype in ("extrude", "revolve", "sweep", "loft"):
-        curves = [r for k, r in fields.get("curves", [])]
-        if curves:
-            p["curves"] = curves
-        else:
-            p.pop("curves", None)            # a solid feature saves no curves key
+        _keep(p, "curves", [r for k, r in fields.get("curves", [])])    # (a solid fork feature saves no curves key)
+    if ftype in ("sweep", "loft"):
+        _keep(p, "path", [r for k, r in fields.get("path", [])])
     if ftype == "sweep":
         p["path"] = [r for k, r in fields.get("path", [])]
         lock = [r for k, r in fields.get("lock_dir", [])]
@@ -849,6 +1536,8 @@ def fields_to_params(ftype, fields, p):
             p.pop("lock_dir", None)
         if not p.get("control"):
             p.pop("control", None)           # None saves no key
+        _keep(p, "support", [r for k, r in fields.get("support_sel", [])])
+        _keep(p, "guide", [r for k, r in fields.get("guide_sel", [])])
     if ftype == "rib":
         p["path"] = [r for k, r in fields.get("path", [])]
         p["parts"] = [r for k, r in fields.get("parts", [])]
@@ -871,6 +1560,7 @@ def fields_to_params(ftype, fields, p):
         elif not (p.get("ref") or {}).get("origin"):
             p.update(ref=None, click=None, snap=None, x_ref=None)
     if ftype == "split":
+        _keep(p, "faces", [r for k, r in fields.get("faces", []) if k == "face"])
         old = list(F.split_tools(p))
         tools = []
         for k, r in fields.get("tools", []):
@@ -892,21 +1582,32 @@ def fields_to_params(ftype, fields, p):
             p["axis"] = sel[0][1]
             p["axis_std"] = ""
         else:
-            p["axis"] = {"kind": "std", "name": p.get("axis_std") or "Z"}
+            p["axis"] = _axis_choice_ref(p.get("axis_std"), "X" if p.get("type") == "distance" else "Z")
         sel = fields.get("center", [])
         if sel:
             p["center"] = sel[0][1]
         else:
             p.pop("center", None)
+        for key, fk in (("from_point", "from_sel"), ("to_point", "to_sel"), ("about", "about_sel")):
+            if fk in fields:
+                s_ = fields.get(fk) or []
+                p[key] = s_[0][1] if s_ else None
+        if p.get("type") == "line" and "line_sel" in fields:
+            first, to = fields.get("line_sel") or [], fields.get("line_to_sel") or []
+            if first and first[0][0] == "axis":
+                p["axis"], p["axis_std"] = first[0][1], ""
+                p["from_point"] = p["to_point"] = None
+            else:
+                p["axis"] = None
+                p["from_point"] = first[0][1] if first else None
+                p["to_point"] = to[0][1] if first and to else None
     if ftype == "revolve":
         sel = fields.get("axis_sel", [])
         if sel:
             p["axis"] = sel[0][1]
             p["axis_std"] = ""
-        elif p.get("axis_std"):
-            p["axis"] = {"kind": "std", "name": p["axis_std"]}
         else:
-            p["axis"] = {}
+            p["axis"] = _axis_choice_ref(p.get("axis_std"))
     if ftype in ("fillet", "chamfer"):
         p["edges"] = [r for k, r in fields.get("edges", [])]
     if ftype == "fillet" and "vertices" in fields:
@@ -946,7 +1647,7 @@ def fields_to_params(ftype, fields, p):
         p["refs"] = [{"k": k, "ref": r} for k, r in fields.get("refs_sel", [])]
         if not any(k == "face" for k, _ in fields.get("refs_sel", [])):
             p["click"] = None                # the click belongs to a picked face
-    if ftype in ("mirror", "linear_pattern", "circular_pattern"):
+    if ftype in ("mirror", "linear_pattern", "circular_pattern", "curve_pattern", "point_pattern"):
         p["parts"] = [r for k, r in fields.get("parts", [])]
     if ftype == "canvas":
         sel = fields.get("plane_sel", [])
@@ -963,20 +1664,34 @@ def fields_to_params(ftype, fields, p):
             p["direction"] = {"kind": "std", "name": p.get("dir_std") or "X"}
         sel2 = fields.get("dir2_sel", [])
         if sel2:
-            p["dir2"] = sel2[0][1]
+            d2 = sel2[0][1]
             p["dir2_std"] = ""
         else:
-            p["dir2"] = {"kind": "std", "name": p.get("dir2_std") or "Y"}
+            d2 = {"kind": "std", "name": p.get("dir2_std") or "Y"}
+        # upstream's runner reads direction2 (or dir2), the fork's dir2: write the one(s) the pattern uses
+        if "direction2" in p or not p.get("dir2_on"):
+            p["direction2"] = d2
+        if "dir2" in p or p.get("dir2_on"):
+            p["dir2"] = d2
     if ftype == "circular_pattern":
         sel = fields.get("axis_sel", [])
         if sel:
             p["axis"] = sel[0][1]
             p["axis_std"] = ""
         else:
-            p["axis"] = {"kind": "std", "name": p.get("axis_std") or "Z"}
+            p["axis"] = _axis_choice_ref(p.get("axis_std"), "Z")
+    if ftype == "curve_pattern":
+        p["path"] = [r for k, r in fields.get("path", [])]
+    if ftype == "point_pattern":
+        p["locations"] = [r for k, r in fields.get("locations", []) if k == "vertex"]
+        sel = fields.get("reference_sel", [])
+        p["reference"] = sel[0][1] if sel else None
     if ftype == "boolean":
         p["tools"] = [r for k, r in fields.get("tools", [])]
         p["targets"] = [r for k, r in fields.get("targets", [])]
+        _keep(p, "offset_faces", [r for k, r in fields.get("offset_faces", []) if k == "face"])
+    if ftype in MC_SLOTS:
+        _new_mc_params(ftype, fields, p)
 
 
 # ---------------------------------------------------------------------- the schema as plain data
@@ -1011,8 +1726,19 @@ def _call(fn, p, default):
         return default
 
 
-def _describe_field(spec, p):
-    kind = spec["t"]
+def _desktop_row(spec):
+    """A row only the desktop dialog can run: a button calling a dialog method, or a note worked out from the open
+    dialog (upstream's new-mate-connector place and Next point rows). `describe` leaves them out."""
+    return spec.get("t") == "button" or bool(spec.get("dialog"))
+
+
+def _row_kind(spec):
+    """The kind a row is described as: upstream's direction arrow ("flip") is a tick box to a client."""
+    return "check" if spec["t"] == "flip" else spec["t"]
+
+
+def _describe_field(spec, p, ctx=None):
+    kind = _row_kind(spec)
     vis = spec.get("visible")
     out = {"key": spec.get("key"), "kind": kind, "standard": kind in STANDARD_KINDS or kind in SIMPLE_KINDS,
            "visible": True if vis is None else bool(_call(vis, p, True))}
@@ -1023,9 +1749,17 @@ def _describe_field(spec, p):
         if "max" in spec:
             out["max"] = spec["max"]
     elif kind in ("choice", "ops"):
-        out["options"] = _plain(spec.get("options") or [])
+        opts = spec.get("options") or []
+        if callable(opts):                    # made from the model (mate connectors): `ctx` stands in for the dialog
+            opts = _call(opts, ctx, [])
+        out["options"] = _plain(opts)
         if "default" in spec:
             out["default"] = spec["default"]
+    elif kind == "check":
+        if "default" in spec:
+            out["default"] = spec["default"]
+        if spec["t"] == "flip":
+            out.update(arrow=True, inline=spec.get("inline"))
     elif kind == "sel":
         out.update(want=sorted(spec.get("want") or ()), multi=bool(spec.get("multi", True)),
                    number=bool(spec.get("number")), list=bool(spec.get("list")), tip=spec.get("tip"))
@@ -1048,9 +1782,13 @@ def describe(ftype, params, state=None):
     for `params`), "text" (placeholder, expr) or, for a hand-built row, its own name (derived_source, split_tools,
     ...). `standard` is true for every kind named above; false for the hand-built ones, which carry only key, kind,
     standard, visible and label. `visible` is the row's visible rule evaluated for `params`. `state` is the
-    ModelState the feature is built on; no rule needs it yet."""
+    ModelState the feature is built on: a choice made from the model (a Transform's mate connectors) lists its
+    connectors. Upstream's direction arrow rows ("flip") are described as "check" with arrow=True and `inline`
+    (the row it sits on); a check may carry `default` (its value when the param is absent). Rows only the desktop
+    dialog runs (`_desktop_row`) are left out."""
     p = dict(params or {})
-    fields = [_describe_field(s, p) for s in _schema_for(ftype, p)]
+    ctx = SimpleNamespace(base_state=state)
+    fields = [_describe_field(s, p, ctx) for s in _schema_for(ftype, p) if not _desktop_row(s)]
     return {"type": ftype, "fields": fields, "custom": [f["key"] for f in fields if not f["standard"]]}
 
 
@@ -1058,8 +1796,9 @@ def custom_feature_types():
     """The feature types in SCHEMAS with at least one hand-built row (a row the schema cannot describe fully), less
     the SERVED_TYPES: their server dialog describes every row with the standard kinds (derived_describe)."""
     return sorted(t for t, rows in SCHEMAS.items()
-                  if t not in SERVED_TYPES and any(r["t"] not in STANDARD_KINDS and r["t"] not in SIMPLE_KINDS
-                                                   for r in rows))
+                  if t not in SERVED_TYPES and any(_row_kind(r) not in STANDARD_KINDS
+                                                   and _row_kind(r) not in SIMPLE_KINDS
+                                                   for r in rows if not _desktop_row(r)))
 
 
 def startable_feature_types():
@@ -1453,9 +2192,16 @@ def apply_preselection(ftype, fields, picks, state, params=None):
         break
     named = state.named if callable(getattr(state, "named", None)) else None
     used = set()
+    only = None
+    if (ftype in ("extrude", "revolve", "sweep") and "curves" in out and picks
+            and all(_pick_parts(pk)[0] in ("edge", "sketch_line") for pk in picks)
+            and (params or {}).get("creation", "solid") == "solid"):
+        # only edges / sketch curves picked: they are the curves of a surface, not region boundaries (upstream;
+        # the desktop dialog then switches Creation to Surface)
+        only = {"curves"}
     for spec in (s for s in schema if s["t"] == "sel"):
         k = spec["key"]
-        if k not in out:
+        if k not in out or (only is not None and k not in only):
             continue
         for i, pk in enumerate(picks):
             if i in used or (not spec.get("multi", True) and out[k]) or spec.get("number"):
@@ -1488,6 +2234,7 @@ def on_field_set(ftype, key, value, fields, params=None):
     params before the change (not changed). Returns FieldSet(fields, active, params):
 
     - a world axis (axis_std, dir_std, dir2_std) empties the picked-axis field it replaces;
+    - Separate (one part per area) turns the operation to New (upstream);
     - Surface drops an Extrude / Revolve / Sweep / Loft operation that surfaces lack (Remove, Intersect: Add);
       Thin seeds its wall thicknesses and the draft switch seeds the draft angle (not in default_params);
     - the field returned as `active` is the one the next click should fill: an "Up to ..." end's pick field, the
@@ -1498,30 +2245,43 @@ def on_field_set(ftype, key, value, fields, params=None):
     out = {k: list(v) for k, v in fields.items()}
     active = None
     p[key] = value
-    if key == "type" and ftype in ("mirror", "linear_pattern", "circular_pattern"):
-        fk = "features" if value == "features" else "parts"
+    if key == "type" and ftype in ("mirror", "linear_pattern", "circular_pattern", "curve_pattern", "point_pattern"):
+        fk = value if value in ("features", "faces") else "parts"
         if fk in out:
             active = fk
-    if key == "end" and ftype in ("extrude", "revolve"):
+    if key == "end" and ftype in ("extrude", "revolve", "hole"):
         fk = _UPTO_FIELD.get(value)
         if fk in out:
             active = fk
+    if key == "end2" and ftype == "extrude":
+        fk = {"up_to_face": "upto2_face", "up_to_vertex": "upto2_vertex", "up_to_part": "upto2_part"}.get(value)
+        if fk in out:
+            active = fk
+    if key == "own_direction" and value and ftype == "extrude" and "dir_sel" in out:
+        active = "dir_sel"                   # next click: the direction
+    if key == "separate" and value and ftype in ("extrude", "revolve", "sweep") and p.get("op", "new") != "new":
+        p["op"] = "new"                      # separate parts only makes sense for New (upstream)
+        p.pop("scope", None)
     if key == "creation" and ftype in ("extrude", "revolve", "sweep", "loft") and value == "surface" \
             and p.get("op", "add") not in ("new", "add"):
         p["op"] = "add"
     if key == "creation" and ftype == "loft" and value == "surface" and "curves" in out:
         active = "curves"
     if key == "creation" and ftype in ("extrude", "revolve", "sweep") and value == "thin":
-        for k, v in (("thickness1", 1.0), ("thickness2", 0.0)):
-            p.setdefault(k, v)
+        if "thickness1" not in p:            # the fork's Thin form (Thickness 1 / 2), whatever upstream's defaults hold
+            p["thickness1"], p["thickness2"] = 1.0, 0.0
         if "curves" in out:
             active = "curves"
     if key == "control" and ftype == "sweep" and value == "lock" and "lock_dir" in out:
         active = "lock_dir"
     if key == "draft" and value and ftype == "extrude" and not p.get("draft_angle"):
         p["draft_angle"] = 5.0
+    if key == "draft2" and value and ftype == "extrude" and "draft_angle2" not in p:
+        p["draft_angle2"] = p.get("draft_angle", 5.0)
     if key in _STD_AXIS_FIELD and value and _STD_AXIS_FIELD[key] in out:
         out[_STD_AXIS_FIELD[key]] = []
+    if key in MC_SLOTS.get(ftype, ()) and value == NEW_MC and f"{key}_mc_sel" in out:
+        active = f"{key}_mc_sel"             # next click: where the new mate connector goes
     if ftype == "canvas":                    # with Keep aspect ratio, one size sets the other (before: the old ratio)
         follow = canvas_partner(dict(params or {}), key, value)
         if follow is not None:
@@ -1549,7 +2309,9 @@ def extrude_arrow(p, base_state, built=None, fid=None):
         symmetric  True for the Symmetric end
     `went` is the runner's own record (`ModelState.extrude_dirs[fid]`) in `built`, the model with the feature
     built: that includes a cut turned round to go into the part, so arrow, preview and result agree. Without
-    `built` (before the first preview) it is worked out from the profile as the runner starts out."""
+    `built` (before the first preview) it is worked out from the profile as the runner starts out: along an own
+    Direction when one is picked (features.extrude_way, upstream #77). `origin` includes upstream's Starting offset
+    (features.extrude_start_shift), so the arrow starts where the extrusion does."""
     if p.get("end") == "through":
         return None
     profs = F._profiles(base_state, p)
@@ -1559,11 +2321,14 @@ def extrude_arrow(p, base_state, built=None, fid=None):
     area = sum(i["area"] for i in infos) or 1.0
     origin = sum(np.array(i["c"]) * i["area"] for i in infos) / area
     depth, flip = F.signed_extent(p.get("depth", 10), p.get("flip"))
+    n0 = np.asarray(F._profile_normal(base_state, p, profs), float)
+    way = np.asarray(F.extrude_way(base_state, p, n0), float)         # (a Direction picked: along that)
+    origin = origin + np.asarray(F.extrude_start_shift(p, way), float)
     got = getattr(built, "extrude_dirs", {}).get(fid) if built is not None and fid is not None else None
     if got is not None:
         went = np.asarray(got, float)
     else:
-        n = np.asarray(F._profile_normal(base_state, p, profs), float)
+        n = way
         if p.get("op") in ("remove", "intersect") and not p.get("regions"):
             n = -n                       # cuts from a face go into the part
         went = -n if flip else n

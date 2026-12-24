@@ -5,18 +5,55 @@ import copy
 import hashlib
 import json
 import os
+import re
 import traceback
 
 import numpy as np
 
 from . import blobstore
 from . import kernel as K
+from . import migrate_upstream
 from . import migrations as M
 from .features import (RUNNERS, FEATURE_LABELS, ModelState, PartMap, default_params, Part, prepare,
                        carry_face_colors, context_blobs, context_listing, check_reference_parts, REFERENCE_ONLY,
                        saved_copy_key, saved_copy_record, saved_copy_notice)
 from .expr import parse_number
 from . import pyfeature   # registers the bundled Python-feature plugins in any process that rebuilds
+
+# Upstream FreeShape's number for its Part Studio format (part ids "F4:p1"), which its scripts (script.py) still
+# write. This fork saves M.latest_version("document"); a file in upstream's shape is recognised by that shape, not
+# by this number, and converted on load (migrate_upstream.adopt_document).
+FILE_VERSION = 2
+
+# a part id as files before version 2 made it: feature id, ":", a number (and ".n" for the pieces of a split body)
+_LEGACY_PART_ID = re.compile(r"^([A-Za-z_]+\d+:\d+)((?:\.\d+)*)$")
+
+
+# Set by the window while it waits on a rebuild: callable(i, n, text). Lets the progress bar move feature by
+# feature (only features that actually run are reported; cached ones are instant).
+PROGRESS = None
+
+_BIG_DIGESTS: dict = {}     # id of a big string (an imported STEP) -> (the string, its sha1)
+
+
+def _digest(text: str) -> str:
+    hit = _BIG_DIGESTS.get(id(text))
+    if hit is None or hit[0] is not text:
+        if len(_BIG_DIGESTS) > 64:
+            _BIG_DIGESTS.clear()
+        hit = (text, "sha1:" + hashlib.sha1(text.encode()).hexdigest())
+        _BIG_DIGESTS[id(text)] = hit
+    return hit[1]
+
+
+def _feature_key(f) -> bytes:
+    """A feature as bytes for the rebuild cache key. Big embedded files (an imported STEP can be tens of MB)
+    are stood in for by their checksum, worked out once, so every rebuild doesn't re-serialise them. A feature's
+    folder is where it sits in the list, not what it builds: kept out of the key."""
+    p = f.get("params")
+    if isinstance(p, dict) and any(isinstance(v, str) and len(v) > 100_000 for v in p.values()):
+        f = dict(f, params={k: (_digest(v) if isinstance(v, str) and len(v) > 100_000 else v) for k, v in p.items()})
+    return json.dumps({k: v for k, v in f.items() if k != "folder"}, sort_keys=True).encode()
 
 
 def _rewrite_part_ids(x, alias):
@@ -248,6 +285,9 @@ class PartStudioDoc:
         self._import_built: dict = {}               # (import feature id, its stamp) -> the state right after it ran here
         self.hidden_parts: set = set()
         self.hidden_features: set = set()         # sketches / planes hidden in the view
+        # how big each plane is drawn, if you've resized it (its corner handles): "std:Top" / plane feature id ->
+        # [u0, u1, v0, v1] in the plane's own axes, mm
+        self.plane_sizes: dict = {}
         # feature-list folders: id -> {"name": str, "open": bool}; a feature in one has f["folder"] = that id.
         # A folder groups a run of features that sit next to each other in the list (like Onshape).
         self.folders: dict = {}
@@ -255,6 +295,11 @@ class PartStudioDoc:
         # configuration table: {"rows": [{"name", "vars": {name: expr}, "suppress": [fid]}], "active": index}
         self.configs: dict = {"rows": [], "active": 0}
         self._on_copy: dict = {}                  # derived feature id -> True while its last build used the saved copy
+        self.named_views: dict = {}               # name -> {"target", "R", "scale", "perspective"} (View ▸ Named views)
+        # the Simulation panel's setup: {"material", "mesh", "fixed": [face refs], "force": {"faces", "value",
+        # "direction"}, "pressure": {"faces", "value"}} — face refs as features keep them, found again after edits
+        self.simulation: dict = {}
+        self.units = "mm"                         # what lengths are shown and typed in: mm cm m in ft
         self.path = None
         self.blob_view = None     # this tab's blobs in a Document store (docstore.DocumentStore.blobs), for no path
         self.dirty = False
@@ -263,6 +308,7 @@ class PartStudioDoc:
         self._cache: dict[str, ModelState] = {}
         self.errors: dict[str, str] = {}
         self.error_refs: dict = {}                # feature id -> refs to where it failed (a fillet's), for the window
+        self.warnings: dict[str, str] = {}     # features that worked but left something out (#111)
         self.state = ModelState()
         self._counter = 0
         self.listeners = []
@@ -294,14 +340,40 @@ class PartStudioDoc:
                 "suppressed": False, "params": default_params(ftype, state or self.state)}
 
     # ------------------------------------------------------------------ undo / redo
+    _BLOB_TAG = "\u0000blob:"
+
     def _snapshot(self) -> str:
-        return json.dumps({"features": self.features, "rollback": self.rollback,
+        # Big embedded files (an imported STEP) are left out and referred to by checksum: they never change, and
+        # copying tens of MB into every undo step made each edit slow and could fill memory (up to 200 steps).
+        blobs = self.__dict__.setdefault("_blobs", {})
+        feats = []
+        for f in self.features:
+            p = f.get("params")
+            if isinstance(p, dict) and any(isinstance(v, str) and len(v) > 100_000 for v in p.values()):
+                q = {}
+                for k, v in p.items():
+                    if isinstance(v, str) and len(v) > 100_000:
+                        d = _digest(v)
+                        blobs[d] = v
+                        v = self._BLOB_TAG + d
+                    q[k] = v
+                f = dict(f, params=q)
+            feats.append(f)
+        return json.dumps({"features": feats, "rollback": self.rollback,
                            "overrides": self.part_overrides, "hidden": sorted(self.hidden_parts),
                            "hidden_features": sorted(self.hidden_features), "folders": self.folders,
-                           "configs": self.configs})
+                           "configs": self.configs, "plane_sizes": self.plane_sizes,
+                           "simulation": self.simulation})
 
     def _restore(self, snap: str):
         d = json.loads(snap)
+        blobs = self.__dict__.get("_blobs", {})
+        for f in d["features"]:
+            p = f.get("params")
+            if isinstance(p, dict):
+                for k, v in p.items():
+                    if isinstance(v, str) and v.startswith(self._BLOB_TAG):
+                        p[k] = blobs[v[len(self._BLOB_TAG):]]
         self.features = d["features"]
         self.rollback = d["rollback"]
         self.part_overrides = d["overrides"]
@@ -309,6 +381,8 @@ class PartStudioDoc:
         self.hidden_features = set(d.get("hidden_features", []))
         self.folders = d.get("folders", {})
         self.configs = d.get("configs", {"rows": [], "active": 0})
+        self.plane_sizes = dict(d.get("plane_sizes", {}))
+        self.simulation = d.get("simulation", {})
 
     def checkpoint(self):
         """Call before any user-visible change."""
@@ -385,13 +459,45 @@ class PartStudioDoc:
                 self.rollback = None
         self.rebuild()
 
-    def replace_feature(self, feat):
+    def insert_features(self, feats, index):
+        """Put several features in at `index`, in order, as one undo step (Paste)."""
+        if not feats:
+            return
+        for feat in feats:
+            self._hold_import(feat)
+        self.checkpoint()
+        self.features[index:index] = list(feats)
+        if self.rollback is not None and self.rollback >= index:
+            self.rollback += len(feats)
+        self.rebuild()
+
+    def insert_feature(self, feat, index):
+        """Put a feature in at `index` (before the one there), leaving the rollback bar where it was relative to
+        the other features — for a variable made on the fly while another feature is open."""
         self._hold_import(feat)
         self.checkpoint()
+        self.features.insert(index, feat)
+        if self.rollback is not None and self.rollback > index:
+            self.rollback += 1
+        self.rebuild()
+
+    def replace_feature(self, feat):
+        from . import variables as _V
+        self._hold_import(feat)
+        self.checkpoint()
+        old = self.feature(feat["id"])
+        rn = _V.renamed(self, old, feat)
         for i, f in enumerate(self.features):
             if f["id"] == feat["id"]:
                 self.features[i] = feat
                 break
+        if rn:
+            # a Variable given a new name in its dialog: everything using it follows (as in the Variables table),
+            # rather than every use breaking with "Unknown variable"; so does its "#name" label in the list
+            _V.rename_refs(self, *rn)
+            g = self.feature(feat["id"])
+            if g.get("name") == "#" + rn[0]:
+                g["name"] = "#" + rn[1]
         self.rebuild()
 
     @staticmethod
@@ -452,6 +558,19 @@ class PartStudioDoc:
         return True
 
     def rename_feature(self, fid, name):
+        from . import variables as _V
+        f = self.feature(fid)
+        if f is not None and f.get("type") in _V.VAR_TYPES:
+            # a variable's name in the list is its #name: renaming it there renames the variable, and its uses
+            new = str(name).strip().lstrip("#")
+            rn = _V.renamed(self, f, dict(f, params=dict(f.get("params", {}), name=new)))
+            if rn:
+                self.checkpoint()
+                _V.rename_refs(self, *rn)
+                g = self.feature(fid)
+                g["name"] = "#" + rn[1]
+                self.rebuild()
+                return
         self.checkpoint()
         for f in self.features:
             if f["id"] == fid:
@@ -505,6 +624,29 @@ class PartStudioDoc:
         """Hide (or show) several parts at once — one redraw for the whole selection."""
         pids = set(pids)
         self.hidden_parts = (self.hidden_parts | pids) if hidden else (self.hidden_parts - pids)
+        self.notify()
+
+    @staticmethod
+    def plane_key(key) -> str:
+        """The plane_sizes key for a plane pick key: ("std", "Top") -> "std:Top", ("plane", fid) -> fid."""
+        return f"std:{key[1]}" if key[0] == "std" else str(key[1])
+
+    def plane_rect(self, key, half: float) -> tuple:
+        """(u0, u1, v0, v1) a plane is drawn over: the size you gave it, else ±half."""
+        r = self.plane_sizes.get(self.plane_key(key))
+        return tuple(r) if r else (-half, half, -half, half)
+
+    def set_plane_rect(self, key, rect):
+        """Resize a plane (its corner handles); None goes back to the default size. Undoable."""
+        k = self.plane_key(key)
+        new = None if rect is None else [float(x) for x in rect]
+        if self.plane_sizes.get(k) == new:
+            return
+        self.checkpoint()
+        if new is None:
+            self.plane_sizes.pop(k, None)
+        else:
+            self.plane_sizes[k] = new
         self.notify()
 
     def set_features_hidden(self, fids, hidden: bool):
@@ -727,10 +869,9 @@ class PartStudioDoc:
         n = len(features) if upto is None else upto
         new_cache = {}
         row = self._config_row(config)
-        for f in features[:n]:
+        for idx, f in enumerate(features[:n]):
             f = self._configured(f, row)
-            # a feature's folder is where it sits in the list, not what it builds: kept out of the key
-            h.update(json.dumps({k: v for k, v in f.items() if k != "folder"}, sort_keys=True).encode())
+            h.update(_feature_key(f))
             if pyfeature.is_python_type(f.get("type")):
                 h.update(self._python_key(f).encode())
             elif str(f.get("type", "")).startswith(_P.PREFIX):
@@ -751,6 +892,11 @@ class PartStudioDoc:
                 prior = state
                 state = state.copy()
                 err = None
+                if PROGRESS is not None:
+                    try:
+                        PROGRESS(idx, n, f"Rebuilding {self.name or 'the model'}: {f.get('name', f['type'])}")
+                    except Exception:
+                        pass
                 if not f.get("suppressed"):
                     before = dict(state.parts)
                     try:
@@ -788,6 +934,10 @@ class PartStudioDoc:
                     if err is None:
                         # remembered so later features (feature patterns, mirror) can repeat what this one did
                         state.history[f["id"]] = (prior, state)
+                    else:
+                        # a feature that fails has no effect: drop whatever it changed before it failed (a fillet
+                        # done on one part of two), so the model never shows a half-applied feature marked as failed
+                        state = prior.copy()
             new_cache[key] = (state, err)
             if f.get("type") == "import" and not f.get("suppressed") and err is None:
                 self._remember_import(f, state)
@@ -796,7 +946,9 @@ class PartStudioDoc:
                 if getattr(err, "refs", None):
                     self._error_refs[f["id"]] = err.refs
         self._cache.update(new_cache)
-        if len(self._cache) > 400:
+        # the limit grows with the model: with a flat one, any partial replay of a model of more features than that
+        # (state_before(), say) would throw the whole cache away
+        if len(self._cache) > max(400, 3 * len(features)):
             self._cache = new_cache
         return state
 
@@ -982,6 +1134,7 @@ class PartStudioDoc:
         self.state = self.compute(self.features, self.active_count(), errors).copy()
         self.errors = errors
         self.error_refs = self._error_refs
+        self.warnings = {k: v for k, v in self.state.warnings.items() if k not in errors}
         self._apply_overrides(self.state)
         self.notify()
 
@@ -1224,12 +1377,20 @@ class PartStudioDoc:
         builds, _ = self._python_builds()
         if builds:
             data["python_builds"] = builds
-        # upstream 2.0 keys, written only when there is something to keep (a file that uses none of them is
+        # upstream keys, written only when there is something to keep (a file that uses none of them is
         # byte for byte what it was, apart from the version)
         if self.folders:
             data["folders"] = self.folders
         if self.configs.get("rows"):
             data["configs"] = self.configs
+        if self.plane_sizes:
+            data["plane_sizes"] = self.plane_sizes
+        if self.named_views:
+            data["named_views"] = self.named_views
+        if self.units != "mm":
+            data["units"] = self.units
+        if self.simulation:
+            data["simulation"] = self.simulation
         return json.dumps(data, indent=1)
 
     def to_data(self) -> bytes:
@@ -1250,14 +1411,21 @@ class PartStudioDoc:
         self.python_builds = builds
         return builds
 
-    def save(self, path=None):
+    def save(self, path=None, version=True):
+        """Write the studio to `path` (its own path by default). `version` is upstream's: there a save also adds a
+        version inside the file. Here a Version is a git tag of the whole Document (ADR 0001), so it is accepted
+        and has no effect."""
         path = path or self.path
         self.write_blobs(path)
+        # write the whole file next to the old one and swap it in, so a failed or interrupted save never leaves a
+        # truncated file behind (the old one stays as it was)
         txt = self.to_data().decode("utf-8")
-        tmp = str(path) + ".tmp"
+        tmp = os.fspath(path) + ".tmp"
         try:
             with open(tmp, "w") as fh:
                 fh.write(txt)
+                fh.flush()
+                os.fsync(fh.fileno())
             os.replace(tmp, path)
         except BaseException:
             try:
@@ -1282,6 +1450,12 @@ class PartStudioDoc:
         with no parts: only a window that attaches it to the engine at once asks for that, so the worker builds
         it and the window never does; the window must build it itself (`rebuild`) if the engine does not take it."""
         d = json.loads(bytes(data).decode("utf-8"))
+        return PartStudioDoc.from_dict(d, path=path, blobs=blobs, build=build)
+
+    @staticmethod
+    def from_dict(d, path=None, blobs=None, build=True) -> "PartStudioDoc":
+        """A Part Studio from its file contents, as a dict (what from_data reads, and what a FreeShape script
+        builds, see script.py). A file in upstream FreeShape's shape is converted first (migrate_upstream)."""
         fmt = d.get("format") if isinstance(d, dict) else None
         kinds = {"freeshape-assembly": "an Assembly", "freeshape-drawing": "a Drawing",
                  "freeshape-variables": "a Variable Studio"}
@@ -1291,6 +1465,7 @@ class PartStudioDoc:
             raise K.KernelError("Not a FreeShape Part Studio")
         if not isinstance(d, dict) or not isinstance(d.get("features"), list):
             raise K.KernelError("Not a FreeShape Part Studio (no features list)")
+        d = migrate_upstream.adopt_document(d)
         d = M.migrate("document", d, path if path is not None else "This Part Studio")
         doc = PartStudioDoc()
         doc._blob_bytes.update(blobstore.take_held(d))     # STEP files an old file carried inline (I4.9)
@@ -1314,6 +1489,14 @@ class PartStudioDoc:
                 entry = _P.adopt_inline_copy(fb, doc._blob_bytes) if isinstance(fid, str) else None
                 if entry is not None and fid not in doc.python_builds:
                     doc.python_builds[fid] = entry
+        sizes = d.get("plane_sizes")
+        doc.plane_sizes = {k: [float(x) for x in v] for k, v in sizes.items()
+                           if isinstance(v, list) and len(v) == 4} if isinstance(sizes, dict) else {}
+        views = d.get("named_views")
+        doc.named_views = views if isinstance(views, dict) else {}
+        doc.units = d.get("units") if isinstance(d.get("units"), str) else "mm"
+        doc.simulation = d.get("simulation", {}) if isinstance(d.get("simulation"), dict) else {}
+        doc.part_aliases = dict(doc.part_aliases) if isinstance(doc.part_aliases, dict) else {}
         doc.path = path
         doc.blob_view = blobs
         nums = [int("".join(c for c in f["id"] if c.isdigit()) or 0) for f in doc.features]
@@ -1324,10 +1507,30 @@ class PartStudioDoc:
             doc._prune_folders()           # what `rebuild` does first, so the engine gets the same snapshot
         return doc
 
+    # ------------------------------------------------------------------ part ids
+    def part_id(self, pid):
+        """The id a part has now, for an id saved elsewhere (an assembly, drawing or derived feature) that may be
+        from before part ids were per feature, or in upstream FreeShape's form."""
+        if not isinstance(pid, str):
+            return pid
+        pid = migrate_upstream.part_id(pid)          # an upstream id ("F4:p1") -> this fork's ("F4/1")
+        if not self.part_aliases:
+            return pid
+        if pid in self.part_aliases:
+            return self.part_aliases[pid]
+        m = _LEGACY_PART_ID.match(pid)
+        if m and m.group(1) in self.part_aliases:
+            return self.part_aliases[m.group(1)] + m.group(2)
+        return pid
+
     def visible_parts(self):
         return [p for p in self.state.parts.values() if p.id not in self.hidden_parts and not p.reference]
 
-    def export(self, path, part_ids=None, options=None):
+    def export(self, path, part_ids=None, options=None, stl=None):
+        """options: the export dialog's mesh settings (kernel.export_stl / meshexport keywords). stl: upstream's
+        (deviation mm, angle °) for STL files (api.save_stl's resolution); the kernel's default (medium) if neither."""
+        if stl is not None:
+            options = dict(options or {}, defl=float(stl[0]), angle=float(stl[1]))
         parts = [p for p in self.state.parts.values() if (part_ids is None or p.id in part_ids) and not p.reference]
         if not parts:
             raise K.KernelError("Nothing to export")

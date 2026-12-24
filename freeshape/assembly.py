@@ -182,6 +182,30 @@ def _add_explode_and_patterns(data):
 M.register("assembly", _add_explode_and_patterns)
 
 
+def _strip_upstream_end_names(end):
+    """Take upstream's face / edge name off a mate end's references (its "ref", and a snap point's "edge_ref"):
+    every name this fork's element map makes holds ";" (naming.PREFIX), upstream's never do. The end is then a
+    legacy reference, found by its signature, instead of a lost name (card 1)."""
+    for ref in (end.get("ref"), (end.get("snap") or {}).get("edge_ref")):
+        if isinstance(ref, dict) and isinstance(ref.get("name"), str) and ";" not in ref["name"]:
+            del ref["name"]
+
+
+def _adopt_upstream_assembly(data):
+    """A version 1 Assembly file: the format both projects shared before they parted (355fc85), which upstream
+    FreeShape still writes (its assembly FILE_VERSION stayed 1). Upstream part ids in its sources become this
+    fork's (migrate_upstream.adopt_ids) and upstream names on mate ends are dropped. Upstream's own keys ("subs",
+    "named_views", "units") are read as they are; its relations are converted once loaded
+    (AssemblyDoc._adopt_upstream_relations). A new dict; `data` is left alone."""
+    from . import migrate_upstream as MU
+    data = MU.adopt_ids(copy.deepcopy(data))
+    for m in data.get("mates") or []:
+        for side in ("a", "b"):
+            if isinstance(m.get(side), dict):
+                _strip_upstream_end_names(m[side])
+    return data
+
+
 INSTANCE_COLORS = [(0.60, 0.74, 0.85), (0.72, 0.74, 0.78), (0.86, 0.66, 0.40), (0.56, 0.78, 0.56),
                    (0.85, 0.55, 0.55), (0.70, 0.60, 0.85), (0.50, 0.78, 0.78), (0.85, 0.78, 0.45)]
 
@@ -703,8 +727,16 @@ class AssemblyDoc:
         self._copy_geometry: dict = {}           # sha256 of a saved part copy -> its blobstore.geometry_key
         # exploded view: steps that slide instances apart (display only; mates and positions are untouched)
         self.explode: dict = {"steps": [], "amount": 1.0}
+        self.named_views: dict = {}               # name -> camera (View ▸ Named views)
+        self.units = "mm"                         # what lengths are shown and typed in
         # patterns of instances: {"id", "type", "name", "seeds", "count", "spacing", "angle", "axis", "copies"}
         self.patterns: list[dict] = []
+        # sub-assemblies: another assembly inserted as one rigid group. Its parts are ordinary instances here
+        # (so they can be mated to) tagged "sub": the group's id, placed at the group's T @ their "local_T".
+        self.subs: list[dict] = []
+        # callable(source) -> AssemblyDoc or None (set by the window). Left None, the resolver's LinkResolver
+        # finds it (an Assembly tab of this Document by uid, else the file), as for named_resolver below.
+        self.asm_resolver = None
         self.path = None
         self.dirty = False
         self.listeners = []
@@ -747,7 +779,7 @@ class AssemblyDoc:
         self._counter += 1
         used = {i["id"] for i in self.instances} | {m["id"] for m in self.mates} | {g["id"] for g in self.groups}
         used |= {r["id"] for r in self.relations} | {c["id"] for c in self.connectors}
-        used |= {p_["id"] for p_ in self.patterns}
+        used |= {p_["id"] for p_ in self.patterns} | {s_["id"] for s_ in self.subs}
         while f"{prefix}{self._counter}" in used:
             self._counter += 1
         return f"{prefix}{self._counter}"
@@ -757,7 +789,7 @@ class AssemblyDoc:
         `id_counter`)."""
         return max([int("".join(c for c in x["id"] if c.isdigit()) or 0)
                     for x in self.instances + self.mates + self.groups + self.relations + self.connectors
-                    + self.patterns] + [0])
+                    + self.patterns + self.subs] + [0])
 
     def instance(self, iid):
         return next((i for i in self.instances if i["id"] == iid), None)
@@ -772,7 +804,7 @@ class AssemblyDoc:
     def _snapshot(self):
         return json.dumps({"instances": self.instances, "mates": self.mates, "name": self.name,
                            "groups": self.groups, "relations": self.relations, "connectors": self.connectors,
-                           "explode": self.explode, "patterns": self.patterns})
+                           "explode": self.explode, "patterns": self.patterns, "subs": self.subs})
 
     def _restore(self, snap):
         d = json.loads(snap)
@@ -782,6 +814,7 @@ class AssemblyDoc:
         self.connectors = d.get("connectors", [])
         self.explode = d.get("explode", {"steps": [], "amount": 1.0})
         self.patterns = d.get("patterns", [])
+        self.subs = d.get("subs", [])
         for i in self.instances:                 # copies made by a pattern that was undone
             if i["id"] not in self.parts:
                 try:
@@ -1063,6 +1096,7 @@ class AssemblyDoc:
         from .features import Part
         self.errors = {}
         changed = set()
+        self._update_subassemblies()
         for inst in self.instances:
             old = self.parts.get(inst["id"])
             try:
@@ -1217,31 +1251,35 @@ class AssemblyDoc:
 
     def auto_explode(self):
         """Move every part out from the fixed one(s). Screws and bolts from the library come out towards their
-        heads; other parts go along whichever main axis they sit out on. Parts going the same way are spaced in
-        order (washer, then nut further out), so stacks come apart readably."""
+        heads. Other parts come off the face of a fixed part they sit on — gears on a plate lift straight up,
+        clear of their shafts — and otherwise go along whichever main axis they sit out on. Parts going the same
+        way are spaced in order where they would hit (washer, then nut further out), so stacks come apart
+        readably, while parts side by side lift together."""
         insts = [i for i in self.visible_instances() if i["id"] in self.parts]
         if len(insts) < 2:
             raise K.KernelError("Insert at least two parts first")
         base = [i for i in insts if i.get("fixed")] or [max(insts, key=lambda i: self._bbox_diag(i["id"]))]     # I2.4: by bounding box, a surface has no volume
-        lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
-        for i in base:
-            a, b = K.bbox(self.world_shape(i["id"]))
-            lo, hi = np.minimum(lo, a), np.maximum(hi, b)
+        boxes = [tuple(np.asarray(v, float) for v in K.bbox(self.world_shape(i["id"]))) for i in base]
+        lo = np.min([a for a, _b in boxes], axis=0)
+        hi = np.max([b for _a, b in boxes], axis=0)
         C = (lo + hi) / 2
         alo, ahi = self.bounds()
         size = float(np.linalg.norm(ahi - alo)) or 50.0
-        blo, bhi = lo, hi
+        tol = 1e-6 * size
         groups = {}
         for inst in insts:
             if inst in base:
                 continue
             a, b = K.bbox(self.world_shape(inst["id"]))
+            a, b = np.asarray(a, float), np.asarray(b, float)
             c = (a + b) / 2
             if self._has_head(inst):
                 v = self.T(inst["id"])[:3, :3] @ np.array([0, 0, 1.0])          # towards the head
             else:
-                v = c - C
-            if np.linalg.norm(v) < 1e-6 * size:
+                v = self._off_face(c, boxes, tol)
+                if v is None:
+                    v = c - C
+            if np.linalg.norm(v) < tol:
                 v = np.array([0, 0, 1.0])
             ax = int(np.argmax(np.abs(v)))
             sgn = 1.0 if v[ax] >= 0 else -1.0
@@ -1249,19 +1287,51 @@ class AssemblyDoc:
         self.checkpoint()
         steps = []
         gap = size * 0.12
+
+        def side(ax, sgn, a, b):
+            """(near, far) of a box along the direction: its side facing the base, and its outside."""
+            return (float(a[ax]), float(b[ax])) if sgn > 0 else (float(-b[ax]), float(-a[ax]))
+
+        def overlaps(ax, a, b, a2, b2):
+            """Do two boxes overlap across the direction (would one hit the other moving along it)?"""
+            return all(a[k] < b2[k] - tol and a2[k] < b[k] - tol for k in range(3) if k != ax)
         for (ax, sgn), items in groups.items():
             d = np.zeros(3)
             d[ax] = sgn
-            edge = float(bhi[ax] if sgn > 0 else -blo[ax])          # the base's outside face, that way
+            placed = []                     # (box, far side, far side once moved) of the parts already out
             for _pos, iid, a, b in sorted(items, key=lambda t: t[0]):   # nearest the base first
-                near = float(a[ax] if sgn > 0 else -b[ax])         # the part's side facing the base
-                far = float(b[ax] if sgn > 0 else -a[ax])
-                dist = max(edge + gap - near, gap)                 # clear the base (and the part before it)
+                near, far = side(ax, sgn, a, b)
+                # clear the fixed parts in the way (a shaft it sits on, the plate under it) and the parts already
+                # moved out from between it and the base (a nut goes beyond its washer — but a gear meshing beside
+                # another, level with it, lifts with it); nothing in the way: just clear the base
+                walls = [side(ax, sgn, a2, b2)[1] for a2, b2 in boxes if overlaps(ax, a, b, a2, b2)]
+                walls += [f for (a2, b2), f2, f in placed if overlaps(ax, a, b, a2, b2) and f2 <= near + tol]
+                edge = max(walls) if walls else side(ax, sgn, lo, hi)[1]
+                dist = max(edge + gap - near, gap)
                 steps.append({"ids": [iid], "dir": d.tolist(), "dist": dist})
-                edge = far + dist                                  # the next one goes beyond this one
+                placed.append(((a, b), far, far + dist))
         self.explode = {"steps": steps, "amount": 1.0}
         self.notify()
         return len(steps)
+
+    @staticmethod
+    def _off_face(c, boxes, tol):
+        """The way a part centred at c comes off a fixed part it sits on: out of the one face of a fixed part's box
+        that c lies beyond (inside the box's span the other two ways) — the nearest such face. None if c sits
+        off no single face (beyond a corner or an edge of every box, or inside them)."""
+        best = None
+        for lo, hi in boxes:
+            out = [(k, c[k] - hi[k]) if c[k] > hi[k] + tol else (k, lo[k] - c[k]) if c[k] < lo[k] - tol else None
+                   for k in range(3)]
+            beyond = [o for o in out if o is not None]
+            if len(beyond) != 1:
+                continue
+            k, dist = beyond[0]
+            if best is None or dist < best[0]:
+                v = np.zeros(3)
+                v[k] = 1.0 if c[k] > hi[k] else -1.0
+                best = (dist, v)
+        return None if best is None else best[1]
 
     def visible_instances(self):
         return [i for i in self.instances if not i.get("hidden") and not i.get("suppressed") and i["id"] in self.parts]
@@ -1465,7 +1535,9 @@ class AssemblyDoc:
 
     def delete_instances(self, ids):
         self.checkpoint()
-        ids = set(ids)
+        ids = set(self.expand_to_bodies(ids))            # a sub-assembly's part takes the whole sub-assembly
+        gone = {self.instance(i).get("sub") for i in ids if self.instance(i)}
+        self.subs = [s_ for s_ in self.subs if s_["id"] not in gone]
         self.instances = [i for i in self.instances if i["id"] not in ids]
         self.mates = [m for m in self.mates if m["a"]["inst"] not in ids and m["b"]["inst"] not in ids]
         self.connectors = [c for c in self.connectors if c["inst"] not in ids]
@@ -1544,7 +1616,8 @@ class AssemblyDoc:
         if (self.instance(iid) or {}).get("pattern"):
             return                                   # a pattern copy is placed by its pattern
         self.checkpoint()
-        self.instance(iid)["fixed"] = bool(value)
+        for m_ in self.expand_to_bodies([iid]):          # a sub-assembly is fixed or free as a whole
+            self.instance(m_)["fixed"] = bool(value)
         self.solve()
         self.notify()
 
@@ -1623,8 +1696,9 @@ class AssemblyDoc:
         """Apply a world-space rigid motion to an instance (a fixed one too — this is the explicit move)."""
         if checkpoint:
             self.checkpoint()
-        inst = self.instance(iid)
-        inst["T"] = orthonormalize(np.asarray(M_world, float) @ np.array(inst["T"], float)).tolist()
+        for m_ in self.expand_to_bodies([iid]):
+            inst = self.instance(m_)
+            inst["T"] = orthonormalize(np.asarray(M_world, float) @ np.array(inst["T"], float)).tolist()
         if solve:
             self.solve(keep=iid)
         self.notify()
@@ -2160,6 +2234,203 @@ class AssemblyDoc:
             if m["id"] in self._conflicts or m["id"] in self.errors or all(x["id"] != m["id"] for x in mates):
                 return f"Left out: its mate {m['name']} can't be solved or is not in use"
         return None
+    # ------------------------------------------------------------------ sub-assemblies
+    def _body_map(self):
+        """instance id -> the id of the rigid body it moves with: its Group's id, else its sub-assembly's id, else
+        its own. A Group holding any part of a sub-assembly takes the whole sub-assembly into that body."""
+        gkey = {iid: g["id"] for g in self.groups for iid in g["instances"]}
+        skey = {i["id"]: i["sub"] for i in self.instances if i.get("sub")}
+        sub_group = {}
+        for iid, gid in gkey.items():
+            if iid in skey:
+                sub_group.setdefault(skey[iid], gid)
+        return {i["id"]: gkey.get(i["id"]) or sub_group.get(skey.get(i["id"])) or skey.get(i["id"]) or i["id"]
+                for i in self.instances}
+
+    def body_of(self, iid):
+        """What moves with an instance: its Group's or sub-assembly's id, or the instance itself."""
+        return self._body_map().get(iid, iid)
+
+    def _members(self):
+        """body -> its instances that have a part and are not suppressed, in the order of the instance list."""
+        bmap = self._body_map()
+        out = {}
+        for i in self.instances:
+            if i["id"] in self.parts and not i.get("suppressed"):
+                out.setdefault(bmap.get(i["id"], i["id"]), []).append(i["id"])
+        return out
+
+    def expand_to_bodies(self, ids):
+        """The ids, with a sub-assembly's part standing for all of its parts."""
+        out = []
+        for iid in ids:
+            sid = (self.instance(iid) or {}).get("sub")
+            add = [i["id"] for i in self.instances if i.get("sub") == sid] if sid else [iid]
+            out += [a for a in add if a not in out]
+        return out
+
+    def _body_centre(self, ids):
+        lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+        for iid in ids:
+            s = self.world_shape(iid)
+            if s is not None:
+                a, b = K.bbox(s)
+                lo, hi = np.minimum(lo, a), np.maximum(hi, b)
+        return (lo + hi) / 2 if np.all(np.isfinite(lo)) else np.zeros(3)
+
+    def sub(self, sid):
+        return next((s_ for s_ in self.subs if s_["id"] == sid), None)
+
+    def sub_T(self, sid):
+        """Where a sub-assembly sits: its parts' common placement (any part's T @ inverse of its local T)."""
+        for i in self.instances:
+            if i.get("sub") == sid:
+                return np.array(i["T"], float) @ np.linalg.inv(np.array(i["local_T"], float))
+        return np.eye(4)
+
+    def contained_uids(self):
+        """This assembly's uid and those of every sub-assembly in it (at any depth): what it mustn't contain."""
+        out = {self.uid}
+        for s_ in self.subs:
+            out |= set(s_.get("contains", [])) | {s_["source"].get("uid")}
+        return out
+
+    def _member_records(self, other):
+        """(instance, part, colour) for every part of another assembly, in its own coordinates."""
+        return [(i, other.parts[i["id"]], other.instance_color(i)) for i in other.instances if i["id"] in other.parts]
+
+    def insert_assembly(self, other, T=None, name=None, checkpoint=True):
+        """Insert another assembly as a rigid sub-assembly. Its parts become instances here (you can mate to
+        them); they move together. Returns the sub-assembly's id."""
+        if other is self or other.uid in self.contained_uids() or self.uid in other.contained_uids():
+            raise K.KernelError("An assembly can't contain itself (directly or through its sub-assemblies)")
+        recs = self._member_records(other)
+        if not recs:
+            raise K.KernelError(f"“{other.name}” has no parts yet")
+        if checkpoint:
+            self.checkpoint()
+        sid = self.new_id("S")
+        names = {s_["name"] for s_ in self.subs}
+        k = 1
+        while f"{name or other.name} <{k}>" in names:
+            k += 1
+        sname = f"{name or other.name} <{k}>"
+        sub = {"id": sid, "name": sname, "source": {"kind": "assembly", "uid": other.uid, "path": other.path,
+                                                    "name": other.name},
+               "contains": sorted(other.contained_uids())}
+        self.subs.append(sub)
+        first = not self.instances
+        G = np.eye(4) if T is None else np.asarray(T, float)
+        for inst, part, col in recs:
+            self._add_member(sub, inst, part, col, G, other)
+        if first:
+            for i in self.instances:
+                i["fixed"] = True                    # the first thing in an assembly is fixed in place
+        elif T is None:                              # beside what's already there
+            mine = [i["id"] for i in self.instances if i.get("sub") == sid]
+            others = [i["id"] for i in self.instances if i.get("sub") != sid and i["id"] in self.parts]
+            lo, hi = self._bounds_of(others)
+            plo, phi = self._bounds_of(mine)
+            if np.all(np.isfinite(lo)):
+                gap = max(0.15 * float(np.linalg.norm(phi - plo)), 5.0)
+                v = np.array([hi[0] + gap - plo[0], (lo[1] + hi[1]) / 2 - (plo[1] + phi[1]) / 2, lo[2] - plo[2]])
+                for iid in mine:
+                    inst = self.instance(iid)
+                    inst["T"] = (translation(v) @ np.array(inst["T"], float)).tolist()
+        self._update_status()
+        self.notify()
+        return sid
+
+    def _add_member(self, sub, inst, part, col, G, other):
+        from .features import Part
+        src = copy.deepcopy(inst["source"])
+        self._take_step_blob(src, other)
+        local = np.array(inst["T"], float)
+        new = {"id": self.new_id("I"), "name": f"{sub['name']} / {inst['name']}", "source": src,
+               "T": (G @ local).tolist(), "fixed": False, "hidden": bool(inst.get("hidden")), "sub": sub["id"],
+               "sub_inst": inst["id"], "local_T": local.tolist(), "color": list(col) if col else None,
+               "part_name": part.name}
+        self.instances.append(new)
+        p = Part(new["id"], part.name, part.shape, part.color, getattr(part, "face_colors", None))
+        p.material = getattr(part, "material", None)
+        self.parts[new["id"]] = p
+        if inst["id"] in getattr(other, "_fallback", {}):
+            self._fallback[new["id"]] = other._fallback[inst["id"]]
+        return new
+
+    def _take_step_blob(self, src, other):
+        """A STEP part's file, copied from the sub-assembly's blobs (held in memory or in its Document store) into
+        this Assembly's held blobs, written by the next save. Left alone when it can't be read: the part then
+        reports its missing file as any STEP part does."""
+        key = src.get("blob") if src.get("kind") == "step" else None
+        if not key or key in self.blobs:
+            return
+        try:
+            self.blobs[key] = other._blob_get(key)
+        except Exception:
+            pass
+
+    def _sub_source(self, source):
+        """The AssemblyDoc a sub-assembly's source names: through asm_resolver (the window), else the resolver's
+        LinkResolver (an Assembly tab of this Document by uid, else the file). None when it can't be found."""
+        fn = self.asm_resolver
+        if fn is None:
+            owner = getattr(self.resolver, "__self__", None)
+            fn = getattr(owner, "resolve_assembly", None) or getattr(owner, "_assembly_for", None)
+        if fn is None:
+            return None
+        try:
+            return fn(source)
+        except Exception:
+            return None
+
+    def _bounds_of(self, ids):
+        lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+        for iid in ids:
+            s = self.world_shape(iid)
+            if s is not None:
+                a, b = K.bbox(s)
+                lo, hi = np.minimum(lo, a), np.maximum(hi, b)
+        return lo, hi
+
+    def _update_subassemblies(self):
+        """Follow edits to the sub-assemblies' own files or tabs: parts added, removed or moved inside them.
+        Without the source (not open, file gone) the parts stay as they were saved."""
+        if not self.subs:
+            return
+        for sub in self.subs:
+            other = self._sub_source(sub["source"])
+            if other is None or other is self:
+                continue
+            sid = sub["id"]
+            G = self.sub_T(sid)
+            mine = {i["sub_inst"]: i for i in self.instances if i.get("sub") == sid}
+            recs = {inst["id"]: (inst, part, col) for inst, part, col in self._member_records(other)}
+            sub["contains"] = sorted(other.contained_uids())
+            fixed = any(i.get("fixed") for i in mine.values())
+            for oid, inst in list(mine.items()):
+                if oid not in recs:                  # removed from the sub-assembly
+                    gone = inst["id"]
+                    self.instances.remove(inst)
+                    self.parts.pop(gone, None)
+                    self.mates = [m for m in self.mates
+                                  if gone not in ((m.get("a") or {}).get("inst"), (m.get("b") or {}).get("inst"))]
+                    self.connectors = [c for c in self.connectors if c.get("inst") != gone]
+                    for g in self.groups:
+                        g["instances"] = [i for i in g["instances"] if i != gone]
+                    self.groups = [g for g in self.groups if len(g["instances"]) >= 2]
+            for oid, (oinst, part, col) in recs.items():
+                if oid in mine:
+                    inst = mine[oid]
+                    local = np.array(oinst["T"], float)
+                    inst["local_T"] = local.tolist()
+                    inst["T"] = orthonormalize(G @ local).tolist()
+                    inst["source"] = copy.deepcopy(oinst["source"])
+                    self._take_step_blob(inst["source"], other)
+                    inst["name"] = f"{sub['name']} / {oinst['name']}"
+                else:                                # added to the sub-assembly
+                    new = self._add_member(sub, oinst, part, col, G, other)
+                    new["fixed"] = fixed
 
     # ------------------------------------------------------------------ solving
     def _groups(self, exclude=None):
@@ -2181,6 +2452,10 @@ class AssemblyDoc:
             ids = [i for i in g["instances"] if i in parent]
             for i in ids[1:]:
                 parent[find(i)] = find(ids[0])
+        for members in self._members().values():         # a sub-assembly's parts move as one
+            for iid in members[1:]:
+                if iid in parent and members[0] in parent:
+                    parent[find(iid)] = find(members[0])
         groups = {}
         for iid in parent:
             groups.setdefault(find(iid), set()).add(iid)
@@ -2237,6 +2512,28 @@ class AssemblyDoc:
                 out.append(self._hold_residuals(m, FA, FB, L))
         out.append(self._relation_residuals(mates, Ts, frames, L))
         return np.concatenate(out) if out else np.zeros(0)
+
+    def turn_mate(self, mid, degrees=None, slide=None):
+        """Turn (or slide) a mate by an amount, as if dragged: the parts it moves (a sub-assembly: all of it), and
+        anything linked to them by relations, follow. Kept from upstream for scripts and tests; the app drives
+        mates with drive_mate."""
+        m = self.mate(mid)
+        if m is None:
+            return
+        movable = m["b"]["inst"] if not self.instance(m["b"]["inst"]).get("fixed") else m["a"]["inst"]
+        sign = 1.0 if movable == m["b"]["inst"] else -1.0
+        fa = transform_frame(self.T(m["a"]["inst"]), frame_from_json(m["a"]["frame"]))
+        steps = max(1, int(abs(degrees or 0) // 20) + 1)
+        for _ in range(steps):
+            if degrees:
+                M = rot_about(fa["z"], np.radians(degrees / steps) * sign, fa["o"])
+            else:
+                M = translation(unit(fa["z"]) * (slide or 0.0) * sign)
+            for m_ in self.expand_to_bodies([movable]):
+                self.instance(m_)["T"] = (M @ self.T(m_)).tolist()
+            self.solve(keep=movable)
+            fa = transform_frame(self.T(m["a"]["inst"]), frame_from_json(m["a"]["frame"]))
+        self.notify()
 
     # ------------------------------------------------------------------ patterns
     def _pattern_axis(self, pat):
@@ -2456,9 +2753,9 @@ class AssemblyDoc:
 
     def _solve_core(self, mates, drag, iters, keep):
         """One least-squares solve over the given mates. Returns the ids of mates left unsatisfied."""
-        # a group is one body: its members share one set of six variables, and one fixed member fixes all
-        gkey = {iid: g["id"] for g in self.groups for iid in g["instances"]}
-        body = lambda iid: gkey.get(iid, iid)
+        # a body is one set of six variables: a Group, a sub-assembly, or a lone instance; one fixed member fixes all
+        bmap = self._body_map()
+        body = lambda iid: bmap.get(iid, iid)
         fixed = {body(i["id"]) for i in self.instances if i.get("fixed") and not i.get("suppressed")}
         involved = set()
         for m in mates:
@@ -2644,9 +2941,9 @@ class AssemblyDoc:
                 else:
                     live_rels.append(rel["id"])
         # degrees of freedom of the free instances
-        # a group is one body: one set of six variables, and one fixed member fixes the whole group
-        gkey = {iid: g["id"] for g in self.groups for iid in g["instances"]}
-        body = lambda iid: gkey.get(iid, iid)
+        # a body is one set of six variables: a Group, a sub-assembly, or a lone instance; one fixed member fixes all
+        bmap = self._body_map()
+        body = lambda iid: bmap.get(iid, iid)
         fixed = {body(i["id"]) for i in self.instances if i.get("fixed") and not i.get("suppressed")}
         members: dict = {}
         for i in self.instances:
@@ -2696,9 +2993,10 @@ class AssemblyDoc:
         inst = self.instance(iid)
         if inst is None or inst.get("fixed") or inst.get("suppressed"):
             return 0
-        g = self.group_of(iid)
-        ids = list(g["instances"]) if g is not None else [iid]     # a group moves as one body
-        ids = [i for i in ids if not self.instance_suppressed(i)]  # a suppressed member is not part of the body
+        bmap = self._body_map()
+        ids = [i["id"] for i in self.instances if bmap.get(i["id"], i["id"]) == bmap.get(iid, iid)] or [iid]
+        # a Group or a sub-assembly moves as one body; a suppressed member is not part of it
+        ids = [i for i in ids if not self.instance_suppressed(i)]
         if any((self.instance(i) or {}).get("fixed") for i in ids):
             return 0
         ids = [i for i in ids if i in self.parts] or [iid]
@@ -2844,7 +3142,12 @@ class AssemblyDoc:
             moment += m * np.asarray(mp["centroid"], float)
         return {"mass": tot, "by_material": by_mat, "com": tuple(moment / tot) if tot > 0 else None}
 
-    def export(self, path, ids=None, options=None):
+    def export(self, path, ids=None, options=None, stl=None):
+        """Write the visible instances (all, or those in `ids`) to STEP, STL, 3MF, OBJ or BREP by extension.
+        `options`: keyword arguments for the mesh writer (STL: defl, angle in degrees, ascii). `stl`: upstream's
+        (deviation mm, angle degrees) tuple, e.g. K.STL_RESOLUTIONS["fine"]; used when `options` is not given."""
+        if options is None and stl is not None:
+            options = {"defl": float(stl[0]), "angle": float(stl[1])}
         insts = [i for i in self.instances if i["id"] in self.parts and (ids is None or i["id"] in ids)
                  and not i.get("hidden") and not i.get("suppressed") and not is_sketch_source(i.get("source"))]
         if not insts:
@@ -2961,6 +3264,9 @@ class AssemblyDoc:
                            **({"connectors": self.connectors} if self.connectors else {}),
                            **({"explode": self.explode} if self.explode.get("steps") else {}),
                            **({"patterns": self.patterns} if self.patterns else {}),
+                           **({"subs": self.subs} if self.subs else {}),
+                           **({"named_views": self.named_views} if self.named_views else {}),
+                           **({"units": self.units} if self.units and self.units != "mm" else {}),
                            **({"id_counter": self._counter} if self._counter > self._id_high_water() else {})},
                           indent=1)
 
@@ -2993,10 +3299,18 @@ class AssemblyDoc:
         with `get(key)` returning the bytes and raising blobstore.BlobError when it has none): STEP files and saved
         part copies are read from it, then from the blobs folder beside `path`. Bytes an old file carried inline
         are held in memory until the next save (I4.9)."""
-        from . import blobstore
         d = json.loads(bytes(data).decode("utf-8"))
+        return AssemblyDoc.from_dict(d, path, resolver, blobs=blobs)
+
+    @staticmethod
+    def from_dict(d, path=None, resolver=None, refresh=True, blobs=None):
+        """An Assembly from its file contents, already parsed: what from_data reads, and what a FreeShape script
+        builds (upstream's script.py passes refresh=False and refreshes later). Arguments as from_data."""
+        from . import blobstore
         if d.get("format") != FILE_FORMAT:
             raise K.KernelError("Not a FreeShape assembly")
+        if int(d.get("version", 1) or 1) < 2:
+            d = _adopt_upstream_assembly(d)
         d = M.migrate("assembly", d, path if path is not None else "This Assembly")
         held = blobstore.take_held(d)
         a = AssemblyDoc()
@@ -3011,6 +3325,9 @@ class AssemblyDoc:
         a.connectors = d.get("connectors", [])
         a.explode = d.get("explode") or {"steps": [], "amount": 1.0}
         a.patterns = d.get("patterns", [])
+        a.subs = d.get("subs", [])
+        a.named_views = d.get("named_views", {})
+        a.units = d.get("units", "mm")
         a.path = path
         base = os.path.dirname(os.path.abspath(path)) if path is not None else None
         for inst in a.instances:
@@ -3022,6 +3339,43 @@ class AssemblyDoc:
         stored = d.get("id_counter")             # ids freed by deletes are never reused (I6.1)
         a._counter = max(a._id_high_water(), stored if isinstance(stored, int) and not isinstance(stored, bool) else 0)
         a.resolver = resolver
-        a.refresh(solve=False, notify=False)
-        a._update_mate_values(a.mates, fill_only=True)   # files from before Mate values were stored
+        adopted = a._adopt_upstream_relations()
+        if refresh:
+            a.refresh(solve=False, notify=False)
+            a._update_mate_values(a.mates, fill_only=True)   # files from before Mate values were stored
+            for r in adopted:
+                a._capture_phase(r)                          # held where the parts are now: nothing moves
         return a
+
+    def _adopt_upstream_relations(self):
+        """Relations saved in upstream's form (and the form both projects shared before they parted): "a" and "b"
+        are mate ids, the type is gear, rack or screw, with ratio, radius (mm per radian) or pitch (mm per turn).
+        Each becomes this fork's relation on the mates' freedoms (RELATION_TYPES), phase not yet captured (inert);
+        returns the converted ones. A mate missing or of the wrong type leaves its side without a freedom, and the
+        relation stays inert and listed."""
+        def dof(mid, kind):
+            m = self.mate(mid) if mid else None
+            return next((x for x in MATE_VALUE_DOFS.get(m["type"], ()) if dof_kind(x) == kind), None) if m else None
+
+        out, adopted = [], []
+        for r in self.relations:
+            if not isinstance(r.get("a"), str):
+                out.append(r)
+                continue
+            t, a, b = r.get("type"), r["a"], r.get("b")
+            if t == "rack":
+                new = {"type": "rack_pinion", "a": {"mate": a, "dof": dof(a, "rotation")},
+                       "b": {"mate": b, "dof": dof(b, "translation")},
+                       "ratio": float(r.get("radius", 10.0)) * 2 * np.pi}           # mm per radian -> mm per turn
+            elif t == "screw":
+                new = {"type": "screw", "a": {"mate": a, "dof": dof(a, "rotation")},
+                       "b": {"mate": a, "dof": dof(a, "translation")}, "ratio": float(r.get("pitch", 1.0))}
+            else:
+                new = {"type": "gear", "a": {"mate": a, "dof": dof(a, "rotation")},
+                       "b": {"mate": b, "dof": dof(b, "rotation")}, "ratio": float(r.get("ratio", 1.0))}
+            new.update(id=r.get("id") or self.new_id("R"), name=r.get("name") or RELATION_TYPES[new["type"]]["label"],
+                       reverse=bool(r.get("reverse")), phase=None, suppressed=bool(r.get("suppressed")))
+            out.append(new)
+            adopted.append(new)
+        self.relations = out
+        return adopted

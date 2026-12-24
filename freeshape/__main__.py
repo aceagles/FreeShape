@@ -5,6 +5,7 @@ import sys
 
 def _deps_ok():
     import importlib.util
+    # (simulation's gmsh, scipy and scikit-fem are optional: without them the Simulation button says what's missing)
     return all(importlib.util.find_spec(m) is not None for m in ("OCP", "PySide6", "OpenGL", "numpy", "ezdxf"))
 
 
@@ -59,18 +60,44 @@ def _self_test(out_path):
         from PySide6 import QtOpenGLWidgets, QtSvg  # noqa: F401
         from OpenGL import GL  # noqa: F401
         from freeshape.ui import mainwindow, splash, drawing_ui  # noqa: F401
-        from freeshape import drawing, dxf, hlr_worker, interference_worker, sheetmetal  # noqa: F401
+        from freeshape import blend_worker, drawing, dxf, hlr_worker, interference_worker, sheetmetal  # noqa: F401
         assets = os.path.join(os.path.dirname(os.path.abspath(K.__file__)), "assets", "freeshape.ico")
         ok = abs(K.volume(box) - 6000) < 1e-6 and len(m.tris) > 0 and os.path.exists(assets)
         msg = "OK" if ok else "FAILED: wrong result"
         if ok:
             msg = _self_test_plugins_and_worker() or "OK"
+        if msg == "OK":
+            from freeshape import i18n
+            bad = i18n.check_files()
+            msg = f"FAILED: {bad}" if bad else _simulation_self_test()
     except Exception as e:
         import traceback
         msg = "FAILED: " + "".join(traceback.format_exception(e))
     with open(out_path, "w", encoding="utf-8") as fh:
         fh.write(msg)
     return 0 if msg == "OK" else 1
+
+
+def _simulation_self_test():
+    """Simulation works in this build (gmsh's library found, SciPy and scikit-fem bundled): a small cantilever
+    against beam theory, and heat along a bar against ΔT = PL / kA. "OK", or what went wrong."""
+    from freeshape import api as fs, kernel as K, simulation as sim, sim_worker  # noqa: F401
+    from freeshape.ui import simulation_ui  # noqa: F401
+    beam = fs.box(100, 10, 10)
+    cs = [K.face_info(f)["c"] for f in K.faces(beam)]
+    end0 = [i for i, c in enumerate(cs) if abs(c[0]) < 1e-6]
+    end1 = [i for i, c in enumerate(cs) if abs(c[0] - 100) < 1e-6]
+    r = sim.run(beam, sim.Setup(supports=end0, loads=[sim.Load(faces=end1, force=(0, 0, -100))], mesh_size=5))
+    want = 100 * 100 ** 3 / (3 * 210000 * 10 * 1000 / 12)
+    if abs(r.max_displacement - want) > 0.1 * want:
+        return f"FAILED: simulation gave {r.max_displacement:.4g} mm, beam theory {want:.4g} mm"
+    sides = [i for i in range(len(cs)) if i not in end0 + end1]
+    h = sim.run_heat(beam, sim.HeatSetup(heat_faces=end1, power=10, fixed_faces=end0, fixed_temp=20, insulated=sides,
+                                         mesh_size=5))
+    want = 20 + 10 * 0.1 / (167 * 1e-4)
+    if abs(h.max_temperature - want) > 0.5:
+        return f"FAILED: heat simulation gave {h.max_temperature:.4g} °C, expected {want:.4g} °C"
+    return "OK"
 
 
 def _snapshot(w, path):
@@ -146,6 +173,14 @@ def main():
         from .interference_worker import run as interference_run
         interference_run(sys.argv[2])
         return
+    if len(sys.argv) >= 3 and sys.argv[1] == "--sim-worker":
+        from .sim_worker import run as sim_run
+        sim_run(sys.argv[2])
+        return
+    if len(sys.argv) >= 3 and sys.argv[1] == "--blend-worker":
+        from .blend_worker import serve
+        serve(sys.argv[2])
+        return
     if len(sys.argv) >= 3 and sys.argv[1] == "--self-test":
         sys.exit(_self_test(sys.argv[2]))
     if len(sys.argv) >= 4 and sys.argv[1] == "--import-timing":
@@ -177,6 +212,9 @@ def main():
     app.setApplicationName("FreeShape")
     from . import gui_gc
     gui_gc.install()            # Qt objects must be freed on this thread: no garbage collection on worker threads
+    from . import i18n
+    from .i18n import tr
+    i18n.install(app)                # (before anything is shown: the splash screen too)
     if sys.platform.startswith("linux"):
         # PyOpenGL must talk to the same OpenGL as Qt: GLX under X11, EGL under Wayland. Left to itself it picks EGL
         # whenever the desktop session is Wayland — even when Qt runs on X11 — and then every drawing call fails
@@ -200,9 +238,9 @@ def main():
     def step(text, frac):
         if splash is not None:
             splash.step(text, frac)
-    step("Loading the geometry kernel…", 0.15)
+    step(tr("Loading the geometry kernel…"), 0.15)
     from . import kernel  # noqa: F401  (the slow import: OpenCascade)
-    step("Loading the interface…", 0.6)
+    step(tr("Loading the interface…"), 0.6)
     from .ui.mainwindow import app_icon
     app.setWindowIcon(app_icon())
     from .ui.mainwindow import MainWindow
@@ -214,11 +252,14 @@ def main():
     app.processEvents()             # collect a Finder "open this file" event that arrived during start-up
     if path is None and opener.pending:
         path = opener.pending.pop(0)
-    step(f"Opening {os.path.basename(path)}…" if path else "Getting the workspace ready…", 0.8)
+    step(tr("Opening {file}…").format(file=os.path.basename(path)) if path else tr("Getting the workspace ready…"), 0.8)
     w = MainWindow(path, engine=os.environ.get("FREESHAPE_ENGINE") != "0")     # "0": rebuild in the window
     w.show()
     opener.attach(w)
     snap = os.environ.get("FREESHAPE_SNAPSHOT")
+    if not snap:
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(2000, w.updates.check_at_startup)      # (in the background: see ui/update_ui.py)
     if snap:
         # for automatic tests (e.g. the Mac build on GitHub): save a picture of the window after a while, then quit
         from PySide6.QtCore import QTimer

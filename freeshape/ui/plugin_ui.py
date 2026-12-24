@@ -60,10 +60,23 @@ def run_command(main, cmd):
     main._after_plugin()
 
 
+def is_project_script(path) -> bool:
+    """A script made by Export as Python script (it has a build(ws) function that builds documents)."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return False
+    return "def build(ws" in text and "freeshape import script" in text
+
+
 def run_script(main):
     from . import filedlg
     path, _ = filedlg.getOpenFileName(main, "Run a Python script", "", "Python scripts (*.py)")
     if not path:
+        return
+    if is_project_script(path):                     # an exported project: rebuild it as tabs instead
+        main.run_script(path)
         return
     try:
         P.run_script(path, main)
@@ -133,8 +146,9 @@ class PluginsDialog(QDialog):
         if self.list.count():
             self.list.setCurrentRow(0)
         else:
-            self.info.setHtml("<p>No plugins installed yet.</p><p>Click <b>Add the examples</b> for a spur gear "
-                              "feature and a part weights command to try, or <b>Install plugin file…</b>.</p>")
+            self.info.setHtml("<p>No plugins installed yet.</p><p>Click <b>Add the examples</b> for Gridfinity "
+                              "bins, timing pulleys, spur gears, Lighten pockets, laser-cut boxes, batch export and "
+                              "part weights, or <b>Install plugin file…</b>.</p>")
 
     def _show(self, row):
         it = self.list.item(row)
@@ -152,7 +166,8 @@ class PluginsDialog(QDialog):
             h.append(f"<p>{info.description}</p>")
         if info.error:
             tr = getattr(info, "trace", "").replace("&", "&amp;").replace("<", "&lt;")
-            h.append(f"<p style='color:#d93025'><b>Didn't load:</b> {info.error}</p><pre style='font-size:9pt'>{tr}"
+            label = getattr(info, "error_label", "") or "Didn't load"
+            h.append(f"<p style='color:#d93025'><b>{label}:</b> {info.error}</p><pre style='font-size:9pt'>{tr}"
                      "</pre>")
         if info.features:
             h.append("<p><b>Features</b> (Plugins button on the toolbar):</p><ul>" + "".join(

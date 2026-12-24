@@ -4,27 +4,84 @@ setting by setting; sketch edits; variables; part volumes; and the material adde
 From upstream FreeShape 2.0's version history. Upstream keeps its versions inside the Part Studio file and makes
 one on every save. This fork does not: a Version is a git tag of the whole Document (ADR 0001,
 doc_folder.FolderDocument.create_version), so the in-file storage (create / restore / version blobs) is not
-here. What is kept is the comparison, which works on two snapshots however they were obtained: `snapshot(doc)`
-of an open Part Studio, or the same dict built from a Part Studio loaded out of a Version. `compare_versions` does
-that for a whole Document: two Versions (or one and the open tabs), Part Studio tab by tab, each Version read
-through FolderDocument.open_version."""
+here as the Versions UI. What it uses is the comparison, which works on two snapshots however they were obtained:
+`snapshot(doc)` of an open Part Studio, or the same dict built from a Part Studio loaded out of a Version.
+`compare_versions` does that for a whole Document: two Versions (or one and the open tabs), Part Studio tab by
+tab, each Version read through FolderDocument.open_version.
+
+Upstream's in-file versions (`create`, `restore`, `expanded`, `features_of` and the shared blobs) are kept below for
+upstream callers. They live on the open Part Studio only: the fork neither reads them from a file nor saves them, and
+a Document's Versions do not use them. A snapshot holding upstream part ids or reference names is adopted
+(migrate_upstream) before it is built or restored."""
 from __future__ import annotations
 
 import copy
 import datetime as _dt
+import hashlib
 import json
 
 from . import kernel as K
 from .sketch import DIMENSIONS, CONSTRAINT_LABELS
 
+MAX_AUTO = 50              # automatic versions (made on save) kept; named ones are always kept
+BLOB_MIN = 2000            # imported geometry bigger than this is stored once, shared by every version
+
 
 # ---------------------------------------------------------------------- snapshots
+BLOB_KEYS = ("data", "brep")   # an import's STEP (older files) or its saved geometry
+
+
+def _blobify(features, blobs):
+    out = copy.deepcopy(features)
+    for f in out:
+        p = f.get("params", {})
+        for key in BLOB_KEYS:
+            d = p.get(key)
+            if isinstance(d, str) and len(d) > BLOB_MIN:
+                h = hashlib.sha1(d.encode()).hexdigest()
+                blobs.setdefault(h, d)
+                p[key] = "@blob:" + h
+    return out
+
+
+def _unblob(features, blobs):
+    out = copy.deepcopy(features)
+    for f in out:
+        p = f.get("params", {})
+        for key in BLOB_KEYS:
+            d = p.get(key)
+            if isinstance(d, str) and d.startswith("@blob:"):
+                p[key] = blobs.get(d[6:], "")
+    return out
+
+
 def snapshot(doc) -> dict:
     """The parts of a Part Studio a comparison reads (not the view: hidden parts, camera …), as a copy that
     later edits to `doc` do not change."""
     return {"features": copy.deepcopy(doc.features), "configs": copy.deepcopy(doc.configs),
             "folders": copy.deepcopy(doc.folders), "overrides": copy.deepcopy(doc.part_overrides),
             "rollback": doc.rollback}
+
+
+def _adopted(features):
+    """`features` of an in-file version, with any upstream FreeShape part ids ("F4:p1") and reference names made this
+    fork's, as a whole upstream file is on load (migrate_upstream): its features then build and resolve here.
+    Features already ours come back as they are (not copied)."""
+    from . import migrate_upstream as MU
+    if not MU._has_upstream_ids(features) and not _has_foreign_names(features):
+        return features
+    return MU.strip_upstream_names(MU.rewrite_part_ids(features))
+
+
+def _has_foreign_names(x) -> bool:
+    from .naming import is_foreign_name
+    if isinstance(x, dict):
+        if "part" in x and "kind" in x and is_foreign_name(x.get("name")):
+            return True
+        return any(_has_foreign_names(v) for v in x.values())
+    if isinstance(x, list):
+        return any(_has_foreign_names(v) for v in x)
+    return False
 
 
 def _same(a, b) -> bool:
@@ -48,9 +105,85 @@ def nice_time(iso) -> str:
     return t.strftime("%d %b %Y %H:%M").lstrip("0")
 
 
+def _in_file(doc):
+    """The doc's in-file versions, made empty if it has none. A Part Studio of this fork does not keep or save them
+    (its Versions are the Document's, ADR 0001): these live as long as the open doc does."""
+    if not isinstance(getattr(doc, "versions", None), list):
+        doc.versions = []
+    if not isinstance(getattr(doc, "version_blobs", None), dict):
+        doc.version_blobs = {}
+    return doc.versions
+
+
+def create(doc, name=None, note="", auto=False):
+    """Add a version of the document as it is now. Returns it (or None for an automatic one when nothing changed
+    since the last version)."""
+    _in_file(doc)
+    snap = snapshot(doc)
+    if auto and doc.versions and _same(doc.versions[-1]["snapshot"], snap):
+        return None
+    n = 1 + max([int(v["id"][1:]) for v in doc.versions if v["id"][1:].isdigit()] + [0])
+    named = sum(1 for v in doc.versions if not v.get("auto")) + 1
+    v = {"id": f"V{n}", "name": name or ("Saved" if auto else f"Version {named}"), "note": note, "auto": auto,
+         "time": now_iso(), "snapshot": snap}
+    doc.versions.append(v)
+    autos = [x for x in doc.versions if x.get("auto")]
+    for old in autos[:-MAX_AUTO] if len(autos) > MAX_AUTO else []:
+        doc.versions.remove(old)
+    _prune_blobs(doc)
+    return v
+
+
+def _prune_blobs(doc):
+    _in_file(doc)
+    used = set()
+    for v in doc.versions:
+        for f in v["snapshot"]["features"]:
+            for key in BLOB_KEYS:
+                d = f.get("params", {}).get(key)
+                if isinstance(d, str) and d.startswith("@blob:"):
+                    used.add(d[6:])
+    for h in list(doc.version_blobs):
+        if h not in used:
+            del doc.version_blobs[h]
+
+
+def version(doc, vid):
+    return next((v for v in _in_file(doc) if v["id"] == vid), None)
+
+
+def features_of(doc, v):
+    _in_file(doc)
+    return _unblob(v["snapshot"]["features"], doc.version_blobs)
+
+
 def current(doc) -> dict:
     return {"features": copy.deepcopy(doc.features), "configs": doc.configs, "folders": doc.folders,
             "overrides": doc.part_overrides, "rollback": doc.rollback}
+
+
+def expanded(doc, v) -> dict:
+    """A version's snapshot with its imported geometry put back."""
+    s = dict(v["snapshot"])
+    s["features"] = features_of(doc, v)
+    return s
+
+
+def restore(doc, vid):
+    """Make the document what it was at that version (undoable)."""
+    v = version(doc, vid)
+    if v is None:
+        raise KeyError(vid)
+    s = expanded(doc, v)
+    doc.checkpoint()
+    doc.features = _adopted(s["features"])
+    doc.configs = copy.deepcopy(s.get("configs") or {"rows": [], "active": 0})
+    doc.folders = copy.deepcopy(s.get("folders") or {})
+    doc.part_overrides = copy.deepcopy(s.get("overrides") or {})
+    doc.rollback = s.get("rollback")
+    nums = [int("".join(c for c in f["id"] if c.isdigit()) or 0) for f in doc.features]
+    doc._counter = max([doc._counter] + nums)
+    doc.rebuild()
 
 
 def state_of(doc, snap):
@@ -60,7 +193,7 @@ def state_of(doc, snap):
     from .document import PartStudioDoc
     d = PartStudioDoc()
     d.uid = doc.uid
-    d.features = copy.deepcopy(snap["features"])
+    d.features = _adopted(copy.deepcopy(snap["features"]))
     d.configs = copy.deepcopy(snap.get("configs") or {"rows": [], "active": 0})
     d.folders = copy.deepcopy(snap.get("folders") or {})
     d.part_overrides = copy.deepcopy(snap.get("overrides") or {})
@@ -154,7 +287,8 @@ def describe_params(ftype, old, new):
             out.append(f"#{new.get('name')}: {old.get('expr')} → {new.get('expr')}")
         return out
     if ftype == "import":
-        if old.get("data") != new.get("data") or old.get("blob") != new.get("blob"):
+        if old.get("data") != new.get("data") or old.get("blob") != new.get("blob") \
+                or old.get("brep") != new.get("brep"):
             out.append(f"Geometry replaced ({new.get('filename') or 'new file'})")
         return out
     for key in list(old) + [k for k in new if k not in old]:
@@ -173,7 +307,8 @@ def describe_params(ftype, old, new):
 
 
 _ENTITY_WORDS = {"line": "line", "circle": "circle", "arc": "arc", "point": "point", "spline": "spline",
-                 "ellipse": "ellipse", "text": "text"}
+                 "ellipse": "ellipse", "ellipse_arc": "elliptical arc", "text": "text",
+                 "image": "image"}
 
 
 def sketch_changes(old, new):

@@ -4,13 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "freeshape"
-version = "2.0.0"
+version = "3.4.0"
 description = "Free, offline, Onshape-style parametric CAD: parts, assemblies, drawings and sheet metal"
 license = { text = "GPL-3.0-or-later" }
 authors = [{ name = "Richard Willmott" }]
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["cadquery-ocp>=7.7", "PySide6>=6.5", "PyOpenGL>=3.1", "numpy>=1.24", "ezdxf>=1.1", "fonttools>=4.40", "aiohttp>=3.14.5,<4"]
+dependencies = ["cadquery-ocp>=7.7", "PySide6>=6.5", "PyOpenGL>=3.1", "numpy>=1.24", "ezdxf>=1.1", "fonttools>=4.40",
+                "aiohttp>=3.14.5,<4", "gmsh>=4.11", "scipy>=1.10", "scikit-fem>=9"]
 
 [project.scripts]
 freeshape = "freeshape.__main__:main"
@@ -20,7 +21,7 @@ include = ["freeshape*"]
 
 [tool.setuptools.package-data]
 freeshape = ["assets/*", "static/app/**/*", "addons/**/*.csv", "addons/**/plugin.json", "addons/**/NOTICE.md", "addons/*/*.svg",
-             "plugin_examples/*.py"]
+             "plugin_examples/*.py", "locale/*.qm"]
 
 [tool.pytest.ini_options]
 # A test that is silent for this many seconds has every thread's stack printed (pytest's faulthandler plugin); the

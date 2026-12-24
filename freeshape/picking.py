@@ -8,7 +8,8 @@ camera, a hover or a visibility flag: the only model data it needs is the part s
 
 Keys, as the desktop's `Pick.key` has them (indices are 0-based here, in `kernel.faces` / `kernel.edges` order):
     face / edge / vertex   (part id, index)           region   (sketch feature id, region index)
-    sketch_line / sketch_point   (sketch feature id, entity id)       part   (part id,)
+    sketch_line   (sketch feature id, entity id)      part   (part id,)
+    sketch_point   (sketch feature id, point entity id, or the solver point id as upstream's viewport gives it)
     plane  ("std", name) or ("plane", feature id)     axis / connector   (feature id,)
 """
 from __future__ import annotations
@@ -22,25 +23,33 @@ from . import kernel as K
 
 # kind -> the wanted kinds that can ever give an item for a pick of that kind (what a refusal reason is told from)
 ACCEPTS = {
-    "face": {"element", "face", "plane", "edge", "axis", "part"},
-    "edge": {"element", "edge", "axis", "path"},
+    "face": {"element", "face", "plane", "edge", "axis", "part", "direction", "outline", "sketch_plane"},
+    "edge": {"element", "edge", "axis", "path", "direction", "edge_only"},
     "vertex": {"vertex"},
     "part": {"part"},
-    "region": {"region"},
-    "sketch_line": {"region", "path", "axis", "sketch_line"},
-    "sketch_point": {"sketch_point"},
-    "plane": {"plane"},
-    "axis": {"axis_feature", "axis"},
-    "connector": {"connector", "axis", "axis_connector"},
+    "region": {"region", "outline"},
+    "sketch_line": {"region", "path", "axis", "sketch_line", "direction", "sketch_edge"},
+    "sketch_point": {"sketch_point", "vertex", "sketch_vertex"},
+    "plane": {"plane", "direction"},
+    "axis": {"axis_feature", "axis", "direction"},
+    "connector": {"connector", "axis", "axis_connector", "direction"},
 }
-# every kind a selection field's `want` may hold (ui.dialogs SCHEMAS), the fixed set the route accepts
+# every kind a selection field's `want` may hold (dialog_schema SCHEMAS), the fixed set the route accepts. From
+# upstream v3.4: "direction" (an axis, or a flat face or plane square to it, #91), "sketch_edge" (a sketch curve as
+# an edge, #89), "sketch_vertex" (a sketch point as a vertex), "edge_only" (edges, a face not standing for its
+# edges), "outline" (a region or flat face as its boundary), "sketch_plane" (a face's plane with its origin under the
+# world origin, #95), and the Frame tools' "corner" and "sketch" (the desktop dialog fills those itself)
 WANTED = frozenset({"element", "face", "edge", "vertex", "plane", "axis", "part", "path", "region", "sketch_line",
-                    "sketch_point", "axis_feature", "axis_connector", "connector", "feature"})
+                    "sketch_point", "axis_feature", "axis_connector", "connector", "feature",
+                    "direction", "sketch_edge", "sketch_vertex", "edge_only", "outline", "sketch_plane",
+                    "corner", "sketch"})
 _LABEL = {"element": "a face or an edge", "face": "a face", "edge": "an edge", "vertex": "a vertex",
           "plane": "a plane", "axis": "an axis", "part": "a part", "path": "a chain of curves or an edge",
           "region": "a sketch region", "sketch_line": "a sketch line", "sketch_point": "a sketch point",
           "axis_feature": "an axis", "axis_connector": "a mate connector", "connector": "a mate connector",
-          "feature": "a feature"}
+          "feature": "a feature", "direction": "a direction (an edge, axis, flat face or plane)",
+          "sketch_edge": "a sketch curve", "sketch_vertex": "a sketch point", "edge_only": "an edge",
+          "outline": "a sketch region or flat face", "sketch_plane": "a plane"}
 _KIND_LABEL = {"face": "a face", "edge": "an edge", "vertex": "a vertex", "part": "a part",
                "region": "a sketch region", "sketch_line": "a sketch line", "sketch_point": "a sketch point",
                "plane": "a plane", "axis": "an axis", "connector": "a mate connector"}
@@ -95,6 +104,54 @@ def make_item(part_shapes, sketches, kind, key, want, named=None, engine_names=N
         if n:
             ref["name"] = n
         return ref
+    want = set(want)
+    if "direction" in want:
+        # a direction (#91, upstream): anything an axis can be, and also a flat face or a plane (square to it)
+        if k == "plane":
+            got = make_item(part_shapes, sketches, k, key, {"plane"}, named, engine_names)
+            return ("axis", {"kind": "plane_normal", "plane": got[1]}) if got else None
+        if k == "face":
+            pid, fi = key
+            shape = part_shapes.get(pid)
+            if shape is None:
+                return None
+            face = K.faces(shape)[fi]
+            if K.face_axis(face) is None and K.planar_face_plane(face) is not None:
+                return ("axis", {"kind": "face_normal",
+                                 "face": engine_named(F.make_ref(pid, face, "face", shape, names(pid)), pid, "face",
+                                                      fi)})
+        want = (want - {"direction"}) | {"axis"}
+    if k == "sketch_line" and "sketch_edge" in want:
+        # a sketch curve standing for an edge (a plane through a sketch line and a point, #89, upstream)
+        fid, eid = key
+        sr = sketches.get(fid)
+        if sr is None or eid not in sr.sketch.entities:
+            return None
+        line = sr.sketch.entities[eid].get("type") == "line"
+        return ("edge", {"kind": "sketch_curve", "sketch": fid, "entity": eid,
+                         "type": int(K.GeomAbs_Line) if line else -1})
+    if k == "sketch_line" and "sketch_line" in want and not want & {"axis_feature", "axis_connector"}:
+        # one sketch curve on its own (upstream's Measure value), before 'a sketch line picks the region it bounds'.
+        # The fork's Axis and Plane tools (which want axis_feature / axis_connector) store their own shape below.
+        fid, eid = key
+        return ("sketch_line", {"sketch": fid, "entity": eid})
+    if k == "sketch_point" and want & {"vertex", "sketch_vertex"} and "sketch_point" not in want:
+        # a sketch point where a vertex is wanted (upstream: Hole points, patterns, Transform); a field that also
+        # wants "sketch_point" (the fork's loft, Axis, Plane, Mate connector) takes the fork's reference below
+        fid, ptid = key
+        sr = sketches.get(fid)
+        pt = _sketch_point_id(sr, ptid) if sr is not None else None
+        return ("vertex", F.sketch_point_ref(sr, fid, pt)) if pt is not None else None
+    if "outline" in want and k in ("region", "face"):
+        # Surface / Thin (upstream body_options): a region or flat face stands for its boundary
+        from . import body_options as BO
+        if k == "region":
+            got = make_item(part_shapes, sketches, k, key, {"region"}, named, engine_names)
+            return ("path", BO.outline_ref("region", got[1])) if got else None
+        got = make_item(part_shapes, sketches, k, key, {"face"}, named, engine_names)
+        if got and K.planar_face_plane(K.faces(part_shapes[key[0]])[key[1]]) is not None:
+            return ("path", BO.outline_ref("face", got[1]))
+        return None
     if "element" in want and k in ("face", "edge"):      # a Mate connector: one face or one edge, never a face's edges
         pid, i = key
         shape = part_shapes.get(pid)
@@ -115,12 +172,18 @@ def make_item(part_shapes, sketches, kind, key, want, named=None, engine_names=N
         face = K.faces(shape)[fi]
         if "face" in want:
             return ("face", engine_named(F.make_ref(pid, face, "face", shape, names(pid)), pid, "face", fi))
-        if "plane" in want:
-            pl = K.planar_face_plane(face)
+        if "plane" in want or "sketch_plane" in want:
+            pl = K.planar_face_plane(face, outward=True)       # (#150: its normal points out of the part)
             if pl is not None:
+                origin = np.asarray(pl.origin, float)
+                if "sketch_plane" in want:
+                    # a sketch on a face has its origin where the world origin lies on it, as Onshape — so moving a
+                    # sketch from Front to a face in front of it leaves the drawing where it was (#95, upstream)
+                    nrm = np.asarray(pl.normal, float)
+                    origin = nrm * float(origin @ nrm)
                 return ("plane", {"kind": "face",
                                   "face": engine_named(F.make_ref(pid, face, "face", shape, names(pid)), pid, "face", fi),
-                                  "origin": pl.origin.tolist(), "xdir": pl.xdir.tolist()})
+                                  "origin": origin.tolist(), "xdir": np.asarray(pl.xdir, float).tolist()})
         if "edge" in want:          # selecting a face selects all of its edges (fillet/chamfer)
             return ("edges", [F.make_ref(pid, e, "edge", shape, names(pid)) for e in K.edges(face)])
         if "axis" in want and F.round_face_axis(face) is not None:      # a cylinder, cone, torus, disc or ring
@@ -136,7 +199,7 @@ def make_item(part_shapes, sketches, kind, key, want, named=None, engine_names=N
         if shape is None:
             return None
         edge = K.edges(shape)[ei]
-        if "edge" in want:
+        if "edge" in want or "edge_only" in want:      # edge_only: edges, but a face isn't its edges (Gusset)
             return ("edge", engine_named(F.make_ref(pid, edge, "edge", shape, names(pid)), pid, "edge", ei))
         if "axis" in want:
             return ("axis", {"kind": "edge",
@@ -201,17 +264,50 @@ def make_item(part_shapes, sketches, kind, key, want, named=None, engine_names=N
     return None
 
 
+def _sketch_point_id(sr, pick_id):
+    """The solver point id of a sketch-point pick: the fork's picks name the point entity (its "p" is the point),
+    upstream's the point itself (a line end or centre too). None when it is neither."""
+    e = sr.sketch.entities.get(pick_id)
+    if e is not None and e.get("type") == "point":
+        return e.get("p")
+    return pick_id if pick_id in sr.sketch.points else None
+
+
+def _sketch_point_entity(sr, pick_id):
+    """(entity id, role) for a sketch-point pick, for an ADR 0011 reference: the point entity itself ("point"), or,
+    for a pick that names a solver point (upstream's viewport), the point entity on it, else the line end or the
+    circle / arc centre it is. None when nothing in the sketch uses it."""
+    e = sr.sketch.entities.get(pick_id)
+    if e is not None and e.get("type") == "point":
+        return pick_id, "point"
+    if pick_id not in sr.sketch.points:
+        return None
+    for eid, e in sr.sketch.entities.items():
+        if e.get("type") == "point" and e.get("p") == pick_id:
+            return eid, "point"
+    for eid, e in sr.sketch.entities.items():
+        if e.get("type") == "line" and pick_id in (e.get("p1"), e.get("p2")):
+            return eid, "end1" if e.get("p1") == pick_id else "end2"
+        if e.get("type") in ("circle", "arc") and e.get("c") == pick_id:
+            return eid, "centre"
+    return None
+
+
 def _sketch_point_item(sketches, key):
     """A sketch point as the ADR 0011 sketch-geometry reference ("sketch" item), as the Mate connector tool stores it."""
     from . import sketchref
-    fid, eid = key
+    fid, pick_id = key
     sr = sketches.get(fid)
     if sr is not None:
+        got = _sketch_point_entity(sr, pick_id)
+        if got is None:
+            return None
+        eid, role = got
         try:
-            d = sketchref.describe(sr.sketch.to_dict(), eid, "point")
+            d = sketchref.describe(sr.sketch.to_dict(), eid, role)
         except K.KernelError:
             return None
-        return ("sketch", {"sketch": fid, "entity": eid, "role": "point", "etype": d["etype"], "sig": d["sig"]})
+        return ("sketch", {"sketch": fid, "entity": eid, "role": role, "etype": d["etype"], "sig": d["sig"]})
     return None
 
 

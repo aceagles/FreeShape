@@ -34,6 +34,7 @@ if os.environ.get("FREESHAPE_FULL"):
 
 # FreeShape's own files: icons, logo, examples
 datas.append((os.path.join(ROOT, "freeshape", "assets"), os.path.join("freeshape", "assets")))
+datas += [(f, os.path.join("freeshape", "locale")) for f in glob.glob(os.path.join(ROOT, "freeshape", "locale", "*.qm"))]
 datas.append((os.path.join(ROOT, "freeshape", "plugin_examples"), os.path.join("freeshape", "plugin_examples")))
 # bundled plugins (fasteners, gears, hardware): found by scanning this folder for plugin.json, and they read
 # their size tables from it, so the folder has to exist on disk beside the code
@@ -54,7 +55,20 @@ try:
 except Exception:
     pass
 
+# Simulation: gmsh's native library goes beside the app's own files, where gmsh.py looks for it (next to the module),
+# with scikit-fem and the parts of SciPy it uses (sparse solvers, graph search for STL bodies)
+try:
+    import gmsh as _gmsh
+    if getattr(_gmsh, "libpath", None) and os.path.exists(_gmsh.libpath):
+        binaries.append((_gmsh.libpath, "."))
+except Exception as _e:                    # build without simulation rather than not at all, but say so
+    print("WARNING: gmsh not found, the build will have no simulation:", _e)
+
 hidden = collect_submodules("freeshape")
+hidden += ["gmsh", "scipy.sparse.linalg", "scipy.sparse.csgraph", "scipy.sparse.linalg._dsolve", "scipy.special"]
+hidden += collect_submodules("skfem", filter=lambda n: not n.startswith("skfem.io"))   # (io: optional file formats)
+# DXF import into sketches reads files (explodes blocks and polylines): all of ezdxf's core, not its add-ons
+hidden += collect_submodules("ezdxf", filter=lambda name: not name.startswith("ezdxf.addons"))
 if sys.platform.startswith("linux"):
     hidden += ["OpenGL.platform.egl", "OpenGL.raw.GLX._types"]
 if sys.platform == "darwin":
@@ -81,12 +95,32 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 icon = os.path.join(ROOT, "freeshape", "assets", "freeshape.ico")
+
+
+def _version_file():
+    """version_info.txt with the version numbers taken from freeshape.__version__, so the exe's Properties never
+    fall behind the app (they said 2.1.0 until 2.4.0)."""
+    import re
+    import tempfile
+    import freeshape
+    parts = [int(x) for x in re.findall(r"\d+", freeshape.__version__)[:3]] + [0, 0, 0]
+    v4 = ", ".join(str(x) for x in parts[:4])
+    with open(os.path.join(HERE, "version_info.txt"), encoding="utf-8") as fh:
+        text = fh.read()
+    text = re.sub(r"filevers=\([^)]*\)", f"filevers=({v4})", text)
+    text = re.sub(r"prodvers=\([^)]*\)", f"prodvers=({v4})", text)
+    text = re.sub(r"('(?:File|Product)Version', ')[^']*'", lambda m: m.group(1) + freeshape.__version__ + "'", text)
+    out = os.path.join(tempfile.mkdtemp(prefix="freeshape-ver-"), "version_info.txt")
+    with open(out, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return out
+
 exe = EXE(
     pyz, a.scripts, [],
     exclude_binaries=True,
     name="FreeShape",
     icon=icon if sys.platform == "win32" else None,
-    version=os.path.join(HERE, "version_info.txt") if sys.platform == "win32" else None,
+    version=_version_file() if sys.platform == "win32" else None,
     console=False,          # a normal windowed app: no black console window
     disable_windowed_traceback=False,
     upx=False,

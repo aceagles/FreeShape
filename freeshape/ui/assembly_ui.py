@@ -21,11 +21,13 @@ from .. import kernel as K
 from .. import assembly as A
 from ..mate_session import NEED_TWO_PARTS, VALUE_LABELS, MateSession, MateSessionError, can_start, value_unit
 from . import filedlg
-from .icons import icon
+from .icons import icon, dialog_button
+from .menus import submenu
 from . import preview_rows as PR
 from .numparse import parse_number, fmt
 from .panels import swatch
 from .pyfeature_ui import NOTICE_COLOR
+from .valuebox import select_on_click
 from .viewport import Pick
 
 ROLE_ID = Qt.UserRole + 1
@@ -82,15 +84,11 @@ def _head(frame, title, ic, on_ok, on_cancel, ok_tip="Accept (Enter)", cancel_ti
                     "QLineEdit:focus { border: 1px solid #1f6fd1; background: white; }")
     head.addWidget(t, 1)
     if on_ok is not None:
-        ok = QToolButton()
-        ok.setObjectName("okButton")
-        ok.setText("✓")
+        ok = dialog_button(QToolButton(), "ok")
         ok.setToolTip(ok_tip)
         ok.clicked.connect(on_ok)
         head.addWidget(ok)
-    cancel = QToolButton()
-    cancel.setObjectName("cancelButton")
-    cancel.setText("✕")
+    cancel = dialog_button(QToolButton(), "cancel")
     cancel.setToolTip(cancel_tip)
     cancel.clicked.connect(on_cancel)
     head.addWidget(cancel)
@@ -181,16 +179,16 @@ class AnimateDialog(QFrame):
             self.dof_box.addItem(f"{label} ({unit})", d)
         self.dof_row, _ = row("Freedom", self.dof_box)
         self.dof_row.setVisible(len(self.rows) > 1)
-        self.start_edit, self.end_edit = QLineEdit(), QLineEdit()
+        self.start_edit, self.end_edit = select_on_click(QLineEdit()), select_on_click(QLineEdit())
         _, self.unit_start = row("Start", self.start_edit)
         _, self.unit_end = row("End", self.end_edit)
-        self.steps_edit = QLineEdit("60")
+        self.steps_edit = select_on_click(QLineEdit("60"))
         row("Steps", self.steps_edit)
         self.playback = QComboBox()
         for k, label in ANIMATE_PLAYBACK_LABELS.items():
             self.playback.addItem(label, k)
         row("Playback", self.playback)
-        self.current = QLineEdit()
+        self.current = select_on_click(QLineEdit())
         self.current.setReadOnly(True)
         _, self.unit_cur = row("Current", self.current)
         btns = QHBoxLayout()
@@ -547,6 +545,11 @@ class AssemblyPanel(QWidget):
                 it.setForeground(QColor("#9aa3ae"))
                 tips.append("Hidden")
             src = inst["source"]
+            if inst.get("sub"):
+                sub = doc.sub(inst["sub"]) or {}
+                tips.append(f"Part of the sub-assembly “{sub.get('name', '?')}” — it moves as one; edit it in its "
+                            f"own tab ({sub.get('source', {}).get('name', '?')})")
+                it.setIcon(icon("assembly", 16))
             if src.get("kind") == "standard":
                 tips.append("Standard part " + str(src.get("type")))
             else:
@@ -824,6 +827,16 @@ class InsertPanel(QFrame):
                     top.addChild(it)
                 self.tree.addTopLevelItem(top)
                 top.setExpanded(cfg is None or cfg == doc.active_config())
+        for asm in self.ctl.w.assembly_docs():
+            if asm is self.ctl.doc or not asm.instances:
+                continue
+            top = QTreeWidgetItem([asm.name + "  (as a sub-assembly)"])
+            top.setIcon(0, icon("assembly", 16))
+            top.setData(0, ROLE_KIND, "assembly")
+            top.setData(0, ROLE_ID, asm.uid)
+            top.setToolTip(0, "Insert this assembly as one rigid group. Mate to any of its parts; edits made to it "
+                              "in its own tab show up here.")
+            self.tree.addTopLevelItem(top)
         if self.tree.topLevelItemCount() == 0:
             it = QTreeWidgetItem(["No Part Studios open — use “From file…”"])
             it.setDisabled(True)
@@ -842,12 +855,25 @@ class InsertPanel(QFrame):
         elif kind == "studio":
             uid, cfg = it.data(0, ROLE_ID)
             self.ctl.insert_studio_parts(uid, None, cfg)
+        elif kind == "assembly":
+            if not self.ctl.insert_subassembly(self.ctl.w._resolve_assembly({"uid": it.data(0, ROLE_ID)})):
+                return
         self.msg.setText(f"Inserted {it.text(0)}")
 
     def _from_file(self):
         path, _ = filedlg.getOpenFileName(self, "Insert from file", "",
-                                              "Parts (*.fshape *.fcad *.step *.stp);;All files (*)")
+                                              "Parts and assemblies (*.fshape *.fcad *.fasm *.step *.stp);;"
+                                              "All files (*)")
         if not path:
+            return
+        if path.lower().endswith(".fasm"):
+            try:
+                asm = self.ctl.w._resolve_assembly({"path": path})
+            except Exception as e:
+                QMessageBox.warning(self, "Insert", f"Couldn't open the assembly:\n{e}")
+                return
+            if asm is not None and self.ctl.insert_subassembly(asm):
+                self.msg.setText(f"Inserted {asm.name} as a sub-assembly")
             return
         if path.lower().endswith((".step", ".stp")):
             n = self.ctl.insert_step(path)
@@ -915,7 +941,7 @@ class ExplodePanel(QFrame):
                        ("+Y", (0, 1, 0)), ("−Y", (0, -1, 0))):
             self.dir.addItem(lab, v)
         row.addWidget(self.dir)
-        self.dist = QDoubleSpinBox()
+        self.dist = select_on_click(QDoubleSpinBox())
         self.dist.setRange(-100000, 100000)
         self.dist.setValue(30)
         self.dist.setSuffix(" mm")
@@ -1169,12 +1195,18 @@ class MateDialog(QFrame):
         lab = QLabel(label)
         lab.setFixedWidth(60)
         h.addWidget(lab)
-        ed = QLineEdit(fmt(float(value or 0)))
+        from .. import units as U
+        from ..expr import with_unit
+        is_len = unit == "mm"
+        if is_len:
+            unit = U.unit()                              # lengths in the document's unit
+        ed = select_on_click(QLineEdit(U.num(float(value or 0)) if is_len else fmt(float(value or 0))))
         ed.setProperty("unit", unit)
 
         def done(ed=ed, key=key):
             try:
-                v = parse_number(ed.text(), angle=(key == "angle"))
+                txt = with_unit(ed.text(), U.unit()) if is_len else ed.text()
+                v = parse_number(txt, angle=(key == "angle"))
                 if v is None:
                     raise ValueError
             except Exception:
@@ -1260,7 +1292,7 @@ class MateDialog(QFrame):
                 lab.setFixedWidth(60)
                 h.addWidget(lab)
                 lo_t, hi_t = self._limit_text.get(d, ["", ""])
-                lo, hi = QLineEdit(lo_t), QLineEdit(hi_t)
+                lo, hi = select_on_click(QLineEdit(lo_t)), select_on_click(QLineEdit(hi_t))
                 lo.setPlaceholderText("min")
                 hi.setPlaceholderText("max")
                 h.addWidget(lo, 1)
@@ -1617,7 +1649,7 @@ class RelationDialog(QFrame):
         self.ratio_label = QLabel("Ratio")
         self.ratio_label.setFixedWidth(60)
         h.addWidget(self.ratio_label)
-        self.ratio = QLineEdit(fmt(float(self.rel.get("ratio", 1.0))))
+        self.ratio = select_on_click(QLineEdit(fmt(float(self.rel.get("ratio", 1.0)))))
         h.addWidget(self.ratio, 1)
         self.ratio_unit = QLabel("")
         h.addWidget(self.ratio_unit)
@@ -1858,7 +1890,7 @@ class MoveDialog(QFrame):
     def __init__(self, ctl, ids):
         super().__init__(ctl.w.viewport)
         _floating(self)
-        self.ctl, self.doc, self.ids = ctl, ctl.doc, list(ids)
+        self.ctl, self.doc, self.ids = ctl, ctl.doc, ctl.doc.expand_to_bodies(list(ids))
         self._backup = copy.deepcopy(self.doc.instances)
         self.vals = {"dx": 0.0, "dy": 0.0, "dz": 0.0, "angle": 0.0}
         self.axis = "Z"
@@ -1883,7 +1915,7 @@ class MoveDialog(QFrame):
             l_ = QLabel(label)
             l_.setFixedWidth(60)
             h.addWidget(l_)
-            ed = QLineEdit("0")
+            ed = select_on_click(QLineEdit("0"))
             ed.editingFinished.connect(lambda k=key, e=ed: self._num(k, e))
             ed.returnPressed.connect(lambda k=key, e=ed: self._num(k, e))
             h.addWidget(ed, 1)
@@ -2273,6 +2305,20 @@ class AssemblyController:
         self.w.status.showMessage(f"Inserted {len(first_new)} instance(s)", 4000)
         QTimer.singleShot(0, lambda: self.vp.fit())
 
+    def insert_subassembly(self, other):
+        """Insert another assembly as a rigid sub-assembly. True if it went in."""
+        if other is None:
+            QMessageBox.warning(self.w, "Insert", "That assembly isn't open and its file wasn't found.")
+            return False
+        try:
+            self.doc.insert_assembly(other)
+        except K.KernelError as e:
+            QMessageBox.warning(self.w, "Insert", str(e))
+            return False
+        self.w.status.showMessage(f"Inserted {other.name} as a sub-assembly", 4000)
+        QTimer.singleShot(0, lambda: self.vp.fit())
+        return True
+
     def insert_studio_sketch(self, uid, sketch_id):
         """Insert one Sketch instance of sketch `sketch_id` of the Part Studio `uid` (one undo checkpoint).
         Returns the new instance id, or None when the studio or sketch is not there."""
@@ -2397,11 +2443,11 @@ class AssemblyController:
         form.addRow("Direction:" if ptype == "linear" else "Round:", axis)
         flip = QCheckBox("Opposite direction")
         form.addRow("", flip)
-        count = QSpinBox()
+        count = select_on_click(QSpinBox())
         count.setRange(2, 1000)
         count.setValue(pat["count"] if pat else (3 if ptype == "linear" else 6))
         form.addRow("Count (with the original):", count)
-        amt = QDoubleSpinBox()
+        amt = select_on_click(QDoubleSpinBox())
         amt.setRange(-100000, 100000)
         amt.setDecimals(3)
         if ptype == "linear":
@@ -3058,9 +3104,9 @@ class AssemblyController:
         m.addAction("Insert parts…", self.toggle_insert)
         m.addAction("Mass properties", lambda: self.w._mass_props_assembly(self.doc))
         m.addAction("Zoom to fit", lambda: self.vp.fit())
-        vm = m.addMenu("Views")
+        vm = submenu(m, "Views")
         for name in ("Front", "Back", "Left", "Right", "Top", "Bottom", "Isometric"):
-            vm.addAction(name, lambda n=name: self.vp.set_standard_view(n))
+            vm.addAction(name, lambda _=False, n=name: self.vp.set_standard_view(n))
         if any(i.get("hidden") for i in self.doc.instances):
             m.addAction("Show all", self.show_all)
         m.exec(gpos)

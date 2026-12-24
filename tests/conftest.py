@@ -25,6 +25,7 @@ import json
 import math
 import os
 import sys
+import tempfile
 
 import numpy as np
 import pytest
@@ -33,6 +34,33 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+# ---- upstream's test-wide setup: the windows the tests open must never autosave into (or offer to recover from)
+# your own FreeShape folder, read your settings, check for updates or use your toolbar layout
+_AUTOSAVE = tempfile.mkdtemp(prefix="freeshape-test-autosave-")
+os.environ["FREESHAPE_AUTOSAVE_DIR"] = _AUTOSAVE
+os.environ["FREESHAPE_NO_RECOVERY"] = "1"
+os.environ.setdefault("FREESHAPE_NO_PLUGINS", "1")
+os.environ["FREESHAPE_NO_UPDATE_CHECK"] = "1"
+os.environ["FREESHAPE_DEFAULT_TOOLBARS"] = "1"        # the toolbars as they come, whatever order yours are in
+
+# FreeShape's own settings (QSettings("FreeShape", "FreeShape"), the Windows registry) aren't touched by tests either:
+# while they run, it reads and writes a settings file of its own here
+from PySide6 import QtCore as _QtCore  # noqa: E402
+
+_SETTINGS = os.path.join(tempfile.mkdtemp(prefix="freeshape-test-settings-"), "settings.ini")
+_RealQSettings = _QtCore.QSettings
+
+
+class _TestSettings(_RealQSettings):
+    def __init__(self, *args, **kwargs):
+        if len(args) == 2 and all(isinstance(a, str) for a in args) and not kwargs:
+            super().__init__(_SETTINGS, _RealQSettings.IniFormat)
+        else:
+            super().__init__(*args, **kwargs)
+
+
+_QtCore.QSettings = _TestSettings
 
 from OCP.Bnd import Bnd_Box  # noqa: E402
 from OCP.BRepBndLib import BRepBndLib  # noqa: E402
@@ -457,3 +485,13 @@ def _forget_saved_view_toggles():
 
 
 __all__ = [n for n in dir() if not n.startswith("_")]
+
+
+@pytest.fixture(autouse=True)
+def _no_remembered_sizes():
+    """Each test starts from the defaults: no fillet / chamfer size remembered from another test (#164)."""
+    s = _TestSettings("FreeShape", "FreeShape")
+    s.remove("last")
+    from freeshape.ui import sketcher as _sk
+    getattr(_sk.Sketcher, "LAST_SIZES", {}).clear()
+    yield

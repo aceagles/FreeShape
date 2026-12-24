@@ -4,11 +4,12 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import numpy as np
 from OpenGL import GL
 from PySide6.QtCore import Qt, Signal, QTimer, QPointF, QRectF, QPoint
-from PySide6.QtGui import QPainter, QColor, QFont, QPen, QPolygonF, QSurfaceFormat, QCursor, QImage
+from PySide6.QtGui import QImage, QPainter, QColor, QFont, QPen, QPolygonF, QSurfaceFormat, QCursor
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QLabel
 
@@ -27,6 +28,18 @@ def _default_popup(vp, x, y, rows, on_hover, on_choose, on_close):
     p = SelectOtherPopup(rows, on_hover, on_choose, on_close, parent=vp)
     p.popup_at(vp.mapToGlobal(QPoint(int(x), int(y))))
     return p
+def plane_rect(size) -> tuple:
+    """(u0, u1, v0, v1) a plane is drawn over: from a half-size (a square about its origin) or a rectangle."""
+    if isinstance(size, (tuple, list)) and len(size) == 4:
+        return tuple(float(x) for x in size)
+    h = float(size)
+    return (-h, h, -h, h)
+
+
+def plane_corners(size):
+    """The four corners (u, v) of a plane's rectangle, anticlockwise from (u0, v0)."""
+    u0, u1, v0, v1 = plane_rect(size)
+    return [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
 
 
 @dataclass(frozen=True)
@@ -64,6 +77,29 @@ def _ray_tris(o, d, V, T):
     idx = np.where(hit)[0]
     k = idx[np.argmin(t[idx])]
     return float(t[k]), int(k)
+
+
+def _ray_tris_all(o, d, V, T):
+    """Every triangle the ray passes through: (t, tri_index) arrays, nearest first."""
+    if len(T) == 0:
+        return np.zeros(0), np.zeros(0, int)
+    v0 = V[T[:, 0]].astype(np.float64)
+    e1 = V[T[:, 1]] - v0
+    e2 = V[T[:, 2]] - v0
+    p = np.cross(d, e2)
+    det = np.einsum("ij,ij->i", e1, p)
+    ok = np.abs(det) > 1e-12
+    inv = np.zeros_like(det)
+    inv[ok] = 1.0 / det[ok]
+    s = o - v0
+    u = np.einsum("ij,ij->i", s, p) * inv
+    q = np.cross(s, e1)
+    v = (q @ d) * inv
+    t = np.einsum("ij,ij->i", e2, q) * inv
+    hit = ok & (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9) & (t > 0)
+    idx = np.where(hit)[0]
+    order = np.argsort(t[idx])
+    return t[idx][order], idx[order]
 
 
 def _ray_tris_kept(o, d, V, T, kept):
@@ -130,6 +166,30 @@ def _seg_dist(px, py, A, B):
     return np.hypot(cx - px, cy - py), t
 
 
+BOUNDARY_COLOR = (0.93, 0.42, 0.08)      # Highlight boundary edges: the open edges of surfaces
+HIDDEN_EDGE_COLOR = (0.55, 0.58, 0.63)   # Hidden edges visible: dashed, lighter
+
+
+def _opaque_image(rgb):
+    h, w = rgb.shape[:2]
+    buf = np.ascontiguousarray(rgb)
+    return QImage(buf.tobytes(), w, h, 3 * w, QImage.Format_RGB888).copy()
+
+
+def transparent_image(on_black, on_white):
+    """The picture with a see-through background, from the same picture drawn on black and on white."""
+    h, w = on_black.shape[:2]
+    out = np.empty((h, w, 4), np.uint8)
+    for y in range(0, h, 256):                           # (a strip at a time: big pictures take a lot of memory)
+        b = on_black[y:y + 256].astype(np.float32)
+        a = 255.0 - (on_white[y:y + 256].astype(np.float32) - b).mean(axis=2)
+        a = np.clip(a, 0.0, 255.0)
+        out[y:y + 256, :, :3] = np.clip(b * (255.0 / np.maximum(a, 1.0))[..., None] + 0.5, 0, 255)
+        out[y:y + 256, :, 3] = a + 0.5
+    out[out[..., 3] == 0] = 0
+    return QImage(out.tobytes(), w, h, 4 * w, QImage.Format_RGBA8888).copy()
+
+
 class Viewport(QOpenGLWidget):
     MESH_CACHE_MIN = 600            # meshes the cache keeps at least; a bigger scene raises it (`fit_mesh_cache`)
     selectionChanged = Signal()
@@ -152,19 +212,43 @@ class Viewport(QOpenGLWidget):
         self.reference_ids = set()   # ids of reference (Context) bodies among self.parts
         self.transparent_ids = set() # ids the user made transparent (Shift+T): view state only, set by the window
         self.part_shapes = {}    # pid -> shape
-        self.planes = []         # list of (key_tuple, Plane, label, half_size)
+        self.planes = []         # list of (key_tuple, Plane, label, half size or (u0, u1, v0, v1))
         self.axes = []           # list of (key_tuple, origin, direction, span or None, label); key = ("axis", fid)
+        # resizing a selected plane by its corner handles, like Onshape: on_plane_resized(key, rect) is called
+        # when a corner is let go; can_resize_planes() says whether that's allowed now
+        self.on_plane_resized = None
+        self._cycle = None              # Tab cycling: {"xy", "items", "i"}
+        self.hover_xray = False         # the hover came from Tab / Select other…: draw it through the model
+        self.can_resize_planes = lambda: True
+        self._plane_drag = None
+        self._plane_handle_hover = None
         self.sketches = []       # list of (fid, SketchResult, region_meshes)
         self.hidden_sketch_regions = False
         self.sketch_see_through = True   # while sketching, draw solids translucent (setting `sketch_see_through`)
         self.preview_tool = None  # mesh of a translucent tool body
         self.overlays = []        # [((field_key, index), ("mesh", Mesh) | ("poly", ndarray))] dialog selections
+        #                           also ("point", (xyz, pixels, rgb or None)): a dot of a fixed size on screen, as
+        #                           a sketch point. A key of None: drawn, but not under the mouse (no hover, no click)
+        # the pick whose row in a dialog's selection box is under the mouse: [("mesh", Mesh) | ("poly", ndarray) |
+        # ("point", (xyz, pixels, None))], a point being a dot of a fixed size on screen, as a sketch point. Drawn
+        # over everything, so it is plain what the row's × would take out
+        self.overlay_focus = []
+        # lines a dialog draws to show something that isn't (yet) geometry — a fillet too big to make, in purple,
+        # its edges in red, as Onshape does: [(polyline, (r, g, b), width)]. Not picked.
+        self.outlines = []
         self.face_colors = {}     # part id -> {face index: (r, g, b)}
+        # simulation results: {"verts", "normals" (n, 3) float32, "tris" (m, 3) uint32, "colors" (n, 3) float32,
+        # "edges" (k, 2, 3) float32 segments} drawn shaded with a colour per vertex
+        self.sim_view = None
+        # a panel's own colour for the picks in one of its boxes: {box key: (r, g, b)} (else the selection colour)
+        self.overlay_colors = {}
+        self.overlay_item_colors = {}   # {(field_key, index): rgb} one pick's own colour ("Colour each pick", #112)
         self.section = None       # K.Plane when the section view is on (material on the -normal side is kept)
         self._section_cache_key = None
         self._section_meshes = {}
         self.measure_line = None  # (p1, p2) world points of a measured distance
-        # drag arrows: dicts {origin, dir, value, on_drag(value), on_done()} — like Onshape's manipulators
+        # drag arrows: dicts {origin, dir, value, on_drag(value), on_done(), on_click(), drag} — like Onshape's
+        # manipulators: drag to stretch (unless drag is False), click to flip
         self.manipulators = []
         self._manip_drag = None
         self._manip_hover = None
@@ -196,6 +280,9 @@ class Viewport(QOpenGLWidget):
         self._placed_cache = {}
         self.progress_cb = None   # callable(i, n, text) while a long import fills the scene
         self.feature_hl = None    # {"faces": {pid: {i}}, "edges": {pid: {i}}, "polys": [pts]} from the feature list
+        # what the features selected in the list made, drawn exactly as selected faces are (as Onshape does):
+        # {"faces": {pid: {i}}, "polys": [pts]} or None. (feature_hl is then just the hovered feature.)
+        self.feature_sel = None
         self._batch = None
         self._batch_version = 0
         self._gpu_version = -1
@@ -215,10 +302,21 @@ class Viewport(QOpenGLWidget):
         self._part_drag = False
         self._tp = None                # navigating with no button held (Touchpad style): (action, (x, y), pivot)
         self.orbit_mode = "cursor"     # what right-drag rotates about: cursor | centre | origin
+        self.turntable = False         # View > Keep Z up: rotate about world Z, no rolling over
         self.nav_style = navstyles.DEFAULT   # mouse style (View > Mouse style)
         self.zoom_speed = 1.0                # View > Zoom speed
         self._nav = None                     # what the current drag does: orbit / pan / zoom / None
         self._thumb = False            # drawing a clean picture for the home page
+        self.hide_origin = False       # the origin's eye in the feature list is shut (#92)
+        self.xray_sketches = set()     # sketches the open feature uses: seen through the parts in front
+        self.xray_pick = set()         # ... and those clicked through them: the active box's (#113)
+        self.overlay_box = None        # the open feature's active box (its picks' highlights are keyed (box, i))
+        self.see_through = set()       # parts the open feature makes or changes: drawn see-through (#93, #109)
+        self.preview = []              # those parts as the feature leaves them: [(pid, Mesh, colour)] (#109)
+        self._preview_lines = None     # (their edges, as one array of line segments)
+        self.replaced = set()          # parts before the open feature that it changes or removes
+        self.preview_mix = self.DEFAULT_PREVIEW_MIX   # the dialogs' Preview slider: 0 before, 1 after (#94)
+        self.glass = set()             # parts drawn see-through: those the open Frame tool's path lies on
         self._orbiting = False
         self.last_click = None
         self.miss_handler = None        # callable() on a click that picks nothing while pick_handler is set
@@ -239,7 +337,22 @@ class Viewport(QOpenGLWidget):
         self._zoom_timer = QTimer(self)
         self._zoom_timer.timeout.connect(self._step_zoom)
         self._segs = None
+        self._spts = None
         self.show_planes = True
+        # display options (the view cube menu, as in Onshape)
+        self.render_mode = "shaded_edges"    # shaded_edges | shaded | unshaded | translucent
+        self.hidden_edges = "removed"        # removed | visible (dashed, through the model)
+        self.tangent_edges = "visible"       # visible | hidden | phantom (dashed)
+        self.highlight_boundary = False      # open edges of surfaces in a colour of their own
+        self.show_seams = False              # seam edges (where a round face closes on itself) drawn too (#119)
+        self.high_quality = False            # finer meshes
+        self.translucency = 0.3              # how opaque Translucent parts are
+        self.cube_menu_hook = None           # callable(QMenu) that fills the view cube's menu
+        self._parts_full = []
+        self._view_history = []              # camera states for Previous view
+        self._restoring_view = False
+        self._last_wheel_push = 0.0
+        self.zoom_window_mode = False        # the next left-drag frames the area to zoom to
         from .viewcube import ViewCube
         self.cube = ViewCube()
         self.status_text = ""
@@ -247,11 +360,15 @@ class Viewport(QOpenGLWidget):
     # ================================================================== scene
     def mesh_for(self, shape, kind="part"):
         # The cache keeps a reference to the shape so its memory (and hash) can't be reused by a new shape.
-        key = (kind, hash(shape))
+        # (kind, hash) for the normal meshes, as the engine seeds them; high quality's finer ones are kept apart
+        key = (kind, hash(shape)) + (("hq",) if self.high_quality else ())
         hit = self._mesh_cache.get(key)
         if hit is not None and hit[0].IsSame(shape) and hit[0].IsEqual(shape):
             return hit[1]
-        m = K.tessellate(shape, bases=self._base_meshes)
+        if self.high_quality:            # View in high quality: finer, meshed here (not the engine's seeded meshes)
+            m = K.tessellate(shape, K.default_deflection(shape) / 5, 0.08)
+        else:
+            m = K.tessellate(shape, bases=self._base_meshes)
         if len(self._mesh_cache) > self._mesh_cache_limit:
             self._mesh_cache.clear()
         self._mesh_cache[key] = (shape, m)
@@ -264,7 +381,7 @@ class Viewport(QOpenGLWidget):
 
     def seed_mesh(self, shape, mesh, kind="part"):
         """Show `mesh` (made elsewhere: the engine's worker) for `shape` instead of meshing it here: the next
-        set_scene finds it in the cache."""
+        set_scene finds it in the cache. Seeded meshes are normal quality: View in high quality meshes here."""
         if len(self._mesh_cache) > self._mesh_cache_limit:
             self._mesh_cache.clear()
         self._mesh_cache[(kind, hash(shape))] = (shape, mesh)
@@ -287,6 +404,16 @@ class Viewport(QOpenGLWidget):
         drop_b = {hash(unplaced(s)) for s in shapes if s is not None} - keep_b
         for key in [k for k in self._base_meshes if k[0] in drop_b]:
             del self._base_meshes[key]
+    def region_mesh(self, face):
+        """Mesh of a sketch's area. Kept by its outline: every change to a sketch makes all its areas anew, though most
+        are as they were."""
+        key = (K.outline_key(face), self.high_quality)
+        kept = self.__dict__.setdefault("_region_meshes", {})
+        m = kept.pop(key, None) or self.mesh_for(face, "region")
+        kept[key] = m                                    # (now the one used last)
+        if len(kept) > 1000:
+            del kept[next(iter(kept))]
+        return m
 
     def placed_mesh(self, local_shape, M):
         """Mesh of a part placed by a 4x4 transform (assemblies): the part is tessellated once in its own
@@ -302,7 +429,8 @@ class Viewport(QOpenGLWidget):
         R, t = M[:3, :3], M[:3, 3]
         out = K.Mesh((m.verts @ R.T + t).astype(np.float32), (m.normals @ R.T).astype(np.float32), m.tris,
                      m.tri_face, m.face_ranges, [(np.asarray(e) @ R.T + t) for e in m.edge_polys],
-                     (np.asarray(m.vertices, float) @ R.T + t).astype(np.float32), m.face_edges)
+                     (np.asarray(m.vertices, float) @ R.T + t).astype(np.float32), m.face_edges,
+                     {i: (np.asarray(e) @ R.T + t).astype(np.float32) for i, e in m.seam_polys.items()})
         if len(self._placed_cache) > 400:
             self._placed_cache.clear()
         self._placed_cache[key] = (m, out)
@@ -312,6 +440,8 @@ class Viewport(QOpenGLWidget):
         """parts: [(pid, shape, color, face_colors, transform, local_shape)] (the last three optional);
         planes: [(key, Plane, label)]; axes: [(key, origin, direction, span, label)]; sketches: [(fid, SketchResult)]."""
         parts = [tuple(x) + (None,) * (6 - len(x)) + (False,) * (7 - max(len(x), 6)) for x in parts]
+        self._parts_full = parts
+        self._scene_args = (planes, sketches, axes)
         self.fit_mesh_cache(len(parts))
         if len(self._base_meshes) > self._mesh_cache_limit:
             self._base_meshes.clear()
@@ -333,8 +463,9 @@ class Viewport(QOpenGLWidget):
         self.planes = planes
         self.axes = list(axes)
         self.canvases = []                      # the window sets them after (set_canvases); a scene has none by default
-        self.sketches = [(fid, sr, [self.mesh_for(f, "region") for f in sr.regions]) for fid, sr in sketches]
+        self.sketches = [(fid, sr, [self.region_mesh(f) for f in sr.regions]) for fid, sr in sketches]
         self._segs = None
+        self._spts = None
         valid = []
         for p in self.selection:
             if self._pick_exists(p):
@@ -447,7 +578,17 @@ class Viewport(QOpenGLWidget):
         if ids == self.transparent_ids:
             return
         self.transparent_ids = ids
-        self._build_batch(None)
+        self._build_batch(self._parts_full)   # (the shapes: tangent and boundary edges keep their class)
+        self.update()
+
+    def set_preview(self, parts):
+        """An open feature's result: [(pid, shape, colour)] of the parts it makes or changes, drawn see-through over
+        the scene, which then holds the parts as they were before the feature: what clicks land on (#109)."""
+        self.preview = [(pid, self.mesh_for(shape), color) for pid, shape, color in parts]
+        segs = [np.stack([p[:-1], p[1:]], axis=1).reshape(-1, 3)
+                for _pid, m, _c in self.preview for p in (np.asarray(q, np.float32) for q in m.edge_polys)
+                if len(p) > 1]
+        self._preview_lines = np.ascontiguousarray(np.concatenate(segs), np.float32) if segs else None
         self.update()
 
     def _pick_exists(self, p: Pick):
@@ -457,6 +598,8 @@ class Viewport(QOpenGLWidget):
             return any(fid == p.key[0] and p.key[1] < len(sr.regions) for fid, sr, _ in self.sketches)
         if p.kind in ("sketch_line", "sketch_point"):
             return any(fid == p.key[0] and p.key[1] in sr.sketch.entities for fid, sr, _ in self.sketches)
+        if p.kind == "sketch_point":
+            return any(fid == p.key[0] and p.key[1] in sr.sketch.points for fid, sr, _ in self.sketches)
         if p.kind == "plane":
             return any(k == p.key for k, *_ in self.planes)
         if p.kind == "axis":
@@ -465,10 +608,13 @@ class Viewport(QOpenGLWidget):
 
     def model_bounds(self):
         lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
-        for _, m, _ in self.parts:
+        for _, m, _ in list(self.parts) + list(self.preview):        # (an open feature's result too)
             if len(m.verts):
                 lo = np.minimum(lo, m.verts.min(0))
                 hi = np.maximum(hi, m.verts.max(0))
+            elif len(m.edge_polys):           # a curve-only part (a helix)
+                pts = np.vstack([np.asarray(e, float) for e in m.edge_polys if len(e)])
+                lo, hi = np.minimum(lo, pts.min(0)), np.maximum(hi, pts.max(0))
         for _, sr, meshes in self.sketches:
             for m in meshes:
                 if len(m.verts):
@@ -531,8 +677,83 @@ class Viewport(QOpenGLWidget):
         return out
 
     # ================================================================== view control
+    def remember_view(self):
+        """Keep the current view for Previous view (called before the view is changed)."""
+        if self._restoring_view:
+            return
+        st = self.cam.state()
+        h = self._view_history
+        if h and np.allclose(h[-1][0], st[0]) and np.allclose(h[-1][1], st[1]) and abs(h[-1][2] - st[2]) < 1e-12:
+            return
+        h.append(st)
+        del h[:-30]
+
+    def reset_view_history(self):
+        self._view_history = []
+
+    def has_previous_view(self):
+        return bool(self._view_history)
+
+    def previous_view(self):
+        """Go back to the view before the last change of view (as Onshape's Previous view)."""
+        h = self._view_history
+        cur = self.cam.state()
+        while h:
+            st = h.pop()
+            if not (np.allclose(st[0], cur[0]) and np.allclose(st[1], cur[1]) and abs(st[2] - cur[2]) < 1e-12):
+                self._restoring_view = True
+                try:
+                    self.animate_to(st)
+                finally:
+                    self._restoring_view = False
+                return True
+        return False
+
+    def set_perspective(self, on):
+        self.cam.perspective = bool(on)
+        self.update()
+
+    def zoom_step(self, factor=1.4):
+        """Z: zoom out a step about the middle of the view (a factor below 1 zooms in)."""
+        self.remember_view()
+        self._anim = None
+        self.cam.zoom(factor, self.width() / 2, self.height() / 2)
+        self.update()
+
+    def start_zoom_window(self):
+        """Zoom to window: the next left-drag draws the area to fill the view with (Esc or right-click cancels)."""
+        self.zoom_window_mode = True
+        self.setCursor(Qt.CrossCursor)
+        self.status_text = "Drag a box around the area to zoom to"
+        self.update()
+
+    def _end_zoom_window(self):
+        self.zoom_window_mode = False
+        self._box = None
+        self._box_start = None
+        self.setCursor(Qt.ArrowCursor)
+        self.status_text = ""
+        self.update()
+
+    def zoom_to_rect(self, x0, y0, x1, y1, animate=True):
+        """Fill the view with the screen rectangle (x0, y0)–(x1, y1); a click (tiny box) zooms in 2× there."""
+        c = self.cam
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        w, h = abs(x1 - x0), abs(y1 - y0)
+        f = 0.5 if max(w, h) < 6 else max(w / max(c.w, 1), h / max(c.h, 1))
+        target = c.target + c.R[0] * (cx - c.w / 2) * c.scale + c.R[1] * (c.h / 2 - cy) * c.scale
+        st = (target, c.R.copy(), max(c.scale * f, 1e-5))
+        if animate:
+            self.animate_to(st)
+        else:
+            self.remember_view()
+            self._anim = None
+            c.set_state(st)
+            self.update()
+
     def animate_to(self, state, duration=0.35, pivot=None):
         """Animate the camera to `state`. With a pivot, that point stays put on screen while the view turns."""
+        self.remember_view()
         keep = None
         if pivot is not None:
             pivot = np.asarray(pivot, float)
@@ -581,6 +802,8 @@ class Viewport(QOpenGLWidget):
         if animate:
             self.animate_to(st)
         else:
+            self.remember_view()
+            self._anim = None                       # a jump replaces any view change still under way
             self.cam.set_state(st)
             self.update()
 
@@ -646,6 +869,8 @@ class Viewport(QOpenGLWidget):
         if animate:
             self.animate_to((target, self.cam.R.copy(), scale))
         else:
+            self.remember_view()
+            self._anim = None
             self.cam.target, self.cam.scale = target, scale
             self.update()
 
@@ -665,11 +890,16 @@ class Viewport(QOpenGLWidget):
     def resizeGL(self, w, h):
         self.cam.w, self.cam.h = max(w, 1), max(h, 1)
 
+    _overlay_picture = None              # (while sketching: what the overlay is drawn in, kept for the next frame)
+
     def paintGL(self):
         dpr = self.devicePixelRatioF()
         W, H = int(self.width() * dpr), int(self.height() * dpr)
         self.cam.w, self.cam.h = self.width(), self.height()
         GL.glViewport(0, 0, W, H)
+        # Qt's text drawing (the overlay's QPainter) leaves blending on with a constant-colour blend func set to
+        # the text colour; on some drivers (Mesa) that tints the next frame's background quad dark grey
+        self._reset_gl()
         GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
         self._draw_background()
         self._setup_camera()
@@ -678,10 +908,27 @@ class Viewport(QOpenGLWidget):
             self._reset_gl()
             return
         self._reset_gl()
+        hints = QPainter.Antialiasing | QPainter.TextAntialiasing
+        im = None
+        if self.sketcher is not None:
+            # into a picture first, then that on the view: a sketch's dimensions and badges are hundreds of small
+            # shapes, and Qt takes several times as long to draw them straight onto an OpenGL view
+            im = self._overlay_picture
+            if im is None or (im.width(), im.height(), im.devicePixelRatio()) != (max(W, 1), max(H, 1), dpr):
+                im = QImage(max(W, 1), max(H, 1), QImage.Format_ARGB32_Premultiplied)
+                im.setDevicePixelRatio(dpr)
+            im.fill(Qt.transparent)
+            q = QPainter(im)
+            q.setRenderHints(hints)
+            self._draw_overlay(q)
+            q.end()
+        self._overlay_picture = im
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setRenderHint(QPainter.TextAntialiasing)
-        self._draw_overlay(p)
+        p.setRenderHints(hints)
+        if im is not None:
+            p.drawImage(QPointF(0, 0), im)
+        else:
+            self._draw_overlay(p)
         p.end()
 
     def _reset_gl(self):
@@ -725,7 +972,13 @@ class Viewport(QOpenGLWidget):
         hw, hh = c.w * c.scale / 2, c.h * c.scale / 2
         GL.glMatrixMode(GL.GL_PROJECTION)
         GL.glLoadIdentity()
-        GL.glOrtho(-hw, hw, -hh, hh, -c.depth / 2, c.depth / 2)
+        if c.perspective:
+            D = c.eye_distance()
+            near = D * 0.02
+            GL.glFrustum(-hw * near / D, hw * near / D, -hh * near / D, hh * near / D, near, D + c.depth / 2)
+            GL.glTranslated(0, 0, -D)          # the eye sits D in front of the target
+        else:
+            GL.glOrtho(-hw, hw, -hh, hh, -c.depth / 2, c.depth / 2)
         GL.glMatrixMode(GL.GL_MODELVIEW)
         GL.glLoadIdentity()
         # lights in eye space
@@ -808,8 +1061,13 @@ class Viewport(QOpenGLWidget):
     def _build_batch(self, parts_full):
         """Concatenate every part's mesh into single vertex / normal / colour / index arrays (colours,
         including per-face STEP colours, baked in) plus one array of edge line segments."""
-        V, N, C, T, E = [], [], [], [], []
+        V, N, C, T = [], [], [], []
+        E = {"E": [], "Et": [], "Eb": [], "Es": []}  # sharp, tangent, boundary and seam edge segments
+        need_cls = self.tangent_edges != "visible" or self.highlight_boundary
+        shapes = {x[0]: (x[5] if x[5] is not None else x[1]) for x in (parts_full or [])}
         ranges = {}
+        eranges = {}                                 # pid -> {edge kind: (first vertex, vertices)}
+        ne = {"E": 0, "Et": 0, "Eb": 0, "Es": 0}
         nv = nt = 0
         fcols = self.face_colors
         ref = self.reference_ids | self.transparent_ids      # both draw in the translucent pass
@@ -818,8 +1076,8 @@ class Viewport(QOpenGLWidget):
         shift_t = [x for x in self.parts if x[0] in ref and x[0] not in self.reference_ids]
         for pid, m, color in ([x for x in self.parts if x[0] not in ref]
                               + [x for x in self.parts if x[0] in self.reference_ids] + shift_t):
-            if len(m.verts) == 0:
-                continue
+            if len(m.verts) == 0 and not len(m.edge_polys):
+                continue                      # (a part that is only curves — a helix — still draws its edges)
             if nsolid is None and pid in ref:
                 nsolid = nt          # translucent bodies come last in the batch so they draw in a translucent pass
             if nctx is None and pid in ref and pid not in self.reference_ids:
@@ -840,20 +1098,75 @@ class Viewport(QOpenGLWidget):
             ranges[pid] = (nt, m, color)
             nv += len(m.verts)
             nt += len(m.tris)
-            for poly in m.edge_polys:
-                poly = np.asarray(poly, np.float32)
-                if len(poly) >= 2:
-                    seg = np.empty((2 * (len(poly) - 1), 3), np.float32)
-                    seg[0::2] = poly[:-1]
-                    seg[1::2] = poly[1:]
-                    E.append(seg)
+            segs = self._edge_groups(m, shapes.get(pid) if need_cls else None)
+            eranges[pid] = {}
+            for k, a in segs.items():
+                if len(a):
+                    E[k].append(a)
+                    eranges[pid][k] = (ne[k], len(a))
+                    ne[k] += len(a)
         cat = lambda a, shape: np.ascontiguousarray(np.vstack(a), np.float32) if a else np.zeros(shape, np.float32)
         self._batch = {"V": cat(V, (0, 3)), "N": cat(N, (0, 3)), "C": cat(C, (0, 3)),
                        "T": np.ascontiguousarray(np.vstack(T), np.uint32) if T else np.zeros((0, 3), np.uint32),
-                       "E": cat(E, (0, 3)), "ranges": ranges, "ntri": nt,
+                       "E": cat(E["E"], (0, 3)), "Et": cat(E["Et"], (0, 3)), "Eb": cat(E["Eb"], (0, 3)),
+                       "Es": cat(E["Es"], (0, 3)),
+                       "ranges": ranges, "eranges": eranges, "ntri": nt,
                        "nsolid": nt if nsolid is None else nsolid,
-                       "nctx": nt if nctx is None else nctx, "nedge": sum(len(e) for e in E)}
+                       "nctx": nt if nctx is None else nctx, "nedge": sum(len(e) for e in E["E"]),
+                       "nEt": sum(len(e) for e in E["Et"]), "nEb": sum(len(e) for e in E["Eb"]),
+                       "nEs": sum(len(e) for e in E["Es"])}
         self._batch_version += 1
+
+    @staticmethod
+    def _edge_groups(m, shape=None):
+        """A part's edge lines as GL line segments: {"E": sharp, "Et": tangent, "Eb": boundary, "Es": seams}.
+        Without the shape everything but the seams is in "E". Built once per mesh (and per grouping)."""
+        key = "_edge_groups_cls" if shape is not None else "_edge_groups_all"
+        hit = getattr(m, key, None)
+        if hit is not None:
+            return hit
+        cls = None
+        if shape is not None:
+            try:
+                cls = K.edge_classes(shape)
+                if len(cls) != len(m.edge_polys):
+                    cls = None
+            except Exception:
+                cls = None
+        out = {"E": [], "Et": [], "Eb": [], "Es": []}
+        polys = list(enumerate(m.edge_polys)) + [(None, p) for p in getattr(m, "seam_polys", {}).values()]
+        for i, poly in polys:
+            poly = np.asarray(poly, np.float32)
+            if len(poly) < 2:
+                continue
+            seg = np.empty((2 * (len(poly) - 1), 3), np.float32)
+            seg[0::2] = poly[:-1]
+            seg[1::2] = poly[1:]
+            c = "seam" if i is None else cls[i] if cls else "sharp"
+            out["Es" if c == "seam" else "Et" if c == "tangent" else "Eb" if c == "boundary" else "E"].append(seg)
+        out = {k: (np.vstack(v) if v else np.zeros((0, 3), np.float32)) for k, v in out.items()}
+        try:
+            setattr(m, key, out)
+        except Exception:
+            pass
+        return out
+
+    def refresh_display(self, remesh=False):
+        """Rebuild what the display options change: the edge groups, or (high quality) the meshes too."""
+        if remesh:
+            # high quality off: drop only its finer meshes, so the engine's seeded (model-relative) ones are used
+            # again; on: the cache is keyed by quality, so the finer ones are simply made
+            for key in [k for k in self._mesh_cache if len(k) > 2 and not self.high_quality]:
+                del self._mesh_cache[key]
+            self._placed_cache.clear()
+            if self._parts_full:
+                planes, sketches, axes = getattr(self, "_scene_args", (self.planes, [], self.axes))
+                canvases = self.canvases
+                self.set_scene(self._parts_full, planes, sketches, axes)
+                self.canvases = canvases            # (set_scene empties them: the window sets them per scene)
+        elif self._parts_full:
+            self._build_batch(self._parts_full)
+        self.update()
 
     def _upload_batch(self):
         """Put the batch in GPU buffers (once per scene change). Falls back to plain arrays if buffers fail."""
@@ -871,7 +1184,9 @@ class Viewport(QOpenGLWidget):
         try:
             b = self._batch
             for key, target in (("V", GL.GL_ARRAY_BUFFER), ("N", GL.GL_ARRAY_BUFFER), ("C", GL.GL_ARRAY_BUFFER),
-                                ("E", GL.GL_ARRAY_BUFFER), ("T", GL.GL_ELEMENT_ARRAY_BUFFER)):
+                                ("E", GL.GL_ARRAY_BUFFER), ("Et", GL.GL_ARRAY_BUFFER), ("Eb", GL.GL_ARRAY_BUFFER),
+                                ("Es", GL.GL_ARRAY_BUFFER),
+                                ("T", GL.GL_ELEMENT_ARRAY_BUFFER)):
                 buf = int(GL.glGenBuffers(1))
                 GL.glBindBuffer(target, buf)
                 GL.glBufferData(target, b[key].nbytes, b[key] if b[key].size else None, GL.GL_STATIC_DRAW)
@@ -920,19 +1235,237 @@ class Viewport(QOpenGLWidget):
         GL.glDisableClientState(GL.GL_NORMAL_ARRAY)
         GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
 
-    def _draw_edge_batch(self):
+    def _runs(self, keep, key=None):
+        """(first, count) runs of the batch's triangles (or, given an edge kind, its edge-line vertices of that kind)
+        belonging to the parts keep(pid) is true for, joined where they follow on."""
+        b = self._batch
+        if key is None:
+            items = [(st, len(m.tris)) for pid, (st, m, _c) in b["ranges"].items() if keep(pid)]
+        else:
+            items = [r[key] for pid, r in b.get("eranges", {}).items() if key in r and keep(pid)]
+        out = []
+        for st, n in sorted(items):
+            if n <= 0:
+                continue
+            if out and out[-1][0] + out[-1][1] == st:
+                out[-1] = (out[-1][0], out[-1][1] + n)
+            else:
+                out.append((st, n))
+        return out
+
+    def _draw_tris(self, keep=None):
+        """The bound batch's triangles: all of them, or those of the parts keep(pid) is true for."""
+        b = self._batch
+        if keep is None:
+            GL.glDrawElements(GL.GL_TRIANGLES, b["ntri"] * 3, GL.GL_UNSIGNED_INT, self._idx_ptr(0))
+            return
+        for st, n in self._runs(keep):
+            GL.glDrawElements(GL.GL_TRIANGLES, n * 3, GL.GL_UNSIGNED_INT, self._idx_ptr(st))
+
+    def _draw_edge_batch(self, key="E", keep=None):
         self._upload_batch()
         b = self._batch
+        n = b["nedge"] if key == "E" else b.get("n" + key, 0)
+        if not n:
+            return
+        runs = [(0, n)] if keep is None else self._runs(keep, key)
         GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
-        if self._vbos:
-            GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self._vbos["E"])
+        if self._vbos and key in self._vbos:
+            GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self._vbos[key])
             GL.glVertexPointer(3, GL.GL_FLOAT, 0, None)
-            GL.glDrawArrays(GL.GL_LINES, 0, b["nedge"])
+            for st, k in runs:
+                GL.glDrawArrays(GL.GL_LINES, st, k)
             GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
         else:
-            GL.glVertexPointer(3, GL.GL_FLOAT, 0, b["E"])
-            GL.glDrawArrays(GL.GL_LINES, 0, b["nedge"])
+            GL.glVertexPointer(3, GL.GL_FLOAT, 0, b[key])
+            for st, k in runs:
+                GL.glDrawArrays(GL.GL_LINES, st, k)
         GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
+
+    def _draw_model_edges(self, keep=None, alpha=1.0, hidden=True):
+        """Part edges as the display options say: sharp edges; tangent edges shown, hidden or dashed; open
+        (boundary) edges in their own colour; and with Hidden edges visible, the ones behind faces dashed. keep:
+        only the parts keep(pid) is true for; alpha: how opaque."""
+        mode = self.render_mode
+        tangent = self.tangent_edges
+        if mode != "shaded":
+            GL.glColor4f(*theme.EDGE, alpha)
+            self._draw_edge_batch("E", keep)
+            if tangent == "visible":
+                self._draw_edge_batch("Et", keep)
+            elif tangent == "phantom":
+                GL.glEnable(GL.GL_LINE_STIPPLE)
+                GL.glLineStipple(2, 0x0F0F)
+                self._draw_edge_batch("Et", keep)
+                GL.glDisable(GL.GL_LINE_STIPPLE)
+            if not self.highlight_boundary:
+                self._draw_edge_batch("Eb", keep)
+            if self.show_seams:
+                self._draw_edge_batch("Es", keep)
+        if self.highlight_boundary:
+            GL.glLineWidth(3.0)
+            GL.glColor4f(*BOUNDARY_COLOR, alpha)
+            self._draw_edge_batch("Eb", keep)
+            GL.glLineWidth(1.4)
+        if hidden and self.hidden_edges == "visible" and mode in ("shaded_edges", "unshaded"):
+            # the edges behind faces: only where something nearer is already drawn
+            GL.glDepthFunc(GL.GL_GREATER)
+            GL.glDepthMask(GL.GL_FALSE)
+            GL.glEnable(GL.GL_LINE_STIPPLE)
+            GL.glLineStipple(2, 0x3333)
+            GL.glLineWidth(1.0)
+            GL.glColor4f(*HIDDEN_EDGE_COLOR, alpha)
+            self._draw_edge_batch("E", keep)
+            if tangent != "hidden":
+                self._draw_edge_batch("Et", keep)
+            self._draw_edge_batch("Eb", keep)
+            if self.show_seams:
+                self._draw_edge_batch("Es", keep)
+            GL.glDisable(GL.GL_LINE_STIPPLE)
+            GL.glDepthMask(GL.GL_TRUE)
+            GL.glDepthFunc(GL.GL_LEQUAL)
+            GL.glLineWidth(1.4)
+
+    PREVIEW_ALPHA = 0.42            # its result over the parts before it, at the Preview slider's default
+    DEFAULT_PREVIEW_MIX = 0.5
+
+    def preview_alphas(self, mix=None):
+        """How opaque the parts an open feature replaces (as they were before it) and its result are drawn, at a
+        Preview slider position (#94), as Onshape's: 0 the model before the feature; up to the middle (the default)
+        its result comes in see-through over it; on to 1 the parts it replaces fade out and the result turns solid,
+        the model after it. (before, after)"""
+        m = min(max(float(self.preview_mix if mix is None else mix), 0.0), 1.0)
+        d = self.DEFAULT_PREVIEW_MIX
+        if m <= d:
+            return 1.0, self.PREVIEW_ALPHA * m / d
+        f = (m - d) / (1.0 - d)
+        return 1.0 - f, self.PREVIEW_ALPHA + (1.0 - self.PREVIEW_ALPHA) * f
+
+    def pick_fill(self) -> float:
+        """How solidly a feature's picked faces are filled in (#166): with a feature open they fade as its Preview
+        slider goes towards After — solid at Before, half by default, little more than their outline at After — so
+        what the feature makes can be seen through them. (Their edges stay drawn in full.)"""
+        if self.pick_handler is None or self.sim_view is not None:
+            return 0.85
+        m = min(max(float(self.preview_mix), 0.0), 1.0)
+        return 0.85 - 0.75 * m
+
+    def set_preview_mix(self, mix):
+        self.preview_mix = min(max(float(mix), 0.0), 1.0)
+        self.update()
+
+    def _fading(self):
+        """The parts before the open feature that are drawn fading out (the Preview slider past the middle)."""
+        if not self.replaced or self.render_mode == "translucent" or self._batch is None:
+            return set()
+        return set(self.replaced) if self.preview_alphas()[0] < 1.0 else set()
+
+    def _glass(self):
+        """The parts drawn see-through: those the open Frame tool's path lies on (in Translucent every part is)."""
+        if not self.glass or self.render_mode == "translucent" or self._batch is None:
+            return set()
+        return {pid for pid in self.glass if pid in self._batch["ranges"]}
+
+    def _draw_preview(self):
+        """The open feature's result over the parts as they were before it, as Onshape blends the model before and
+        after a feature. At the Preview slider's default: its nearest surfaces tinted see-through, then its edges.
+        The result is drawn over the parts it replaces (it is hidden only by the parts it leaves alone), so what it
+        removes shows too (a hole, a fillet's round inside the corner). Slid towards After, the parts it replaces
+        fade out (they aren't in the scene's own pass then) and the result turns solid; towards Before, the result
+        fades away. Then the parts before it hide what's behind them again, so their edges, highlights and the
+        dialog's selections are drawn on them as usual."""
+        mode = self.render_mode
+        before_a, after_a = self.preview_alphas()
+        fade = self._fading()
+        b = self._batch
+        tris = b is not None and b["ntri"] > 0
+        GL.glEnable(GL.GL_POLYGON_OFFSET_FILL)
+        GL.glPolygonOffset(1.0, 1.0)
+        if fade and before_a > 0:
+            # the parts it replaces, as they were before it, fading out: their nearest surfaces only (their depth
+            # first), so neither their own back faces nor their back edges show through them
+            if tris:
+                GL.glColorMask(GL.GL_FALSE, GL.GL_FALSE, GL.GL_FALSE, GL.GL_FALSE)
+                self._bind_batch(colors=False)
+                self._draw_tris(lambda pid: pid in fade)
+                self._unbind_batch()
+                GL.glColorMask(GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE)
+            GL.glDepthMask(GL.GL_FALSE)
+            if mode != "unshaded" and tris:
+                GL.glEnable(GL.GL_LIGHTING)
+                self._bind_batch(colors=True)
+                GL.glBlendColor(0, 0, 0, float(before_a))
+                GL.glBlendFuncSeparate(GL.GL_CONSTANT_ALPHA, GL.GL_ONE_MINUS_CONSTANT_ALPHA, GL.GL_ONE,
+                                       GL.GL_ONE_MINUS_SRC_ALPHA)
+                self._draw_tris(lambda pid: pid in fade)
+                GL.glBlendFuncSeparate(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA, GL.GL_ONE,
+                                       GL.GL_ONE_MINUS_SRC_ALPHA)
+                self._unbind_batch()
+            GL.glDisable(GL.GL_LIGHTING)
+            GL.glLineWidth(1.4)
+            self._draw_model_edges(lambda pid: pid in fade, before_a, hidden=False)
+            GL.glDepthMask(GL.GL_TRUE)
+        GL.glClear(GL.GL_DEPTH_BUFFER_BIT)
+        if after_a > 0:
+            GL.glColorMask(GL.GL_FALSE, GL.GL_FALSE, GL.GL_FALSE, GL.GL_FALSE)
+            skip = self.replaced | self._glass()
+            if tris and mode != "translucent" and len(skip) < len(b["ranges"]):
+                # the parts it leaves alone still hide what's behind them (not the see-through ones: a Frame's
+                # members inside the part its path lies on show)
+                self._bind_batch(colors=False)
+                self._draw_tris(lambda pid: pid not in skip)
+                self._unbind_batch()
+            for _pid, m, _c in self.preview:
+                self._draw_mesh(m)
+            GL.glColorMask(GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE)
+            if mode != "unshaded":
+                GL.glEnable(GL.GL_LIGHTING)
+                GL.glDepthMask(GL.GL_FALSE)
+                for _pid, m, c in self.preview:
+                    GL.glColor4f(*[float(x) for x in c[:3]], after_a)
+                    self._draw_mesh(m)
+                GL.glDepthMask(GL.GL_TRUE)
+            lines = self._preview_lines
+            if mode != "shaded" and lines is not None:
+                GL.glDisable(GL.GL_LIGHTING)
+                GL.glLineWidth(1.4)
+                GL.glColor4f(*theme.EDGE, min(1.0, after_a / self.PREVIEW_ALPHA))
+                GL.glEnableClientState(GL.GL_VERTEX_ARRAY)      # (all its edges in one go: big parts stay quick)
+                GL.glVertexPointer(3, GL.GL_FLOAT, 0, lines)
+                GL.glDrawArrays(GL.GL_LINES, 0, len(lines))
+                GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
+                GL.glEnable(GL.GL_LIGHTING)
+            GL.glClear(GL.GL_DEPTH_BUFFER_BIT)
+        if mode != "translucent":
+            # what's drawn next is hidden as the view shows things: by the parts before it, or where they are
+            # fading out, by its result
+            GL.glColorMask(GL.GL_FALSE, GL.GL_FALSE, GL.GL_FALSE, GL.GL_FALSE)
+            if tris:
+                self._bind_batch(colors=False)
+                self._draw_tris((lambda pid: pid not in fade) if fade else None)
+                self._unbind_batch()
+            if fade and after_a > 0:
+                for _pid, m, _c in self.preview:
+                    self._draw_mesh(m)
+            GL.glColorMask(GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE)
+
+    def _joined(self, meshes):
+        """Several meshes as one to draw (kept, as they rarely change from one frame to the next)."""
+        if len(meshes) == 1:
+            return meshes[0]
+        kept = self.__dict__.setdefault("_joined_meshes", {})
+        key = tuple(map(id, meshes))
+        hit = kept.get(key)
+        if hit is None:
+            if len(kept) > 32:
+                kept.clear()
+            starts = np.cumsum([0] + [len(m.verts) for m in meshes[:-1]])
+            tris = [np.asarray(m.tris, np.uint32).reshape(-1, 3) + np.uint32(k) for m, k in zip(meshes, starts)]
+            hit = (SimpleNamespace(verts=np.concatenate([m.verts for m in meshes]).astype(np.float32),
+                                   normals=np.concatenate([m.normals for m in meshes]).astype(np.float32),
+                                   tris=np.concatenate(tris)), list(meshes))   # (and them, so no id is used again)
+            kept[key] = hit
+        return hit[0]
 
     def _draw_mesh(self, m, tris=None):
         if len(m.verts) == 0:
@@ -947,6 +1480,40 @@ class Viewport(QOpenGLWidget):
         GL.glDrawElements(GL.GL_TRIANGLES, T.size, GL.GL_UNSIGNED_INT, np.ascontiguousarray(T))
         GL.glDisableClientState(GL.GL_NORMAL_ARRAY)
         GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
+
+    def _draw_sim_view(self):
+        """Simulation results: the (deformed) part coloured by stress or deflection, with its face edges."""
+        v = self.sim_view
+        if not len(v["tris"]):
+            return
+        GL.glEnable(GL.GL_LIGHTING)
+        GL.glEnable(GL.GL_COLOR_MATERIAL)
+        GL.glColorMaterial(GL.GL_FRONT_AND_BACK, GL.GL_AMBIENT_AND_DIFFUSE)
+        GL.glMaterialfv(GL.GL_FRONT_AND_BACK, GL.GL_SPECULAR, (0.15, 0.15, 0.15, 1))
+        self._use_shiny(False)
+        GL.glEnable(GL.GL_POLYGON_OFFSET_FILL)
+        GL.glPolygonOffset(1.0, 1.0)
+        GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
+        GL.glEnableClientState(GL.GL_NORMAL_ARRAY)
+        GL.glEnableClientState(GL.GL_COLOR_ARRAY)
+        GL.glVertexPointer(3, GL.GL_FLOAT, 0, v["verts"])
+        GL.glNormalPointer(GL.GL_FLOAT, 0, v["normals"])
+        GL.glColorPointer(3, GL.GL_FLOAT, 0, v["colors"])
+        GL.glDrawElements(GL.GL_TRIANGLES, v["tris"].size, GL.GL_UNSIGNED_INT, v["tris"])
+        GL.glDisableClientState(GL.GL_COLOR_ARRAY)
+        GL.glDisableClientState(GL.GL_NORMAL_ARRAY)
+        GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
+        GL.glDisable(GL.GL_POLYGON_OFFSET_FILL)
+        GL.glDisable(GL.GL_LIGHTING)
+        e = v.get("edges")
+        if e is not None and len(e):
+            GL.glLineWidth(1.2)
+            GL.glColor3f(0.12, 0.13, 0.15)
+            GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
+            GL.glVertexPointer(3, GL.GL_FLOAT, 0, e)
+            GL.glDrawArrays(GL.GL_LINES, 0, len(e) * 2)
+            GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
+            GL.glLineWidth(1.4)
 
     def _draw_polyline(self, pts, closed=False):
         if len(pts) < 2:
@@ -1005,7 +1572,8 @@ class Viewport(QOpenGLWidget):
         """See-through faces write no depth, so every edge behind them would draw too (#22). Write the opaque
         solids' depth, colour off, so the edge batch shows only the edges facing the eye. True if it drew."""
         b = self._batch
-        if face_depth or b is None or not b["nsolid"] or not b["nedge"]:
+        if face_depth or b is None or not b["nsolid"] or \
+                not (b["nedge"] or b.get("nEt") or b.get("nEb") or b.get("nEs")):
             return False
         GL.glColorMask(GL.GL_FALSE, GL.GL_FALSE, GL.GL_FALSE, GL.GL_FALSE)
         GL.glEnable(GL.GL_POLYGON_OFFSET_FILL)
@@ -1016,6 +1584,74 @@ class Viewport(QOpenGLWidget):
         GL.glDisable(GL.GL_POLYGON_OFFSET_FILL)
         GL.glColorMask(GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE)
         return True
+    def _xray(self, key):
+        """Is this pick's sketch one the active box picks in, so picked through the parts in front of it?"""
+        return bool(self.xray_pick) and isinstance(key, tuple) and bool(key) and key[0] in self.xray_pick
+
+    def _xray_shown(self):
+        return [(fid, sr, meshes) for fid, sr, meshes in self.sketches
+                if fid in self.xray_sketches and not (self.sketcher and self.sketcher.fid == fid)]
+
+    def _draw_xray_sketches(self):
+        """The sketches the open feature uses, where parts in front hide them: their regions and curves drawn faintly
+        through the parts. A cut's circle on a plane inside the block it cuts can then be seen, and clicked, while
+        the cut is open (the block before the cut is what the view shows solid). Drawn before anything but the
+        parts and sketches has gone into the depth buffer, so "hidden" means hidden by a part."""
+        shown = self._xray_shown()
+        if not shown:
+            return
+        GL.glDisable(GL.GL_LIGHTING)
+        GL.glDepthFunc(GL.GL_GREATER)             # only where something in front hides them
+        GL.glDepthMask(GL.GL_FALSE)
+        GL.glDepthRange(0, 0.9993)                # (as the regions are drawn where nothing hides them)
+        for fid, sr, meshes in shown:
+            for ri, m in enumerate(meshes):
+                col = self._sel_color(Pick("region", (fid, ri)))
+                GL.glColor4f(*(col or theme.REGION), 0.5 if col else 0.22)
+                self._draw_mesh(m)
+        GL.glDepthRange(0, 0.9995)                # (and their curves)
+        for fid, sr, _meshes in shown:
+            sk = sr.sketch
+            helpers = sk.helper_ids()
+            for eid, e in sk.entities.items():
+                if eid in helpers or e["type"] == "point":
+                    continue
+                col = self._sel_color(Pick("sketch_line", (fid, eid))) or \
+                    (theme.SKETCH_CONSTRUCTION if e.get("construction") else theme.SKETCH_REMOTE)
+                if e.get("construction"):
+                    GL.glEnable(GL.GL_LINE_STIPPLE)
+                    GL.glLineStipple(2, 0x0F0F)
+                GL.glLineWidth(1.4)
+                GL.glColor4f(*col, 0.55)
+                for pts in sk.polylines(eid):
+                    self._draw_polyline([sr.plane.to_world(u, v) for u, v in pts])
+                GL.glDisable(GL.GL_LINE_STIPPLE)
+        GL.glDepthRange(0, 1)
+        GL.glDepthMask(GL.GL_TRUE)
+        GL.glDepthFunc(GL.GL_LEQUAL)
+
+    def _draw_xray_picks(self):
+        """The dialog's picks in those sketches, where parts hide them: drawn through them, fainter. (Right after
+        the picks themselves, drawn the same way, so where nothing hides one it isn't drawn twice.)"""
+        picked = [g for _key, (kind, g) in self.overlays
+                  if kind == "mesh" and getattr(g, "sketch", None) in self.xray_sketches]
+        if not picked:
+            return
+        GL.glDepthFunc(GL.GL_GREATER)
+        GL.glDepthMask(GL.GL_FALSE)
+        GL.glDepthRange(0, 0.998)
+        GL.glEnable(GL.GL_POLYGON_OFFSET_FILL)
+        GL.glPolygonOffset(-1.0, -1.0)
+        for g in picked:
+            GL.glColor4f(*theme.SELECT, 0.5)
+            self._draw_mesh(g)
+            GL.glLineWidth(2.0)
+            for poly in g.edge_polys:
+                self._draw_polyline(poly)
+        GL.glDisable(GL.GL_POLYGON_OFFSET_FILL)
+        GL.glDepthRange(0, 1)
+        GL.glDepthMask(GL.GL_TRUE)
+        GL.glDepthFunc(GL.GL_LEQUAL)
 
     def _draw_scene(self):
         face_alpha, face_depth, edge_alpha, sketch_on_top = self.sketch_view_policy()
@@ -1052,27 +1688,68 @@ class Viewport(QOpenGLWidget):
         if not face_depth:
             GL.glDepthMask(GL.GL_FALSE)
         if b is not None and b["ntri"]:
-            self._use_shiny(True)
+            mode = self.render_mode
+            self._use_shiny(mode != "unshaded")
             self._bind_batch(colors=True)
-            GL.glDrawElements(GL.GL_TRIANGLES, b["nsolid"] * 3, GL.GL_UNSIGNED_INT, self._idx_ptr(0))
-            if b["nsolid"] < b["ntri"]:        # Context, then Shift+T bodies: translucent, no depth write
-                for t0, t1, alpha in ((b["nsolid"], b["nctx"], self.context_alpha),
-                                      (b["nctx"], b["ntri"], self.REFERENCE_FACE_ALPHA)):
-                    if t1 <= t0 or alpha <= 0.0:      # alpha 0: skip the faces, the edges still draw
-                        continue
-                    GL.glBlendColor(0.0, 0.0, 0.0, alpha)
-                    GL.glBlendFuncSeparate(GL.GL_CONSTANT_ALPHA, GL.GL_ONE_MINUS_CONSTANT_ALPHA,
-                                           GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
-                    GL.glDepthMask(GL.GL_FALSE)
-                    GL.glDrawElements(GL.GL_TRIANGLES, (t1 - t0) * 3, GL.GL_UNSIGNED_INT, self._idx_ptr(t0))
-                if face_depth:
-                    GL.glDepthMask(GL.GL_TRUE)
+            fade = self._fading()                    # (the parts an open feature replaces, fading: drawn with it)
+            # see-through parts (the open Frame tool's path lies on them: its members may sit inside) are left out
+            # of the solid pass too, and blended over it; in Translucent everything already is
+            glass = self._glass() - fade
+            out = fade | glass
+            ref = self.reference_ids | self.transparent_ids   # Context and Shift+T bodies: their own pass, below
+
+            def blend(alpha):                        # a translucent pass: constant alpha, no depth write
+                GL.glDepthMask(GL.GL_FALSE)
+                GL.glBlendColor(0.0, 0.0, 0.0, float(alpha))
+                GL.glBlendFuncSeparate(GL.GL_CONSTANT_ALPHA, GL.GL_ONE_MINUS_CONSTANT_ALPHA,
+                                       GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
+
+            def restore():                           # back to the sketch see-through policy's blend and depth
+                GL.glDepthMask(GL.GL_TRUE if face_depth else GL.GL_FALSE)
                 if face_alpha < 1.0:
-                    GL.glBlendColor(0.0, 0.0, 0.0, face_alpha)
+                    blend(face_alpha)
+                    GL.glDepthMask(GL.GL_TRUE if face_depth else GL.GL_FALSE)
                 else:
                     GL.glBlendFuncSeparate(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA, GL.GL_ONE,
                                            GL.GL_ONE_MINUS_SRC_ALPHA)
+
+            def draw_solid():                        # the opaque parts: all but fading, glass, Context and Shift+T
+                if out:
+                    self._draw_tris(lambda pid: pid not in out and pid not in ref)
+                elif b["nsolid"]:
+                    GL.glDrawElements(GL.GL_TRIANGLES, b["nsolid"] * 3, GL.GL_UNSIGNED_INT, self._idx_ptr(0))
+
+            if mode == "unshaded":
+                # no shading: the faces only hide the edges behind them (they fill the depth buffer)
+                GL.glColorMask(GL.GL_FALSE, GL.GL_FALSE, GL.GL_FALSE, GL.GL_FALSE)
+                draw_solid()
+                GL.glColorMask(GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE)
+            elif mode == "translucent":
+                # see-through: no depth written, so every edge shows; one constant opacity for all parts
+                blend(self.translucency)
+                GL.glDrawElements(GL.GL_TRIANGLES, b["ntri"] * 3, GL.GL_UNSIGNED_INT, self._idx_ptr(0))
+                restore()
+            else:
+                draw_solid()
+                if glass:
+                    blend(self.translucency)
+                    self._draw_tris(lambda pid: pid in glass)
+                    restore()
+            if b["nsolid"] < b["ntri"] and mode != "translucent":
+                # Context, then Shift+T bodies: translucent, no depth write (alpha 0: skip the faces, edges still draw)
+                for keep, alpha in ((lambda pid: pid in self.reference_ids and pid not in out, self.context_alpha),
+                                    (lambda pid: pid in self.transparent_ids and pid not in self.reference_ids
+                                     and pid not in out, self.REFERENCE_FACE_ALPHA)):
+                    if alpha > 0.0 and mode != "unshaded":
+                        blend(alpha)
+                        self._draw_tris(keep)
+                restore()
             GL.glDisableClientState(GL.GL_COLOR_ARRAY)
+            if self.preview or self.replaced:
+                self._unbind_batch()
+                self._draw_preview()
+                self._bind_batch(colors=False)
+                GL.glEnable(GL.GL_POLYGON_OFFSET_FILL)
             # selected / hovered parts and faces drawn again on top in their highlight colour
             GL.glPolygonOffset(0.5, 0.5)
             picks = list(self.selection) + ([self.hover] if self.hover is not None else [])
@@ -1100,8 +1777,23 @@ class Viewport(QOpenGLWidget):
                     GL.glColor4f(*col, 1.0)
                     GL.glDrawElements(GL.GL_TRIANGLES, (b_ - a_) * 3, GL.GL_UNSIGNED_INT, self._idx_ptr(base + a_))
                     self._depth(None)
+            # faces of the features selected in the feature list: the same as selected faces
+            for pid, fis in ((self.feature_sel or {}).get("faces") or {}).items():
+                rng = b["ranges"].get(pid)
+                if rng is None:
+                    continue
+                base, m, _color = rng
+                GL.glColor4f(*theme.SELECT, 1.0)
+                for fi in fis:
+                    if fi < len(m.face_ranges):
+                        a_, b_ = m.face_ranges[fi]
+                        if b_ > a_:
+                            GL.glDrawElements(GL.GL_TRIANGLES, (b_ - a_) * 3, GL.GL_UNSIGNED_INT,
+                                              self._idx_ptr(base + a_))
             self._unbind_batch()
             self._use_shiny(False)
+        elif self.preview:
+            self._draw_preview()                         # (a feature making the first part)
         GL.glDisable(GL.GL_POLYGON_OFFSET_FILL)
         GL.glDisable(GL.GL_LIGHTING)
         if not face_depth:
@@ -1115,8 +1807,9 @@ class Viewport(QOpenGLWidget):
         occlude = self._fill_solid_depth(face_depth)
         GL.glLineWidth(1.4)
         GL.glColor4f(*theme.EDGE, edge_alpha)
-        if b is not None and b["nedge"]:
-            self._draw_edge_batch()
+        if b is not None:
+            fade = self._fading()
+            self._draw_model_edges((lambda pid: pid not in fade) if fade else None, alpha=edge_alpha)
         if occlude:
             GL.glClear(GL.GL_DEPTH_BUFFER_BIT)      # back to see-through: nothing after this is hidden by solids
         hl = [pk for pk in list(self.selection) + ([self.hover] if self.hover is not None else []) if pk.kind == "edge"]
@@ -1147,6 +1840,24 @@ class Viewport(QOpenGLWidget):
                 self._draw_polyline(poly)
             GL.glDepthRange(0, 1)
             GL.glLineWidth(1.4)
+        # Tab / Select other… may point at something hidden behind a face: show it through the model, dashed
+        if self.hover_xray and self.hover is not None and self.hover.kind in ("face", "part", "edge"):
+            polys = outline
+            if self.hover.kind == "edge":
+                m = next((m for pid, m, _ in self.parts if pid == self.hover.key[0]), None)
+                ei = self.hover.key[1]
+                polys = [m.edge_polys[ei]] if m is not None and ei < len(m.edge_polys) else None
+            if polys:
+                GL.glDisable(GL.GL_DEPTH_TEST)
+                GL.glEnable(GL.GL_LINE_STIPPLE)
+                GL.glLineStipple(2, 0x0F0F)
+                GL.glLineWidth(3.0)
+                GL.glColor3f(*theme.HOVER)
+                for poly in polys:
+                    self._draw_polyline(poly)
+                GL.glDisable(GL.GL_LINE_STIPPLE)
+                GL.glEnable(GL.GL_DEPTH_TEST)
+                GL.glLineWidth(1.4)
 
         # ---- hovered / selected vertices as dots
         hv = [pk for pk in list(self.selection) + ([self.hover] if self.hover is not None else [])
@@ -1163,6 +1874,21 @@ class Viewport(QOpenGLWidget):
                     continue
                 GL.glColor3f(*col)
                 GL.glVertex3f(*[float(c) for c in m.vertices[pk.key[1]]])
+            GL.glEnd()
+            GL.glDepthRange(0, 1)
+
+        hs = [pk for pk in list(self.selection) + ([self.hover] if self.hover is not None else [])
+              if pk.kind == "sketch_point"]
+        if hs:
+            pos = dict(zip(self._sketch_points()[1], self._sketch_points()[0]))
+            GL.glPointSize(9.0)
+            GL.glDepthRange(0, 0.99999)
+            GL.glBegin(GL.GL_POINTS)
+            for pk in hs:
+                col = self._sel_color(pk)
+                if col and pk.key in pos:
+                    GL.glColor3f(*col)
+                    GL.glVertex3f(*[float(c) for c in pos[pk.key]])
             GL.glEnd()
             GL.glDepthRange(0, 1)
 
@@ -1210,6 +1936,15 @@ class Viewport(QOpenGLWidget):
                 for poly in fh["polys"]:
                     self._draw_polyline(poly)
                 GL.glEnable(GL.GL_DEPTH_TEST)
+            GL.glLineWidth(1.4)
+        if self.feature_sel and self.feature_sel.get("polys"):
+            # a selected sketch's curves (or plane outline) in the selection colour
+            GL.glDisable(GL.GL_DEPTH_TEST)
+            GL.glLineWidth(3.0)
+            GL.glColor3f(*theme.SELECT)
+            for poly in self.feature_sel["polys"]:
+                self._draw_polyline(poly)
+            GL.glEnable(GL.GL_DEPTH_TEST)
             GL.glLineWidth(1.4)
 
         # ---- section caps (solid faces where the plane cuts)
@@ -1266,16 +2001,28 @@ class Viewport(QOpenGLWidget):
                 GL.glDisable(GL.GL_LINE_STIPPLE)
         GL.glDepthRange(0, 1)
 
+        if self.xray_sketches:
+            self._draw_xray_sketches()
+
+        if self.sim_view is not None:
+            self._draw_sim_view()
+
         # ---- dialog selections (drawn on top of the preview)
         if self.overlays:
             GL.glDepthRange(0, 0.998)
+            dots = []
             for key, (kind, g) in self.overlays:
-                hov = self.hover is not None and self.hover.kind == "overlay" and self.hover.key == key
-                col = theme.HOVER if hov else theme.SELECT
-                if kind == "mesh":
+                hov = key is not None and self.hover is not None and self.hover.kind == "overlay" \
+                    and self.hover.key == key
+                own = (self.overlay_item_colors.get(key) or self.overlay_colors.get(key[0])) \
+                    if isinstance(key, tuple) and (self.overlay_colors or self.overlay_item_colors) else None
+                col = theme.HOVER if hov else own or theme.SELECT
+                if kind == "point":
+                    dots.append((g[0], float(g[1]) + (2.0 if hov else 0.0), col if hov or g[2] is None else g[2]))
+                elif kind == "mesh":
                     GL.glEnable(GL.GL_POLYGON_OFFSET_FILL)
                     GL.glPolygonOffset(-1.0, -1.0)
-                    GL.glColor4f(*col, 0.85)
+                    GL.glColor4f(*col, 0.85 if hov else self.pick_fill())
                     self._draw_mesh(g)
                     GL.glDisable(GL.GL_POLYGON_OFFSET_FILL)
                     GL.glLineWidth(2.0)
@@ -1286,7 +2033,65 @@ class Viewport(QOpenGLWidget):
                     GL.glLineWidth(4.0)
                     GL.glColor3f(*col)
                     self._draw_polyline(g)
+            if dots:
+                # dots last and over everything, each with a dark rim so it shows on a highlighted curve too
+                GL.glDisable(GL.GL_DEPTH_TEST)
+                for at, size, rgb in dots:
+                    for px, c in ((size + 3.0, theme.EDGE), (size, rgb)):
+                        GL.glPointSize(px)
+                        GL.glColor3f(*c)
+                        GL.glBegin(GL.GL_POINTS)
+                        GL.glVertex3f(*[float(v) for v in at])
+                        GL.glEnd()
+                GL.glEnable(GL.GL_DEPTH_TEST)
             GL.glDepthRange(0, 1)
+            if self.xray_sketches:
+                self._draw_xray_picks()
+            GL.glLineWidth(1.4)
+
+        # ---- the pick whose row in a selection box is under the mouse: over the model and the other picks
+        if self.overlay_focus:
+            col = theme.HOVER                            # (one hover colour, in the view and from a box's row: #112)
+            for kind, g in self.overlay_focus:
+                if kind != "mesh" or not len(g.tris):
+                    continue
+                GL.glDepthRange(0, 0.997)                # (its face is also drawn as a pick: this one wins)
+                GL.glEnable(GL.GL_POLYGON_OFFSET_FILL)
+                GL.glPolygonOffset(-2.0, -2.0)
+                GL.glColor4f(*col, 0.85)
+                self._draw_mesh(g)
+                GL.glDisable(GL.GL_POLYGON_OFFSET_FILL)
+                GL.glDepthRange(0, 1)
+            GL.glDisable(GL.GL_DEPTH_TEST)
+            GL.glColor3f(*col)
+            for kind, g in self.overlay_focus:
+                if kind == "mesh":
+                    GL.glLineWidth(3.0)
+                    for poly in g.edge_polys:
+                        self._draw_polyline(poly)
+                elif kind == "poly":
+                    GL.glLineWidth(5.0)
+                    self._draw_polyline(g)
+            for kind, g in self.overlay_focus:
+                if kind != "point":
+                    continue
+                for px, c in ((float(g[1]) + 3.0, theme.EDGE), (float(g[1]), col)):
+                    GL.glPointSize(px)
+                    GL.glColor3f(*c)
+                    GL.glBegin(GL.GL_POINTS)
+                    GL.glVertex3f(*[float(v) for v in g[0]])
+                    GL.glEnd()
+            GL.glEnable(GL.GL_DEPTH_TEST)
+            GL.glLineWidth(1.4)
+
+        # ---- a dialog's outlines (a fillet too big to make), over everything so they can be seen
+        if self.outlines:
+            GL.glDisable(GL.GL_DEPTH_TEST)
+            for poly, rgb, width in self.outlines:
+                GL.glLineWidth(float(width))
+                GL.glColor3f(*rgb)
+                self._draw_polyline(poly)
+            GL.glEnable(GL.GL_DEPTH_TEST)
             GL.glLineWidth(1.4)
 
         # ---- translucent things last
@@ -1294,18 +2099,30 @@ class Viewport(QOpenGLWidget):
         for fid, sr, meshes in self.sketches:
             if self.sketcher and self.sketcher.fid == fid and not self.sketcher.show_regions:
                 continue
+            # the areas picked inside the sketch being edited (for Extrude / Revolve / Sweep from it, #121)
+            picked = self.sketcher.area_indices(self) if self.sketcher and self.sketcher.fid == fid and \
+                getattr(self.sketcher, "area_picks", None) else ()
+            looks = {}                       # areas that look the same are drawn together
+            through = []
             for ri, m in enumerate(meshes):
                 pk = Pick("region", (fid, ri))
-                col = self._sel_color(pk)
-                if col:
-                    GL.glColor4f(*col, 0.75)
-                else:
-                    GL.glColor4f(*theme.REGION, 0.42 if (self.sketcher and self.sketcher.fid == fid) else 0.32)
-                GL.glDepthRange(0, 0.9993)
+                col = theme.SELECT if ri in picked else self._sel_color(pk)
+                look = (*col, 0.75) if col else \
+                    (*theme.REGION, 0.42 if (self.sketcher and self.sketcher.fid == fid) else 0.32)
+                if self.hover_through and pk == self.hover and pk not in self.selection:
+                    through.append((look, pk, m))   # the Select other list's hover: drawn through what covers it
+                    continue
+                looks.setdefault(look, []).append(m)
+            GL.glDepthRange(0, 0.9993)
+            for look, ms in looks.items():
+                GL.glColor4f(*look)
+                self._draw_mesh(self._joined(ms))
+            for look, pk, m in through:
+                GL.glColor4f(*look)
                 self._depth(pk)
                 self._draw_mesh(m)
                 self._depth(None)
-                GL.glDepthRange(0, 1)
+            GL.glDepthRange(0, 1)
         if self.preview_tool is not None:
             GL.glColor4f(0.9, 0.25, 0.2, 0.25)
             self._draw_mesh(self.preview_tool)
@@ -1313,7 +2130,7 @@ class Viewport(QOpenGLWidget):
             for key, pl, label, half in (self.planes if self.sketcher is None else ()):
                 pk = Pick("plane", key)
                 col = self._sel_color(pk)
-                corners = [pl.to_world(u, v) for u, v in ((-half, -half), (half, -half), (half, half), (-half, half))]
+                corners = [pl.to_world(u, v) for u, v in plane_corners(half)]
                 GL.glColor4f(*(col or theme.PLANE), 0.45 if col else 0.14)
                 self._depth(pk)
                 GL.glBegin(GL.GL_QUADS)
@@ -1391,23 +2208,25 @@ class Viewport(QOpenGLWidget):
                 GL.glEnd()
             GL.glEnable(GL.GL_DEPTH_TEST)
 
-        # ---- origin triad
+        # ---- origin triad (unless hidden with its eye in the feature list, #92)
         if self._thumb:
             return
         GL.glDisable(GL.GL_DEPTH_TEST)
-        L = self.cam.scale * 28
-        GL.glLineWidth(2)
-        for d, col in (((1, 0, 0), (0.85, 0.2, 0.2)), ((0, 1, 0), (0.2, 0.65, 0.25)), ((0, 0, 1), (0.2, 0.4, 0.9))):
-            GL.glColor3f(*col)
-            GL.glBegin(GL.GL_LINES)
+        if not self.hide_origin:
+            L = self.cam.scale * 28
+            GL.glLineWidth(2)
+            for d, col in (((1, 0, 0), (0.85, 0.2, 0.2)), ((0, 1, 0), (0.2, 0.65, 0.25)),
+                           ((0, 0, 1), (0.2, 0.4, 0.9))):
+                GL.glColor3f(*col)
+                GL.glBegin(GL.GL_LINES)
+                GL.glVertex3f(0, 0, 0)
+                GL.glVertex3f(*(np.array(d) * L))
+                GL.glEnd()
+            GL.glPointSize(5)
+            GL.glColor3f(0.25, 0.27, 0.3)
+            GL.glBegin(GL.GL_POINTS)
             GL.glVertex3f(0, 0, 0)
-            GL.glVertex3f(*(np.array(d) * L))
             GL.glEnd()
-        GL.glPointSize(5)
-        GL.glColor3f(0.25, 0.27, 0.3)
-        GL.glBegin(GL.GL_POINTS)
-        GL.glVertex3f(0, 0, 0)
-        GL.glEnd()
 
         # ---- active sketch
         if self.sketcher:
@@ -1431,10 +2250,13 @@ class Viewport(QOpenGLWidget):
         if key == "menu":
             from PySide6.QtWidgets import QMenu
             m = QMenu(self)
-            for name in ("Isometric", "Front", "Back", "Left", "Right", "Top", "Bottom"):
-                m.addAction(name, lambda n=name: self.set_standard_view(n))
-            m.addSeparator()
-            m.addAction("Zoom to fit", lambda: self.fit())
+            if self.cube_menu_hook is not None:
+                self.cube_menu_hook(m)
+            else:
+                for name in ("Isometric", "Front", "Back", "Left", "Right", "Top", "Bottom"):
+                    m.addAction(name, lambda _=False, n=name: self.set_standard_view(n))
+                m.addSeparator()
+                m.addAction("Zoom to fit", lambda: self.fit())
             r = self.cube.menu_rect(self.width())
             m.exec(self.mapToGlobal(QPoint(int(r.left()), int(r.bottom()) + 2)))
             return
@@ -1465,7 +2287,8 @@ class Viewport(QOpenGLWidget):
             for key, pl, label, half in self.planes:
                 if not label:
                     continue
-                corner = pl.to_world(-half, half)
+                u0, _u1, _v0, v1 = plane_rect(half)
+                corner = pl.to_world(u0, v1)
                 s = self.cam.to_screen(corner)
                 col = QColor(theme.PLANE_LABEL)
                 hidden_cache = self.__dict__.setdefault("_label_hidden", {})
@@ -1486,6 +2309,15 @@ class Viewport(QOpenGLWidget):
                     s = self.cam.to_screen(self.axis_ends(o, d, span)[1])
                     p.setPen(QColor(theme.PLANE_LABEL))
                     p.drawText(QPointF(s[0] + 4, s[1] + 14), label)
+        # corner handles of the one selected plane: drag one to resize it
+        for i, c, sx, sy in self._plane_handles():
+            dr = self._plane_drag
+            big = self._plane_handle_hover == (i, c) or (dr is not None and (dr["i"], dr["corner"]) == (i, c))
+            p.setPen(QPen(QColor(theme.ACCENT), 1.5))
+            p.setBrush(QColor(theme.ACCENT) if big else QColor("white"))
+            r = 6.0 if big else 4.5
+            p.drawEllipse(QPointF(sx, sy), r, r)
+            p.setBrush(Qt.NoBrush)
         # view cube
         self.cube.hover = getattr(self, "_cube_hover", None)
         self.cube.draw(p, self.cam, self.width())
@@ -1517,6 +2349,7 @@ class Viewport(QOpenGLWidget):
         self.section = plane
         self._section_cache_key = None
         self._segs = None
+        self._spts = None
         self.update()
 
     def _section_cap_meshes(self):
@@ -1606,14 +2439,16 @@ class Viewport(QOpenGLWidget):
 
     def _draw_scale_bar(self, p: QPainter):
         """A map-style scale bar so sizes on screen are easy to judge."""
+        from .. import units as U
         target_px = 120
-        raw = target_px * self.cam.scale
+        f = U.factor()                                  # a round length in the document's unit
+        raw = target_px * self.cam.scale / f
         mag = 10 ** np.floor(np.log10(raw))
         length = mag
         for m in (1, 2, 5, 10):
             if m * mag <= raw:
                 length = m * mag
-        px = length / self.cam.scale
+        px = length * f / self.cam.scale
         x0 = 16
         y0 = self.height() - (46 if self.status_text else 22)
         dark = QColor(theme.OVERLAY_TEXT)
@@ -1626,12 +2461,15 @@ class Viewport(QOpenGLWidget):
         f.setPixelSize(11)
         f.setBold(True)
         p.setFont(f)
-        label = (f"{length / 1000:g} m" if length >= 1000 else
-                 f"{length:g} mm" if length >= 1 else f"{length * 1000:g} µm")
+        if U.unit() == "mm":
+            label = (f"{length / 1000:g} m" if length >= 1000 else
+                     f"{length:g} mm" if length >= 1 else f"{length * 1000:g} µm")
+        else:
+            label = f"{length:g} {U.unit()}"
         p.drawText(QPointF(x0 + px + 8, y0 + 4), label)
 
     # ================================================================== picking
-    DEFAULT_KINDS = ("face", "edge", "region", "plane", "axis", "sketch_line")
+    DEFAULT_KINDS = ("vertex", "sketch_point", "face", "edge", "region", "plane", "axis", "sketch_line")
 
     def _allowed(self, kind):
         if self.select_filter is not None:          # a feature dialog asked for specific kinds
@@ -1725,18 +2563,123 @@ class Viewport(QOpenGLWidget):
                 self._segs = (np.zeros((0, 3)), np.zeros((0, 3)), [])
         return self._segs
 
-    def pick(self, x, y, kinds=None, _skip=None) -> Pick | None:
-        """What a click at (x, y) takes. With Select through context on, a first pass leaves the Context bodies out
-        and its part geometry (face, edge, vertex, part) wins; otherwise the full pass decides. `_skip` is that
-        pass's own argument: an empty set means the plain, unfiltered pick."""
-        if _skip is None:
+    def _sketch_points(self):
+        """World positions of the points of the shown sketches (line ends, centres, sketch points):
+        (ndarray N×3, [(fid, point id)])."""
+        if getattr(self, "_spts", None) is None:
+            P, owner = [], []
+            for fid, sr, _ in self.sketches:
+                if self.sketcher and self.sketcher.fid == fid:
+                    continue
+                sk = sr.sketch
+                helpers = sk.helper_ids()
+                ids = []
+                for eid, e in sk.entities.items():
+                    if eid in helpers or e["type"] == "text":
+                        continue
+                    ids += [e[k] for k in ("p1", "p2", "c", "p") if k in e]
+                for ptid in dict.fromkeys(ids):
+                    if ptid in sk.points:
+                        P.append(sr.plane.to_world(*sk.points[ptid]))
+                        owner.append((fid, ptid))
+            self._spts = (np.array(P, float).reshape(-1, 3), owner)
+        return self._spts
+
+    # ------------------------------------------------------------------ plane corner handles
+    def _handle_planes(self):
+        """Indices (in self.planes) of the planes whose corner handles show: every selected plane, as in Onshape,
+        whatever else is selected with them."""
+        if self.sketcher is not None or not self.show_planes or self.on_plane_resized is None:
+            return []
+        keys = {pk.key for pk in self.selection if pk.kind == "plane"}
+        if self._plane_drag is not None:
+            keys.add(self._plane_drag["key"])
+        if not keys or not self.can_resize_planes():
+            return []
+        return [i for i, (k, *_r) in enumerate(self.planes) if k in keys]
+
+    def _plane_handles(self):
+        """[(plane index, corner 0-3, screen x, screen y)] for the corners of the selected planes."""
+        out = []
+        for i in self._handle_planes():
+            _key, pl, _label, size = self.planes[i]
+            for c, (u, v) in enumerate(plane_corners(size)):
+                sx, sy = self.cam.to_screen(pl.to_world(u, v))[:2]
+                out.append((i, c, float(sx), float(sy)))
+        return out
+
+    def _plane_handle_hit(self, x, y):
+        """(plane index, corner) of the handle under the mouse — the nearest, when several overlap — or None."""
+        best = None
+        for i, c, sx, sy in self._plane_handles():
+            d = math.hypot(sx - x, sy - y)
+            if d < 9 and (best is None or d < best[0]):
+                best = (d, (i, c))
+        return best[1] if best else None
+
+    def _start_plane_drag(self, x, y):
+        hit = self._plane_handle_hit(x, y)
+        if hit is None:
+            return False
+        i, c = hit
+        key, pl, label, size = self.planes[i]
+        self._plane_drag = {"i": i, "key": key, "corner": c, "rect": list(plane_rect(size)), "moved": False}
+        return True
+
+    def _drag_plane(self, x, y, fine=False):
+        dr = self._plane_drag
+        key, pl, label, _size = self.planes[dr["i"]]
+        w = self.ray_plane(x, y, pl)
+        if w is None:
+            return
+        u, v = pl.to_local(w)
+        step = 0.0 if fine else self._nice_step()
+        if step:
+            u, v = round(u / step) * step, round(v / step) * step
+        u0, u1, v0, v1 = dr["rect"]
+        least = max(self.cam.scale * 12, 1e-3)               # never smaller than a few pixels across
+        c = dr["corner"]                                     # 0 (u0,v0) 1 (u1,v0) 2 (u1,v1) 3 (u0,v1)
+        if c in (0, 3):
+            u0 = min(u, u1 - least)
+        else:
+            u1 = max(u, u0 + least)
+        if c in (0, 1):
+            v0 = min(v, v1 - least)
+        else:
+            v1 = max(v, v0 + least)
+        dr["rect"] = [u0, u1, v0, v1]
+        dr["moved"] = True
+        self.planes[dr["i"]] = (key, pl, label, tuple(dr["rect"]))
+        self.update()
+
+    def _end_plane_drag(self):
+        dr, self._plane_drag = self._plane_drag, None
+        if dr and dr["moved"] and self.on_plane_resized is not None:
+            self.on_plane_resized(dr["key"], tuple(dr["rect"]))
+        self.update()
+
+    def _nice_step(self):
+        raw = self.cam.scale * 6                              # about 6 px a step
+        mag = 10 ** math.floor(math.log10(max(raw, 1e-9)))
+        for m in (1, 2, 5, 10):
+            if m * mag >= raw:
+                return float(m * mag)
+        return float(10 * mag)
+
+    def pick(self, x, y, kinds=None, skip=None, *, _through=None) -> Pick | None:
+        """What a click at (x, y) takes. `skip(pick)`: True for picks to pass over, to what's next under the mouse (a
+        locked selection box's own picks, #112). With Select through context on, a first pass leaves the Context
+        bodies out and its part geometry (face, edge, vertex, part) wins; otherwise the full pass decides.
+        `_through` is that pass's own argument (part ids left out): an empty set means the plain, unfiltered pick."""
+        if _through is None:
             through = self.pick_through_ids
             if through:
-                hit = self.pick(x, y, kinds, through)
+                hit = self.pick(x, y, kinds, skip, _through=through)
                 if hit is not None and hit.kind in ("face", "edge", "vertex", "part"):
                     return hit
-            return self.pick(x, y, kinds, frozenset())
+            return self.pick(x, y, kinds, skip, _through=frozenset())
         allowed = (lambda k: k in kinds) if kinds is not None else self._allowed
+        skip = skip or (lambda _pk: False)
         o, d = self.cam.ray(x, y)
         if allowed("connector") and self.triads:        # a Part Studio dialog asked for mate connectors (Axis tool)
             best_c = (12.0, None)
@@ -1754,21 +2697,27 @@ class Viewport(QOpenGLWidget):
             if hit is not None:
                 return hit
         best_face = (np.inf, None)
+        hiding_t = np.inf             # the nearest face that hides what's behind it (edges, sketch lines, points)
         part_ok = allowed("part")
         if allowed("face") or part_ok or allowed("edge") or allowed("vertex"):
-            for pid, m in self._ray_parts(o, d, 0.0, _skip):
+            for pid, m in self._ray_parts(o, d, 0.0, _through):
                 t, ti = _ray_tris(o, d, m.verts, m.tris) if self.section is None else \
                     _ray_tris_kept(o, d, m.verts, m.tris, self._kept)
-                if t < best_face[0]:
-                    best_face = (t, Pick("part", (pid,)) if part_ok and not allowed("face")
-                                 else Pick("face", (pid, int(m.tri_face[ti]))))
-        face_z = self.cam.view_z_of_t(best_face[0]) if np.isfinite(best_face[0]) else -np.inf
+                cand = Pick("part", (pid,)) if part_ok and not allowed("face") else \
+                    Pick("face", (pid, int(m.tri_face[ti]))) if np.isfinite(t) else None
+                if t < best_face[0] and not skip(cand):
+                    best_face = (t, cand)
+                if t < hiding_t:
+                    # (while a feature is open these are the parts before it: what it makes doesn't hide a sketch
+                    # line inside it, which you can see through it, #93)
+                    hiding_t = t
+        face_z = self.cam.view_z_of_t(hiding_t, d) if np.isfinite(hiding_t) else -np.inf
         tol_z = self.cam.scale * 3 + 1e-6
 
-        # vertices: the nearest corner within a few pixels of the cursor, on the visible side of the model
+        # vertices: the nearest corner (or sketch point) within a few pixels of the cursor, on the visible side
+        best_v = (9.0, None)
         if allowed("vertex"):
-            best_v = (9.0, None)
-            for pid, m in self._ray_parts(o, d, self.cam.scale * 10, _skip):
+            for pid, m in self._ray_parts(o, d, self.cam.scale * 10, _through):
                 V = getattr(m, "vertices", None)
                 if V is None or len(V) == 0:
                     continue
@@ -1777,11 +2726,23 @@ class Viewport(QOpenGLWidget):
                 for i in np.argsort(dv)[:3]:
                     if dv[i] >= best_v[0]:
                         break
-                    if S[i, 2] >= face_z - tol_z * 4:
+                    if S[i, 2] >= face_z - tol_z * 4 and not skip(Pick("vertex", (pid, int(i)))):
                         best_v = (float(dv[i]), Pick("vertex", (pid, int(i))))
                         break
-            if best_v[1] is not None:
-                return best_v[1]
+        if allowed("sketch_point"):
+            P, owner = self._sketch_points()
+            if len(P):
+                S = self.cam.to_screen(P)
+                dv = np.hypot(S[:, 0] - x, S[:, 1] - y)
+                hid = S[:, 2] < face_z - tol_z * 4                 # hidden behind a face: not this one,
+                if self.xray_pick:                                 # unless the active box picks in its sketch
+                    hid &= ~np.array([o_[0] in self.xray_pick for o_ in owner], bool)
+                dv[hid] = np.inf
+                i = int(np.argmin(dv))
+                if dv[i] < best_v[0]:
+                    best_v = (float(dv[i]), Pick("sketch_point", owner[i]))
+        if best_v[1] is not None:
+            return best_v[1]
 
         # sketch point entities (the Mate connector tool asks for them): the nearest within a few pixels
         if allowed("sketch_point"):
@@ -1803,7 +2764,7 @@ class Viewport(QOpenGLWidget):
         want_edge = allowed("edge")
         want_sl = allowed("sketch_line")
         if want_edge or want_sl:
-            A, B, owner = self._segments_near(o, d, _skip)
+            A, B, owner = self._segments_near(o, d, _through)
             if len(owner):
                 sa = self.cam.to_screen(A)
                 sb = self.cam.to_screen(B)
@@ -1821,8 +2782,10 @@ class Viewport(QOpenGLWidget):
                         continue
                     if kind == "sketch_line" and not want_sl:
                         continue
-                    if kind == "edge" and z[i] < face_z - tol_z * 4:
-                        continue      # hidden behind a face
+                    if z[i] < face_z - tol_z * 4 and not (kind == "sketch_line" and self._xray(key)):
+                        continue      # an edge or sketch line hidden behind a face
+                    if skip(Pick(kind, key)):
+                        continue
                     return Pick(kind, key)
 
         # construction axes (screen-space proximity, like edges)
@@ -1834,17 +2797,20 @@ class Viewport(QOpenGLWidget):
         # sketch regions (they lie on top of faces when sketching on a face)
         if allowed("region"):
             best = (np.inf, None)
+            # a dialog field that takes regions (Extrude's profiles) sees through bodies to them, as in Onshape:
+            # a region inside or behind a part still wins over the face in front of it
+            through_to_regions = self.select_filter is not None and "region" in self.select_filter
             for fid, sr, meshes in self.sketches:
                 if self.sketcher and self.sketcher.fid == fid:
                     continue
                 for ri, m in enumerate(meshes):
                     tt, _ = _ray_tris(o, d, m.verts, m.tris)
-                    if tt < best[0]:
+                    # (one the active box picks in counts even behind a face: it is drawn through it)
+                    if tt < best[0] and (fid in self.xray_pick or through_to_regions and np.isfinite(tt) or
+                                         np.isfinite(tt) and
+                                         self.cam.view_z_of_t(tt, d) >= face_z - tol_z * 4):
                         best = (tt, Pick("region", (fid, ri)))
-            # a dialog field that takes regions (Extrude's profiles) sees through bodies to them, as in Onshape:
-            # a region inside or behind a part still wins over the face in front of it
-            through_to_regions = self.select_filter is not None and "region" in self.select_filter
-            if best[1] is not None and (through_to_regions or self.cam.view_z_of_t(best[0]) >= face_z - tol_z * 4):
+            if best[1] is not None:
                 return best[1]
 
         # a Selectable canvas (I12.3): picked as its feature; behind a face in front of it, ahead of the plane it lies in
@@ -1865,10 +2831,11 @@ class Viewport(QOpenGLWidget):
                 if tt <= 0:
                     continue
                 u, v = pl.to_local(o + tt * d)
-                if abs(u) <= half and abs(v) <= half and tt < plane_hit[0]:
+                u0, u1, v0, v1 = plane_rect(half)
+                if u0 <= u <= u1 and v0 <= v <= v1 and tt < plane_hit[0]:
                     plane_hit = (tt, Pick("plane", key))
-        if plane_hit[1] is not None and plane_hit[0] <= best_face[0] + tol_z * 4:
-            return plane_hit[1]
+        # like Onshape, a plane is what you get only where there's nothing else: a face under the mouse wins even
+        # when a plane runs through (or in front of) it — so a part on the origin doesn't give you Front or Right
         if best_face[1] is not None and (allowed("face") or part_ok):
             return best_face[1]
         return plane_hit[1]
@@ -1876,7 +2843,7 @@ class Viewport(QOpenGLWidget):
     def pick_all(self, x, y, kinds=None) -> list[Pick]:
         """Everything under the cursor, front to back, including what other geometry hides. Same kinds, filter,
         section and tolerances as pick(); the pick_points (mate connector triads) join them, at their depth, as overlays
-        do for pick(). Each element appears once. Ordered by
+        do for pick(). For Select other… and Tab (#11). Each element appears once. Ordered by
         depth; pick()'s own result comes first when it is level with the front-most element (it ignores depth for
         edges when faces are not asked for, so a hidden edge it happens to choose must not lead)."""
         allowed = (lambda k: k in kinds) if kinds is not None else self._allowed
@@ -1892,12 +2859,11 @@ class Viewport(QOpenGLWidget):
             kept = self._kept if self.section is not None else None
             for pid, m in self._ray_parts(o, d):
                 ts, ti = _ray_hits(o, d, m.verts, m.tris, kept)
-                if part_ok and not face_ok:
-                    if len(ts):
-                        add(Pick("part", (pid,)), self.cam.view_z_of_t(ts.min()))
-                    continue
-                for t, i in zip(ts, ti):
-                    add(Pick("face", (pid, int(m.tri_face[i]))), self.cam.view_z_of_t(t))
+                if face_ok:
+                    for t, i in zip(ts, ti):
+                        add(Pick("face", (pid, int(m.tri_face[i]))), self.cam.view_z_of_t(t))
+                if part_ok and len(ts):      # (with faces too: listed after its front face, as upstream's list)
+                    add(Pick("part", (pid,)), self.cam.view_z_of_t(ts.min()))
 
         if allowed("vertex"):
             for pid, m in self._ray_parts(o, d, self.cam.scale * 10):
@@ -1922,6 +2888,11 @@ class Viewport(QOpenGLWidget):
                     s = self.cam.to_screen(np.asarray(sr.plane.to_world(*sr.sketch.points[e["p"]]), float))
                     if np.hypot(s[0] - x, s[1] - y) < 9.0:
                         add(Pick("sketch_point", (fid, eid)), float(s[2]))
+            P, owner = self._sketch_points()            # line ends, centres: as pick() takes them (upstream #121)
+            if len(P):
+                S = self.cam.to_screen(P)
+                for i in np.nonzero(np.hypot(S[:, 0] - x, S[:, 1] - y) < 9.0)[0]:
+                    add(Pick("sketch_point", owner[i]), float(S[i, 2]))
 
         want_edge, want_sl = allowed("edge"), allowed("sketch_line")
         if want_edge or want_sl:
@@ -1958,7 +2929,8 @@ class Viewport(QOpenGLWidget):
                 if tt <= 0:
                     continue
                 u, v = pl.to_local(o + tt * d)
-                if abs(u) <= half and abs(v) <= half:
+                u0, u1, v0, v1 = plane_rect(half)
+                if u0 <= u <= u1 and v0 <= v <= v1:
                     add(Pick("plane", key), self.cam.view_z_of_t(tt))
 
         if allowed("axis"):
@@ -1972,17 +2944,57 @@ class Viewport(QOpenGLWidget):
                     add(pk, float(s[2]))
 
         out = sorted(found, key=lambda pk: -found[pk])       # stable: equal depths keep discovery order
-        head = self.pick(x, y, kinds, frozenset())      # pick_all lists everything: no Context filtering
+        head = self.pick(x, y, kinds, _through=frozenset())      # pick_all lists everything: no Context filtering
         if head in found and found[head] >= found[out[0]] - self.cam.scale * 12 - 1e-6:    # pick's tie-break only
             out.remove(head)
             out.insert(0, head)
         return out
 
+    # ------------------------------------------------------------------ Tab: cycle what's under the mouse
+    def cycle_at_cursor(self, step=1):
+        """Tab (Shift+Tab back): step through everything under the mouse, highlighting each; a click then selects
+        the one shown, like Select other… without the list."""
+        xy = getattr(self, "_cursor_xy", None)
+        if xy is None or self.sketcher is not None:
+            return None
+        cyc = self._cycle
+        if cyc is None or math.hypot(cyc["xy"][0] - xy[0], cyc["xy"][1] - xy[1]) > 3:
+            items = self.pick_all(*xy)
+            if not items:
+                return None
+            # the first Tab goes to the second thing: the first is what a click picks anyway
+            cyc = self._cycle = {"xy": xy, "items": items, "i": 0}
+        cyc["i"] = (cyc["i"] + step) % len(cyc["items"])
+        pk = cyc["items"][cyc["i"]]
+        self.hover = pk
+        self.hover_xray = True
+        self.hoverChanged.emit(pk)
+        self.status_text = (f"Tab {cyc['i'] + 1} of {len(cyc['items'])}: click to select it "
+                            "(Tab / Shift+Tab for the next / previous, move the mouse to stop)")
+        self.update()
+        return pk
+
+    def _cycle_pick(self, x, y):
+        """The item Tab has chosen, if the mouse is still where Tab was pressed."""
+        cyc = self._cycle
+        if cyc and math.hypot(cyc["xy"][0] - x, cyc["xy"][1] - y) <= 3:
+            return cyc["items"][cyc["i"]]
+        return None
+
     def _pick_overlay(self, x, y, o, d):
         best_poly = (6.0, None)
         best_mesh = (np.inf, None)
+        best_dot = (9.0, None)                       # (as a sketch point: within a few pixels)
+        see = None
         for key, (kind, g) in self.overlays:
-            if kind == "poly":
+            if key is None:
+                continue                             # shown only
+            if kind == "point":
+                sx, sy = self.cam.to_screen(np.asarray([g[0]], float))[0][:2]
+                dist = math.hypot(float(sx) - x, float(sy) - y)
+                if dist < best_dot[0]:
+                    best_dot = (dist, key)
+            elif kind == "poly":
                 if len(g) < 2:
                     continue
                 S = self.cam.to_screen(np.asarray(g, float))
@@ -1993,6 +3005,12 @@ class Viewport(QOpenGLWidget):
                 t, _ = _ray_tris(o, d, g.verts, g.tris)
                 if t < best_mesh[0]:
                     best_mesh = (t, key)
+                # (a pick in a sketch seen through the parts, held by the active box: clicked through them too)
+                xray = getattr(g, "sketch", None) in self.xray_pick and key[0] == self.overlay_box
+                if xray and np.isfinite(t) and (see is None or t < see[0]):
+                    see = (t, key)
+        if best_dot[1] is not None:
+            return Pick("overlay", best_dot[1])
         if best_poly[1] is not None:
             return Pick("overlay", best_poly[1])
         if best_mesh[1] is not None:
@@ -2003,6 +3021,8 @@ class Viewport(QOpenGLWidget):
                 front = min(front, t)
             if best_mesh[0] <= front + self.cam.scale * 4:
                 return Pick("overlay", best_mesh[1])
+        if see is not None:
+            return Pick("overlay", see[1])     # a pick in a sketch the open feature uses: drawn through the parts
         return None
 
     def surface_point(self, x, y):
@@ -2053,6 +3073,11 @@ class Viewport(QOpenGLWidget):
                             out.append(Pick("face", (pid, fi)))
                 elif boxsel.mesh_part_selected(S, m.tris, rect, crossing, inside_v):
                     out.append(Pick("part", (pid,)))
+        if want("sketch_point"):
+            P, owner = self._sketch_points()
+            if len(P):
+                for i in np.nonzero(boxsel.points_in_rect(self.cam.to_screen(P)[:, :2], rect))[0]:
+                    out.append(Pick("sketch_point", owner[int(i)]))
         want_sl, want_reg = want("sketch_line"), want("region") and not self.hidden_sketch_regions
         for fid, sr, meshes in self.sketches:
             if want_sl:
@@ -2087,10 +3112,11 @@ class Viewport(QOpenGLWidget):
         self.update()
 
     def clear_selection(self):
-        if self.selection:
-            self.selection = []
-            self.selectionChanged.emit()
-            self.update()
+        """Deselect everything — and say so even when nothing was picked here: a feature may be selected in the
+        feature list, and a click on empty space (or Esc) clears that too, as in Onshape."""
+        self.selection = []
+        self.selectionChanged.emit()
+        self.update()
 
     def toggle(self, pick: Pick):
         if pick in self.selection:
@@ -2099,6 +3125,16 @@ class Viewport(QOpenGLWidget):
             self.selection.append(pick)
         self.selectionChanged.emit()
         self.update()
+
+    def _roll_angle(self, x0, y0, x1, y1):
+        """How far a drag from (x0, y0) to (x1, y1) went round the screen's centre (radians, anticlockwise), so the
+        model follows the mouse round. Close to the centre, where that angle jumps about, sideways movement rolls
+        it instead."""
+        cx, cy = self.cam.w / 2, self.cam.h / 2
+        if math.hypot(x0 - cx, y0 - cy) < 24 or math.hypot(x1 - cx, y1 - cy) < 24:
+            return -(x1 - x0) * 0.008
+        a = math.atan2(cy - y1, x1 - cx) - math.atan2(cy - y0, x0 - cx)
+        return (a + math.pi) % (2 * math.pi) - math.pi
 
     # ================================================================== events
     def start_calibrating(self, mode):
@@ -2124,6 +3160,16 @@ class Viewport(QOpenGLWidget):
         if self.calibrating is not None and self.calibrating.press(pos.x(), pos.y(), e.button(), e.modifiers()):
             self.update()
             return
+        if self.zoom_window_mode:
+            if e.button() == Qt.LeftButton:
+                self._press = (pos.x(), pos.y(), e.button())
+                self._last = (pos.x(), pos.y())
+                self._moved = False
+                self._nav = None
+                self._box_start, self._box = (pos.x(), pos.y()), None
+            else:
+                self._end_zoom_window()
+            return
         # in a sketch the left button draws and selects (Alt+left still orbits in a style that orbits with left)
         action = navstyles.drag_action(self.nav_style, e.buttons(), e.modifiers(), editing=bool(self.sketcher))
         if self._press is not None and e.buttons() != e.button():
@@ -2133,14 +3179,20 @@ class Viewport(QOpenGLWidget):
                 self._box_start, self._box, self._part_drag = None, None, False
                 if action == "orbit" and self._pivot is None:
                     self._pivot = self.orbit_pivot(pos.x(), pos.y())
+                elif action == "roll":
+                    self._pivot = self.cam.target.copy()
             return
         self._press = (pos.x(), pos.y(), e.button())
         self._last = (pos.x(), pos.y())
         self._moved = False
         self._pivot = None
         self._nav = action
+        if action is not None:
+            self.remember_view()
         if action == "orbit":
             self._pivot = self.orbit_pivot(pos.x(), pos.y())
+        elif action == "roll":
+            self._pivot = self.cam.target.copy()           # it turns about the screen's centre: marked there
         if e.button() == Qt.LeftButton and action is not None:
             # this style turns or moves the view with the left button: the cube and drag arrows still work,
             # a click without moving still selects, but a drag doesn't draw a box
@@ -2149,6 +3201,9 @@ class Viewport(QOpenGLWidget):
                 self._press = None
                 self._nav = None
                 self._cube_click(cube)
+                return
+            if self._start_plane_drag(pos.x(), pos.y()):
+                self._nav = None
                 return
             mi = self._manip_hit(pos.x(), pos.y()) if self.manipulators else None
             if mi is not None:
@@ -2170,6 +3225,8 @@ class Viewport(QOpenGLWidget):
             if cube is not None:
                 self._press = None
                 self._cube_click(cube)
+                return
+            if self._start_plane_drag(pos.x(), pos.y()):
                 return
             mi = self._manip_hit(pos.x(), pos.y()) if self.manipulators else None
             if mi is not None:
@@ -2217,10 +3274,16 @@ class Viewport(QOpenGLWidget):
             if abs(x - self._press[0]) + abs(y - self._press[1]) > 3:
                 self._moved = True
             btn = self._press[2]
+            if btn == Qt.LeftButton and self._plane_drag is not None:
+                if self._moved:
+                    self._drag_plane(x, y, fine=bool(e.modifiers() & Qt.ShiftModifier))
+                self._last = (x, y)
+                return
             if btn == Qt.LeftButton and self._manip_drag is not None:
                 md = self._manip_drag
                 m = self.manipulators[md["i"]]
-                t = self._manip_param(m, x, y)
+                # only once it's really dragged (a click flips it instead), and not an arrow that can't stretch
+                t = self._manip_param(m, x, y) if self._moved and m.get("drag", True) else None
                 if t is not None:
                     v = t - md["offset"]
                     step = m.get("snap", 0.0)
@@ -2236,6 +3299,12 @@ class Viewport(QOpenGLWidget):
                 self._last = (x, y)
                 self.update()
                 return
+            if self.zoom_window_mode and self._box_start is not None:
+                if self._moved:
+                    self._box = (self._box_start[0], self._box_start[1], x, y)
+                self._last = (x, y)
+                self.update()
+                return
             if self._nav is not None:
                 if self._moved:
                     self.setCursor(cursors.nav_cursor(self._nav))
@@ -2243,7 +3312,14 @@ class Viewport(QOpenGLWidget):
                     if self._moved:
                         if self._pivot is None:   # the orbit began part-way through the drag (a chord)
                             self._pivot = self.orbit_pivot(x, y)
-                        self.cam.orbit(dx, dy, self._pivot)
+                        if self.turntable:
+                            self.cam.orbit_turntable(dx, dy, self._pivot)
+                        else:
+                            self.cam.orbit(dx, dy, self._pivot)
+                        self._orbiting = True
+                elif self._nav == "roll":                    # the model turns with the mouse round the centre
+                    if self._moved:
+                        self.cam.roll(self._roll_angle(x - dx, y - dy, x, y))
                         self._orbiting = True
                 elif self._nav == "pan":
                     self.cam.pan(dx, dy)
@@ -2272,6 +3348,13 @@ class Viewport(QOpenGLWidget):
         if cube is not None:
             self.setCursor(Qt.PointingHandCursor)
             return
+        ph = self._plane_handle_hit(x, y)
+        if ph != self._plane_handle_hover:
+            self._plane_handle_hover = ph
+            self.update()
+        if ph is not None:
+            self.setCursor(Qt.SizeFDiagCursor if ph[1] in (0, 2) else Qt.SizeBDiagCursor)
+            return
         mh = self._manip_hit(x, y) if self.manipulators else None
         if mh != self._manip_hover:
             self._manip_hover = mh
@@ -2289,8 +3372,8 @@ class Viewport(QOpenGLWidget):
             return
         self.refresh_cursor()
         if self.sketcher:
-            self.sketcher.mouse_move(self, x, y, e)
-            self.update()
+            if self.sketcher.mouse_move(self, x, y, e) is not False:
+                self.update()
             return
         # picking under the mouse can take a few ms on big models: do it once per event-loop turn with the latest
         # position, rather than for every mouse-move event in a burst
@@ -2333,6 +3416,12 @@ class Viewport(QOpenGLWidget):
             self._update_snap_hi(*xy)
             self.update()
             return
+        if self._cycle is not None:
+            if self._cycle_pick(*xy) is not None:
+                return                                   # Tab chose what to highlight: keep it
+            self._cycle = None
+            self.status_text = ""
+        self.hover_xray = False
         h = self.pick(*xy)
         if h is not None and h.kind == "canvas":        # a canvas is picked by a click, not hovered
             h = None
@@ -2412,12 +3501,15 @@ class Viewport(QOpenGLWidget):
         if not self.parts and not self.sketches:
             return None
         saved = (self.cam.state(), self.show_planes, self.selection, self.hover, self.feature_hl,
-                 self.measure_line, self.triads, self.ghosts, self.overlays, self.manipulators, self.sketches)
+                 self.measure_line, self.triads, self.ghosts, self.overlays, self.manipulators, self.sketches,
+                 self.feature_sel)
         try:
             self._thumb = True
             self.show_planes = False
             self.selection, self.hover, self.feature_hl, self.measure_line = [], None, None, None
+            self.feature_sel = None
             self.triads, self.ghosts, self.overlays, self.manipulators = [], [], [], []
+            saved_outlines, self.outlines = self.outlines, []
             if self.parts:
                 self.sketches = []          # just the parts, like Onshape's thumbnails
             back, up = STANDARD_VIEWS["Isometric"]
@@ -2436,7 +3528,8 @@ class Viewport(QOpenGLWidget):
         finally:
             self._thumb = False
             (st, self.show_planes, self.selection, self.hover, self.feature_hl, self.measure_line, self.triads,
-             self.ghosts, self.overlays, self.manipulators, self.sketches) = saved
+             self.ghosts, self.overlays, self.manipulators, self.sketches, self.feature_sel) = saved
+            self.outlines = saved_outlines
             self.cam.set_state(st)
             self.update()
         dpr = img.devicePixelRatio() or 1.0
@@ -2444,6 +3537,86 @@ class Viewport(QOpenGLWidget):
         cw_px, ch_px = (int(ih * aspect), ih) if iw / ih > aspect else (iw, int(iw / aspect))
         img = img.copy((iw - cw_px) // 2, (ih - ch_px) // 2, cw_px, ch_px)
         return img.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+
+    # ------------------------------------------------------------------ saving a picture
+    def image_size(self, k=1):
+        """Pixels (w, h) of a picture k times as sharp as the screen."""
+        dpr = self.devicePixelRatioF()
+        return max(int(self.width() * dpr), 1) * int(k), max(int(self.height() * dpr), 1) * int(k)
+
+    def render_image(self, k=1, transparent=False, clean=True):
+        """The view as a QImage, framed as on screen but k times as sharp, without highlights, labels or the cube.
+        `clean`: just the parts. Raises RuntimeError if the graphics driver can't."""
+        saved = (self.show_planes, self.selection, self.hover, self.feature_hl, self.measure_line, self.triads,
+                 self.ghosts, self.overlays, self.manipulators, self.sketches, self.feature_sel, self.outlines)
+        self.makeCurrent()
+        try:
+            self._thumb = bool(clean)                    # (leaves out the origin's axes)
+            self.selection, self.hover, self.feature_hl, self.measure_line = [], None, None, None
+            self.feature_sel = None
+            self.ghosts, self.overlays, self.manipulators, self.outlines = [], [], [], []
+            if clean:
+                self.show_planes, self.triads = False, []
+                if self.parts:
+                    self.sketches = []
+            if not transparent:
+                return _opaque_image(self._render_rgb(k))
+            # drawn on black and on white: how much the two differ is how much the background shows through, so
+            # translucent parts and soft edges come out right
+            return transparent_image(self._render_rgb(k, (0, 0, 0)), self._render_rgb(k, (1, 1, 1)))
+        finally:
+            self._thumb = False
+            (self.show_planes, self.selection, self.hover, self.feature_hl, self.measure_line, self.triads,
+             self.ghosts, self.overlays, self.manipulators, self.sketches, self.feature_sel, self.outlines) = saved
+            self.doneCurrent()
+            self.update()
+
+    def _render_rgb(self, k, background=None):
+        """Draw the scene off-screen: an (h, w, 3) array, top row first. background None: the view's own."""
+        from PySide6.QtCore import QRect
+        from PySide6.QtOpenGL import QOpenGLFramebufferObject as FBO, QOpenGLFramebufferObjectFormat as Format
+        W, H = self.image_size(k)
+        most = int(GL.glGetIntegerv(GL.GL_MAX_RENDERBUFFER_SIZE))
+        if max(W, H) > most:
+            raise RuntimeError(f"This graphics card's largest picture is {most} pixels: choose a smaller size.")
+        fbo = None
+        for samples in (4, 2, 0):
+            fmt = Format()
+            fmt.setAttachment(FBO.CombinedDepthStencil)
+            fmt.setSamples(samples)
+            fbo = FBO(W, H, fmt)
+            if fbo.isValid():
+                break
+        flat = FBO(W, H)
+        if not fbo.isValid() or not flat.isValid():
+            raise RuntimeError("The graphics card couldn't make a picture this big: choose a smaller size.")
+        # lines and points as thick in the picture as they look on screen
+        line, point = GL.glLineWidth, GL.glPointSize
+        try:
+            GL.glLineWidth, GL.glPointSize = (lambda v: line(v * k)), (lambda v: point(v * k))
+            fbo.bind()
+            GL.glViewport(0, 0, W, H)
+            self._reset_gl()
+            GL.glClearColor(*(background or (1, 1, 1)), 1)
+            GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
+            if background is None:
+                self._draw_background()
+            self._setup_camera()
+            self._draw_scene()
+            self._reset_gl()
+        finally:
+            GL.glLineWidth, GL.glPointSize = line, point
+            GL.glLineWidth(1.0)
+            GL.glClearColor(1, 1, 1, 1)
+            fbo.release()
+        rect = QRect(0, 0, W, H)
+        FBO.blitFramebuffer(flat, rect, fbo, rect, GL.GL_COLOR_BUFFER_BIT, GL.GL_NEAREST)
+        flat.bind()
+        GL.glPixelStorei(GL.GL_PACK_ALIGNMENT, 1)
+        data = GL.glReadPixels(0, 0, W, H, GL.GL_RGB, GL.GL_UNSIGNED_BYTE)
+        GL.glPixelStorei(GL.GL_PACK_ALIGNMENT, 4)
+        flat.release()
+        return np.frombuffer(data, np.uint8).reshape(H, W, 3)[::-1]
 
     def orbit_pivot(self, x, y):
         """The point the view rotates about, by the 'Rotate around' setting:
@@ -2465,6 +3638,12 @@ class Viewport(QOpenGLWidget):
 
     def mouseReleaseEvent(self, e):
         pos = e.position()
+        if self.zoom_window_mode and self._box_start is not None and e.button() == Qt.LeftButton:
+            x0, y0 = self._box_start
+            self._press = self._last = None
+            self._end_zoom_window()
+            self.zoom_to_rect(x0, y0, pos.x(), pos.y())
+            return
         press = self._press
         self._press = None
         self._last = None
@@ -2473,10 +3652,15 @@ class Viewport(QOpenGLWidget):
             self.update()
         if press is None:
             return
+        if self._plane_drag is not None:
+            self._end_plane_drag()
+            return
         if self._manip_drag is not None:
             m = self.manipulators[self._manip_drag["i"]] if self._manip_drag["i"] < len(self.manipulators) else None
             self._manip_drag = None
-            if m and m.get("on_done"):
+            if m and not self._moved and m.get("on_click"):
+                m["on_click"]()                          # clicked, not dragged: flip it, like Onshape
+            elif m and m.get("on_done"):
                 m["on_done"]()
             self.update()
             return
@@ -2512,7 +3696,11 @@ class Viewport(QOpenGLWidget):
         if self._moved:
             return
         self.last_click = (pos.x(), pos.y())
-        self.click_pick(self.pick(pos.x(), pos.y()), e.modifiers())
+        pk = self._cycle_pick(pos.x(), pos.y()) or self.pick(pos.x(), pos.y())
+        if self._cycle is not None:
+            self._cycle = None
+            self.status_text = ""
+        self.click_pick(pk, e.modifiers())
 
     def click_pick(self, pk, mods=Qt.NoModifier):
         """What a left click on `pk` (None = empty space) does: an open feature dialog takes it, else it toggles in
@@ -2598,6 +3786,9 @@ class Viewport(QOpenGLWidget):
 
     def mouseDoubleClickEvent(self, e):
         pos = e.position()
+        if e.button() == Qt.MiddleButton:              # double-click the wheel: zoom to fit, as in most CAD
+            self.fit()
+            return
         if self.sketcher:
             self.sketcher.double_click(self, pos.x(), pos.y(), e)
             self.update()
@@ -2628,6 +3819,9 @@ class Viewport(QOpenGLWidget):
         notches = self.wheel_notches(e)                  # a device that only sends pixel deltas still zooms
         if notches == 0:
             return
+        if time.time() - self._last_wheel_push > 0.8:          # one Previous-view step per burst of scrolling
+            self.remember_view()
+        self._last_wheel_push = time.time()
         pos = e.position()
         # high-resolution wheels and touchpads send many small steps, so the zoom follows the amount scrolled,
         # never more than one notch per event, times the zoom speed setting
@@ -2661,21 +3855,36 @@ class Viewport(QOpenGLWidget):
         deg = self.ARROW_STEP_DEG if deg is None else deg
         R = self._anim[1][1] if self._anim else self.cam.R
         Rr, Ru, Rb = R[0], R[1], R[2]
+        pivot = np.zeros(3) if self.orbit_mode == "origin" else self.orbit_pivot(-1e6, -1e6)
+        if self.turntable:              # View > Keep Z up: turn about Z, level the view, stop at straight down/up
+            from .camera import turntable_frame
+            Rn = turntable_frame(R, math.radians(deg) * sign_h, -math.radians(deg) * sign_v)
+            self.rotate_view_about(Rn[2], Rn[1], pivot, duration=0.15)
+            return
         if sign_h:
             M = rot_axis(Ru, math.radians(deg) * sign_h)
         else:
             M = rot_axis(Rr, math.radians(deg) * sign_v)
-        pivot = np.zeros(3) if self.orbit_mode == "origin" else self.orbit_pivot(-1e6, -1e6)
         self.rotate_view_about(M @ Rb, M @ Ru, pivot, duration=0.15)
 
     def refresh_cursor(self):
-        """The cursor for the mouse at rest: the active sketch tool's (cursors.tool_cursor), else the arrow."""
-        tool = getattr(self.sketcher, "tool", "select") if self.sketcher else "select"
+        """The cursor for the mouse at rest: the active sketch tool's (cursors.tool_cursor), else the arrow. While a
+        value is being typed in the sketch (its editor open, not just offered) the arrow, as upstream's
+        Sketcher.cursor()."""
+        sk = self.sketcher
+        ed = getattr(sk, "_editor", None) if sk else None
+        if ed is not None and not ed.property("offer"):
+            self.setCursor(Qt.ArrowCursor)
+            return
+        tool = getattr(sk, "tool", "select") if sk else "select"
         self.setCursor(cursors.tool_cursor(tool))
 
     def keyPressEvent(self, e):
         if self.calibrating is not None and e.key() == Qt.Key_Escape:
             self.calibrating.cancel()
+            return
+        if self.zoom_window_mode and e.key() == Qt.Key_Escape:
+            self._end_zoom_window()
             return
         if self.sketcher and self.sketcher.key_press(self, e):
             self.update()
@@ -2685,14 +3894,28 @@ class Viewport(QOpenGLWidget):
         if k == Qt.Key_QuoteLeft and not self.sketcher and self._cursor_xy:      # Onshape's Select other key
             self.open_select_other(*self._cursor_xy)
             return
+        if k in (Qt.Key_Return, Qt.Key_Enter) and plain:
+            # Enter accepts the open feature, Shift+Enter accepts it and starts another (#140, #163): the dialog
+            # does that when it has the keyboard, but after a click in the view the view has it
+            owner = getattr(self.pick_handler, "__self__", None)
+            if owner is not None and hasattr(owner, "accept") and hasattr(owner, "ftype"):
+                owner.keyPressEvent(e)
+                return
         if k == Qt.Key_Space and plain and not e.isAutoRepeat():
             self.clear_selection()                       # Space: deselect all, even what is off-screen
             self.set_hover_none()
+            owner = getattr(self.pick_handler, "__self__", None)
+            if hasattr(owner, "clear_active"):
+                owner.clear_active()                     # … and in a feature dialog, empty the box being picked for
             return
         if k in self.ARROW_KEYS and plain and not self.sketcher:
             self.rotate_step(*self.ARROW_KEYS[k])
             return
         mods = e.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier | Qt.AltModifier | Qt.MetaModifier)
+        if k in self.ARROW_KEYS and not self.sketcher and mods in (Qt.ShiftModifier, Qt.ControlModifier):
+            # as Onshape: Shift+arrow turns the view 90°, Ctrl+arrow 5°
+            self.rotate_step(*self.ARROW_KEYS[k], deg=90 if mods == Qt.ShiftModifier else 5)
+            return
         if k in self.ARROW_KEYS and mods == (Qt.ControlModifier | Qt.ShiftModifier) and not self.sketcher:
             # Ctrl+Shift+arrow pans, as in Onshape: the model moves the way the arrow points, a tenth of the view
             # (not inside a sketch, where the arrows belong to the sketch)
@@ -2718,6 +3941,11 @@ class Viewport(QOpenGLWidget):
     def event(self, e):
         # touchpad pinch zooms at the fingers
         from PySide6.QtCore import QEvent
+        if e.type() == QEvent.KeyPress and e.key() in (Qt.Key_Tab, Qt.Key_Backtab) and self.sketcher is None \
+                and not (e.modifiers() & (Qt.ControlModifier | Qt.AltModifier)):
+            # Tab steps through what's under the mouse (instead of moving keyboard focus off the view)
+            self.cycle_at_cursor(-1 if e.key() == Qt.Key_Backtab or e.modifiers() & Qt.ShiftModifier else 1)
+            return True
         if e.type() == QEvent.NativeGesture:
             try:
                 if e.gestureType() == Qt.ZoomNativeGesture:
@@ -2730,6 +3958,7 @@ class Viewport(QOpenGLWidget):
         return super().event(e)
 
     def set_hover_none(self):
+        self.hover_xray = False
         if self.hover is not None:
             self.hover = None
             self.hoverChanged.emit(None)

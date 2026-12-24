@@ -1,17 +1,16 @@
 # FreeShape
 
-**A free, offline, Onshape-style parametric CAD program for Windows, Mac and Linux.** Sketch, model, assemble,
-make 2D drawings and sheet-metal flat patterns — all on your own computer, no cloud and no account.
+**Parametric CAD that works like Onshape, but free, offline and yours.** Windows, Mac and Linux, or
+[in your browser (beta)](https://freeshape.github.io/). No cloud, no account, no public-by-default designs.
 
-Geometry is real B-rep solid modelling on the OpenCascade kernel (the same open-source kernel FreeCAD uses),
-so exports are proper STEP solids, and drawings / flat patterns export to DXF for AutoCAD and laser cutting.
+![FreeShape demo: change a number and the part rebuilds, sketch lines that become surfaces and then a solid, a gear train that turns and explodes, stress and heat simulation, and a 2D drawing](docs/images/freeshape_demo.gif)
 
-![FreeShape demo: change a number and the part rebuilds, then a 2D drawing with dimensions](docs/images/freeshape_demo.gif)
+**[⬇ Download the latest release](https://github.com/aceagles/FreeShape/releases/latest)** · **[▶ Try upstream's build in your browser (beta)](https://freeshape.github.io/)** · [User guide](docs/USER_GUIDE.md) · [What's new in 3.4](docs/releases/3.4.0.md)
 
 ## About this fork
 
 This is a fork of [richiewillmott/FreeShape](https://github.com/richiewillmott/FreeShape) by Adam Eagles. It
-keeps everything upstream has, including 2.0, and adds Onshape-style Documents and top-down design. The aim is
+keeps everything upstream has, including 3.4, and adds Onshape-style Documents and top-down design. The aim is
 a version you can host on your own server: see the [roadmap](ROADMAP.md). The rest of this README is
 upstream's, written by Richard Willmott.
 
@@ -21,14 +20,14 @@ upstream's, written by Richard Willmott.
 |---|---|---|
 | Files and versions | One file per Part Studio or Assembly, with named versions inside it. | A Document is a folder of tabs kept under git. Versions, Workspaces branched from a Version and merged tab by tab, links to another Document at a pinned Version. |
 | Top-down design | Derived parts; configurations from a variable table. | Also derived sketches and mate connectors, Variable Studios shared between tabs, editing a part in the context of an Assembly, and a dependency view of what feeds each tab. |
-| References | By index: an edit before a fillet can move it to another edge. | Every face and edge has a stable name built from its feature history, ported from FreeCAD's element map. Fillets and mates stay on the right edge; a missing one fails by name. |
-| Rebuild | In the app's own process. | One worker process per tab, so the window stays responsive and linked tabs update live. `python -m freeshape serve <Document>` serves a Document over local HTTP with a view-only browser viewer. |
-| Surfaces | Offset surface. | Surface and thin bodies on Extrude, Revolve and Sweep; Thicken, Enclose, Fill, Boundary surface, Split with a surface. |
-| Assemblies | Standard mates and relations, patterns, exploded views, bill of materials, interference check. | Also the extras listed below: pin slot and parallel mates, mate limits, Animate, an interference panel, fasteners sized to the hole. |
-| Export | DXF and PDF drawings; STEP, binary STL, BREP. | Also SVG and PNG drawings, 3MF, OBJ, STL resolution options, and DXF from any sketch or flat face. |
-| Releases | 2.0.0 installers; listed in the AM package manager. | Its own installers, built by CI from a `v<version>-fork.<n>` tag, including a `.deb`. Not in the AM package manager. |
+| References | Faces and edges an Extrude or Revolve made are named after their sketch curve; faces other features made (fillet rounds, holes) are found again by geometry, and a drastic edit can need a re-pick. | Every face and edge has a stable name built from its feature history, ported from FreeCAD's element map. Fillets and mates stay on the right edge; a missing one fails by name. |
+| Rebuild | In the app's own process. FreeShape Online (beta) runs the app in a browser on your own computer. | One worker process per tab, so the window stays responsive and linked tabs update live. `python -m freeshape serve <Document>` serves a Document over local HTTP with a view-only browser viewer. |
+| Surfaces | Surface and thin bodies on Extrude, Revolve, Sweep and Loft; Thicken, Enclose, Fill, Constrained surface, Offset surface. | Also Boundary surface and Split with a surface. |
+| Assemblies | Standard mates and relations, sub-assemblies, patterns, exploded views, bill of materials, interference check. | Also the extras listed below: pin slot and parallel mates, mate limits, Animate, an interference panel, fasteners sized to the hole. |
+| Export | DXF and PDF drawings; STEP, binary STL at Coarse, Medium, Fine or Custom resolution, BREP; PNG pictures of the 3D view. | Also SVG and PNG drawings, ASCII STL, 3MF, OBJ, and DXF from any sketch or flat face. |
+| Releases | 3.4.0 installers, `.deb` and Flatpak; FreeShape Online in the browser; listed in the AM package manager. | Its own installers, `.deb` and Flatpak, built by CI from a `v<version>-fork.<n>` tag. No browser build of its own. Not in the AM package manager. |
 
-The fork carries every upstream code change to date. The only upstream changes it lacks are two README edits.
+The fork carries upstream's changes up to 3.4.0 (upstream commit 0793d56).
 
 What else this fork adds:
 
@@ -65,392 +64,113 @@ What else this fork adds:
 
 ### Install this fork
 
-Download the installer for your system from the fork's
-[latest release](https://github.com/aceagles/FreeShape/releases/latest). The steps and first-run warnings are the
-same as in [Download and install](#download-and-install) below.
-
-- **Windows:** `FreeShape-Setup-2.0.0.exe`, or `FreeShape-portable-2.0.0.zip` to run without installing.
-- **Mac (Apple Silicon):** `FreeShape-2.0.0-mac-arm64.dmg`.
-- **Linux:** `FreeShape-2.0.0-x86_64.AppImage`, or on Debian and Ubuntu the `.deb`:
-  `sudo apt install ./freeshape_2.0.0+fork.<n>_amd64.deb`, where `<n>` is the release number.
+Download the file for your system from the fork's
+[latest release](https://github.com/aceagles/FreeShape/releases/latest). The files and first-run steps are those in
+[Install](#install) below; the `.deb` is `freeshape_<version>+fork.<n>_amd64.deb`, where `<n>` is the release
+number. Upstream's own downloads, the AM package and FreeShape Online do not include this fork's additions.
 
 To run it from source or cut a release, see [BUILDING.md](BUILDING.md).
 
-## Why I made it
+## Why
 
-I use Onshape and like how it works — the feature list, the sketcher, the way assemblies and drawings just make
-sense. But it's cloud-only, needs an account and an internet connection, and the free plan makes your designs
-public. The free desktop alternative, FreeCAD, is powerful but I find it awful to use: confusing workbenches,
-fiddly sketching and a steep learning curve for simple jobs.
+Onshape is great to use but cloud-only. FreeCAD is free and local but hard to love. FreeShape sits in between:
+the Onshape workflow — feature list, sketcher, mates, drawings — running on your own computer, on the same
+OpenCascade kernel FreeCAD uses, so you get real B-rep solids and proper STEP files.
 
-I wanted something in between: a CAD program that **works like Onshape** but **runs locally**, is **free**, and
-does the everyday engineering jobs I actually need —
+## What you can do
 
-- design parts for **3D printing** (export STL for the slicer, or STEP),
-- bring in **STEP models** of PCBs and bought-in parts and design around them,
-- put parts together in **assemblies** with proper mates,
-- make **2D drawings** with real dimensions that open in **AutoCAD LT**,
-- design **sheet metal** brackets and enclosures and get **flat-pattern DXFs** for laser cutting.
+- **Part Studios** — constrained sketches (splines, conics, DXF and image import …); extrude, revolve, sweep and loft
+  as solids, surfaces or thin walls; fillets, chamfers, shell, draft, ribs, holes and real ISO threads; surface tools;
+  patterns, mirror, booleans; frames from standard sections with trims, gussets, end caps and a cut list;
+  variables with units, including ones *measured from the model*.
+- **Assemblies** — Onshape-style mates, sub-assemblies, gear / rack / screw relations, a standard parts library
+  (ISO screws, nuts, bearings), exploded views, interference check and bill of materials.
+- **Drawings** — projected, section and detail views, dimensions that follow the model, parts lists and balloons;
+  export **PDF** or **DXF with real AutoCAD dimensions**.
+- **Sheet metal** — flanges, hems, jogs and tabs, exact flat patterns with bend lines, and nesting for laser cutting.
+- **Simulation** — stress, deflection and safety factor under load; temperatures and a heatsink's °C/W.
+- **Configurations, derived parts and version history** — many sizes from one table, and a readable *what changed*
+  between any two versions, shown in 3D.
+- **Import and export** — STEP (with colours), STL both ways (meshes come in as solids you can model on), BREP, and
+  PNG pictures with a transparent background.
+- **Plugins and scripts** — Gridfinity bins, timing pulleys, gears, laser-cut boxes and more, or write your own in
+  Python ([PLUGINS.md](PLUGINS.md)).
+- **In your language** — English, German, Spanish, French, Italian, Japanese, Russian or Simplified Chinese
+  (View ▸ Language).
 
-So I built FreeShape (with a lot of help from Claude, an AI assistant), iterating on it daily while using it on
-real parts.
+| Part Studio | Assemblies | Drawings |
+|:---:|:---:|:---:|
+| ![A part in the Part Studio](docs/screenshot.png) | ![A gear assembly](docs/images/assembly.png) | ![A 2D drawing with dimensions](docs/images/drawing.png) |
+|    **Sheet metal** | **Stress simulation** | **Heat simulation** |
+| ![A sheet metal part and its flat pattern](docs/images/sheet_metal.png) | ![Stress simulation: an aluminium bracket held by its bolt hole, 400 N on its base, coloured by von Mises stress with a safety factor of 2.1](docs/images/simulation_stress.png) | ![Heat simulation: a finned aluminium heatsink with 15 W into its pad, in still air, coloured by temperature, 3.71 °C/W](docs/images/simulation_heat.png) |
 
-## What it does
+## New in 3.4
 
-- **Part Studios** — sketches with constraints and dimensions; extrude, revolve, sweep, loft, fillet, chamfer,
-  shell, draft, holes (ISO clearance / tapped / counterbore / countersink), real modelled ISO threads, patterns,
-  mirror, booleans, split (with planes, curved faces or sketch curves), variables; rollback bar; **folders** in
-  the feature list; STEP import with colours; export to STEP, STL and **BREP**.
-- **Assemblies** — insert parts (linked to their Part Studios), fastened / revolute / slider / cylindrical /
-  planar / ball mates, gear / rack and pinion / screw relations, drag parts through their mates, an Onshape-style
-  move / rotate triad, a standard parts library (ISO screws, nuts, washers, bearings), patterns, exploded views,
-  interference check, bill of materials, STEP export with structure.
-- **Drawings** — first or third angle views with hidden-line removal, projected, isometric, section and detail
-  views, dimensions that follow the model, parts list and balloons, notes, title block; export **DXF with real
-  AutoCAD dimensions** and PDF.
-- **Sheet metal** — flanges, hems, jogs, tabs, convert a plate, exact flat patterns (K-factor), automatic corner
-  reliefs, flat-pattern DXF with bend lines, and nesting on stock sheets for cutting.
-- **Configurations** — many sizes of a part from one table of variables, and derived parts linked from other
-  Part Studios.
-- **Version history** — named versions kept in the file (and one each time you save a change), with a readable
-  *what changed* between any two — features, settings, sketch dimensions, part volumes — and the material added
-  and removed shown in 3D. Restore any version, or open it in a new tab.
-- **Python plugins** — add your own parametric features (with a proper dialog, live preview and expressions) and
-  commands; see [PLUGINS.md](PLUGINS.md). A spur gear feature comes as an example.
-- **Fast to drive** — a **Search tools** box (Ctrl+Space) finds any tool by name, box selection with a Select
-  filter, Space to deselect, arrow keys to turn the view, and smart sketch snapping (see [CHANGES.md](CHANGES.md)).
-- **Feels like Onshape** — view cube, home page with recent projects, mouse controls, dark / light theme,
-  autosave and crash recovery, a Windows installer with file icons.
+- **FreeShape Online (beta)** — [try it in your browser](https://freeshape.github.io/), with nothing to install and no
+  account. It runs completely on your own computer, not on a server, and your files stay on your PC like normal.
+- **Roll the view by dragging** — Shift+right-drag turns the model about the middle of the screen.
+- **Better feature dialogs** — tall ones scroll, picked faces fade as you preview, and lost picks clear in one go.
+- **Sketches that behave** — pull joined lines apart by deleting their join, Equal and Tangent keep your first pick's
+  size and place, and Delete and Fix do only what you'd expect.
+- **Show seam edges**, foldable groups for plugin settings, and fixes for Up to ends, patterns and fillets.
 
-| Part Studio | Assemblies | Drawings | Sheet metal (folded and flat) |
-|---|---|---|---|
-| ![](docs/screenshot.png) | ![](docs/images/assembly.png) | ![](docs/images/drawing.png) | ![](docs/images/sheet_metal.png) |
+[Release notes](docs/releases/3.4.0.md) · [user guide](docs/USER_GUIDE.md) · full history in [CHANGES.md](CHANGES.md).
 
-## What's new in 2.0
+## Install
 
-The biggest update yet — everything below is new since 1.8.5.
+Grab the file for your system from this fork's [latest release](https://github.com/aceagles/FreeShape/releases/latest)
+(upstream's are on [its release page](https://github.com/richiewillmott/FreeShape/releases/latest)):
 
-- **Modelling** — sketch **splines, ellipses and text** (real letter outlines you can extrude or engrave);
-  **"Up to" ends** for Extrude and Revolve (next part, face, part or vertex); **feature patterns and mirror**
-  (repeat a hole or pocket, not just whole parts); draw and dimension **from the edges of the face you're
-  sketching on**; **Split** with any surface — curved faces or sketch curves — and several at once, keeping
-  both sides or just the one each arrow points to.
-- **Configurations and derived parts** — one Part Studio, many sizes from a table of variables (M5 × 20,
-  M6 × 30 …), used by assemblies, drawings and parts lists; bring parts from another Part Studio, kept linked.
-- **Assemblies** — a **standard parts library** (ISO screws, nuts, washers, dowels, bearings, heat-set inserts,
-  M2–M20), **exploded views**, **gear / rack and pinion / screw relations**, and **instance patterns**.
-- **Drawings** — **section views** with hatching, **detail views**, a **parts list** and **balloons**.
-- **Sheet metal** — **hems, jogs, tabs**, **convert a plate** to sheet metal, and **nesting for cutting** (parts
-  laid out on stock sheets, with material use, weight and cost, exported to DXF).
-- **Version history** — named versions kept in the file, a readable **what changed** between any two, with the
-  material added and removed shown in 3D; restore or open any version.
-- **Python plugins** — add your own parametric features and commands ([PLUGINS.md](PLUGINS.md)); a spur gear
-  feature comes as an example.
-- **Navigation** — mouse styles (Onshape, Touchpad, FreeCAD's CAD / Gesture / Blender / SolidWorks …), zoom
-  speed and smoother wheel zoom, **N** squares up to a face, Ctrl+Shift+arrow pans, Shift+E / Shift+W extrude or
-  revolve straight from a sketch, dialogs remember the last folder.
-- **Export** — binary STL (about a fifth of the size).
-- **Fixes** — making a sketch line horizontal / vertical no longer squashes it; a centre rectangle's diagonal no
-  longer shows outside its sketch; and many more (see [CHANGES.md](CHANGES.md)).
-
-See [CHANGES.md](CHANGES.md) for the full history.
-
-## Download and install
-
-Get it from this fork's [**latest release**](https://github.com/aceagles/FreeShape/releases/latest). You don't need
-Python or anything else. Upstream's own installers are on
-[its release page](https://github.com/richiewillmott/FreeShape/releases/latest); they do not include this fork's
-additions.
-
-- **Windows:** `FreeShape-Setup-2.0.0.exe` — run it and follow the installer (it also updates an older version).
-  Or unzip `FreeShape-portable-2.0.0.zip` and run it without installing.
-  Windows SmartScreen may warn the first time because the installer isn't code-signed yet: click
-  **More info → Run anyway**.
-- **Mac (Apple Silicon, M1 or newer):** `FreeShape-2.0.0-mac-arm64.dmg` — open it and drag FreeShape into Applications.
-  It isn't signed by Apple yet, so the first time: right-click FreeShape in Applications → **Open** → **Open**.
-- **Linux:** `FreeShape-2.0.0-x86_64.AppImage` — make it executable and run it:
-  `chmod +x FreeShape-2.0.0-x86_64.AppImage && ./FreeShape-2.0.0-x86_64.AppImage`
-  (or right-click → Properties → "Allow executing as program", then double-click). If it says FUSE is missing, run
-  it with `--appimage-extract-and-run`, or install `libfuse2` (Ubuntu: `sudo apt install libfuse2t64`).
-- **Debian / Ubuntu:** `freeshape_2.0.0+fork.<n>_amd64.deb` — install it with
-  `sudo apt install ./freeshape_2.0.0+fork.<n>_amd64.deb`.
-
-Want to run it from the source code, change it, or build the installers yourself? See **[BUILDING.md](BUILDING.md)**.
-
-## Home page
-
-FreeShape opens on a home page: start a new Part Studio or Assembly, open a file, import a STEP, or click one of
-your **recent** projects — each card shows a picture of the model, where it's saved, when you last had it open and
-its size. Search the list, right-click a card to show it in its folder or remove it, or drag files onto the window.
-The **⌂ Home** button at the top goes back to it (and back to your work again).
-
-## How it works (if you know Onshape, you already know this)
-
-**Navigation** — right-drag to rotate (around the point under the cursor, or the centre of the model when you
-start over empty space — a small blue marker shows the centre of rotation; View → *Rotate around* can make it
-always the model centre or always the origin), middle-drag or Ctrl+right-drag to pan, wheel to zoom at the cursor. The arrow keys turn the view 15° at a time. The view cube works like Onshape's: click a face, edge or corner for that view, the arrows turn the view 90°, the curved arrows roll it, and ▾ lists the named views. `F` zooms to fit,
-`Shift+1…7` = Front, Back, Left, Right, Top, Bottom, Isometric.
-
-**Showing and hiding** — Onshape's keys, in a Part Studio or an Assembly (not inside a sketch): `P` planes,
-`Shift+P` planes, axes and mate connectors together, `K` mate connectors, `Shift+H` sketches, `J` mates (Assembly),
-`Y` hide the selected things or the one under the mouse, `Shift+Y` show all parts, `Shift+I` isolate, `Shift+T`
-make transparent (again to undo; with nothing selected or under the mouse, every part goes solid), `Shift+X` section view.
-
-**Selecting** — hover pre-highlights faces, edges, sketch regions and planes; click to add to the
-selection, click empty space (or press `Space`) to clear. Drag a box on empty space to box-select (left-to-right:
-only what is fully inside; right-to-left: also what it touches), and use the **Select** menu in the top bar to
-choose what can be picked (vertices, edges, faces, solids, sketches, planes). `Ctrl+Space` opens **Search tools**. With one or two things selected, the bottom-right shows area,
-length, radius or the minimum distance between them.
-
-**Sketching** — select a plane or flat face (or not — the dialog will ask) and press **Sketch** (`Shift+S`).
-The view turns to face the sketch plane.
-
-| Tool | Key | Notes |
+| | File | First run |
 |---|---|---|
-| Line | `L` | click-click; lines chain until `Esc` or you click an existing point. Hover a point or midpoint then move level / plumb for a yellow guide; start from an arc's end or hover a circle to snap tangent |
-| Corner / centre rectangle | `G` / `R` | adds horizontal/vertical constraints automatically |
-| Circle | `C` | centre, then radius |
-| 3-point arc / centre-point arc | `A` | |
-| Point | `P` | used for hole centres |
-| Construction toggle | `Q` | toggles selected geometry, or the mode for new geometry |
-| Dimension | `D` | click a line (length), circle (Ø), arc (R), two points (distance — horizontal/vertical depending on where you place it), point + line, or two lines (distance or angle). You can also click a **part's edge or corner** to dimension to it, like Onshape. Type the value; expressions and units work: `25/2`, `1 in`, `10 cm` |
-| Constraints | `I` `H` `V` `E` `T` | coincident, horizontal, vertical, equal, tangent; plus parallel, perpendicular, midpoint, concentric, fix on the toolbar. Select geometry then click the constraint, or click the constraint then the geometry |
-| Use (project) | `U` | project part edges into the sketch (edges seen side-on, like a cylinder's rim, become straight lines) |
-| Trim | | removes a line segment up to its intersections |
-| Sketch fillet | | click a corner where two lines meet, type the radius — the shape keeps its dimensions |
-| Offset | `O` | click a line, arc or circle to offset its whole connected outline; type the distance (negative = inside). The Both sides button (shown while Offset is active) offsets to both sides at once |
-| Slot | | click the two end centres, type the width; or click an existing line, arc or chain and type the width to get a closed slot round it (the chain becomes construction geometry) |
-| Mirror | | select geometry, then click the line to mirror about — the copy stays linked to the original |
-| Insert DXF or SVG | | pick a `.dxf` or `.svg` file; its curves arrive selected and unconstrained, in one undo step. Text, images, hatches and DWG are skipped. Open ends are reported in the status bar |
-| Linear / circular pattern | | select geometry, then click a direction line (copies go towards where you click) or a centre point; type the count and spacing / angle |
+| **Windows** | `FreeShape-Setup-<version>.exe` (or the portable zip) | SmartScreen warning: **More info → Run anyway** |
+| **Mac** (Apple Silicon) | `FreeShape-<version>-mac-arm64.dmg` | Drag to Applications, then right-click → **Open** |
+| **Linux** | `FreeShape-<version>-x86_64.AppImage` | `chmod +x` it and run (`am -i freeshape` installs upstream's build) |
+| **Debian / Ubuntu** | `freeshape_<version>+fork.<n>_amd64.deb` | `sudo apt install ./freeshape_<version>+fork.<n>_amd64.deb` |
+| **Flatpak** (Bazzite, Silverblue, SteamOS, Mint …) | `FreeShape-<version>-x86_64.flatpak` | `flatpak install --user FreeShape-<version>-x86_64.flatpak`, or double-click it |
 
-**Typing sizes as you draw:** right after you finish a line, rectangle, circle or arc, a dimension box pops up — type a value (e.g. `25`, `1/2 in`) and press Enter and the shape snaps to it. For a rectangle you get width, then height. Just keep drawing (or press Esc) to skip it; pressing another tool's key before you type a value skips it and starts that tool.
+- The installers aren't code-signed yet, hence the warnings.
+- The Flatpak isn't on Flathub: update by installing the next release's file the same way, and remove it with
+  `flatpak uninstall io.github.richiewillmott.FreeShape`.
+- If the AppImage says FUSE is missing, run it with `--appimage-extract-and-run` or install `libfuse2`.
+- **Can't install anything?** [FreeShape Online](https://freeshape.github.io/) (beta) runs in Chrome, Edge or
+  Firefox. It runs completely on your own computer, not on a server, and opens and saves files on your PC like normal.
+  It takes about 20–30 seconds to start, and has no simulation yet.
+- To run from source or build it yourself, see [BUILDING.md](BUILDING.md).
 
-Drawing snaps to existing points and curves (adding coincident constraints) and infers horizontal/vertical.
-Geometry is **blue while under-defined and black when fully defined**; conflicting constraints turn red.
-Drag points or curves with the select tool and everything constrained follows. Double-click a dimension to
-edit it. `Del` deletes, `Ctrl+Z` undoes inside the sketch. Closed areas become shaded **regions** — overlapping
-shapes give separate regions, exactly like Onshape.
+When it starts, FreeShape asks GitHub whether there's a newer release and shows a notice if so; nothing is downloaded
+or installed, and *Help* turns it off.
 
-**Variables** — the **(x)** button defines a named value, e.g. `#wall = 3`. Type `#wall` (or `#wall * 2 + 1`) in any
-dimension or feature field; edit the variable later and everything that uses it updates. Variables appear in the
-feature list, so you can define them part-way through and use them in later features.
+## Know Onshape? You already know FreeShape
 
-**Part features** — each opens a floating dialog with a live preview; ✓ (Enter) accepts, ✕ (Esc) cancels.
-Things selected before opening a feature are pre-filled. Extrude and Plane show a **blue arrow you can drag** to set the depth/offset (drag back past the start to flip direction; hold Shift for finer, unsnapped values).
+Right-drag rotates (with `Shift`, it rolls), middle-drag pans, the wheel zooms. Select a plane and press `Shift+S` to
+sketch; `L`, `R`, `C`, `D` draw lines, rectangles, circles and dimensions. `S` opens your tools at the mouse, `Tab` or
+`` ` `` (Select other…) picks what's behind, `P` hides the planes. `Enter` accepts a feature and `Shift+Enter` accepts
+it and starts another. Double-click any feature to edit it, and drag the rollback bar through history. Type `#name` in
+any box to use a variable.
 
-- **Extrude** — New / Add / Remove / Intersect; Blind, Symmetric, Through all; second direction. Cuts
-  automatically go into the material. *Create* chooses **Solid** (closed regions, the default), **Surface** (open
-  or closed sketch curves become a surface body, no solid; Remove, Intersect and the up-to ends are refused) or
-  **Thin** (a wall of the given thickness grown from the curves into a solid; *Mid plane*, *Thickness 1 and 2*,
-  *Flip wall*; thickness 1 is on the right of the curve's direction, outside a closed curve).
-- **Revolve** — around a sketch line, a part edge, or the X/Y/Z axis; full, one direction or symmetric. *Create*
-  offers Solid, Surface and Thin, as Extrude does.
-- **Fillet / Chamfer** — pick edges, or a face to do all its edges.
-- **Shell** — pick faces to remove, inward or outward.
-- **Hole** — at the points and circle centres of a sketch (click the sketch, or pick it in the dialog);
-  "Size of the sketch circles" makes each hole the size you drew it, or use ISO clearance (close / normal / loose fit), ISO tapped (M2–M12, sized to the
-  tap drill), or a custom size; simple, counterbored or countersunk; through or blind with a drill point.
-- **Thread** — real, modelled ISO metric threads (M1.6–M24, coarse pitch) on any round face: pick a hole to tap
-  it (internal thread) or a shaft to thread it (external). The size is detected from the diameter (a Ø5 hole →
-  M6, a Ø6 shaft → M6), or choose it, or set a custom diameter and pitch. Whole face or a set length, left-hand,
-  and a *print clearance* for 3D-printed threads (0.1–0.2 mm usually works). Tapped holes can also be modelled
-  straight from the Hole feature (*Model the thread*). Real threads take a few seconds to build, so plain tapped
-  holes (sized for the tap drill) stay the default — like Onshape.
-- **Sweep** — a profile along a path (connected sketch curves or part edges), e.g. pipes and handles. *Create*
-  offers Solid, Surface and Thin; a thin sweep that is thicker than the path's tightest bend allows says so.
-  Surface bodies are listed in the Parts list under **Surfaces**, have an area and no volume or mass, and are
-  left out of STL, 3MF and OBJ export, of Assembly inserts and of interference checks (STEP and BREP keep them).
-- **Rib** — a web or gusset from open sketch curves (lines and arcs) grown to meet a part, parallel to the sketch plane; set the thickness and direction.
-- **Loft** — blend between two or more profiles on different planes; tick *Straight sides* for a ruled loft.
-- **Boundary surface** — a surface through curves in a U direction and, optionally, curves in a V direction (search
-  for *gordon*, *network surface* or *curve network*). Pick the curves of each direction in order; with U curves
-  only it also works on OpenCascade 7.9, V curves need 8.0. It is a surface Loft saved with a marker, so its face
-  names match the same Loft's. It does not match tangent to neighbouring faces (use *Fill* for that).
-- **Loft end conditions, guides and sweep control** — a Loft's start and end can be *Normal to profile*, *Tangent
-  to profile* or *Match tangent* (continuing the faces beside the profile), each with a signed magnitude. Tick
-  *Guides and continuity* to pick guide curves; **guides need OpenCascade 8.0 or newer** and cannot be combined with
-  end conditions. *Closed* lofts back to the first profile, a point can end a loft, and *Create = Surface* lofts
-  curves into a surface body. A Sweep's *Profile control* is None, *Keep profile orientation* (the end stays parallel
-  to the start) or *Lock profile direction* along a picked direction. Not included: *Match curvature*, and tangent
-  match on a Boundary surface. `scripts/smoke/sy7_loft.py` runs the whole route in the real window.
-- **Draft** — tilt faces by an angle from a neutral plane, for moulded or 3D-printed parts.
-- **Split** — cut parts in two with a plane or flat face; keep both sides or one. **Split with a surface**: pick a
-  surface part and it cuts as drawn, so it must pass completely through the part (otherwise Split says so); tick
-  *Keep tools* to keep the surface, or pick one of its faces to use the extended face (or *Trim to face
-  boundaries* to use it as it is).
-- **Move** — move and/or rotate parts (or imports), optionally keeping the original as a copy.
-- **Plane** — offset, plane + point, line + angle, point + edge normal, three points, mid plane, curve + point or
-  tangent; *Automatic* picks the type from your selection.
-- **Delete face / Move face / Offset surface** — remove fillets, chamfers, bosses and holes from imported parts
-  (heal, cap or leave open), push or pull flat faces, or make a surface a set distance from faces.
-- **Thicken** — turn surfaces or faces into a solid, on one or both sides or about the middle; tick *Keep tools* to
-  keep the surfaces. A solid's face adds to it, a surface makes a new part.
-- **Enclose** — make a solid from surface parts, faces and planes that surround a volume (they may overlap); tick
-  *Keep tools* to keep the surfaces. Search for it as *stitch*, *sew* or *knit*.
-- **Fill** — make a surface across a closed ring of edges and sketch curves, to patch or cap a hole. Each model edge
-  can be set to *Tangency*, which aims the fill along the face beside it (a target, not a guarantee); guide points
-  pull it through them. *Add* sews it to the surface parts in scope and makes a solid if they enclose a volume.
-  Search for it as *patch*, *cap hole* or *fill surface*.
-- **Surfaces to solids** — Thicken, Enclose and Fill take a surface model to a solid; `scripts/smoke/sy3_solidify.py` runs the whole
-  route in the real window (a fender surface thickened, six squares enclosed to a cube, a box's open top filled).
-- **Mirror**, **Linear pattern**, **Circular pattern** — of parts.
-- **Boolean** — union, subtract, intersect parts.
-- **Import STEP / BREP** and **Export STEP / STL / BREP** (whole studio, or selected parts from the Parts list).
-
-**Feature list** — double-click to edit any feature; the model rolls back while you edit and everything
-after it regenerates when you accept. Right-click for rename, suppress, roll to here, hide/show, delete, and
-**Add to new folder** to group features that sit next to each other (collapse a folder with its arrow; right-click
-a folder to rename, suppress all, ungroup or delete it; drag features in and out).
-Drag the blue **rollback bar** to see the model at any point in history; new features are inserted at the bar.
-Features that fail to regenerate turn red — hover them for the reason. Hover or click a feature to see what it
-made highlighted on the model (its faces, or a sketch's curves), like Onshape.
-
-**Parts list** — right-click for rename, colour, hide/isolate, mass properties and per-part export. Select several
-parts (here or in the 3D view) and right-click to hide, isolate, export or **Auto colour** them all at once.
-
-**Measure** — select anything and its size shows bottom-right: face area, edge length and radius, part volume,
-mass and centre of mass. Select two things for the minimum distance, the X/Y/Z offsets, and the angle between them.
-
-**Section view** — the section button (or Shift+X) slices the model so you can see inside. Pick the Top / Front /
-Right plane, or select a face first to cut exactly there; drag the slider or type an offset, and tick *Flip* for the
-other side.
-
-**Big imports** — large STEP files are read in the background with a progress window (and a Cancel button), so
-FreeShape doesn't freeze while it works; the view stays quick even with hundreds of parts.
-
-**Imported colours** — STEP files keep their part names and colours, including models where only some faces are
-coloured; the colours stay on those faces after later features like fillets and cuts.
-
-**Autosave and recovery** — open documents are saved in the background every minute. If FreeShape closes
-unexpectedly, the next start offers to bring back your unsaved work. (Running two FreeShape windows at once is fine.)
-
-**Dark mode** — View → Theme. **Shiny surfaces** (Onshape-style highlights) — View → Shiny surfaces. **Recent files** — Document → Open recent.
-
-## Assemblies
-
-Click **+** at the bottom left and choose **Create Assembly** (or Document → New Assembly, Ctrl+Shift+N). An assembly
-tab puts parts together and lets them move the way the real thing would — like Onshape's Assembly tab.
-
-- **Insert** (`I`) — pick parts from any open Part Studio tab (or a whole Part Studio at once), or from a `.fshape`
-  or STEP file. Parts from Part Studios stay **linked**: change the part in its tab and the assembly updates when
-  you come back to it. The first part inserted is **fixed** (⚓); everything else can move.
-- **Drag** a part with the left mouse button to move it. Mated parts move only the way their mates allow — drag
-  the arm of a hinge and it swings round the pin. If nothing in a mated group is fixed, the whole group slides.
-- **Move / rotate triad** — click a part and a triad appears where you clicked, like Onshape's: drag an **arrow**
-  to slide along that axis, the **ring** at its end to turn about that axis (hold Shift for 15° steps), a
-  **square** to slide in that plane, or the **ball** to move freely. The distance or angle shows while you drag —
-  just type a number and press Enter to set it exactly (no need to click the box). Mates still apply (a hinged part turns about its hinge). Esc or a
-  click on empty space hides it.
-- **Mates** — pick a mate type, then click one thing on each part: a flat face, a round face (the end nearest
-  your click), a circular edge (its centre) or a straight edge. The second part jumps into place, with a live
-  preview; **Flip** turns it the other way round, **⟳ 90°** turns it a quarter, and there's an offset and angle.
-
-  | Mate | Key | Motion left |
-  |---|---|---|
-  | Fastened | `Shift+F` | none |
-  | Revolute | `Shift+R` | rotation about the axis |
-  | Slider | `Shift+L` | sliding along the axis |
-  | Cylindrical | | sliding and rotation along the axis |
-  | Planar | | sliding and turning on the plane |
-  | Ball | | rotation about a point |
-
-  A mate that can't hold together with the others turns red and is left out, so the rest still works.
-  Right-click mates to edit, suppress or delete them; selecting a mate shows its connectors in the view.
-- **Instances** — right-click for rename, fix / unfix, hide, isolate, colour, **Move / rotate** by exact amounts,
-  duplicate, open its Part Studio, mass properties and the degrees of freedom it has left.
-- **Interference check** — shows in red where parts overlap, with the overlap volume.
-- **Interference detection** — the toolbar button opens a panel listing each pair of overlapping parts, with the
-  volume and size. Click a row to select the pair, frame the overlap and ghost it. *Include standard content*
-  (ticked by default) brings Standard parts in; thread fits between a fastened screw and its hole go in the
-  *Expected (threads)* group and are not counted. A change to the model greys the list until you check again.
-- **Bill of materials** — each different part with its quantity, volume and mass; copy it or save it as CSV.
-- **Export** — STEP keeps the assembly structure, part names and colours; STL is one mesh; BREP is the exact
-  OpenCascade geometry (no names or colours).
-
-Assemblies save as `.fasm`. The file links to the Part Studio files and also keeps a copy of every part, so it
-still opens if a Part Studio file goes missing (it says so, and shows the saved copy). Try it with
-`examples/hinge.fasm`.
-
-**Tabs** — each tab along the bottom is a Part Studio or an Assembly. **Import STEP** and **Open** put the file in a new tab (or reuse the current tab if it's empty); **+** adds a new Part Studio or Assembly (Ctrl+N for a Part Studio). Drag tabs to reorder, double-click to rename, right-click for rename / duplicate / close, or middle-click / Ctrl+W to close. To bring a STEP into the model you're working on instead, use Document → *Import STEP into this tab*.
-
-Part Studios save as `.fshape`, and older `.fcad` files still open (plain JSON of the feature history — imported STEP data is embedded).
-
-## Sheet metal
-
-1. Sketch the outline of the sheet (e.g. a rectangle), then **Sheet metal**: pick the region and set the
-   thickness, inside bend radius and K-factor (0.44 is right for most steel and aluminium).
-2. **Flange**: click the edges to bend up, set the length (measured to the outside of the bend) and angle.
-   *Outside the edge* makes the part grow by the bend; *inside the edge* keeps the outline size. Tick *Bend the
-   other way* to bend down. Flanges can go on the ends of other flanges.
-3. Add holes and cut-outs with the normal tools (sketch on a face + extrude cut, or Hole).
-4. **Flat pattern** shows it unfolded; **Export flat pattern (DXF)** gives the laser-cutting file: outline on
-   layer CUT, dashed bend lines on layer BEND with "UP 90° R1.5" notes. Right-click the part for the same, or
-   for a drawing of the flat pattern.
-
-Where two bends meet at a corner, a **corner relief** (a square notch, 1.5 × thickness by default) is cut
-automatically so the corner folds cleanly; turn it off or change its size in the Sheet metal feature.
-
-The flat is exact: each bend uses *angle × (radius + K × thickness)* of sheet. Not yet: hems, jogs, rolled /
-conical sheet, and cuts that cross a bend (they're left out of the flat).
-
-## Drawings
-
-Click **+** → **Create Drawing…** (or Document → New Drawing, or right-click a part → *Create drawing…*). Pick
-what to draw — one part, every part in a Part Studio, or a whole Assembly — the sheet size (A4–A0), and the
-projection: **first angle** (ISO / BS 8888, UK & Europe) or **third angle** (ANSI). FreeShape lays out the front,
-plan, side and isometric views at the biggest standard scale that fits, with a border and a title block.
-
-- **Views** are worked out from the 3D model with hidden-line removal: visible edges thick, hidden edges dashed,
-  centre marks on holes (hidden edges start off on very busy views like gears — right-click a view to show
-  them). Complex parts show a quick version first while the exact views are worked out. **Insert view** adds another (front / top / side / back / bottom / isometric, any scale);
-  **Projected view** — pick a view, then click beside it for the view from that side (off a corner gives an
-  isometric). Projected views stay lined up with the view they came from; drag views to move them.
-- **Dimension** (`D`): click an edge then empty space for its length, two parallel edges for the distance
-  between them (a cylinder's two outline edges give its Ø), a hole's edge for its Ø (an arc gives R), or two
-  points — corners or hole centres — or a point and an edge; then click where the dimension goes (above/below for
-  horizontal, left/right for vertical). Double-click one to add text before/after it (e.g. `4× `, ` THRU`),
-  set decimal places, or change its direction.
-- **Dimensions follow the model**: change the part in its Part Studio and the drawing updates with the new
-  sizes when you come back to it. If an edge disappears, its dimension turns red.
-- **Notes** (`N`), and **Sheet** for the size, scale, projection and title block (title, drawing number,
-  revision, drawn by, date, company, material, general tolerances).
-- **Export DXF** — AutoCAD DXF with real AutoCAD dimensions (grip-edit or restyle them in AutoCAD), Arial
-  text and layers (VISIBLE, HIDDEN, CENTER, DIM, NOTE, BORDER, TITLE …), at paper size or with the views at
-  true 1:1 size. **Export PDF** — vector, at the exact sheet size, ready to print.
-
-Drawings save as `.fdwg` and keep a copy of the model, so they still open if the Part Studio is missing.
-
-## Scripting
-
-Everything the UI does goes through a small Python API, so models can be generated from code.
-See `examples/make_bracket.py`. Inside the app, **plugins** add features and commands, and **Document ▸ Plugins ▸
-Run a Python script…** runs a script against the open Part Studio — both are described in [PLUGINS.md](PLUGINS.md).
+Everything else — every tool, key and option — is in the **[user guide](docs/USER_GUIDE.md)**. Option-by-option
+progress against Onshape is tracked in [FEATURE_PARITY.md](FEATURE_PARITY.md).
 
 ## Honest limits
 
-This is a capable hobby/prototyping tool, not a replacement for Onshape:
+FreeShape is a capable tool for hobby, prototyping and small-business work, not a drop-in Onshape replacement:
 
-- **No FeatureScript.** Sheet metal covers flanges, corner reliefs and flat patterns, not hems or jogs. Assemblies are one level deep (no sub-assemblies yet), and
-  there are no gear / rack / screw relations, mate limits or exploded views.
-- Drawings have no section, detail or broken views, angle dimensions, hole tables, GD&T or multiple sheets yet.
-- **No real-time collaboration, branching or cloud storage** (it is deliberately local).
-- **Reference tracking is geometric**: after an upstream edit, later features re-find their faces, edges and
-  regions by position and shape. That handles resizing and most edits well, but a drastic topology change can
-  make a later feature lose its reference (it turns red and you re-pick it). Onshape's persistent naming is
-  more robust here.
-- The sketch solver is a numerical least-squares solver: it is fine for typical sketches (tens of entities),
-  not for huge ones.
-- Default units are millimetres.
+- no FeatureScript (Python plugins and scripts instead), and no flexible sub-assemblies or mate limits yet;
+- simulation is one part at a time, linear static stress and steady heat — no assemblies, contact or vibration yet;
+- no real-time collaboration or cloud (on purpose);
+- faces and edges an Extrude or Revolve made are tracked by name, like Onshape's (after the sketch curve each came
+  from), and sketch regions by the curves around them, so resizing, holes, notches or a line drawn into a sketch
+  afterwards carry through. Faces other features made (fillet rounds, holes) are still re-found by geometry, so a
+  drastic change can occasionally make a feature on them need re-picking: a fillet or chamfer then keeps the edges
+  it can still find and turns orange, other features turn red, rather than using the wrong edge.
+
+The full list is in the [user guide](docs/USER_GUIDE.md#honest-limits).
 
 ## Licence
 
-FreeShape is free software: you can redistribute it and/or modify it under the terms of the
-**GNU General Public License version 3** (or any later version) — see [LICENSE](LICENSE).
-In short: use it for anything, share it, change it — and if you share a changed version, share its source code
-under the GPL too.
+Free software under the **GNU GPL v3** — use it for anything, share it, change it; if you share a changed version,
+share its source too. See [LICENSE](LICENSE). Built on OpenCascade and Qt / PySide6
+([THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)).
 
-Copyright © 2026 Richard Willmott.
-
-It is built on open-source libraries — notably the OpenCascade geometry kernel (LGPL) and Qt / PySide6
-(LGPL); see [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+Copyright © 2026 Richard Willmott. Made with a lot of help from Claude.

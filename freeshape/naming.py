@@ -19,6 +19,9 @@ the helper (`OP_FOR`) and the feature id as the tag.
 """
 from __future__ import annotations
 
+import math
+import re
+import weakref
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -639,3 +642,206 @@ def name_sketch(regions, history, edges, tag) -> NamedShape:
     if not regions:
         return NamedShape(None, {})
     return name_result(K.compound(regions), history, seeds, tag, op=None)
+
+
+# --------------------------------------------------------------------------- split pieces (ported from upstream)
+
+# An op-less modification fragment: what `name_sketch` (the only caller of `name_result` with op=None) writes on
+# an edge the sketch split rebuilt or cut in pieces, `;:M` / `;:M2` / ... under the sketch's tag (§ 4 "An edge is
+# split"). Nothing else names without an op code, so dropping these fragments gives the name of the whole curve.
+_SPLIT_FRAGMENT = re.compile(r";:M(\d*);:H([^;:,]+):([0-9a-f]+),([A-Z])")
+
+
+def unsplit(name: str) -> str:
+    """`name` with every sketch-split piece fragment taken out: the name the element would have had if the curve
+    it came from had not been cut in pieces. Two pieces of one split edge (and the edge before it was split) give
+    the same text. The tag postfix length of each later fragment counts only that fragment's own text, so the
+    rest of the name stays well formed."""
+    def drop(m):
+        return "" if int(m.group(3), 16) == len(f";:M{m.group(1)}") else m.group(0)
+    prev = None
+    while prev != name:
+        prev, name = name, _SPLIT_FRAGMENT.sub(drop, name)
+    return name
+
+
+def split_pieces(named: "NamedShape", name: str, letter=None) -> list:
+    """Upstream's "fillet both pieces of a split edge" on the element map: the elements of `named` that are
+    pieces of the element `name` referred to, [(sub-shape, its name)], because a curve of the sketch they come
+    from was cut in pieces (a notch drawn across an edge) or joined back since the name was made. Empty when the
+    name itself is still there (resolve it exactly) or nothing shares its origin. Only for a name whose exact
+    element is gone; the caller still decides whether to accept the pieces (same line or circle) and marks the
+    feature recovered. Never a nearest guess: every piece returned descends from the same sketch curve."""
+    if named is None or not name or named.shape_of(name) is not None:
+        return []
+    letter = letter or (name.rsplit(",", 1)[-1] if "," in name else None)
+    want = unsplit(name)
+    out = []
+    for sub, nm in named.named(letter) if letter in KINDS else []:
+        if nm != name and unsplit(nm) == want:
+            out.append((sub, nm))
+    return out
+
+
+# --------------------------------------------------------------------------- names saved by upstream FreeShape
+
+def is_foreign_name(name) -> bool:
+    """Is this a reference name upstream FreeShape (v3.x, Onshape-style heuristic naming) saved, rather than an
+    element-map name of ours? Ours always carry a tag postfix (`;:H`); upstream's look like `F2|F1.e3`,
+    `F2|start` or `A&B` and never do. Detected by shape, not by file version: both call their format 2."""
+    return isinstance(name, str) and bool(name) and TAG not in name
+
+
+def strip_foreign_names(obj) -> int:
+    """Turn every reference in `obj` (feature params: nested dicts and lists) that carries an upstream-style name
+    into a legacy reference, by dropping the name, in place. A legacy reference is matched by its signature and
+    its feature marked recovered (docs/reference/element-naming.md, section 6), which is the nearest we can come
+    to what upstream's name meant. Returns how many names were dropped."""
+    n = 0
+    if isinstance(obj, dict):
+        if "part" in obj and is_foreign_name(obj.get("name")):
+            obj.pop("name")
+            n += 1
+        for v in obj.values():
+            if isinstance(v, (dict, list)):
+                n += strip_foreign_names(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            if isinstance(v, (dict, list)):
+                n += strip_foreign_names(v)
+    return n
+
+
+# --------------------------------------------------------------------------- upstream's naming API, adapted
+#
+# Upstream FreeShape names faces with a heuristic (naming.Names, carried to later features by matching surface
+# and box). That model and ours both write a reference's `name` and both keep `state.names`, with different
+# grammars and types, so they cannot run side by side (merge card 1). Upstream code that merged cleanly still
+# calls the names below; each answers from our element map instead. `carry`, `note` and `note_sweep` do nothing:
+# our names are made by each feature's runner (features.name_feature) and stored through ModelState.set_named,
+# and upstream's carry would overwrite state.names with records of another type.
+
+_REG: "weakref.WeakValueDictionary[int, NamedShape]" = weakref.WeakValueDictionary()
+_KIND_LETTER = {"face": FACE, "edge": EDGE, "vertex": VERTEX, FACE: FACE, EDGE: EDGE, VERTEX: VERTEX}
+
+
+def register(named: "NamedShape"):
+    """Note `named` as the element map of its shape, so `lookup(shape)` finds it. ModelState.set_named calls this
+    for every part's map; the entry goes when the map does."""
+    if named is not None and named.shape is not None:
+        _REG[hash(named.shape)] = named
+    return named
+
+
+def lookup(shape) -> "NamedShape | None":
+    """The registered element map of `shape` (a NamedShape is returned as it is), or None."""
+    if shape is None:
+        return None
+    if isinstance(shape, NamedShape):
+        return shape
+    rec = _REG.get(hash(shape))
+    return rec if rec is not None and rec.shape is not None and rec.shape.IsSame(shape) else None
+
+
+def sub_name(shape, sub, kind):
+    """The element-map name of one face / edge / vertex `sub` of `shape` (a shape or its NamedShape), or None."""
+    try:
+        rec = lookup(shape)
+        return rec.name_of(sub) if rec is not None else None
+    except Exception:
+        return None
+
+
+def face_name(shape, face):
+    return sub_name(shape, face, "face")
+
+
+def edge_name(shape, edge):
+    return sub_name(shape, edge, "edge")
+
+
+def named(shape, name, kind):
+    """The faces (or edges, vertices) of `shape` (a shape or its NamedShape) with that name: the one element whose
+    name it is, or, when that is gone, every piece of it a sketch split made (split_pieces). [] when the shape
+    has no map or nothing has the name -- the caller reports the lost reference (ADR 0003)."""
+    rec = lookup(shape)
+    if rec is None or not name:
+        return []
+    letter = _KIND_LETTER.get(kind)
+    hit = rec.shape_of(name)
+    if hit is not None:
+        k = _kind_of(hit)[0]
+        return [hit] if letter is None or k == letter else []
+    return [s for s, _ in split_pieces(rec, name, letter)]
+
+
+def carry(state, before):
+    """Upstream's pass of face names to the next feature. Not used here: see the section comment."""
+    return None
+
+
+def note(state, rec):
+    """Upstream's note of a feature's tool body for carry. Not used here."""
+    return None
+
+
+def note_sweep(state, fid, body, p, normal=None, axis=None):
+    """Upstream's naming of an Extrude / Revolve body. Not used here: run_extrude / run_revolve name their result
+    through name_feature with OP_EXTRUDE / OP_REVOLVE."""
+    return None
+
+
+# --------------------------------------------------------------------------- sketch curve locator (from upstream)
+
+class CurveLocator:
+    """Which sketch curve a point (u, v) of the sketch lies on (None: none within a hair)."""
+
+    def __init__(self, sk):
+        owners, starts, ends = [], [], []
+        for eid, e in sk.entities.items():
+            if e.get("construction") or e["type"] in ("point", "image", "text"):
+                continue
+            try:
+                pts = np.asarray(sk.polyline(eid, 64), float).reshape(-1, 2)
+            except (KeyError, IndexError, ValueError):
+                continue
+            if len(pts) < 2:
+                continue
+            starts.append(pts[:-1])
+            ends.append(pts[1:])
+            owners += [eid] * (len(pts) - 1)
+        self.owners = owners
+        if not owners:
+            return
+        A, B = np.vstack(starts), np.vstack(ends)
+        self.A, self.AB = A, B - A
+        self.L2 = np.maximum((self.AB * self.AB).sum(axis=1), 1e-18)
+        self.lo = np.minimum(A, B).min(axis=0)
+        size = float(np.ptp(np.vstack([A, B]), axis=0).max()) or 1.0
+        # a curve's polyline is within about 1/1000 of the sketch's size of the curve (64 steps round a circle as
+        # big as the sketch); a point is matched to the nearest curve within twice that
+        self.tol = 2e-3 * size + 1e-6
+        n = max(1, min(256, int(math.sqrt(len(owners))) * 2))
+        self.cell = size / n + 1e-12
+        self.grid = {}
+        c0 = np.floor((np.minimum(A, B) - self.tol - self.lo) / self.cell).astype(int)
+        c1 = np.floor((np.maximum(A, B) + self.tol - self.lo) / self.cell).astype(int)
+        for i in range(len(owners)):
+            for gx in range(c0[i, 0], c1[i, 0] + 1):
+                for gy in range(c0[i, 1], c1[i, 1] + 1):
+                    self.grid.setdefault((gx, gy), []).append(i)
+
+    def find(self, uv):
+        if not self.owners:
+            return None
+        uv = np.asarray(uv, float)
+        g = np.floor((uv - self.lo) / self.cell).astype(int)
+        near = self.grid.get((int(g[0]), int(g[1])))
+        if not near:
+            return None
+        near = np.asarray(near)
+        a, ab = self.A[near], self.AB[near]
+        t = np.clip(((uv - a) * ab).sum(axis=1) / self.L2[near], 0.0, 1.0)
+        d = np.linalg.norm(a + ab * t[:, None] - uv, axis=1)
+        k = int(np.argmin(d))
+        return self.owners[near[k]] if d[k] <= self.tol else None

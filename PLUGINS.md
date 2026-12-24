@@ -8,8 +8,7 @@ Extrude or Fillet) and **commands** (run once from the Plugins menu).
 **Document ▸ Plugins ▸ Manage plugins…** shows what's installed. From there:
 
 - **Install plugin file…** copies a `.py` file into your plugins folder.
-- **Add the examples** installs the two examples that come with FreeShape: a *Spur gear* feature and a *Part
-  weights* command.
+- **Add the examples** installs the examples that come with FreeShape (below).
 - **Open plugins folder** opens the folder, so you can put files there yourself.
 - **Reload** picks up changes after you edit a plugin.
 
@@ -21,6 +20,22 @@ Plugin features appear under the **jigsaw button** on the Part Studio toolbar an
 Commands appear in the same menus.
 
 > Plugins are ordinary Python and run with the same rights as FreeShape. Only install plugins you trust.
+
+## The examples
+
+![Gridfinity bin, timing pulley, Lighten and laser-cut box](docs/images/plugins.png)
+
+| | |
+|---|---|
+| **Gridfinity bin / baseplate** | Bins for the Gridfinity storage system (42 mm grid, 7 mm height units): size, height, dividers, stacking lip, magnet holes. Or a baseplate for them. |
+| **Timing pulley** | GT2 (2 / 3 mm) and HTD (3M / 5M) pulleys from the number of teeth, with flanges, a hub, a bore, an M3 grub screw hole and a print clearance. |
+| **Spur gear** | Involute spur gears from the module and number of teeth. |
+| **Lighten (pockets)** | Pick flat faces: triangle (isogrid), hexagon or circle pockets, through or to a depth, with ribs of a set width and a solid border round the edges and every hole. |
+| **Laser-cut box** | Six finger-jointed panels from the size and sheet thickness, with or without a lid, assembled or laid flat. **Export flat panels as DXF…** writes them for the laser cutter. |
+| **Batch export parts…** | Every part (or the selected ones) to its own STL and / or STEP file, named after the part. |
+| **Part weights…** | Volume, area and weight of parts in common materials. |
+
+They're ordinary plugins, so they're also good starting points for your own.
 
 ## A first plugin
 
@@ -56,8 +71,10 @@ def register(api):
 | `api.info(name, version, description)` | What the Plugins window shows. |
 | `api.add_feature(id, label, build, fields=[], boolean=True, help="")` | A parametric feature. `build(ctx)` returns a solid or a list of solids, which are added to the model with the chosen New / Add / Remove / Intersect. With `boolean=False` the result is always new parts. If `build` changed parts itself (see `ctx.replace_part`), return `None`. |
 | `api.add_command(label, run)` | A menu command. `run(ctx)` gets a command context (below). |
+| `api.on_ready(callback)`, `api.on_shutdown(callback)` | Run alongside the app (below). |
+| `api.host` | The running app: its open documents (below). |
 | `api.geom` | The geometry functions (`freeshape.api`, below). |
-| `api.version` | The plugin API version (1). |
+| `api.version` | The plugin API version (3). |
 
 ### Dialog fields
 
@@ -71,6 +88,14 @@ def register(api):
 | `api.text(key, label, default="")` | Text. |
 | `api.select(key, label, kinds, multi=True)` | Things to click. Kinds can be `face`, `edge`, `vertex`, `part`, `plane`, `axis` or `region` (sketch regions). |
 | `api.note(text)` | A line of help. |
+| `api.group(label, fields, collapsed=False)` | A heading that folds its fields away and back, for a feature with many settings. `collapsed=True` starts it folded; after that the dialog remembers how it was left. Fields outside a group are always shown. |
+
+```python
+api.add_feature("plate", "Stair plate", build, fields=[
+    api.number("w", "Width", 40),
+    api.group("Pins", [api.check("pins", "Add pins"), api.number("pin", "Pin size", 3)], collapsed=True),
+])
+```
 
 ### The feature context, `build(ctx)`
 
@@ -96,6 +121,62 @@ def register(api):
 | `ctx.message(text)`, `ctx.ask_number(label, value)` | Talk to the user. Messages can be simple HTML. |
 | `ctx.add_shape(shape, name)` | Put a solid into the Part Studio. It is added as an imported feature, so it can be undone and is saved. |
 | `ctx.add_feature(type, **params)` | Add any feature, built-in or a plugin's: `ctx.add_feature("washer", od=30)`. |
+
+### Running alongside the app: `on_ready`, `on_shutdown` and `api.host`
+
+Some plugins do more than add features and commands. They might run a small server that other programs (or an
+AI assistant) talk to. Start that kind of thing in `on_ready`, never in `register()`, and stop it in `on_shutdown`:
+
+```python
+def register(api):
+    server = MyServer()
+
+    @api.on_ready
+    def start(host):
+        server.start()             # the window is up and its first document is open
+
+    @api.on_shutdown
+    def stop(host):
+        server.stop()              # FreeShape is closing, or the plugin is being reloaded
+```
+
+`on_ready` runs once the main window is showing and its first document is open. If the plugin is installed or
+reloaded while FreeShape is running, it runs straight away. **Reload** calls every `on_shutdown` first, then
+loads the plugins again. If a callback raises an error, the Plugins window shows it and the other plugins carry on.
+
+Callbacks run on the app's main (Qt) thread, like everything else that touches documents. A server running on
+its own thread has to hand its work back to the main thread, for example with a `QTimer.singleShot(0, …)`.
+
+`host`, also available as `api.host`:
+
+| | |
+|---|---|
+| `host.ready` | True between `on_ready` and `on_shutdown`. |
+| `host.documents(kind=None)` | The open documents, in tab order. `kind` can be `"studio"`, `"assembly"` or `"drawing"`. |
+| `host.active_document()` | The document in the current tab. |
+| `host.activate(doc)` | Switch to that document's tab. |
+| `host.open(path, allow=None)` | Open a `.fshape`, `.fasm` or `.fdwg` file, or switch to it if it's already open. Returns the document. Problems raise an error rather than showing a message. `allow` is explained below. |
+| `host.new_document(kind="studio", name=None)` | A new empty Part Studio or assembly in its own tab. |
+| `host.context()` | A command context (above) for the current tab, with `add_feature`, `add_shape`, the selection and so on. |
+
+A document is the same object for as long as its tab is open, so you can keep hold of it and compare with `is`.
+Its `.uid` is saved in the file, so two copies of one file share it. Opening a file while the current tab is an
+untouched, empty Part Studio reuses that tab, just as **Open** does in the app.
+
+Assemblies and drawings read the Part Studios and assemblies they link to from disk. To keep a plugin inside a
+folder, pass `allow`, a function that takes a full path and returns True or False:
+
+```python
+def in_workspace(path):
+    return os.path.normcase(path).startswith(os.path.normcase(WORKSPACE + os.sep))
+
+doc = api.host.open(path, allow=in_workspace)
+```
+
+FreeShape asks about the file itself (refusing it raises `PermissionError`) and about every linked file it would
+read to open it. A refused link isn't read: that part shows the copy saved in the assembly or drawing, with an
+error on it, as if the file were missing. It stays refused when the document rebuilds later, until someone opens
+that file from the app. Documents already open in a tab are used as they are, without asking.
 
 ## Geometry (`freeshape.api`)
 

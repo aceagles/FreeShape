@@ -46,16 +46,20 @@ export interface ExportRoot {
   max_bytes: number
 }
 
-/** A read-only file root the server lists (GET /files, I11.2): `files` is how many STEP files its index holds, `max_upload` the largest the server imports. */
+/**
+ * A read-only file root the server lists (GET /files, I11.2): `files` is how many STEP files its index holds. `max_upload` repeats the
+ * reply's own `max_upload` for clients older than FS-78; it is the limit of an upload, not of the root's files, which have none.
+ */
 export interface FileRoot {
   name: string
   files: number
   max_upload: number
 }
 
-/** The reply of GET /files: the read-only roots to browse and the export roots to save into. */
+/** The reply of GET /files: the read-only roots to browse, the largest upload from a device the import route takes (absent from a server older than FS-78) and the export roots to save into. */
 export interface FilesReply {
   roots: FileRoot[]
+  max_upload?: number
   export_roots: ExportRoot[]
 }
 
@@ -135,7 +139,7 @@ export interface ImportReply {
 /**
  * Imports a file root's entry (I11.2): the body is {root, entry} and nothing else, as the server takes it. `newTab` makes a new
  * Part Studio named after the file (new_tab=1) instead of adding to `tab`. A refusal is an ApiError (404 gone, 409 changed on disk,
- * 413 too big, 415 not STEP or BREP, 423 read-only).
+ * 413 over 2 GiB, the most a Document holds; 415 not STEP or BREP, 423 read-only). The upload limit does not apply: the file is on the server.
  */
 export function importEntry(doc: string, tab: string, root: string, entry: string, newTab: boolean): Promise<ImportReply> {
   return json<ImportReply>('POST', `${tabPath(doc, tab)}/import${newTab ? '?new_tab=1' : ''}`, { body: { root, entry } })
@@ -157,18 +161,19 @@ export const isBrepName = (name: string): boolean => isImportName(name) && !isSt
 export const isImportName = (name: string): boolean => IMPORT_EXTENSIONS.some((x) => name.toLowerCase().endsWith(x))
 
 /**
- * The largest file the import route takes, as GET /files says it per root (every root gets the one server limit). A device upload
- * has no root, so this is the smallest `max_upload` listed; null when the server lists no root, then the server's 413 is the check.
+ * The largest file a device can upload to the import route: the `max_upload` of GET /files. A server older than FS-78 says it per
+ * root only, so then it is the smallest one listed; null when neither is there, and the server's 413 is the check.
  */
-export function uploadLimitOf(roots: readonly FileRoot[]): number | null {
-  const sizes = roots.map((r) => r.max_upload).filter((n) => typeof n === 'number' && n > 0)
+export function uploadLimitOf(files: Pick<FilesReply, 'roots' | 'max_upload'>): number | null {
+  if (typeof files.max_upload === 'number' && files.max_upload > 0) return files.max_upload
+  const sizes = files.roots.map((r) => r.max_upload).filter((n) => typeof n === 'number' && n > 0)
   return sizes.length === 0 ? null : Math.min(...sizes)
 }
 
-/** `uploadLimitOf` for the server's roots, asked now; null when it cannot be asked. */
+/** `uploadLimitOf` for the server, asked now; null when it cannot be asked. */
 export async function fetchUploadLimit(): Promise<number | null> {
   try {
-    return uploadLimitOf((await fetchFiles()).roots)
+    return uploadLimitOf(await fetchFiles())
   } catch {
     return null
   }
@@ -193,9 +198,16 @@ export async function importDevice(
   })) as ImportReply
 }
 
-/** What to tell the person about a device import that did not go through. */
+/** A size in MiB as the server's refusals write it (freeshape/file_roots.py size_text): "256 MiB" for a whole number of them, else one decimal. */
+export function mibText(bytes: number): string {
+  return `${bytes % 1048576 === 0 ? bytes / 1048576 : (bytes / 1048576).toFixed(1)} MiB`
+}
+
+/** What to tell the person about a device import that did not go through. A file over the upload limit is told where a bigger one goes, as the server's 413 does. */
 export function importFailure(e: unknown, fallback = 'The import failed.'): string {
-  if (e instanceof UploadTooLarge) return `${e.fileName} is ${(e.size / 1e6).toFixed(1)} MB; the server takes files up to ${(e.limit / 1e6).toFixed(0)} MB.`
+  if (e instanceof UploadTooLarge) {
+    return `${e.fileName} is ${mibText(e.size)}; an upload can be at most ${mibText(e.limit)}. A bigger file can be imported from a server folder (Component library).`
+  }
   return e instanceof Error ? e.message : fallback
 }
 

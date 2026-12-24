@@ -212,6 +212,8 @@ def _document_routes(doc="d0c"):
             found.append(("tabs.add", "POST", path))
         if route == "export":
             found.append(("export.save", "POST", path))
+        if route == "shares":                                  # and a PUT replaces the grants (I2.4)
+            found.append(("shares.put", "PUT", path))
     return found
 
 

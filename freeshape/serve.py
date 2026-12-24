@@ -100,6 +100,15 @@ Routes (an exact table; no part of a request is ever joined to a file path):
   view grant gives view. Without view the answer is 404 (a socket gets the error of a Document that is not open), so
   the Document's existence is not revealed; with view but not the action it is 403. GET /files, /files/<root>, POST
   /files/<root>/rescan and the export-to-root POST answer 404 "not available in hosted mode" (ADR 0020).
+  Sharing (I2.4, hosted only): GET /documents/<id>/shares (view) -> {"owner": {id, name, email}, "grants": [{kind,
+  id, name, email, role}]}; PUT /documents/<id>/shares (the share action: owner or admin) body {"grants": [{"kind":
+  "person", "email", "role"} | {"kind": "team", "id", "role"}]} replaces the list (role view|edit; 400 on anything
+  else, on the owner, or on an unknown team) and answers the same shape. An email nobody has used makes a person row,
+  so the grant holds at their first request. A socket whose person lost view gets {"type": "closed", "reason":
+  "access removed"} and no more pushes of that Document. Admin only (the config's `admins`; 403 for anyone else):
+  GET /teams -> {"teams": [{id, name, members: [{id, name, email}]}]}, POST /teams {"name"} -> 201 a team (409 when
+  the name is taken), PUT /teams/<id>/members {"emails": [...]} replaces its members, DELETE /teams/<id> removes it
+  and its grants.
   A Document id is a key into the open table and the registry; it is never joined to a path. A new Document's
   folder name is made from its name by `folder_name_for`.
 
@@ -648,11 +657,12 @@ def split_key(key):
     return doc_id, workspace or MAIN
 _TAB_PATH = re.compile(r"^/tabs/([A-Za-z0-9_-]{1,64})/(outputs|mesh\.json|edit)$")
 _DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})"
-                       r"(?:/(open|close|take-over|save|tabs|recover|discard-autosave|archive|rename)"
+                       r"(?:/(open|close|take-over|save|tabs|recover|discard-autosave|archive|rename|shares)"
                        r"|/tabs/([A-Za-z0-9_-]{1,64})(?:/(outputs|mesh\.json|edit|rename|refs|measure|assembly/types))?)$")
 _DOC_VERBS = {"open": "POST", "close": "POST", "take-over": "POST", "save": "POST", "tabs": "GET", "recover": "POST",
-              "discard-autosave": "POST", "archive": "GET", "rename": "POST"}
+              "discard-autosave": "POST", "archive": "GET", "rename": "POST", "shares": "GET"}
 _HOSTED_DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})$")       # DELETE, hosted mode only (I1.9)
+_TEAM_PATH = re.compile(r"^/teams(?:/([A-Za-z0-9_-]{1,64})(/members)?)?$")  # I2.4, hosted mode only
 _DIALOG_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/tabs/([A-Za-z0-9_-]{1,64})"
                           r"(?:/features/(?:([A-Za-z0-9_.-]{1,64})/(dialog)|(dialog|types))"
                           r"|/dialog/([0-9a-f]{16})/(update|accept|cancel|preview|base|calibrate))$")
@@ -680,6 +690,7 @@ _DOC_ACTIONS = {
     "dialog.calibrate": "edit",
     "mates.open": "edit", "mates.update": "edit", "mates.accept": "edit", "mates.cancel": "edit",
     "document.delete": "delete",
+    "shares": "view", "shares.put": "share",                 # I2.4: GET and PUT /documents/<id>/shares
 }
 # ADR 0020: the server-wide file routes (and saving an export into a root) have no place in hosted mode.
 _HOSTED_UNAVAILABLE = frozenset({"files.list", "files.root", "files.rescan", "export.save"})
@@ -1075,6 +1086,32 @@ class _HostedBackend:
         """The Documents `person` may view, each with their role (I2.3)."""
         return self._access.list_documents(person)
 
+    def shares(self, doc_id):
+        """{"owner", "grants"} of a Document (I2.4)."""
+        from .hosted import access
+        return access.shares(self._connect, doc_id)
+
+    def set_shares(self, person, doc_id, body):
+        """Replace a Document's grants; the new `shares` (I2.4). Raises access.Invalid / access.NotFound."""
+        from .hosted import access
+        return access.set_shares(self._connect, person, doc_id, body)
+
+    def teams(self):
+        from .hosted import access
+        return access.list_teams(self._connect)
+
+    def create_team(self, name):
+        from .hosted import access
+        return access.create_team(self._connect, name)
+
+    def set_team_members(self, team_id, body):
+        from .hosted import access
+        return access.set_team_members(self._connect, team_id, body)
+
+    def delete_team(self, team_id):
+        from .hosted import access
+        return access.delete_team(self._connect, team_id)
+
     def check(self, person, action, doc_id):
         """access.Access.check: the role, or raises access.NotFound / access.Forbidden (I2.3)."""
         return self._access.check(person, action, doc_id)
@@ -1312,6 +1349,7 @@ class _Server:
         self.clients.on_expire = self._sketch_expiry(client_expired)      # I7.3: keep an unfinished sketch first
         self._sockets = {}                                       # live WebSocketResponse -> client id
         self._subs = {}                                          # live WebSocketResponse -> set of Document ids
+        self._ws_person = {}                                     # hosted: live WebSocketResponse -> its people.Person (I2.4)
         self._loop = None
         self._stop = None
         self._stop_asked = False
@@ -1831,6 +1869,12 @@ class _Server:
             verb = "open" if m.group(4) else ("new" if m.group(5) == "dialog" else m.group(5) or m.group(7))
             return "dialog." + verb, m.group(1), m.group(2), "GET" if verb in ("preview", "types", "base") else "POST"
         if self.hosted is not None:                          # I1.9: the Document routes of hosted mode
+            m = _TEAM_PATH.match(path)                       # I2.4: server-wide, admin only; not Document routes
+            if m is not None:
+                if m.group(1) is None:
+                    return "teams", None, None, None         # GET lists, POST makes one
+                return ("teams.members", None, m.group(1), "PUT") if m.group(2) else \
+                    ("teams.delete", None, m.group(1), "DELETE")
             m = _HOSTED_DOC_PATH.match(path)
             if m is not None and m.group(1) != "archive":
                 return "document.delete", m.group(1), None, "DELETE"
@@ -1870,8 +1914,8 @@ class _Server:
                 ctx["person"] = person.email
             if self.hosted is not None and person is not None:   # I2.2: the person row, on the request and its socket
                 _PERSON.set(await self._off_loop(self.hosted.person, person))
-        if method not in ("GET", "POST", "DELETE"):               # PUT, HEAD, OPTIONS, ... are refused
-            return self._fail(405, "method not allowed", [("Allow", "GET, POST")])
+        if method not in ("GET", "POST", "DELETE") and not (method == "PUT" and self.hosted is not None):
+            return self._fail(405, "method not allowed", [("Allow", "GET, POST")])      # PUT only under --hosted (I2.4)
         # the route comes from the raw request target, never from a decoded or normalised path
         path = request.raw_path.split("?", 1)[0]
         tab = None
@@ -1893,11 +1937,16 @@ class _Server:
             if route == "documents":
                 want = method if method in ("GET", "POST") else "GET"
                 route = "documents.list" if method == "GET" else "documents.create"
+            if route == "teams":                                   # I2.4: GET lists, POST makes one
+                want = method if method in ("GET", "POST") else "GET"
+                route = "teams.list" if method == "GET" else "teams.create"
+            if route == "shares" and method == "PUT":              # I2.4: PUT replaces the grants
+                route, want = "shares.put", "PUT"
             if route == "tabs" and method == "POST":               # POST adds a tab, GET lists them
                 route, want = "tabs.add", "POST"
             if route == "export" and method == "POST":             # I11.13: POST saves it into an export root
                 route, want = "export.save", "POST"
-            if tab is not None and doc_id is None:                # old route: the tab must exist, as it always did
+            if tab is not None and doc_id is None and not route.startswith("teams."):   # old route: the tab must exist, as it always did
                 one = self._single
                 if tab not in one.tab_ids:
                     return self._fail(404, "not found")
@@ -1926,8 +1975,11 @@ class _Server:
             refused = await self._refused(document, self._doc_action(route, request))
             if refused is not None:
                 return self._fail(*refused)
+        if route.startswith("teams.") and not (self.hosted is not None and _PERSON.get() is not None
+                                              and _PERSON.get().email.strip().lower() in self.hosted.admins):
+            return self._fail(403, "only an admin may do that")  # I2.4: the team routes are admin only
         body = None
-        if method == "POST" and route not in ("import", "archive.upload", "images.upload"):
+        if method in ("POST", "PUT") and route not in ("import", "archive.upload", "images.upload"):
             body = await self._body(request, DRAG_BODY if route == "diagnostics.drag" else MAX_BODY)
             if not isinstance(body, dict):
                 return body                                        # the refusal response
@@ -2131,6 +2183,10 @@ class _Server:
             return await self._archive_upload(request)
         if route == "archive":
             return await self._archive(doc_id, request)
+        if route.startswith("teams."):
+            return await self._teams(route[6:], tab, body)
+        if route in ("shares", "shares.put"):
+            return await self._shares(doc_id, body if route == "shares.put" else None)
         d = None
         if doc_id is None:                                       # an old route: it means the single Document
             d = self._single
@@ -2273,6 +2329,57 @@ class _Server:
             except HeadMoved:
                 return self._fail(409, "the Document changed while it was renamed; try again")
         return self._json(200, {"id": doc_id, "name": name})
+
+    async def _shares(self, doc_id, body):
+        """GET /documents/<id>/shares (view) and PUT (share; `body` is the new grant list), I2.4: 200
+        {"owner", "grants"}. After a PUT a socket whose person lost view stops getting the Document's pushes."""
+        from .hosted.access import Denied
+        document = split_key(doc_id)[0]
+        try:
+            if body is None:
+                out = await self._off_loop(self.hosted.shares, document)
+            else:
+                out = await self._off_loop(self.hosted.set_shares, _PERSON.get(), document, body)
+        except Denied as e:
+            return self._fail(e.status, str(e))
+        if body is not None:
+            await self._drop_unviewed()
+        return self._json(200, out)
+
+    async def _teams(self, verb, team, body):
+        """The admin team routes (I2.4; the caller is checked in `_respond`): list, create, members, delete."""
+        from .hosted.access import Denied
+        try:
+            if verb == "list":
+                return self._json(200, {"teams": await self._off_loop(self.hosted.teams)})
+            if verb == "create":
+                return self._json(201, await self._off_loop(self.hosted.create_team, body.get("name")))
+            if verb == "members":
+                out = await self._off_loop(self.hosted.set_team_members, team, body)
+            else:
+                out = {"deleted": team}
+                await self._off_loop(self.hosted.delete_team, team)
+        except Denied as e:
+            return self._fail(e.status, str(e))
+        if verb in ("members", "delete"):
+            await self._drop_unviewed()                          # a team's members may have lost view somewhere
+        return self._json(200, out)
+
+    async def _drop_unviewed(self):
+        """Hosted: after grants or teams changed, take every Document a socket's person may no longer view out of that
+        socket's subscriptions and send it `closed` with the reason "access removed" (I2.4)."""
+        for ws, subs in list(self._subs.items()):
+            person = self._ws_person.get(ws)
+            for key in sorted(subs):
+                doc = split_key(key)[0]
+                try:
+                    await self._off_loop(self.hosted.check, person, "view", doc)
+                except Exception:                                # noqa: BLE001  (a refusal, or the database is down)
+                    subs.discard(key)
+                    await self._push(ws, {"type": "closed", "document": doc, "workspace": split_key(key)[1],
+                                          "reason": "access removed"})
+                    if key in self.docs:
+                        self._arm_idle(self.docs[key])
 
     async def _hosted_delete(self, doc_id):
         """DELETE /documents/<id>: mark it deleted, close its open session and its clients ("deleted"); 200
@@ -3602,6 +3709,7 @@ class _Server:
         self.clients.attach(client)
         self._sockets[ws] = client
         self._subs[ws] = set()
+        self._ws_person[ws] = _PERSON.get()
         try:
             if want is None and self._single is not None:
                 want = self._single.key
@@ -3619,6 +3727,7 @@ class _Server:
         finally:
             self._sockets.pop(ws, None)
             left = self._subs.pop(ws, None) or ()
+            self._ws_person.pop(ws, None)
             self.clients.detach(client)
             for doc_id in left:
                 if doc_id in self.docs:

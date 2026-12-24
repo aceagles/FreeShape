@@ -25,7 +25,8 @@ class Person:
 
 def upsert(connect, email, name):
     """The Person with `email`: made on first sight, its name updated when `name` differs. `connect` returns a new
-    psycopg connection."""
+    psycopg connection. The email is stored stripped and lower-case, so one row serves every spelling of it."""
+    email = email.strip().lower()
     with connect() as conn:
         row = conn.execute(
             "INSERT INTO person (id, email, name) VALUES (%s, %s, %s) "

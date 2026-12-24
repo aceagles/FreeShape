@@ -13,6 +13,11 @@ The owner and admins may do every action; an edit grant gives view and edit; a v
 `NotFound` for everyone.
 
 The table is called "grant", a reserved word in SQL: every query quotes it.
+
+I2.4 adds the sharing and team calls below `Access`: `shares` / `set_shares` read and replace a Document's grants, and
+`list_teams`, `create_team`, `set_team_members` and `delete_team` manage teams. Sharing with an email nobody has used
+yet makes its `person` row (the email in lower case, the name its local part), so the grant holds when that person
+first signs in; `people.upsert` finds the same row by email.
 """
 from __future__ import annotations
 
@@ -36,6 +41,16 @@ class NotFound(Denied):
 
     def __init__(self):
         super().__init__("not found")
+
+
+class Invalid(Denied):
+    """The request names something that cannot be done (a bad grant, an unknown team): answered 400."""
+    status = 400
+
+
+class Conflict(Denied):
+    """The request clashes with what is stored (a team name in use): answered 409."""
+    status = 409
 
 
 class Forbidden(Denied):
@@ -113,3 +128,201 @@ class Access:
                 {"p": person.id, "admin": admin}).fetchall()
         return [{"id": str(i), "name": n, "modified": float(m), "role": _role(mine, level, admin)}
                 for i, n, m, mine, level in rows]
+
+
+# --------------------------------------------------------------------------- sharing and teams (I2.4)
+
+MAX_GRANTS = 200
+MAX_TEAM_MEMBERS = 500
+MAX_TEAM_NAME = 100
+_GRANT_KEYS = {"person": frozenset(("kind", "role", "email")), "team": frozenset(("kind", "role", "id"))}
+
+
+def _email(value, what):
+    """`value` as a lower-case email address, or Invalid."""
+    from .identity import IdentityError, _email as check
+    try:
+        return check(value).lower()
+    except IdentityError:
+        raise Invalid(f"{what}: not an email address") from None
+
+
+def _person_id(conn, email):
+    """The id of the person with `email` (any case), made when there is none."""
+    row = conn.execute("SELECT id FROM person WHERE lower(email) = %s", (email,)).fetchone()
+    if row is not None:
+        return row[0]
+    return conn.execute("INSERT INTO person (id, email, name) VALUES (%s, %s, %s) ON CONFLICT (email) "
+                        "DO UPDATE SET email = EXCLUDED.email RETURNING id",
+                        (uuid.uuid4(), email, email.rpartition("@")[0])).fetchone()[0]
+
+
+def _team_key(value):
+    try:
+        return uuid.UUID(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
+def parse_grants(body):
+    """The validated list of {"kind", "role", "email"|"id"} of a PUT /shares body {"grants": [...]}, or Invalid. A
+    person is named by "email", a team by "id"; any other key, kind or role is refused."""
+    if not isinstance(body, dict) or set(body) != {"grants"} or not isinstance(body["grants"], list):
+        raise Invalid('the body is {"grants": [{"kind", "role", "email" or "id"}, ...]}')
+    if len(body["grants"]) > MAX_GRANTS:
+        raise Invalid(f"at most {MAX_GRANTS} grants")
+    out, seen = [], set()
+    for i, g in enumerate(body["grants"]):
+        what = f"grants[{i}]"
+        if not isinstance(g, dict) or g.get("kind") not in _GRANT_KEYS:
+            raise Invalid(f"{what}: kind is 'person' or 'team'")
+        if set(g) != _GRANT_KEYS[g["kind"]]:
+            raise Invalid(f"{what}: a {g['kind']} grant has exactly " + ", ".join(sorted(_GRANT_KEYS[g["kind"]])))
+        if g["role"] not in ("view", "edit"):
+            raise Invalid(f"{what}: role is 'view' or 'edit'")
+        if g["kind"] == "person":
+            who = _email(g["email"], what)
+        else:
+            who = _team_key(g["id"])
+            if who is None:
+                raise Invalid(f"{what}: id is a team id")
+        if (g["kind"], who) in seen:
+            raise Invalid(f"{what}: the same {g['kind']} twice")
+        seen.add((g["kind"], who))
+        out.append({"kind": g["kind"], "role": g["role"], "who": who})
+    return out
+
+
+def _shares(conn, key):
+    owner = conn.execute("SELECT p.id, p.name, p.email FROM document d JOIN person p ON p.id = d.owner "
+                         "WHERE d.id = %s AND d.deleted IS NULL", (key,)).fetchone()
+    if owner is None:
+        raise NotFound()
+    rows = conn.execute(
+        'SELECT g.principal_kind, g.principal, g.role, coalesce(p.name, t.name), p.email FROM "grant" g '
+        "LEFT JOIN person p ON g.principal_kind = 'person' AND p.id = g.principal "
+        "LEFT JOIN team t ON g.principal_kind = 'team' AND t.id = g.principal "
+        "WHERE g.document = %s ORDER BY g.principal_kind, lower(coalesce(p.name, t.name)), g.principal", (key,)).fetchall()
+    return {"owner": {"id": str(owner[0]), "name": owner[1], "email": owner[2]},
+            "grants": [{"kind": k, "id": str(i), "name": n, "email": e, "role": r} for k, i, r, n, e in rows]}
+
+
+def shares(connect, document_id):
+    """{"owner": {id, name, email}, "grants": [{kind, id, name, email, role}]} of a Document; NotFound when there is
+    no live one. A team grant has `email` None."""
+    try:
+        key = uuid.UUID(document_id)
+    except (ValueError, AttributeError, TypeError):
+        raise NotFound() from None
+    with connect() as conn:
+        return _shares(conn, key)
+
+
+def set_shares(connect, actor, document_id, body):
+    """Replace the grants of a Document with those of `body` ({"grants": [...]}, see `parse_grants`), in one
+    transaction; `actor` (a Person) is `granted_by` of the new ones. Returns `shares`. The owner is never granted:
+    their email is Invalid. An unknown email makes a person; an unknown team id is Invalid."""
+    grants = parse_grants(body)
+    try:
+        key = uuid.UUID(document_id)
+    except (ValueError, AttributeError, TypeError):
+        raise NotFound() from None
+    with connect() as conn:
+        owner = conn.execute("SELECT d.owner, p.email FROM document d JOIN person p ON p.id = d.owner "
+                             "WHERE d.id = %s AND d.deleted IS NULL FOR UPDATE OF d", (key,)).fetchone()
+        if owner is None:
+            raise NotFound()
+        keep = []
+        for g in grants:
+            if g["kind"] == "person":
+                who = _person_id(conn, g["who"])
+                if who == owner[0]:
+                    raise Invalid("the owner cannot be granted: they own the Document")
+            else:
+                who = g["who"]
+                if conn.execute("SELECT 1 FROM team WHERE id = %s", (who,)).fetchone() is None:
+                    raise Invalid(f"no team {who}")
+            keep.append((g["kind"], who))
+            conn.execute('INSERT INTO "grant" (document, principal_kind, principal, role, granted_by) '
+                         "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (document, principal_kind, principal) "
+                         "DO UPDATE SET role = EXCLUDED.role", (key, g["kind"], who, g["role"], actor.id))
+        conn.execute('DELETE FROM "grant" WHERE document = %s AND NOT ((principal_kind, principal) IN '
+                     "(SELECT * FROM unnest(%s::text[], %s::uuid[])))",
+                     (key, [k for k, _ in keep], [w for _, w in keep]))
+        out = _shares(conn, key)
+        conn.commit()
+    return out
+
+
+def _team(conn, key):
+    row = conn.execute("SELECT id, name FROM team WHERE id = %s", (key,)).fetchone()
+    if row is None:
+        raise NotFound()
+    members = conn.execute("SELECT p.id, p.name, p.email FROM team_member m JOIN person p ON p.id = m.person "
+                           "WHERE m.team = %s ORDER BY lower(p.email)", (key,)).fetchall()
+    return {"id": str(row[0]), "name": row[1],
+            "members": [{"id": str(i), "name": n, "email": e} for i, n, e in members]}
+
+
+def _team_id(value):
+    key = _team_key(value)
+    if key is None:
+        raise NotFound()
+    return key
+
+
+def list_teams(connect):
+    """[{"id", "name", "members": [{id, name, email}]}] of every team, by name."""
+    with connect() as conn:
+        ids = [r[0] for r in conn.execute("SELECT id FROM team ORDER BY lower(name), id").fetchall()]
+        return [_team(conn, i) for i in ids]
+
+
+def create_team(connect, name):
+    """A new empty team called `name` (1..100 characters, no control characters; unique ignoring case); its dict."""
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > MAX_TEAM_NAME \
+            or any(ord(c) < 32 or ord(c) == 127 for c in name):
+        raise Invalid(f"name: 1..{MAX_TEAM_NAME} characters")
+    name = name.strip()
+    with connect() as conn:
+        conn.execute("LOCK TABLE team IN SHARE ROW EXCLUSIVE MODE")
+        if conn.execute("SELECT 1 FROM team WHERE lower(name) = %s", (name.lower(),)).fetchone() is not None:
+            raise Conflict("a team with that name exists")
+        key = uuid.uuid4()
+        conn.execute("INSERT INTO team (id, name) VALUES (%s, %s)", (key, name))
+        out = _team(conn, key)
+        conn.commit()
+    return out
+
+
+def set_team_members(connect, team_id, body):
+    """Make the people with the emails of `body` ({"emails": [...]}) the team's members, no more and no fewer; an
+    unknown email makes a person. Returns the team's dict; NotFound for an unknown team."""
+    if not isinstance(body, dict) or set(body) != {"emails"} or not isinstance(body["emails"], list):
+        raise Invalid('the body is {"emails": [...]}')
+    if len(body["emails"]) > MAX_TEAM_MEMBERS:
+        raise Invalid(f"at most {MAX_TEAM_MEMBERS} members")
+    emails = sorted({_email(e, f"emails[{i}]") for i, e in enumerate(body["emails"])})
+    key = _team_id(team_id)
+    with connect() as conn:
+        if conn.execute("SELECT 1 FROM team WHERE id = %s FOR UPDATE", (key,)).fetchone() is None:
+            raise NotFound()
+        people = [_person_id(conn, e) for e in emails]
+        conn.execute("DELETE FROM team_member WHERE team = %s AND person <> ALL(%s::uuid[])", (key, people))
+        for who in people:
+            conn.execute("INSERT INTO team_member (team, person) VALUES (%s, %s) ON CONFLICT DO NOTHING", (key, who))
+        out = _team(conn, key)
+        conn.commit()
+    return out
+
+
+def delete_team(connect, team_id):
+    """Delete the team, its memberships and every grant to it; NotFound for an unknown team."""
+    key = _team_id(team_id)
+    with connect() as conn:
+        if conn.execute("SELECT 1 FROM team WHERE id = %s FOR UPDATE", (key,)).fetchone() is None:
+            raise NotFound()
+        conn.execute('DELETE FROM "grant" WHERE principal_kind = \'team\' AND principal = %s', (key,))
+        conn.execute("DELETE FROM team_member WHERE team = %s", (key,))
+        conn.execute("DELETE FROM team WHERE id = %s", (key,))
+        conn.commit()

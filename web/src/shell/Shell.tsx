@@ -342,6 +342,8 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
       selectFeature: (id) => {
         // a dialog's active field wants features (FS-78): the row is the field's, as on the desktop, and is not selected
         if (id !== null && featureListPick(id)) return
+        // a dialog's active field takes planes (FS-78): the row of a plane feature acts as a tap on that plane in the view, as an Origin row does
+        if (id !== null && selection.dialogOpen && new Set(selection.pickFilter ?? []).has('plane') && studio?.features.some((f) => f.id === id && f.type === 'plane')) return selection.listPick(planeItem(id))
         if (id !== null) selection.clear()
         setPickedFeature(id === null || currentTab === null ? null : { tab: currentTab, id, revision: selection.getState().revision })
       },
@@ -352,7 +354,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
       },
       selection,
     }),
-    [mode, dialog, editing, exporting, exploring, mateStart, collapsed, selectedFeature, selectedPart, currentTab, selection],
+    [mode, dialog, editing, exporting, exploring, mateStart, collapsed, selectedFeature, selectedPart, currentTab, selection, studio],
   )
   // the dialog area closed under the Dimension pad (its close button): the dimension is given up
   useEffect(() => {

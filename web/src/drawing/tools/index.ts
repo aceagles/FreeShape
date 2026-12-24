@@ -2,9 +2,11 @@ import type { StripDef } from '../../tools/defs'
 import { balloonTool, bomTool, noteTool } from './annotate'
 import { baseTool } from './base'
 import { deleteTool } from './delete'
+import { detailTool } from './detail'
 import { dimensionTool } from './dimension'
 import { moveTool } from './move'
 import { projectedTool } from './projected'
+import { sectionTool } from './section'
 import type { DrawingToolDef, ToolState } from './types'
 
 /**
@@ -15,7 +17,7 @@ import type { DrawingToolDef, ToolState } from './types'
  * A tool with `pen` takes the pen while it is on (aim while down, act on lifting); one with `run` acts at once on the
  * selection; one with `choices` is a group in the strip and is on as `<id>:<choice>`.
  */
-export const DRAWING_TOOLS: readonly DrawingToolDef[] = [baseTool, projectedTool, moveTool, deleteTool, dimensionTool, noteTool, balloonTool, bomTool]
+export const DRAWING_TOOLS: readonly DrawingToolDef[] = [baseTool, projectedTool, sectionTool, detailTool, moveTool, deleteTool, dimensionTool, noteTool, balloonTool, bomTool]
 
 /** The tool a strip id (`base:front`, `move`) belongs to, and its choice. */
 export function parseToolId(id: string): { tool: DrawingToolDef; choice: string | null } | null {

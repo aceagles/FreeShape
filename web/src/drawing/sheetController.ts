@@ -291,6 +291,22 @@ export class SheetController {
       c.stroke()
       c.setLineDash([])
     }
+    for (const [a, b] of g.lines ?? []) {
+      const [ax, ay] = S(a)
+      const [bx, by] = S(b)
+      c.beginPath()
+      c.moveTo(ax, ay)
+      c.lineTo(bx, by)
+      c.stroke()
+    }
+    for (const ring of g.circles ?? []) {
+      const [cx, cy] = S(ring.c)
+      c.setLineDash([6, 5])
+      c.beginPath()
+      c.arc(cx, cy, ring.r * this.camera.k, 0, Math.PI * 2)
+      c.stroke()
+      c.setLineDash([])
+    }
     c.beginPath()
     c.moveTo(x - 14, y)
     c.lineTo(x + 14, y)
@@ -300,6 +316,10 @@ export class SheetController {
     c.beginPath()
     c.arc(x, y, 7, 0, Math.PI * 2)
     c.stroke()
+    if (g.label === '') {
+      c.restore()
+      return
+    }
     c.font = '600 13px system-ui, sans-serif'
     const w = c.measureText(g.label).width + 16
     // the label sits right of the mark, or left of it at the view's right edge

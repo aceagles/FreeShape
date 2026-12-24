@@ -17,6 +17,9 @@ export const inlinePaths: Readonly<Record<string, string>> = {
   // the Drawing tab's view tools (card I4.5): a view, and a view with another projected from it
   base_view: 'M4 7h12v12H4z M9 3h11v11',
   projected_view: 'M3 4h8v8H3z M14 14h7v7h-7z M7 12v5h5 M10 14.5l3 2.5-3 2.5',
+  // a view cut along a dash-dot line with arrowheads, and a view with a circle picked out and its enlargement (card I4.6)
+  section_view: 'M3 6h14v12H3z M10 3v18 M7 5l3-2 3 2 M7 19l3 2 3-2 M20 8v8',
+  detail_view: 'M3 4h10v10H3z M8 9m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0 M13 14l3 3 M18 18m-3.5 0a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0-7 0',
   delete: 'M5 7h14 M9 7V4h6v3 M7 7l1 13h8l1-13',
   note: 'M5 4h14v13H9l-4 4z M9 9h6 M9 13h4',
   balloon: 'M12 3a5 5 0 1 0 0 10a5 5 0 0 0 0-10z M12 13v8 M5 21h14',

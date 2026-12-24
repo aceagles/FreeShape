@@ -30,6 +30,7 @@ import { StudioTable } from '../variables/StudioTable'
 import { SheetView } from '../drawing/SheetView'
 import { DrawingStrip } from '../drawing/DrawingStrip'
 import { DrawingTools } from '../drawing/tools/store'
+import { NumberAsk } from '../drawing/NumberAsk'
 import { useDrawingOutputs } from '../drawing/useDrawingOutputs'
 import { useVariablesOutputs } from '../variables/useVariables'
 import { InsertPanel } from '../assembly/InsertPanel'
@@ -506,6 +507,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const look: PreviewLook | null = showPreview ? { number: preview.number, feature: preview.feature, ghost: base === null ? null : preview.outputs } : null
   const variables = useMemo(() => Object.keys(studio?.variables ?? {}).map((n) => n.replace(/^#/, '')), [studio])
   useEffect(() => dock.bind(api, variables))
+  useEffect(() => drawingTools.setPadHost({ open: (req) => api.openDialog(req.title, <NumberAsk key={req.title} req={req} tools={drawingTools} />), close: api.closeDialog }))
   useEffect(() => editDock.bind(api, variables))
   useEffect(() => copyDock.bind(api, variables))
   const assembly = useAssembly({ store, tab: currentTab, tabKind, readOnly, documentName: name, onError: failText })

@@ -3989,3 +3989,62 @@ shots.push(
     after: (page) => closeAll(page.request),
   },
 )
+
+shots.push(
+  // I4.6: a section's cut line in progress (the base is the parent, the first end committed, the pen down aiming the second)
+  {
+    name: 'drawing-section-cut',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      const base = await placeBaseView(page)
+      await fingerTap(page, base)
+      await page.getByTestId('sheet-selection').filter({ hasText: `View ${base.id}` }).waitFor()
+      await page.locator('[data-region="tool-strip"] button[data-tool="section"]').click()
+      await penStroke(page, { x: base.x, y: base.y - 70 }, { x: base.x, y: base.y - 70 }, { moves: 2 })
+      await page.getByTestId('sheet-hint').filter({ hasText: 'where the cut line ends' }).waitFor()
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 11, x: base.x + 4, y: base.y + 20 },
+        { phase: 'move', kind: 'pen', id: 11, x: base.x + 3, y: base.y + 70 },
+      ])
+      await page.waitForTimeout(150)
+    },
+    after: (page) => closeAll(page.request),
+  },
+  // I4.6: a detail's circle being dragged out
+  {
+    name: 'drawing-detail-circle',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      const base = await placeBaseView(page)
+      await fingerTap(page, base)
+      await page.getByTestId('sheet-selection').filter({ hasText: `View ${base.id}` }).waitFor()
+      await page.locator('[data-region="tool-strip"] button[data-tool="detail"]').click()
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 12, x: base.x - 20, y: base.y - 10 },
+        { phase: 'move', kind: 'pen', id: 12, x: base.x + 30, y: base.y - 10 },
+        { phase: 'move', kind: 'pen', id: 12, x: base.x + 60, y: base.y - 10 },
+      ])
+      await page.waitForTimeout(150)
+    },
+    after: (page) => closeAll(page.request),
+  },
+  // I4.6: the detail's circle committed, the factor on the pad and the pen aiming where the detail goes
+  {
+    name: 'drawing-detail-factor',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      const base = await placeBaseView(page)
+      await fingerTap(page, base)
+      await page.getByTestId('sheet-selection').filter({ hasText: `View ${base.id}` }).waitFor()
+      await page.locator('[data-region="tool-strip"] button[data-tool="detail"]').click()
+      await penStroke(page, { x: base.x - 20, y: base.y - 10 }, { x: base.x + 50, y: base.y - 10 }, { moves: 4 })
+      await page.getByTestId('pad').waitFor()
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 13, x: base.x + 300, y: base.y + 40 },
+        { phase: 'move', kind: 'pen', id: 13, x: base.x + 320, y: base.y + 60 },
+      ])
+      await page.waitForTimeout(150)
+    },
+    after: (page) => closeAll(page.request),
+  },
+)

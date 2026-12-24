@@ -21,6 +21,13 @@ export interface ToolSession {
   done(): void
   /** The zoom, screen pixels per paper mm (a touch radius in pixels is this many times fewer mm). */
   scale(): number
+  /** The paper distance (mm) of `px` screen pixels at the zoom now: how near the pen must be to snap. */
+  near(px: number): number
+  /** What the person is asked to do next, in place of the tool's own hint (null: back to it). */
+  hint(text: string | null): void
+  /** Open a number on the pad (the dialog area's): `commit` gets the text on Enter and returns a refusal to show, or null. Cancel closes it. */
+  askNumber(req: NumberRequest): void
+  closeNumber(): void
 }
 
 /** Something a tool lights up on the sheet (card I4.8): a picked end in the accent, the target under the pen in the hover colour. */
@@ -40,11 +47,23 @@ export interface ToolOptions {
   clear(): void
 }
 
+/** A number the person is asked for on the pad. */
+export interface NumberRequest {
+  title: string
+  label: string
+  value: string
+  commit(text: string): string | null
+}
+
 /** The mark that follows the pen while a tool aims: a cross at `at`, a line to it from `from`, and what lifting here will do. */
 export interface Ghost {
   at: Paper
   from?: Paper
   label: string
+  /** Lines already committed (a section's cut line so far), drawn solid. */
+  lines?: readonly (readonly [Paper, Paper])[]
+  /** Circles already committed or being dragged (a detail's), drawn dashed. */
+  circles?: readonly { c: Paper; r: number }[]
 }
 
 /**

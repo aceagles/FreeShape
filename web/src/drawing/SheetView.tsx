@@ -82,6 +82,10 @@ export function SheetView({ outputs, tools, send }: { outputs: DrawingOutputs | 
       ask: (title, label) => new Promise((resolve) => setPrompt({ title, label, answer: resolve })),
       done: () => tools.choose(tools.getState().tool),
       scale: () => c.scale,
+      near: (px) => px / c.scale,
+      hint: (text) => tools.setHint(text),
+      askNumber: (req) => tools.openPad(req),
+      closeNumber: () => tools.closePad(),
     }
     tools.setAction((id) => {
       const def = parseToolId(id)?.tool
@@ -121,7 +125,7 @@ export function SheetView({ outputs, tools, send }: { outputs: DrawingOutputs | 
   const error = outputs?.errors[''] ?? null
   const label = selected !== null && outputs !== null ? ownerLabel(selected, outputs.views, outputs.annots) : null
   const parsed = state.tool === null ? null : parseToolId(state.tool)
-  const hint = penSays.hint ?? parsed?.tool.hint?.({ choice: parsed.choice, selected: state.selected, selectedView: state.selectedView }) ?? null
+  const hint = state.hint ?? penSays.hint ?? parsed?.tool.hint?.({ choice: parsed.choice, selected: state.selected, selectedView: state.selectedView }) ?? null
   const options = penSays.options
   const dimension = selected !== null ? (outputs?.annots.find((a) => a.id === selected && DIM_TYPES.includes(a.type)) ?? null) : null
   const openValuePad = () => {

@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import { openApp } from './support/app.ts'
-import { closeAll } from './support/docs.ts'
+import { closeAll, idOf } from './support/docs.ts'
 import { fingerTap, penStroke } from './support/pointer.ts'
 import type { Point } from './support/pointer.ts'
 
@@ -120,4 +120,58 @@ test('a finger moves the selected view by its Drag handle, and never places a vi
   await page.mouse.up()
   await expect.poll(async () => (await centreOf(page, id!)).x - before.x).toBeGreaterThan(40)
   expect((await centreOf(page, id!)).y - before.y).toBeGreaterThan(15)
+})
+
+// Card I4.6: Section and Detail. The section takes the parent (a view selected), two lifts for the cut line and a third where the
+// section goes; the detail takes a press at the centre, a drag out to the radius, the factor on the pad and a lift where it goes.
+test('a section and a detail of the base view are placed with the pen; the outputs list them as A and B, the section hatched', async ({ page }) => {
+  await emptySheet(page)
+  const box = (await page.getByTestId('sheet-canvas').boundingBox())!
+  await strip(page).locator('[data-group="base"]').click()
+  await page.getByRole('menuitem', { name: 'Front', exact: true }).click()
+  const base: Point = { x: box.width * 0.2, y: box.height * 0.3 }
+  await penPlace(page, base)
+  const [baseId] = await views(page, 1)
+  const at = await centreOf(page, baseId!)
+
+  // Section: the base is the parent, a vertical cut line through it, the section to its right
+  await fingerTap(page, at)
+  await expect(page.getByTestId('sheet-selection')).toHaveText(`View ${baseId}`)
+  await strip(page).locator('button[data-tool="section"]').click()
+  await expect(page.getByTestId('sheet-hint')).toContainText(`Section of ${baseId}`)
+  await penPlace(page, { x: at.x, y: at.y - 60 })
+  await expect(page.getByTestId('sheet-hint')).toContainText('where the cut line ends')
+  await penPlace(page, { x: at.x, y: at.y + 60 })
+  await expect(page.getByTestId('sheet-hint')).toContainText('where the section goes')
+  await penPlace(page, { x: box.width * 0.6, y: at.y })
+  await views(page, 2)
+  await expect.poll(async () => page.evaluate(() => window.__freeshapeSheet!.tool)).toBeNull()
+
+  // Detail: a circle of 40 px round the base's middle, the factor 3 on the pad, the detail below the section
+  await strip(page).locator('button[data-tool="detail"]').click()
+  await expect(page.getByTestId('sheet-hint')).toContainText(`Detail of ${baseId}`)
+  await penStroke(page, at, { x: at.x + 40, y: at.y }, { moves: 4 })
+  const pad = page.getByTestId('pad')
+  await expect(pad).toBeVisible()
+  await expect(page.getByTestId('pad-field')).toContainText('2')
+  await pad.getByRole('button', { name: '3', exact: true }).click()
+  await pad.getByRole('button', { name: 'Enter', exact: true }).click()
+  await expect(page.getByTestId('sheet-hint')).toContainText('at 3x')
+  await penPlace(page, { x: box.width * 0.6, y: box.height * 0.75 })
+  await views(page, 3)
+  await expect(pad).toHaveCount(0)
+
+  // the outputs: the section is A and the detail B, and the section's cut faces are hatched
+  const doc = await idOf(page.request, 'Bracket')
+  const info = (await (await page.request.get(`/documents/${doc}/tabs`)).json()).tabs as { id: string; kind: string }[]
+  const drawing = info.filter((t) => t.kind === 'drawing').at(-1)!
+  const wire = (await (await page.request.get(`/documents/${doc}/tabs/${drawing.id}/outputs`)).body()).toString('latin1')
+  expect(wire).toMatch(/"type":\s*"section"/)
+  expect(wire).toMatch(/"type":\s*"detail"/)
+  expect(wire).toMatch(/"letter":\s*"A"/)
+  expect(wire).toMatch(/"letter":\s*"B"/)
+  expect(wire).toContain('SECTION A-A')
+  expect(wire).toMatch(/DETAIL B \(/)
+  expect(wire).toMatch(/"scale":\s*[\d.]+/)
+  expect(wire.match(/"HATCH"/g)?.length ?? 0).toBeGreaterThan(0)
 })

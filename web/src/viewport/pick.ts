@@ -38,6 +38,17 @@ import type { CanvasSpec } from './canvases'
  * Order of precedence, as on the desktop: vertex, edge, axis, plane (when level with or in front of the nearest
  * face), then face. Vertices and edges count inside the pointer's tolerance; those behind the nearest face under
  * the pointer are skipped.
+ *
+ * ROOM. A tolerance wider than the thing beside it would leave that thing no place to be hit: a face 20 px wide between
+ * two edges is all within a finger's 22 px of one of them. So an edge that would win gives way to the face under the
+ * pointer when another edge (or another stretch of the same one, as around a small round face) lies on the far side of
+ * the pointer and the winner is not within `ROOM_SHARE` of the room between them: the edge at d1 wins only while
+ * d1 < ROOM_SHARE * (d1 + d2). The middle third of a narrow face is the face's, however narrow. A vertex gives way the
+ * same way between two vertices, to the edge between them (or to the face). With the far one beyond twice the
+ * tolerance the rule changes nothing. It applies only when something can take the place: an edge gives way only to a
+ * face the filter allows and the pointer is over, so a pick for edges alone reaches as far as it always did.
+ * The mesh has no table of which edges bound a face, so "the far side" is found on screen (`crowdedOut`), among the
+ * edges and vertices a pick could return (the hidden ones do not count); that also measures the room that is seen.
  */
 
 export type PickKind = 'face' | 'edge' | 'vertex' | 'part' | 'plane' | 'axis' | 'region' | 'connector' | 'canvas'
@@ -184,6 +195,23 @@ const TIE_MM = 1e-7
 const LEVEL_PX = 12
 /** The desktop's edge tolerance, which its 12 px of depth slack goes with. A larger tolerance gets proportionally more slack. */
 const DESKTOP_EDGE_PX = 7
+
+/** The share of the room between two opposite neighbours inside which the nearer one wins: the middle (1 - 2 * share) is left to what lies between. */
+export const ROOM_SHARE = 1 / 3
+/** Two neighbours are on opposite sides of the pointer when the directions to them are more than 120 degrees apart (a square corner is not opposite). */
+const OPPOSITE_COS = -0.5
+
+/** How far a rival can be and still crowd out a winner `d1` away: where d1 = ROOM_SHARE * (d1 + d2). */
+export const crowdReach = (d1: number): number => (d1 * (1 - ROOM_SHARE)) / ROOM_SHARE
+
+/**
+ * Whether a winner `d1` px from the pointer, in the direction (ux, uy) (its nearest point less the pointer), has no claim
+ * because a rival `d2` px away in the direction (vx, vy) is on the far side and the winner is outside its share of the
+ * room between them. Shared with the Assembly's picker.
+ */
+export function crowdedOut(d1: number, ux: number, uy: number, d2: number, vx: number, vy: number): boolean {
+  return d1 >= ROOM_SHARE * (d1 + d2) && ux * vx + uy * vy < OPPOSITE_COS * d1 * d2
+}
 
 interface PartEntry {
   readonly id: string
@@ -456,6 +484,10 @@ export class PickIndex {
     // an edge, vertex or axis this far behind the nearest face is hidden by it; a larger tolerance allows more slack
     const hiddenSlack = view.scale * Math.max(LEVEL_PX, (LEVEL_PX / DESKTOP_EDGE_PX) * tol.edge)
     const visible = (z: number): boolean => z >= faceZ - hiddenSlack
+    // a face that would be returned if nothing nearer took the pick: what an edge or vertex short of room gives way to
+    const facePickable = face !== null && (allowed.has('part') || (allowed.has('face') && face.index >= 0))
+    // a vertex that is short of room (see ROOM): returned only if no edge and no face takes its place
+    let squeezedVertex: ElementPick | null = null
 
     if (allowed.has('vertex')) {
       let best: { d: number; z: number; v: number } | null = null
@@ -474,7 +506,7 @@ export class PickIndex {
         const part = this.parts[this.vertexPart[best.v] as number] as PartEntry
         const index = this.vertexOfPart[best.v] as number
         const p = this.vertexPoints
-        return {
+        const hit: ElementPick = {
           kind: 'vertex',
           part: part.id,
           index,
@@ -482,6 +514,21 @@ export class PickIndex {
           point: [p[best.v * 3] as number, p[best.v * 3 + 1] as number, p[best.v * 3 + 2] as number],
           distancePx: best.d,
         }
+        let crowded = false
+        if (best.d > TIE_PX && (allowed.has('edge') || facePickable)) {
+          const ux = (this.vertexScreen[best.v * 3] as number) - x
+          const uy = (this.vertexScreen[best.v * 3 + 1] as number) - y
+          const reach = crowdReach(best.d)
+          for (let v = 0; v < n && !crowded; v++) {
+            if (v === best.v || !live(this.parts[this.vertexPart[v] as number] as PartEntry)) continue
+            const vx = (this.vertexScreen[v * 3] as number) - x
+            const vy = (this.vertexScreen[v * 3 + 1] as number) - y
+            if (Math.abs(vx) > reach || Math.abs(vy) > reach || !visible(this.vertexScreen[v * 3 + 2] as number)) continue
+            crowded = crowdedOut(best.d, ux, uy, Math.hypot(vx, vy), vx, vy)
+          }
+        }
+        if (!crowded) return hit
+        squeezedVertex = hit
       }
     }
 
@@ -524,9 +571,44 @@ export class PickIndex {
           (p[a + 1] as number) + best.t * ((p[a + 4] as number) - (p[a + 1] as number)),
           (p[a + 2] as number) + best.t * ((p[a + 5] as number) - (p[a + 2] as number)),
         ]
-        return { kind: 'edge', part: part.id, index, name: elementName(part.part, 'edge', index) ?? null, point, distancePx: best.d }
+        // short of room over a face that can be picked, the edge gives way to it (see ROOM); the second pass runs only then
+        let crowded = false
+        if (facePickable && best.d > TIE_PX) {
+          const s = this.edgeScreen
+          const b = best.at * 3
+          const ux = (s[b] as number) + best.t * ((s[b + 3] as number) - (s[b] as number)) - x
+          const uy = (s[b + 1] as number) + best.t * ((s[b + 4] as number) - (s[b + 1] as number)) - y
+          const far = crowdReach(best.d)
+          for (let e = 0; e < n && !crowded; e++) {
+            if (!live(this.parts[this.edgePart[e] as number] as PartEntry)) continue
+            if (x < (this.edgeBox[e * 4] as number) - far || x > (this.edgeBox[e * 4 + 1] as number) + far) continue
+            if (y < (this.edgeBox[e * 4 + 2] as number) - far || y > (this.edgeBox[e * 4 + 3] as number) + far) continue
+            const first = this.edgeFirstPoint[e] as number
+            const count = this.edgePointCount[e] as number
+            for (let k = 0; k + 1 < count && !crowded; k++) {
+              const i = (first + k) * 3
+              const ax = s[i] as number
+              const ay = s[i + 1] as number
+              const abx = (s[i + 3] as number) - ax
+              const aby = (s[i + 4] as number) - ay
+              const l2 = abx * abx + aby * aby || 1e-12
+              let t = ((x - ax) * abx + (y - ay) * aby) / l2
+              t = t < 0 ? 0 : t > 1 ? 1 : t
+              const vx = ax + t * abx - x
+              const vy = ay + t * aby - y
+              const d = Math.hypot(vx, vy)
+              if (d > far) continue
+              const za = s[i + 2] as number
+              if (!visible(za + t * ((s[i + 5] as number) - za))) continue
+              crowded = crowdedOut(best.d, ux, uy, d, vx, vy)
+            }
+          }
+        }
+        if (!crowded) return { kind: 'edge', part: part.id, index, name: elementName(part.part, 'edge', index) ?? null, point, distancePx: best.d }
       }
     }
+    // no edge took the squeezed vertex's place and no face can: it keeps the pick
+    if (squeezedVertex && !facePickable) return squeezedVertex
 
     if (allowed.has('axis')) {
       let best: { d: number; key: string; point: Vec3 } | null = null

@@ -86,3 +86,32 @@ it('the toggle changes the mode, stores it and keeps the viewport element', () =
   expect(screen.getByRole('button', { name: 'Tablet' }).getAttribute('aria-pressed')).toBe('true')
   store.stop()
 })
+
+// FS-78: under 960 px wide the two buttons are one, which shows the mode the client is in
+it('a window under 960 px wide has one mode button: it names the current mode and a tap changes to the other', () => {
+  vi.stubGlobal('matchMedia', media(false))
+  vi.stubGlobal('innerWidth', 874)
+  const store = mount()
+  const toggle = screen.getByTestId('mode-toggle')
+  expect(toggle.querySelectorAll('button')).toHaveLength(1)
+  const button = screen.getByRole('button', { name: 'Tablet mode, switch to Desktop mode' })
+  expect(button.textContent).toBe('Tablet')
+  act(() => button.click())
+  expect(screen.getByTestId('shell').dataset.mode).toBe('desktop')
+  expect(window.localStorage.getItem(MODE_KEY)).toBe('desktop')
+  const back = screen.getByRole('button', { name: 'Desktop mode, switch to Tablet mode' })
+  expect(back.textContent).toBe('Desktop')
+  expect(screen.getByTestId('mode-toggle').querySelectorAll('button')).toHaveLength(1)
+  act(() => back.click())
+  expect(screen.getByTestId('shell').dataset.mode).toBe('tablet')
+  store.stop()
+})
+
+it('a window 960 px wide keeps the two-button switch', () => {
+  vi.stubGlobal('matchMedia', media(false))
+  vi.stubGlobal('innerWidth', 960)
+  const store = mount()
+  const buttons = [...screen.getByTestId('mode-toggle').querySelectorAll('button')]
+  expect(buttons.map((b) => [b.textContent, b.getAttribute('aria-pressed')])).toEqual([['Desktop', 'false'], ['Tablet', 'true']])
+  store.stop()
+})

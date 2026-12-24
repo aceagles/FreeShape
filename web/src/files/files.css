@@ -18,7 +18,7 @@
 .export-saved {
   position: fixed;
   left: 50%;
-  bottom: var(--sp-16, 16px);
+  bottom: calc(var(--sp-16, 16px) + var(--safe-bottom, 0px));
   transform: translateX(-50%);
   z-index: 50;
   box-sizing: border-box;
@@ -173,6 +173,10 @@
   color: var(--c-ink);
   font: inherit;
   outline: none;
+}
+/* 16px: Safari on a touch screen zooms the page to a focused field whose text is smaller */
+.ex-search-input {
+  font-size: var(--fs-field);
 }
 .ex-search-button {
   display: flex;

@@ -36,6 +36,24 @@ it('lists the Documents from /documents with their change time and who holds the
   expect((within(items[2]!).getByRole('button') as HTMLButtonElement).disabled).toBe(true)
 })
 
+it('shows the picture of a Document that has one, and the plain icon when it has none or the picture does not load (FS-78)', async () => {
+  const pictured = [{ ...rows[0]!, thumbnail: 1766586000123 }, { ...rows[1]!, thumbnail: null }, rows[2]!]
+  stubFetch((c) => (c.url === '/documents' ? { json: { documents: pictured } } : undefined))
+  setup()
+  const items = within(await screen.findByRole('list', { name: 'Documents' })).getAllByRole('listitem')
+  const img = items[0]!.querySelector('img.doc-picture') as HTMLImageElement
+  expect(img.getAttribute('src')).toBe('/documents/a/thumbnail?v=1766586000123')
+  expect(img.getAttribute('alt')).toBe('') // decoration: the name beside it says what the card is
+  expect(items[0]!.querySelector('.doc-tile svg')).toBeNull()
+  for (const plain of [items[1]!, items[2]!]) {
+    expect(plain.querySelector('img')).toBeNull()
+    expect(plain.querySelector('.doc-tile svg')).toBeTruthy()
+  }
+  fireEvent.error(img)
+  expect(items[0]!.querySelector('img')).toBeNull()
+  expect(items[0]!.querySelector('.doc-tile svg')).toBeTruthy()
+})
+
 it('says so when there are no Documents, and shows a notice it is given', async () => {
   stubFetch(() => ({ json: { documents: [] } }))
   setup(vi.fn(), '"Bracket" was closed on the server.')

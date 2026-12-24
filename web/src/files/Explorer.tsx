@@ -230,7 +230,7 @@ export function Explorer({ mode, placement, uiMode, target, onOpenDocument, onIm
     setUpload({ name: file.name, sent: 0, total: file.size })
     try {
       const opts = {
-        limit: files !== null && 'roots' in files ? uploadLimitOf(files.roots) : null,
+        limit: files !== null && 'roots' in files ? uploadLimitOf(files) : null,
         signal: ctl.signal,
         onProgress: (sent: number, total: number) => setUpload({ name: file.name, sent, total }),
       }

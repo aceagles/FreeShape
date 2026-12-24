@@ -1,0 +1,16 @@
+{
+ "tags": {
+  "bytes": 1,
+  "dc": 1,
+  "dict": 3,
+  "float": 3,
+  "frozenset": 1,
+  "int": 2,
+  "ndarray": 7,
+  "npscalar": 2,
+  "ref": 5,
+  "set": 1,
+  "share": 3,
+  "tuple": 3
+ }
+}

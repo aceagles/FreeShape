@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ApiError, closeDocument, createDocument, discardAutosave, listDocuments, openDocument, recoverDocument } from '../net/api'
+import { ApiError, closeDocument, createDocument, discardAutosave, listDocuments, openDocument, recoverDocument, thumbnailUrl } from '../net/api'
 import type { DocumentReply, DocumentRow } from '../net/api'
 import type { ConnectionStore } from '../net/connection'
 import { Explorer } from '../files/Explorer'
@@ -26,6 +26,17 @@ type Modal =
 /** Newest first; a Document with no known time last. */
 function byModified(a: DocumentRow, b: DocumentRow): number {
   return (b.modified ?? -1) - (a.modified ?? -1) || a.name.localeCompare(b.name)
+}
+
+/** The picture of a Document's model, or the plain icon when the server has none or it does not load. */
+function DocTile({ row }: { row: DocumentRow }) {
+  const [failed, setFailed] = useState(false)
+  const src = failed ? null : thumbnailUrl(row)
+  return (
+    <span className="doc-tile" data-picture={src ? 'true' : undefined}>
+      {src ? <img className="doc-picture" src={src} alt="" loading="lazy" decoding="async" draggable={false} onError={() => setFailed(true)} /> : <Icon d={paths.document} />}
+    </span>
+  )
 }
 
 /**
@@ -202,9 +213,7 @@ export function Home({
                 return (
                   <li key={row.id} className="doc-item">
                     <button type="button" className="doc-row" disabled={row.missing || busy !== null} aria-busy={busy === row.id} onClick={() => void open(row)}>
-                      <span className="doc-tile">
-                        <Icon d={paths.document} />
-                      </span>
+                      <DocTile key={row.thumbnail ?? 'none'} row={row} />
                       <span className="doc-text">
                         <span className="doc-name" id={`doc-name-${row.id}`}>
                           {row.name}

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { InlineNumber } from '../dialog/InlineNumber'
-import { inTextEntry, installSurfaceGuards } from './surface'
+import { inTextEntry, installSurfaceGuards, installZoomGuards } from './surface'
 
 let off: () => void
 beforeEach(() => {
@@ -76,6 +76,53 @@ describe('the surface guards', () => {
   })
 })
 
+describe('the zoom guards (FS-78)', () => {
+  let offZoom: () => void
+  beforeEach(() => {
+    offZoom = installZoomGuards()
+  })
+  afterEach(() => offZoom())
+
+  const wheelOn = (el: Element, init: WheelEventInit): WheelEvent => {
+    const e = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -40, ...init })
+    el.dispatchEvent(e)
+    return e
+  }
+
+  it("cancel Safari's pinch events on a toolbar, a panel, a portalled menu and the view", () => {
+    const host = add('<div class="top-bar"><button>Menu</button></div><div class="feature-panel"><span>Pad</span></div><div class="menu"><button>Rename</button></div><div class="viewport"><canvas></canvas></div>')
+    for (const sel of ['.top-bar button', '.feature-panel span', '.menu button', 'canvas']) {
+      const el = host.querySelector(sel)!
+      for (const type of ['gesturestart', 'gesturechange', 'gestureend']) expect(fireOn(el, type).defaultPrevented, `${type} ${sel}`).toBe(true)
+    }
+  })
+
+  it('cancel Ctrl+wheel and Cmd+wheel (a trackpad pinch), and leave a plain wheel to scroll', () => {
+    const host = add('<div class="feature-panel"><span>Pad</span></div>')
+    const el = host.querySelector('span')!
+    expect(wheelOn(el, { ctrlKey: true }).defaultPrevented).toBe(true)
+    expect(wheelOn(el, { metaKey: true }).defaultPrevented).toBe(true)
+    expect(wheelOn(el, {}).defaultPrevented).toBe(false)
+    expect(wheelOn(el, { shiftKey: true }).defaultPrevented).toBe(false)
+  })
+
+  it('do not stop the event: a listener on the view still gets the wheel', () => {
+    const host = add('<div class="viewport"><canvas></canvas></div>')
+    const seen = vi.fn()
+    host.querySelector('.viewport')!.addEventListener('wheel', seen)
+    wheelOn(host.querySelector('canvas')!, { ctrlKey: true })
+    expect(seen).toHaveBeenCalledTimes(1)
+  })
+
+  it('stop when removed', () => {
+    offZoom()
+    const host = add('<span>x</span>')
+    expect(fireOn(host.firstElementChild!, 'gesturestart').defaultPrevented).toBe(false)
+    expect(wheelOn(host.firstElementChild!, { ctrlKey: true }).defaultPrevented).toBe(false)
+    offZoom = installZoomGuards()
+  })
+})
+
 /** The CSS half: the block in shell.css. A real browser's computed styles are checked by web/e2e/s7_hold.spec.ts. */
 describe('the root rules in shell.css', () => {
   const css = readFileSync('src/shell/shell.css', 'utf8') // vitest runs from web/
@@ -91,7 +138,9 @@ describe('the root rules in shell.css', () => {
     expect(r).toContain('-webkit-user-select: none')
     expect(r).toContain('-webkit-touch-callout: none')
     expect(r).toContain('-webkit-tap-highlight-color: transparent')
-    expect(r).toContain('touch-action: manipulation')
+    // pan-x pan-y, not manipulation: manipulation still lets two fingers zoom the page (FS-78)
+    expect(r).toContain('touch-action: pan-x pan-y')
+    expect(r).not.toContain('manipulation;')
   })
 
   it('opts input, textarea and contenteditable back in, and nothing else', () => {

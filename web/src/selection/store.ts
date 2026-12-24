@@ -50,6 +50,9 @@ export function itemOf(hit: PickHit): SelectionItem {
 /** A whole part, as the Parts list selects it. */
 export const partItem = (id: string): SelectionItem => ({ id: idOfItem('part', id, null, -1, null), kind: 'part', part: id, index: -1, name: null, key: null })
 
+/** A plane by its key (Top, Front, Right, or a plane feature's id), as a pick on it in the view selects it. */
+export const planeItem = (key: string): SelectionItem => ({ id: idOfItem('plane', null, null, -1, key), kind: 'plane', part: null, index: -1, name: null, key })
+
 /** What a reader of the selection sees. A new object whenever the items or the mode change (not when only the Aim does), so `useSyncExternalStore` can compare it. */
 export interface SelectionState {
   readonly items: readonly SelectionItem[]
@@ -248,6 +251,17 @@ export class SelectionStore {
     if (picker === this.picker) return
     this.picker = picker
     this.publish(false)
+  }
+
+  /**
+   * A plane clicked in the feature list (the desktop's `_tree_plane_clicked`): it acts as a click on it in the view. With
+   * no dialog it becomes the selection; while a dialog has the view it goes to the active field, when the field takes planes.
+   */
+  listPick(item: SelectionItem): void {
+    if (this.saved === null) return this.set([item])
+    const filter = this.pickFilter
+    if (filter !== undefined && !new Set<PickKind>(filter).has(item.kind)) return
+    this.commit(item)
   }
 
   /** Replace the selection (the Parts list selects one part). */

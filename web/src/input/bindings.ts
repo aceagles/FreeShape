@@ -82,6 +82,8 @@ const SKETCH_BINDINGS: readonly Binding[] = [
   ...SKETCH_TOOL_KEYS.map(([chord, tool, label]): Binding => ({ chord, command: `sketch.tool.${tool}`, label, where: ['sketch'] })),
   { chord: 'Q', command: 'sketch.construction', label: 'Construction', where: ['sketch'] },
   { chord: 'Ctrl+A', command: 'sketch.selectAll', label: 'Select all', where: ['sketch'] },
+  // Mirror stays on after each pick (FS-78); Enter ends it, as on the desktop (sketcher.py key_press). False with another tool on.
+  { chord: 'Enter', command: 'sketch.finishMirror', label: 'Finish Mirror', where: ['sketch'] },
 ]
 
 /** Every desktop key, in the order a shortcut list shows them. */

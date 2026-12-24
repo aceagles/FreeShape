@@ -14,6 +14,7 @@ from .. import features as F
 from .. import units as U
 from ..expr import with_unit
 from ..sketch import Sketch, ORIGIN, DIMENSIONS, CONSTRAINT_LABELS
+from ..sketch_drag import SketchDrag
 from . import theme
 from . import boxsel
 from . import smart_snap as SS
@@ -1495,7 +1496,6 @@ class Sketcher:
             self._rectangle_snap_cache = None
         sk = self.sk
         kind, i = d["kind"], d["id"]
-        delta = uv - d["start"]
         if kind == "constraint" and sk.points.get(self._resolve_pick(i)) is not None \
                 and (self._constraint(i) or {}).get("type") not in DIMENSIONS:
             kind, i = "point", self._resolve_pick(i)   # a point's badge (e.g. the "M" of a midpoint) drags the point
@@ -1510,50 +1510,34 @@ class Sketcher:
                             c["sides"], c["value"] = list(corner[0]), float(corner[1])
             self._notify_change(False)
             return
-        # restore original then apply the drag delta (avoids drift)
-        base = Sketch.from_dict(d["orig"])
-        sk.points = base.points
-        for eid, ent in base.entities.items():
-            if eid in sk.entities and "r" in ent:
-                sk.entities[eid]["r"] = ent["r"]
-        weights = {}
+        if kind == "point" and i == ORIGIN:
+            return
+        if d.get("solver") is None:
+            d["solver"] = SketchDrag(Sketch.from_dict(d["orig"]), kind, i, d["start"])
+        at = uv
         if kind == "point":
-            if i == ORIGIN:
-                return
             # snapped (with the sketch as it was before the drag, so what it snaps to stays put): onto that point,
             # curve, midpoint …; held there when let go. Shift: no snapping, as when drawing (#117)
-            self._snap_disabled = bool(e is not None and e.modifiers() & Qt.ShiftModifier)
-            s_uv, snap = self._drag_point_snap(vp, x, y, i)
-            d["snap"], d["cons"] = snap, ()
-            target = np.asarray(s_uv, float) if s_uv is not None and (snap is not None or self.infer_hits) else \
-                np.array(base.points[i]) + delta
-            self.cursor_uv, self.snap_info = target, snap
-            sk.points[i] = target.tolist()
-            weights = {(i, 0): 1e3, (i, 1): 1e3}
-        elif kind == "entity":
-            ent = sk.entities[i]
-            if ent["type"] == "circle":
-                c = np.array(base.points[ent["c"]])
-                ent["r"] = float(max(np.linalg.norm(uv - c), 1e-3))
-                weights = {(i, "r"): 1e3}
-            else:
-                for pid in sk.entity_points(i):
-                    if pid == ORIGIN:
-                        continue
-                    sk.points[pid] = (np.array(base.points[pid]) + delta).tolist()
-                    weights[(pid, 0)] = 1e3
-                    weights[(pid, 1)] = 1e3
-        bad0 = set(d.get("bad0", ()))
-        # #77: riders come along (base shares sk.points); constraints already failing are left out (upstream)
-        sk.solve_drag(Sketch.from_dict(d["orig"]), weights, ignore=bad0)
-        if set(sk.status.get("bad", ())) - bad0:
-            # couldn't satisfy constraints with the dragged geometry there: fall back to the original
             base = Sketch.from_dict(d["orig"])
             sk.points = base.points
             for eid, ent in base.entities.items():
                 if eid in sk.entities and "r" in ent:
                     sk.entities[eid]["r"] = ent["r"]
-            sk.solve(ignore=d.get("bad0", ()))
+            self._snap_disabled = bool(e is not None and e.modifiers() & Qt.ShiftModifier)
+            s_uv, snap = self._drag_point_snap(vp, x, y, i)
+            d["snap"], d["cons"] = snap, ()
+            was = np.array(base.points[i], float)
+            target = was + (np.asarray(uv, float) - np.asarray(d["start"], float))
+            if s_uv is not None and (snap is not None or self.infer_hits):
+                target = np.asarray(s_uv, float)
+                at = np.asarray(d["start"], float) + (target - was)     # the pointer place that puts the point there
+            self.cursor_uv, self.snap_info = target, snap
+        # FS-78: as near the pointer (or what it snapped to) as the constraints let it (sketch_drag.py). Constraints
+        # already failing at the press are left out there, as upstream's drag left them out (#151)
+        d["solver"].move(at)
+        d["solver"].result(sk)
+        sk.update_driven()                         # driven dimensions (#131) and labels (#152) go with the geometry
+        sk.follow_labels()
         if kind == "point":
             self._keep_true_guides(vp, i)
             d["cons"] = tuple(self._infer_cons)

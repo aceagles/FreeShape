@@ -2,7 +2,9 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <!-- Safari in a tab ignores maximum-scale and user-scalable for pinch (the installed app and other browsers honour them);
+         there the page zoom is kept off by touch-action in shell.css and the guards in src/input/surface.ts. -->
     <!-- Home screen (card F21). The manifest link carries credentials: the preview sits behind Cloudflare Access, and a
          manifest fetched without cookies is redirected to its login page. -->
     <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />

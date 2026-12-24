@@ -11,6 +11,8 @@ import { iconNames } from '../tools/icons'
 import { decodeOutputs, isAssembly } from '../wire'
 import { registerView } from '../viewport/viewCommands'
 import { instanceItem } from './select'
+import { assemblyCommands, CONNECTOR_SELECT_TEXT, CONNECTOR_TOOL } from './strip'
+import type { AssemblyToolbarEnv } from './strip'
 
 // The Assembly toolbar (card I9.5), in both modes, on the hinge Assembly (I1 fixed, I2 and I3 free).
 beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} }))
@@ -167,7 +169,7 @@ it('Tablet: the Assembly tab has the assembly strip, and a Part Studio tab keeps
   const { store } = await open('tablet')
   expect(document.querySelector('[data-strip="assembly"]')).not.toBeNull()
   expect(document.querySelector('[data-strip="feature"]')).toBeNull()
-  expect([...document.querySelectorAll('.tool-strip > .strip-button .strip-label')].map((e) => e.textContent)).toEqual(['Insert', 'Mate', 'Relation', 'Move', 'Fix', 'Fit'])
+  expect([...document.querySelectorAll('.tool-strip > .strip-button .strip-label')].map((e) => e.textContent)).toEqual(['Insert', 'Mate', 'Relation', 'Connector', 'Move', 'Fix', 'Fit'])
   store.stop()
 })
 
@@ -195,6 +197,39 @@ it('Tablet: Fix sends set_fixed for each selected instance and Move says to sele
   fireEvent.click(strip('asm_fix'))
   await waitFor(() => expect(edits()).toEqual([{ op: 'set_fixed', instance: 'I2', value: true }, { op: 'set_fixed', instance: 'I3', value: true }]))
   store.stop()
+})
+
+// FS-78: the instance's long press was the only way to an origin connector in Tablet mode; the strip has it too.
+it.each([
+  ['an iPad at 1080 x 778', 1080, 778],
+  ['a phone held upright at 390 x 844', 390, 844],
+])('Tablet, %s: Connector says to select an instance, then sends add_origin_connector for each selected one', async (_name, width, height) => {
+  vi.stubGlobal('innerWidth', width)
+  vi.stubGlobal('innerHeight', height)
+  const { store, edits } = await open('tablet')
+  const button = strip(CONNECTOR_TOOL)
+  expect(button.disabled).toBe(false)
+  expect(button.querySelector('svg, img')).not.toBeNull()
+  fireEvent.click(button)
+  expect((await screen.findByRole('dialog')).textContent).toContain(CONNECTOR_SELECT_TEXT)
+  expect(edits()).toEqual([])
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button'))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  select('I2', 'I3')
+  fireEvent.click(strip(CONNECTOR_TOOL))
+  await waitFor(() => expect(edits()).toEqual([{ op: 'add_origin_connector', instance: 'I2' }, { op: 'add_origin_connector', instance: 'I3' }]))
+  store.stop()
+})
+
+it('Connector adds nothing to an instance that has an origin connector, and says so', () => {
+  const say = vi.fn()
+  const addOriginConnector = vi.fn(async () => true)
+  const env = { instances: [{ id: 'I1', name: 'pin', fixed: false, hidden: false, connectors: [{ kind: 'origin' }] }], selected: ['I1'], readOnly: false, mateType: null, say, addOriginConnector }
+  const commands = assemblyCommands(env as unknown as AssemblyToolbarEnv)
+  commands[CONNECTOR_TOOL]!.run()
+  expect(addOriginConnector).not.toHaveBeenCalled()
+  expect(say).toHaveBeenCalledWith('Mate connector', 'pin already has a mate connector at the origin.')
+  expect(assemblyCommands({ ...env, readOnly: true } as unknown as AssemblyToolbarEnv)[CONNECTOR_TOOL]!.enabled).toBe(false)
 })
 
 it('Tablet: Fit goes to the view', async () => {

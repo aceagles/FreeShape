@@ -253,6 +253,12 @@ export interface StudioOutputs {
   readonly canRedo: boolean
   /** The drag arrows of the dialog being previewed. Only a preview has any; committed outputs give []. */
   readonly manipulators: readonly Manipulator[]
+  /**
+   * The material the previewed feature takes away (FS-78; dialog_schema.removed_shape): a Hole, a Boolean Subtract or
+   * Intersect, or a feature set to Remove or Intersect, when it took something. Drawn as the desktop's red cut ghost.
+   * Only a preview has one; committed outputs, and an older payload, give null.
+   */
+  readonly removed: PartMesh | null
 }
 
 /**

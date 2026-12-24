@@ -5,9 +5,10 @@ import { SKETCH_TOLERANCE } from '../pick'
 import type { SketchPointerTool, SketchStore, SketchTransport } from '../store'
 import type { FrameEdge, Uv } from '../wire'
 import { padText, valueOf } from '../dimension'
+import { outlinesOf } from './copy'
 import { cornerOf, trimPiece } from './trim'
 
-/** The pad session of the corner Fillet: the radius being taken. */
+/** The pad session of the corner Fillet or of Offset: the radius or the distance being taken. */
 export interface FilletPadState {
   /** The field's label. */
   label: string
@@ -20,15 +21,17 @@ export interface FilletPadState {
   error: string | null
   /** Bumps on a refusal so the pad field starts again on the text that was tried. */
   seq: number
+  /** Offset only: the copy goes to both sides at once (the desktop's Both sides toggle). */
+  both?: boolean
 }
 
-export type EditId = 'trim' | 'corner_fillet' | 'use_edge'
+export type EditId = 'trim' | 'corner_fillet' | 'use_edge' | 'offset'
 
 export interface EditState {
-  /** The tool on, when it is one of Trim, Fillet and Use edge. */
+  /** The tool on, when it is one of Trim, Fillet, Use edge and Offset. */
   tool: EditId | null
   pad: FilletPadState | null
-  /** What the tool wants next, in words; null when none of the three is on or the pad is open. */
+  /** What the tool wants next, in words; null when none of the four is on or the pad is open. */
   hint: string | null
 }
 
@@ -38,9 +41,21 @@ const HINTS = {
   trim: 'Trim: tap the piece of a line to remove. A circle or an arc goes whole.',
   corner_fillet: 'Corner fillet: tap a corner where two lines meet, then give the radius.',
   use_edge: 'Use edge: tap a model edge to bring it into the sketch.',
+  offset: 'Offset: tap a line, arc or circle, then give the distance. Lines and arcs joined to it are offset with it.',
 } as const
 
-const isEdit = (t: string): t is EditId => t === 'trim' || t === 'corner_fillet' || t === 'use_edge'
+const isEdit = (t: string): t is EditId => t === 'trim' || t === 'corner_fillet' || t === 'use_edge' || t === 'offset'
+
+/** What Offset takes (sketch_ops.offset): a line or an arc, with the chain it is in, or a circle. */
+const OFFSETTABLE: ReadonlySet<string> = new Set(['line', 'arc', 'circle'])
+
+/** The distance Offset opens on: the round number (1, 2 or 5 times a power of ten) at or above `mm`, as the desktop's `_nice`. */
+export function niceDistance(mm: number): number {
+  const raw = Math.max(mm, 1e-9)
+  const mag = 10 ** Math.floor(Math.log10(raw))
+  for (const m of [1, 2, 5, 10]) if (m * mag >= raw) return Number(formatValue(m * mag))
+  return Number(formatValue(10 * mag))
+}
 
 /** Distance from `uv` to the polyline of an edge, in mm. */
 function edgeDistance(edge: FrameEdge, uv: Uv): number {
@@ -77,7 +92,7 @@ export function edgeAt(edges: readonly FrameEdge[], uv: Uv, pointer: PickPointer
 export interface EditDeps {
   sketch: SketchStore
   transport: SketchTransport
-  /** Open the radius pad in the dialog area (it renders <FilletPad>); and close it. */
+  /** Open the radius or distance pad in the dialog area (it renders <FilletPad>); and close it. */
   openPad: (tool: EditTools) => void
   closePad: () => void
 }
@@ -85,9 +100,13 @@ export interface EditDeps {
 /**
  * Trim, corner Fillet and Use edge (I7.12), the sketch tools that change geometry that is already there. Aim shows what a
  * Commit would do: Trim marks the piece of the line it would remove, Use edge the model edge, seen through the see-through
- * solid. Commit sends it: sketch.trim {entity, at}, sketch.use_edge {pick}; a Commit on a corner point opens the radius on
+ * solid. Commit sends it: sketch.trim {entity, at}, sketch.use_edge {pick, revision}; a Commit on a corner point opens the radius on
  * the pad and Enter sends sketch.fillet {point, radius}. The tool is on while it is the sketch's tool. A refused radius
  * stays on the pad in the server's words.
+ *
+ * Offset (FS-78), the desktop's Offset tool: a Commit on a line, arc or circle opens the distance on the same pad, with a
+ * One side / Both sides choice. While the pad is open the view shows where the copy would go (sketch.offset with preview,
+ * asked again on every change); a negative distance is the other side. Enter sends sketch.offset {entity, distance, both?}.
  */
 export class EditTools implements SketchPointerTool {
   private state: EditState = OFF
@@ -96,6 +115,14 @@ export class EditTools implements SketchPointerTool {
   private corner: string | null = null
   private awaiting = false
   private lastSeq = -1
+  /** Offset: the entity tapped, the Both sides choice (kept while the client runs, as the desktop keeps it for the sketch), and the text on the pad. */
+  private target: string | null = null
+  private both = false
+  private typed = ''
+  /** Offset: the id of the newest preview asked for and of the Enter that is awaited; an answer with another id is stale. */
+  private previewId: string | null = null
+  private pendingId: string | null = null
+  private requests = 0
 
   constructor(private readonly deps: EditDeps) {}
 
@@ -144,6 +171,8 @@ export class EditTools implements SketchPointerTool {
     const tool = this.active
     const view = this.deps.sketch.getState().view
     if (tool === null || !view) return
+    // an open pad shows Offset's copy: a pointer passing over the view does not take it away
+    if (this.state.pad !== null) return
     if (tool === 'trim' && hit?.kind === 'entity' && uv) {
       const piece = trimPiece(view.sketch, hit.id, uv)
       if (piece && !piece.whole) return this.deps.sketch.setPreview({ kind: 'trim', from: piece.from, to: piece.to })
@@ -169,7 +198,21 @@ export class EditTools implements SketchPointerTool {
     if (tool === 'use_edge') {
       const edge = uv ? edgeAt(view.edges, uv, pointer, mmPerPx) : null
       if (!edge) return this.say('No model edge there. Tap on one of the model\'s edges.')
-      this.deps.transport.send({ type: 'sketch.use_edge', pick: edge.pick })
+      // the revision of the list the pick is from: the server refuses the pick if the model has moved on since (FS-78)
+      this.deps.transport.send({ type: 'sketch.use_edge', pick: edge.pick, ...(view.revision !== null ? { revision: view.revision } : {}) })
+      return true
+    }
+    if (tool === 'offset') {
+      const type = hit?.kind === 'entity' ? view.sketch.entities[hit.id]?.type : undefined
+      if (!hit || type === undefined || !OFFSETTABLE.has(type)) return this.say('Tap a line, arc or circle to offset it.')
+      this.target = hit.id
+      // opens on a round distance about 30 px on screen, as the desktop does
+      const text = padText('distance', niceDistance(30 * mmPerPx))
+      this.typed = text
+      this.deps.sketch.setSelection([hit])
+      this.set({ pad: { label: 'Distance', value: text, initial: text, pending: false, error: null, seq: 0, both: this.both }, hint: null })
+      this.deps.openPad(this)
+      this.askPreview()
       return true
     }
     const shorter = hit?.kind === 'point' ? cornerOf(view.sketch, hit.id) : null
@@ -195,13 +238,64 @@ export class EditTools implements SketchPointerTool {
   /** The pad's Enter. */
   padCommit = (text: string): void => {
     const pad = this.state.pad
-    if (pad === null || pad.pending || this.corner === null) return
+    if (pad === null || pad.pending) return
+    if (this.target !== null) return this.offsetCommit(pad, text.trim())
+    if (this.corner === null) return
     const typed = text.trim()
     this.awaiting = true
     this.set({ pad: { ...pad, pending: true, error: null, value: typed } })
     // opened and left as is, the radius goes as the number shown
     const radius = typed === pad.initial ? Number(formatValue(parseFloat(pad.initial))) : valueOf(typed)
     if (!this.deps.transport.send({ type: 'sketch.fillet', point: this.corner, radius })) this.refused('The connection is down.')
+  }
+
+  /** What Offset sends for the pad's text: opened and left as is, the number shown; else the number or the expression typed. */
+  private distanceOf(pad: FilletPadState, typed: string): number | string {
+    return typed === pad.initial ? Number(formatValue(parseFloat(pad.initial))) : valueOf(typed)
+  }
+
+  private offsetCommit(pad: FilletPadState, typed: string): void {
+    this.previewId = null
+    this.pendingId = `offset-${++this.requests}`
+    this.set({ pad: { ...pad, pending: true, error: null, value: typed } })
+    const sent = this.deps.transport.send({ type: 'sketch.offset', id: this.pendingId, entity: this.target, distance: this.distanceOf(pad, typed), ...(pad.both ? { both: true } : {}) })
+    if (!sent) this.refused('The connection is down.')
+  }
+
+  /** Offset: ask where the copy would go for what the pad holds now. Only the newest answer is drawn. */
+  private askPreview(): void {
+    const pad = this.state.pad
+    if (pad === null || pad.pending || this.target === null) return
+    const typed = this.typed.trim()
+    this.previewId = typed === '' ? null : `offset-preview-${++this.requests}`
+    if (this.previewId === null || !this.deps.transport.send({ type: 'sketch.offset', id: this.previewId, entity: this.target, distance: this.distanceOf(pad, typed), ...(pad.both ? { both: true } : {}), preview: true })) {
+      this.previewId = null
+      this.deps.sketch.setPreview(null)
+    }
+  }
+
+  /** The pad's text changed (each key): Offset shows the copy for it. */
+  padChange = (text: string): void => {
+    if (this.target === null || text === this.typed) return
+    this.typed = text
+    this.askPreview()
+  }
+
+  /** Offset's One side / Both sides choice on the pad. */
+  setBoth = (both: boolean): void => {
+    const pad = this.state.pad
+    if (pad === null || pad.pending || this.target === null || pad.both === both) return
+    this.both = both
+    this.set({ pad: { ...pad, both } })
+    this.askPreview()
+  }
+
+  /** The pad is going: Offset's pick, its copy on the view and the answers it waits for go with it. */
+  private dropOffset(): void {
+    if (this.target !== null) this.deps.sketch.setPreview(null)
+    this.target = null
+    this.previewId = null
+    this.pendingId = null
   }
 
   /** The pad's Cancel: nothing is sent. */
@@ -217,6 +311,7 @@ export class EditTools implements SketchPointerTool {
     if (this.state.pad === null) return
     this.awaiting = false
     this.corner = null
+    this.dropOffset()
     this.deps.sketch.clearSelection()
     this.set({ pad: null, hint: this.active ? HINTS[this.active] : null })
   }
@@ -225,6 +320,7 @@ export class EditTools implements SketchPointerTool {
     if (this.state.pad === null) return
     this.awaiting = false
     this.corner = null
+    this.dropOffset()
     this.set({ pad: null })
     this.deps.closePad()
   }
@@ -233,12 +329,35 @@ export class EditTools implements SketchPointerTool {
     const pad = this.state.pad
     if (pad === null) return
     this.awaiting = false
+    this.pendingId = null
+    // a refused Offset has no copy to show
+    if (this.target !== null) this.deps.sketch.setPreview(null)
     // the pad shows the words; the chip over the view need not say them again
     this.deps.sketch.clearError()
     this.set({ pad: { ...pad, pending: false, error: message, seq: pad.seq + 1 } })
   }
 
   private onMessage(m: Record<string, unknown>): void {
+    const id = m['id']
+    if (typeof id === 'string' && this.state.pad !== null && id === this.previewId) {
+      this.previewId = null
+      if (m['type'] === 'sketch.previewed') this.deps.sketch.setPreview({ kind: 'copies', outlines: outlinesOf(m['outlines']) })
+      else if (m['type'] === 'error') {
+        // a preview that is refused is no refusal of the user's (half an expression, a distance too large): no copy is drawn
+        this.deps.sketch.clearError()
+        this.deps.sketch.setPreview(null)
+      }
+      return
+    }
+    if (typeof id === 'string' && this.state.pad !== null && id === this.pendingId) {
+      if (m['type'] === 'error') this.refused(typeof m['message'] === 'string' ? m['message'] : 'The sketch could not offset that.')
+      else if (m['type'] === 'sketch.changed') {
+        this.closePad()
+        this.deps.sketch.clearSelection()
+        this.set({ hint: this.active ? HINTS[this.active] : null })
+      }
+      return
+    }
     if (!this.awaiting || this.state.pad === null) return
     if (m['type'] === 'error') {
       if (m['for'] === 'sketch.fillet') this.refused(typeof m['message'] === 'string' ? m['message'] : 'The sketch could not round that corner.')

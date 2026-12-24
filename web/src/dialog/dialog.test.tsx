@@ -57,12 +57,15 @@ interface Script {
   update?: (body: { values: Record<string, unknown> }) => object
   accept?: { status?: number; json?: unknown }
   preview?: { bytes: ArrayBuffer; number: number } | null
+  /** The outputs of a second Part Studio, T2. */
+  second?: ArrayBuffer
 }
 
 async function setup(script: Script, hello: object = {}) {
   const { bytes } = fixture('bracket')
   const calls = stubFetch((c) => {
     if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes }
+    if (c.method === 'GET' && c.url.endsWith('/tabs/T2/outputs') && script.second) return { bytes: script.second }
     if (c.url.endsWith('/features/F2/dialog')) return { status: 201, json: script.open ?? reply(standard) }
     if (c.url.endsWith('/update')) return { json: script.update?.(c.body as { values: Record<string, unknown> }) ?? {} }
     if (c.url.endsWith('/accept')) return script.accept ?? { json: { rebuilt: ['T1'], revision: 2 } }
@@ -184,6 +187,35 @@ it('Accept sends accept and closes; a read-only Document refuses it and the dial
   fireEvent.click(header('Accept'))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   expect(ok.calling('/accept').length).toBe(1)
+})
+
+// FS-78: after Accept the preview is held until the revision it made arrives. The hold is the dialog's tab's: another
+// Part Studio (a new one starts at revision 0) once drew the first tab's preview, with its own panel saying Parts (0).
+it('the preview held after Accept is not drawn on another Part Studio', async () => {
+  // a second studio's outputs: the bracket's bytes under the tab id T2 (the same length, so the header keeps its padding)
+  const raw = new Uint8Array(fixture('bracket').bytes.slice(0))
+  const at = new TextDecoder().decode(raw).indexOf('"tab":"T1"')
+  expect(at).toBeGreaterThan(0)
+  raw.set(new TextEncoder().encode('"tab":"T2"'), at)
+  const { sock, calling } = await setup(
+    { update: () => ({ ...reply(standard), errors: {}, preview: 1 }), preview: { bytes: bracketWithPart({ name: 'Previewed' }), number: 1 }, second: raw.buffer },
+    { tabs: [tab('T1', 'studio', 'Part Studio 1'), tab('T2', 'studio', 'Part Studio 2')] },
+  )
+  await openDialog()
+  fireEvent.click(screen.getByRole('switch', { name: 'Draft' }))
+  await waitFor(() => expect(calling('/update').length).toBe(1))
+  sock.say({ type: 'preview', document: 'd', tab: 'T1', dialog: 'did1', feature: 'F2', preview: 1, revision: 0, ok: true, outputs: true, error: null })
+  await waitFor(() => expect(window.__freeshapeViewport?.preview).toBe(1))
+  fireEvent.click(header('Accept'))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  // held on its own tab: the scripted server never sends the accepted revision
+  expect(window.__freeshapeViewport?.preview).toBe(1)
+  fireEvent.click(screen.getByRole('button', { name: 'Part Studio 2' }))
+  await waitFor(() => expect(window.__freeshapeViewport?.preview).toBeNull())
+  expect(window.__freeshapeViewport?.tintedFeature).toBeNull()
+  // back on the first tab the hold still stands
+  fireEvent.click(screen.getByRole('button', { name: 'Part Studio 1' }))
+  await waitFor(() => expect(window.__freeshapeViewport?.preview).toBe(1))
 })
 
 it('a feature with a custom field says it is edited on the desktop and has no Accept button', async () => {

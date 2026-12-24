@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import type { ConnectionStore } from '../net/connection'
-import { addTab, ApiError, closeDocument, deleteTab, fetchDocumentTabs, renameTab, saveDocument, takeOver } from '../net/api'
+import { addTab, ApiError, closeDocument, deleteTab, fetchDocumentTabs, postThumbnail, renameTab, saveDocument, takeOver } from '../net/api'
+import { snapshot } from '../viewport/snapshot'
 import type { TabInfo } from '../net/connection'
 import { useConnection } from '../net/react'
 import { PadDemo, padResult } from '../pad/PadDemo'
@@ -22,7 +23,7 @@ import type { ExportFormat, ExportResult, ImportReply } from '../files/filesApi'
 import type { PreviewState } from '../dialog/useFeatureDialog'
 import { AssemblyPanel } from '../assembly/AssemblyPanel'
 import { AssemblyViewport } from '../assembly/AssemblyViewport'
-import { instanceItem, selectedInstance } from '../assembly/select'
+import { connectorItem, instanceItem, selectedInstance } from '../assembly/select'
 import type { ViewContextEvent } from '../selection/aimCommit'
 import { useAssembly } from '../assembly/useAssembly'
 import { InsertPanel } from '../assembly/InsertPanel'
@@ -38,7 +39,7 @@ import { MeasureReadout } from '../measure/MeasureReadout'
 import { useMeasure } from '../measure/useMeasure'
 import { SelectionChip } from '../selection/SelectionChip'
 import { filterKinds, FILTER_KEYS } from '../selection/filter'
-import { itemOf, partItem, SelectionStore } from '../selection/store'
+import { itemOf, partItem, planeItem, SelectionStore } from '../selection/store'
 import { useSelection } from '../selection/useSelection'
 import { ASSEMBLY_TOOLBAR, DESKTOP_TOOLBAR, FEATURE_STRIP } from '../tools/defs'
 import { picksOf } from '../tools/picks'
@@ -71,10 +72,11 @@ import { planDrop, useFileDrop } from '../viewport/fileDrop'
 import type { PreviewLook } from '../viewport/controller'
 import type { InstanceEntry, MateEntry, StudioOutputs } from '../wire'
 import { DialogArea, DialogHost } from './DialogArea'
-import { explainError } from './errors'
+import { explainError, explainLoadError } from './errors'
 import { DebugPopover, useDebugPanel } from './LinkStatus'
 import { ConfirmDialog } from './Modal'
 import { ReadOnlyBanner } from './ReadOnlyBanner'
+import { LoadErrorBanner } from './LoadErrorBanner'
 import { holderPlace } from './holder'
 import { TextPrompt } from './TextPrompt'
 import { ShellContext } from './ShellContext'
@@ -86,13 +88,13 @@ import { paletteEntries } from './paletteEntries'
 import type { PaletteEnv } from './paletteEntries'
 import { Shortcuts } from './Shortcuts'
 import { ModeProvider, useMode } from './mode'
-import { clampLeftWidth, columnWidth, desktopColumnWidth, readLeftWidth, storeLeftWidth } from './layout'
+import { clampLeftWidth, columnWidth, COMPACT_BELOW, desktopColumnWidth, drawerState, drawerWidth, phoneUpright, readLeftWidth, storeLeftWidth } from './layout'
 import { Splitter } from './Splitter'
 import { isRunnable, MENU_BAR, STANDARD_VIEW_ITEMS } from './menus'
 import { useContextMenu } from './Menu'
 import { assemblyViewMenu, instanceMenu, mateMenu, sketchViewMenu, studioViewMenu } from './contextMenus'
 import type { Commands, MenuItem, MenuState } from './menus'
-import { runViewCommand, viewOnScreen } from '../viewport/viewCommands'
+import { fitToInserted, runViewCommand, viewOnScreen } from '../viewport/viewCommands'
 import { ViewVisibility } from '../viewport/visibility'
 import { anyPlaneShown, visibilityCommands } from './visibilityCommands'
 import { tokenVars } from './vars'
@@ -100,15 +102,17 @@ import './shell.css'
 
 /** Below this window width the desktop's Home and Search tools show their icons only. */
 const NARROW_BELOW = 1180
+/** How long leaving a Document waits for its picture to reach the server before going home anyway (FS-78). */
+const PICTURE_WAIT_MS = 3000
 
-function useWindowWidth(): number {
-  const [width, setWidth] = useState(() => window.innerWidth)
+function useWindowSize(): { width: number; height: number } {
+  const [box, setBox] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }))
   useEffect(() => {
-    const on = () => setWidth(window.innerWidth)
+    const on = () => setBox((b) => (b.width === window.innerWidth && b.height === window.innerHeight ? b : { width: window.innerWidth, height: window.innerHeight }))
     window.addEventListener('resize', on)
     return () => window.removeEventListener('resize', on)
   }, [])
-  return width
+  return box
 }
 
 interface DialogState {
@@ -182,6 +186,10 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const picked = useSelection(selection)
   const [pickedFeature, setPickedFeature] = useState<{ tab: string; id: string; revision: number } | null>(null)
   const [collapsed, setCollapsed] = useState(false)
+  // FS-78, a phone held upright: the column is a drawer over the view, shut until its button in the top bar opens it.
+  // Kept apart from `collapsed`, so the phone turned on its side finds the column as it was left there.
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [drawerShut, setDrawerShut] = useState(false)
   // Desktop mode: the width the left column was dragged to (kept per device), and the viewport a dialog floats over
   const [leftWidth, setLeftWidth] = useState(readLeftWidth)
   const [viewportEl, setViewportEl] = useState<HTMLElement | null>(null)
@@ -203,7 +211,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const dismissSaved = useCallback(() => setSavedNote(null), [])
   // the feature dialog open over the panel (the dialog area is its own: it carries Cancel and Accept), and the preview it drew
   const [editing, setEditing] = useState<{ tab: string; id: string; name: string; create?: { type: string; picks: Pick[]; params?: Record<string, unknown> } } | null>(null)
-  const [preview, setPreview] = useState<(PreviewState & { feature: string }) | null>(null)
+  const [preview, setPreview] = useState<(PreviewState & { feature: string; tab: string }) | null>(null)
   // the model the open dialog picks against (card F3): drawn while the dialog is open, with its preview as a ghost over it
   const [dialogBase, setDialogBase] = useState<StudioOutputs | null>(null)
   // after Accept the preview stays drawn until the revision it made arrives, so the view does not flash the old model
@@ -267,7 +275,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   // the Search tools palette (card I9.11): Desktop mode only; nothing in Tablet mode opens it
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [saving, setSaving] = useState(false)
-  const width = useWindowWidth()
+  const { width, height } = useWindowSize()
 
   const currentTab = tabs.some((t) => t.id === selected) ? selected : (tabs[0]?.id ?? null)
   const currentTabRef = useRef(currentTab)
@@ -281,7 +289,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const desktop = mode === 'desktop'
   const column = desktop ? desktopColumnWidth(width, collapsed, leftWidth) : columnWidth(width, collapsed)
   const tabKind = tabs.find((t) => t.id === currentTab)?.kind ?? null
-  const outputs = useStudioOutputs(store, currentTab)
+  const { outputs, error: studioError, retry: retryStudio } = useStudioOutputs(store, currentTab)
   // the outputs of the tab on screen (the loader keeps the last Part Studio's while an Assembly is open)
   const studio = outputs !== null && outputs.tab === currentTab && tabKind === 'studio' ? outputs : null
   // a feature stays selected until the selection of the view changes (the stamp), and the other way round: picking clears it
@@ -468,7 +476,8 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   // where this tab's canvases fetch their pictures (card I12.5); the same function while the tab is, so the textures are kept
   const canvasDoc = doc?.id ?? null
   const canvasImages = useMemo(() => (canvasDoc !== null && currentTab !== null ? (blob: string) => fetchCanvasImage(canvasDoc, currentTab, blob, client) : null), [canvasDoc, currentTab, client])
-  const showPreview = preview !== null && (editingHere !== null || (holdUntil !== null && (studio?.revision ?? 0) < holdUntil))
+  // the preview is its dialog's tab's: `holdUntil` is a revision of that tab, and another Part Studio (a new one starts at 0) must not draw it
+  const showPreview = preview !== null && preview.tab === currentTab && (editingHere !== null || (holdUntil !== null && (studio?.revision ?? 0) < holdUntil))
   // while a dialog is open the view draws its base (what picks resolve against) and the preview as a ghost over it;
   // until the base has arrived, and after Accept, the preview itself is drawn as before
   const base = editingHere !== null && dialogBase !== null && dialogBase.tab === editingHere.tab ? dialogBase : null
@@ -479,6 +488,13 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   useEffect(() => editDock.bind(api, variables))
   useEffect(() => copyDock.bind(api, variables))
   const assembly = useAssembly({ store, tab: currentTab, tabKind, readOnly, documentName: name, onError: failText })
+  // the model of the tab on screen did not load: said in a banner, and in the panel in place of its "Loading" line (FS-78)
+  const loadError =
+    tabKind === 'studio' && studioError !== null
+      ? { what: 'Part Studio', stale: studio !== null, text: explainLoadError(studioError), onRetry: retryStudio }
+      : tabKind === 'assembly' && assembly.loadError !== null
+        ? { what: 'Assembly', stale: assembly.outputs !== null, text: assembly.loadError, onRetry: assembly.retry }
+        : null
   // the visibility keys (card I9.8): the View settings kept per tab here, the parts' and sketches' eyes kept on the server
   const [visibility] = useState(() => new ViewVisibility())
   const tabView = visibility.tab(`${doc?.id ?? ''}:${currentTab ?? ''}`)
@@ -564,11 +580,21 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
       fail(`Could not delete "${tab.name}"`, e)
     }
   }
+  /**
+   * Send the server a picture of the 3D view for the Document's card on the home page (FS-78). Only when the view shows
+   * the saved model: a picture of unsaved work would show what is not there if the work is then lost. The picture is
+   * copied from the view at once; sending it may fail without anyone being told (the card keeps its last picture).
+   */
+  const sendPicture = (): Promise<void> =>
+    snapshot()
+      .then((png) => (png ? postThumbnail(documentId, png) : undefined))
+      .catch(() => {})
   /** Save, then take in the new dirty marks at once (the socket tells everyone else). */
   const save = async (): Promise<boolean> => {
     setSaving(true)
     try {
       await saveDocument(documentId, client)
+      void sendPicture()
       store.setTabs((await fetchDocumentTabs(documentId)).tabs)
       return true
     } catch (e) {
@@ -581,6 +607,9 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   /** Close the Document on the server and go home. A server over one Document keeps it open (409): leave anyway. */
   const leave = async (discard = false, next?: { id: string; name: string }) => {
     setModal(null)
+    // with nothing unsaved the view shows the saved model: its picture goes to the home page (a Document made before
+    // pictures were kept gets its first one here). Taken now, while the view is still up; home waits a moment for it to arrive.
+    const pictured = dirty ? null : sendPicture()
     try {
       await closeDocument(documentId, discard)
     } catch (e) {
@@ -589,6 +618,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
         return
       }
     }
+    if (pictured) await Promise.race([pictured, new Promise((r) => setTimeout(r, PICTURE_WAIT_MS))])
     onLeave(next)
   }
   const back = (next?: { id: string; name: string }) => (dirty ? setModal({ kind: 'leave', next }) : void leave(false, next))
@@ -644,6 +674,8 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const insertedStep = (reply: StepInsertReply, said: string) => {
     store.setTabs(reply.tabs)
     setInsertNote(said)
+    // the desktop fits the view after an insert: what came in may land outside it (FS-78)
+    fitToInserted(reply.instances.map((i) => i.id))
   }
   const importedFile = (reply: ImportReply, newTab: boolean) => {
     store.setTabs(reply.tabs)
@@ -710,6 +742,20 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     setInsertNote(null)
     setInserting(currentTab)
   }
+  // FS-78: the left column on a phone held upright (Tablet mode). Something open in the column puts it back in the row
+  // (layout.ts drawerState); that, and a sketch opening, shut the drawer, so the view has its width when they are done.
+  const phone = !desktop && phoneUpright(width, height)
+  const columnBusy = dialog !== null || editingHere !== null || (exporting !== null && exporting.tab === currentTab) || mating || insertOpen || exploring !== null
+  const drawer = drawerState(phone, drawerOpen, columnBusy)
+  const shutDrawer = columnBusy || sketchHere
+  if (shutDrawer !== drawerShut) {
+    setDrawerShut(shutDrawer)
+    if (shutDrawer) setDrawerOpen(false)
+  }
+  // the panel is whole inside the drawer (shut, the column is hidden and there is no rail); elsewhere it follows `collapsed`
+  const panelCollapsed = phone ? false : collapsed
+  const setPanelCollapsed = (next: boolean) => (phone ? setDrawerOpen(!next) : setCollapsed(next))
+  const columnPx = drawer !== null ? drawerWidth(width) : phone ? columnWidth(width, false) : column
   const finishExport = (r: ExportResult | null) => {
     setExporting(null)
     setSavedNote(r !== null && r.root !== undefined ? `Saved ${r.name} to ${r.root}` : null)
@@ -770,6 +816,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     undo: assembly.edits.undo,
     redo: assembly.edits.redo,
     setFixedAll: assembly.edits.setFixedAll,
+    addOriginConnector: assembly.edits.addOriginConnector,
     view: (c) => void runViewCommand(c),
     say: failText,
     mateType: mating ? (mateView?.type ?? ('type' in mateStart.what ? mateStart.what.type : null)) : null,
@@ -989,7 +1036,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   return (
     <ShellContext.Provider value={api}>
       <DialogHost value={viewportEl}>
-      <div className="shell" style={tokenVars()} data-testid="shell" data-mode={mode}>
+      <div className="shell" style={tokenVars()} data-testid="shell" data-mode={mode} data-phone={phone ? 'upright' : undefined}>
         <TopBar
           store={store}
           currentTab={currentTab}
@@ -1013,6 +1060,8 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
           menu={{ commands, state: menuState }}
           palette={{ open: paletteOpen, toggle: () => setPaletteOpen((o) => !o), shortcuts: () => setModal({ kind: 'shortcuts' }) }}
           narrow={width < NARROW_BELOW}
+          compact={width < COMPACT_BELOW}
+          panel={phone ? { open: drawer === 'open', disabled: drawer === null, toggle: () => setDrawerOpen((o) => !o) } : undefined}
         />
         {savedNote !== null && <SavedNote text={savedNote} onDismiss={dismissSaved} />}
         {dropping !== null && (
@@ -1021,6 +1070,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
           </div>
         )}
         {readOnly && <ReadOnlyBanner name={name} holder={holder} onTakeOver={() => setModal({ kind: 'takeover' })} />}
+        {loadError !== null && <LoadErrorBanner {...loadError} />}
         {sketchHere && desktop ? (
           <DesktopToolbar strip="sketch" layout={DESKTOP_SKETCH_TOOLBAR} stateOf={() => 'ok'} commands={sketchCommands} onStart={() => {}} />
         ) : sketchHere ? (
@@ -1083,33 +1133,49 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
           />
         )}
         <div className="shell-main">
-          <div className="left-column" data-region="left-column" data-testid="left-column" style={{ width: column }}>
+          {/* a tap beside the open drawer shuts it */}
+          {drawer === 'open' && <div className="drawer-scrim" data-testid="drawer-scrim" onClick={() => setDrawerOpen(false)} />}
+          <div className="left-column" data-region="left-column" data-testid="left-column" data-drawer={drawer ?? undefined} hidden={drawer === 'closed'} style={{ width: columnPx }}>
             {tabKind === 'assembly' ? (
               <AssemblyPanel
-                collapsed={collapsed}
+                collapsed={panelCollapsed}
                 locked={dialog !== null || mating}
                 outputs={assembly.outputs}
+                failed={assembly.loadError !== null}
                 selected={selectedInstance(picked.items)}
                 edits={assembly.edits}
                 mates={mateActions}
                 onSelect={(i) => selection.set([instanceItem(i.id, i.part)])}
+                // a connector row (FS-78): one end of the mate being made, else its instance, as the desktop's list does
+                onConnector={(i, c) => (mating ? selection.commit(connectorItem(i.id, c.id)) : selection.set([instanceItem(i.id, i.part)]))}
                 onContext={onAssemblyRowContext}
-                onCollapsedChange={setCollapsed}
+                onCollapsedChange={setPanelCollapsed}
               />
             ) : (
             <FeaturePanel
-              collapsed={collapsed}
+              collapsed={panelCollapsed}
               locked={dialog !== null || editingHere !== null}
               tabKind={tabKind}
               outputs={studio}
+              failed={studioError !== null}
               selected={selectedFeature}
               selectedPart={selectedPart}
               edits={panelEdits}
               onEdit={studio !== null && !editingHere && dialog === null && !sketch.open ? startEdit : undefined}
               onSelect={api.selectFeature}
               onSelectPart={api.selectPart}
-              onCollapsedChange={setCollapsed}
-              origin={desktop ? { hidden: new Set(viewState.hiddenPlanes), toggle: tabView.toggleDefaultPlane } : undefined}
+              onCollapsedChange={setPanelCollapsed}
+              origin={
+                desktop
+                  ? {
+                      hidden: new Set(viewState.hiddenPlanes),
+                      toggle: tabView.toggleDefaultPlane,
+                      // a click on Top, Front or Right acts as a click on the plane in the view (FS-78)
+                      pick: (n) => selection.listPick(planeItem(n)),
+                      selected: new Set(picked.items.flatMap((i) => (i.kind === 'plane' && i.key !== null ? [i.key] : []))),
+                    }
+                  : undefined
+              }
               partActions={desktop ? { isolate: (id) => void tabView.toggleIsolate([id]), remove: (id) => startTool('delete_part', [{ part: id, kind: 'part' }]) } : undefined}
             />
             )}
@@ -1127,7 +1193,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
                 outputs={drawn}
                 base={base}
                 revision={studio?.revision ?? null}
-                onPreview={(p) => setPreview(p === null ? null : { ...p, feature: editingHere.id })}
+                onPreview={(p) => setPreview(p === null ? null : { ...p, feature: editingHere.id, tab: editingHere.tab })}
                 onBase={setDialogBase}
                 onDone={endEdit}
               />

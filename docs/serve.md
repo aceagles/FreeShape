@@ -53,6 +53,32 @@ instead of adding another. A new sketch with nothing drawn is not written. Cance
 the saved state in the model. A sketch kept for the autosave because its client went away is not in the saved file,
 so the save rewrites the autosave with it instead of removing it.
 
+## Model edges while a sketch is open
+
+`sketch.opened` lists the model edges of the tab, each with the pick (`part`, `index`) that `sketch.use_edge` sends
+back, and the tab `revision` the list was read at. The index is the edge's number in the part as built, so it is only
+good for that revision (FS-78).
+
+After every rebuild of the tab the server sends each client with a sketch open on it:
+
+```
+{"type": "sketch.frame", "document", "tab", "feature", "frame", "edges", "revision"}
+```
+
+The client replaces its frame, edges and revision with these. The routes that rebuild a tab under an open sketch are
+an edit by any client (`/edit` or the socket's `edit`), undo and redo, recover, and a save, which commits the open
+sketch and so rebuilds the features that follow it. The sketch's entities, its undo stack and a drag in progress are
+not touched. `sketch.state` answers with the newest frame, edges and revision.
+
+`sketch.use_edge` takes an optional `revision`, the one that came with the list the pick is from. A pick whose
+revision is not the tab's is refused with an error naming `pick`, so a tap made just before the new list arrives is
+never read against the new numbers. A client that sends no `revision` is checked by the index range only, as before.
+
+An edge already brought into the sketch does not depend on these numbers: it stores a reference to the edge by name
+(`src`), which the rebuild resolves. If the edge is gone the sketch feature fails with a message that says so.
+
+A refused sketch message is logged: `sketch refused: tab <tab> sketch <feature id or name>: <type>: <reason>`.
+
 ## Documents as one file
 
 A Document travels as one `.fsdoc` file (`freeshape/doc_archive.py`, ADR 0017). Two routes carry it.
@@ -66,11 +92,23 @@ A Document travels as one `.fsdoc` file (`freeshape/doc_archive.py`, ADR 0017). 
 - `POST /documents/archive?name=<file name>` takes the `.fsdoc` bytes as `application/octet-stream` and makes a new
   Document in the Documents root. It needs a Documents root: a single-Document server answers 404. The body may be up to
   `MAX_ARCHIVE` (256 MiB, refused from `Content-Length` with a 413 before it is read) and must arrive within 300 seconds
-  (408). These two routes and the STEP import are the only ones with a body above 1 MiB. `name` (a trailing `.fsdoc`
+  (408). These two routes, the image upload and the STEP import are the only ones with a body above 1 MiB. `name` (a trailing `.fsdoc`
   is dropped) makes the folder name by the rule above, so a clash gets `<name> 2`. The Document gets a fresh id, is
   registered as one this app made and shows in `GET /documents`. Reply 201 `{"id", "name"}`. An archive the unpacker refuses
   (not a zip, a path that leaves the folder, too many or too large entries, a bad manifest) is a 422 with the reason and
   leaves nothing in the root or the registry. The unpacking runs off the event loop.
+
+## Pictures on the home page
+
+Each Document's card on the client's home page shows a small picture of its model (FS-78). The client takes it from
+the 3D view (288 x 216, PNG) after a save, and when a Document with nothing unsaved is left, and sends it with
+`POST /documents/<id>/thumbnail` (`image/png`, `Content-Length` required, at most 512 KiB and 1024 pixels a side; 415
+for anything that is not a PNG, 413 over the limit, 404 for an id the server does not have, 409 on a server with no
+data folder). The server keeps one per Document in `<data dir>/thumbnails-server/`, named by a hash of the Document
+id, so it is still there after a restart. Nothing is written into the Document folder: `document.json` and the desktop
+app are not affected, and the desktop keeps its own pictures. `GET /documents` gives each row `thumbnail` (a stamp, or
+null) and `GET /documents/<id>/thumbnail?v=<stamp>` serves the picture. A Document that has no picture yet shows the
+plain icon until it is next opened and left, or saved, with a Part Studio or Assembly on screen.
 
 ## Reaching it from the iPad
 
@@ -92,6 +130,33 @@ The browser sends the public name as `Host` and as `Origin`. serve refuses both 
 
 This list is the defence against cross-site and DNS-rebinding requests on a port that can edit a Document. Name only
 origins you control, and put access control (for example the tunnel's own login) in front of them, because serve has none.
+
+## Importing STEP and BREP files, and file roots
+
+`POST /documents/<id>/tabs/<tab>/import` takes a STEP or BREP file into a Part Studio, or a STEP file into an Assembly.
+The file reaches it in one of two ways, and each has its own size limit.
+
+- An upload from the device: the body is the file (`application/octet-stream`). It may be up to `MAX_UPLOAD`, 256 MiB,
+  and must arrive within 300 seconds (408). A larger one is a 413, answered from `Content-Length` before any of it is
+  read. The text gives both sizes in MiB and says a bigger file can be imported from a server folder. The client makes
+  the same check, with the same text, before it sends anything; it reads the limit from `max_upload` in `GET /files`.
+- A file in a file root: the body is `{"root", "entry"}` (`application/json`) and nothing is uploaded.
+  `--file-root NAME=PATH` (repeatable) names a read-only folder of STEP files on the server, which the client shows as
+  the Component library. `MAX_UPLOAD` does not apply to it, because the file is on the server already. The only size
+  refusal is 2 GiB (`MAX_ROOT_IMPORT`), the largest imported file a Document can read back from its blobs; it is a 413
+  answered from the file's size before it is read. The request names the root and an entry id from the index. It never
+  carries a path.
+
+A file over 256 MiB therefore goes into a file root's folder on the server and is imported from there.
+
+Memory: both ways read the whole file and hand it to the engine as base64 text inside one edit, so the transport alone
+costs about six times the file's size while the import runs (a 250 MiB file: 1.6 GB above idle, of which 0.7 GB is in
+the serve process and 0.9 GB in the tab's engine process). The kernel's own reading of a real model comes on top and is
+usually larger: a 185 MB assembly peaked at 4.3 GB. A proxy or tunnel in front of serve may cap a request body below
+256 MiB; that cap wins for uploads and does not touch file roots.
+
+The image upload (`MAX_IMAGE`, 20 MiB) and the Document archive upload (`MAX_ARCHIVE`, 256 MiB) have their own limits
+and are not changed by `MAX_UPLOAD`.
 
 ## Export roots
 
@@ -156,3 +221,11 @@ free port with `--port`.
 `npm --prefix web run build` writes the client to `freeshape/static/app/`, and serve hosts it at `/`. Behind the tunnel
 nothing else is needed: the page reaches the API and the WebSocket on its own origin, which is the name given with
 `--allow-origin`. `sh scripts/web/e2e.sh` runs the browser smoke against a throwaway copy of the example Documents.
+
+A tab or the installed app left open across a restart on a new build keeps running the client it loaded. The client
+notices without help from the server: its build is the set of hashed files under `/assets/` that its own `index.html`
+named. On every reconnect of the WebSocket (a restart always drops it) and whenever the page comes back into view, it
+fetches `/` again, which is `no-store`, and compares the files named there. When they differ it shows "A new version is
+available" in a row above the app, with Reload and Later; it never reloads by itself, and Later hides the row until the
+next check. Nothing is polled, and nothing is checked under `npm run dev`, where the page names no hashed file
+(`web/src/net/buildCheck.ts`, `web/src/shell/UpdateBanner.tsx`).

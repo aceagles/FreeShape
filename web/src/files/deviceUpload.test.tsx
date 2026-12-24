@@ -11,7 +11,8 @@ import { keyOf } from '../test/keys'
 import { installDropGuard, planDrop } from '../viewport/fileDrop'
 import { Explorer } from './Explorer'
 import type { ImportReply } from './filesApi'
-import { uploadLimitOf } from './filesApi'
+import { UploadTooLarge } from '../net/upload'
+import { importFailure, mibText, uploadLimitOf } from './filesApi'
 
 // Card I11.8: From this device… in the explorer, and a file dropped on the view. The upload is a fake XMLHttpRequest the test drives.
 vi.mock('three', async (orig) => {
@@ -122,7 +123,7 @@ describe('From this device…', () => {
     render(<Explorer mode="add" placement="float" uiMode="desktop" target={{ document: 'd', tab: 'T1', studio: true, readOnly: false }} onOpenDocument={vi.fn()} onImported={vi.fn()} onClose={vi.fn()} />)
     await within(screen.getByRole('navigation', { name: 'Roots' })).findByRole('button', { name: /^lib/ })
     choose(step('big.step', 1001))
-    await screen.findByText(/big.step is .* MB; the server takes files up to/)
+    await screen.findByText(/big.step is 0\.0 MiB; an upload can be at most 0\.0 MiB\. A bigger file can be imported from a server folder \(Component library\)\./)
     expect(FakeXhr.all.length).toBe(0)
     choose(step('pic.step', 10))
     await waitFor(() => expect(FakeXhr.all.length).toBe(1))
@@ -130,9 +131,20 @@ describe('From this device…', () => {
     await screen.findByText(/the body is not a STEP/)
   })
 
-  it('the limit is the smallest max_upload the roots list, and none when there are no roots', () => {
-    expect(uploadLimitOf([{ name: 'a', files: 1, max_upload: 9 }, { name: 'b', files: 1, max_upload: 5 }])).toBe(5)
-    expect(uploadLimitOf([])).toBeNull()
+  it("the limit is the reply's max_upload; an older server's is the smallest its roots list, and none when there are no roots", () => {
+    const roots = [{ name: 'a', files: 1, max_upload: 9 }, { name: 'b', files: 1, max_upload: 5 }]
+    expect(uploadLimitOf({ roots, max_upload: 268435456 })).toBe(268435456)
+    expect(uploadLimitOf({ roots: [], max_upload: 268435456 })).toBe(268435456)
+    expect(uploadLimitOf({ roots })).toBe(5)
+    expect(uploadLimitOf({ roots: [] })).toBeNull()
+  })
+
+  it('a file over the limit is told both sizes in MiB and where a bigger file goes (FS-78)', () => {
+    expect(mibText(268435456)).toBe('256 MiB')
+    expect(importFailure(new UploadTooLarge(300 * 1048576, 268435456, 'trident.step'))).toBe(
+      'trident.step is 300 MiB; an upload can be at most 256 MiB. A bigger file can be imported from a server folder (Component library).',
+    )
+    expect(importFailure(new UploadTooLarge(70_200_000 + 268435456, 268435456, 'a.step'))).toContain('a.step is 322.9 MiB; an upload')
   })
 
   it('is not offered on the home screen (no target), and is disabled in a read-only Document', () => {

@@ -9,7 +9,7 @@ import { ViewCamera, STANDARD_VIEWS } from '../viewport/camera'
 import type { CameraState, StandardView } from '../viewport/camera'
 import { viewportBackground } from '../viewport/colors'
 import { rayPoint, viewRay } from '../viewport/pick'
-import { panView, turnView } from '../viewport/controller'
+import { panView, sameView, turnView } from '../viewport/controller'
 import type { PickFilter, PickPointer } from '../viewport/pick'
 import type { ConnectorPick, ElementPick } from '../viewport/pick'
 import type { ConnectorScreen } from '../viewport/controller'
@@ -25,6 +25,7 @@ import type { SelectionItem } from '../selection/store'
 import { GizmoController, livePose } from './gizmo'
 import type { DragSender, GizmoShape, LiveDrag } from './gizmo'
 import { MeasureLine } from '../viewport/measureLine'
+import { setSnapshotSource } from '../viewport/snapshot'
 import type { MeasureEnds } from '../viewport/measureLine'
 
 /** What `window.__freeshapeAssembly` reports, for tests that look at the page from outside. */
@@ -40,6 +41,8 @@ export interface AssemblyReport extends AssemblyStats {
   connectorScreens(): ConnectorScreen[]
   /** Screen position (CSS pixels from the view's top left) of the middle of a drawn instance's bounding box, or null. */
   screenOf(instance: string): { x: number; y: number } | null
+  /** Where the instance's bounding box lies on screen (CSS pixels from the view's top left), or null when it is not drawn. */
+  screenBoxOf(instance: string): { left: number; top: number; right: number; bottom: number } | null
   /** The move gizmo as drawn (positions in CSS pixels from the view's top left), or null when nothing movable is selected. */
   gizmo: GizmoShape | null
   /** Each instance's placement (4 x 4, row-major) as drawn: the outputs on screen, or where a drag has put it (F17). */
@@ -80,6 +83,10 @@ export class AssemblyController implements NavHost {
   private frames = 0
   private pending = 0
   private fitted = false
+  /** The camera as the fit of an Assembly with nothing drawn left it; null before that fit and once a model is drawn (as the Part Studio's, eb5ff2b). */
+  private emptyFit: CameraState | null = null
+  /** The instances an insert made (FS-78): the view is fitted once all of them are drawn, as the desktop fits after an insert. */
+  private fitFor: ReadonlySet<string> | null = null
   private disposed = false
   /**
    * A drag drawn ahead of the outputs (F17). `solved`: the placements move_to replies brought, newer than the outputs on
@@ -100,6 +107,8 @@ export class AssemblyController implements NavHost {
   private contextHandler: ((e: ViewContextEvent) => void) | null = null
   /** The line of the measured distance (card F38), drawn over the model while the readout shows it. */
   private readonly measure = new MeasureLine()
+  /** Takes this view away as the source of pictures (viewport/snapshot.ts). Set once the view is whole: a constructor that throws names nothing. */
+  private dropSnapshot: () => void = () => {}
 
   constructor(
     readonly canvas: HTMLCanvasElement,
@@ -149,6 +158,7 @@ export class AssemblyController implements NavHost {
       this.syncConnectors()
       this.drawLook()
     })
+    this.dropSnapshot = setSnapshotSource(() => this.frameNow())
     this.report()
   }
 
@@ -262,7 +272,7 @@ export class AssemblyController implements NavHost {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     this.renderer.setSize(width, height, false)
     this.view.resize(width, height)
-    if (!this.fitted && this.built) this.fit()
+    this.autoFit()
     this.requestRender()
   }
 
@@ -284,8 +294,39 @@ export class AssemblyController implements NavHost {
     this.picker = new AssemblyPickIndex(outputs, this.built)
     this.applyLook()
     this.revision = outputs.revision
-    if (!this.fitted) this.fit()
+    this.autoFit()
+    this.fitIfShown()
     this.requestRender()
+  }
+
+  /**
+   * The fits nobody asked for, by the Part Studio's rule (eb5ff2b): the first scene since the view was cleared, and, while
+   * nothing solid has been drawn, each later scene, but only while the camera is still where that fit left it. A view the
+   * person has moved is kept. An insert's fit (`fitWhenShown`) is asked for, as the desktop's, and is made either way.
+   */
+  private autoFit(): void {
+    if (!this.built) return
+    if (!this.fitted || (this.emptyFit !== null && sameView(this.emptyFit, this.view.state()))) this.fit()
+    else if (this.built.hasModel) this.emptyFit = null
+  }
+
+  /**
+   * Fit the view once every instance of `ids` is drawn: the new instances of an insert into this Assembly (FS-78). The desktop
+   * fits after every insert (assembly_ui.py `insert_step`, `insert_studio_parts`: `vp.fit()`), so what was inserted is in view.
+   * The outputs may arrive before or after the insert's answer; a tab change (`clear`) forgets the request.
+   */
+  fitWhenShown(ids: readonly string[]): void {
+    if (this.disposed || ids.length === 0) return
+    this.fitFor = new Set(ids)
+    this.fitIfShown()
+  }
+
+  private fitIfShown(): void {
+    if (this.fitFor === null || this.latest === null) return
+    const drawn = new Set(this.latest.instances.map((i) => i.id))
+    if (![...this.fitFor].every((id) => drawn.has(id))) return
+    this.fitFor = null
+    this.fit()
   }
 
   /** K shows the instances' connectors; so does a dialog's selection field that wants one (card I10.3). */
@@ -318,6 +359,8 @@ export class AssemblyController implements NavHost {
     this.live = null
     this.dragging = false
     this.fitted = false
+    this.emptyFit = null
+    this.fitFor = null
     this.requestRender()
   }
 
@@ -332,7 +375,8 @@ export class AssemblyController implements NavHost {
   fit(): void {
     if (!this.built) return
     this.view.fit(this.built.bounds)
-    this.fitted = this.built.hasModel
+    this.fitted = true
+    this.emptyFit = this.built.hasModel ? null : this.view.state()
     this.requestRender()
   }
 
@@ -386,6 +430,30 @@ export class AssemblyController implements NavHost {
     return { x: this.view.width / 2 + d.dot(right) / this.view.scale, y: this.view.height / 2 - d.dot(up) / this.view.scale }
   }
 
+  private screenBoxOf(instance: string): { left: number; top: number; right: number; bottom: number } | null {
+    const o = this.built?.objects.get(instance)
+    const g = o?.geometry
+    if (!o || !g) return null
+    g.computeBoundingBox()
+    const { min, max } = g.boundingBox!
+    const { right, up } = this.view.axes()
+    const xs: number[] = []
+    const ys: number[] = []
+    for (const x of [min.x, max.x]) for (const y of [min.y, max.y]) for (const z of [min.z, max.z]) {
+      const d = new Vector3(x, y, z).applyMatrix4(o.matrix).sub(this.view.target)
+      xs.push(this.view.width / 2 + d.dot(right) / this.view.scale)
+      ys.push(this.view.height / 2 - d.dot(up) / this.view.scale)
+    }
+    return { left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) }
+  }
+
+  /** Draw a frame now and give the canvas: what a picture of the view is copied from (viewport/snapshot.ts). */
+  private frameNow(): HTMLCanvasElement | null {
+    if (this.disposed) return null
+    this.render()
+    return this.canvas
+  }
+
   requestRender(): void {
     if (this.pending || this.disposed) return
     this.pending = requestAnimationFrame(() => {
@@ -413,6 +481,7 @@ export class AssemblyController implements NavHost {
       frames: this.frames,
       pickAt: (x, y, pointer, filter) => this.pickAt(x, y, pointer, filter),
       screenOf: (id) => this.screenOf(id),
+      screenBoxOf: (id) => this.screenBoxOf(id),
       connectorScreens: () => (this.built?.triads ?? []).filter((t) => t.kind === 'connector').map((t) => ({ id: t.id, instance: t.instance, ...this.view.project(t.o) })),
       gizmo: this.gizmo.current(),
       measureLine: this.measure.ends,
@@ -422,6 +491,7 @@ export class AssemblyController implements NavHost {
 
   dispose(): void {
     this.disposed = true
+    this.dropSnapshot()
     this.sender?.listen(null)
     this.unsubscribe()
     this.pointer.setHandleHandler(null)

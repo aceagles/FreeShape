@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ConnectionStore } from '../net/connection'
 import { fetchOutputsBytes } from '../net/api'
 import { useConnection, useRefetchOnRevision } from '../net/react'
-import { explainError } from '../shell/errors'
+import { explainError, explainLoadError } from '../shell/errors'
 import { decodeOutputs, isAssembly } from '../wire'
 import type { AssemblyOutputs } from '../wire'
 import type { DragSender, SolvedListener } from './gizmo'
@@ -42,6 +42,10 @@ export interface AssemblyEdits {
 export interface AssemblyState {
   /** The outputs of the Assembly tab on screen, or null while they load (or when the tab is not an Assembly). */
   outputs: AssemblyOutputs | null
+  /** Why the newest load of the Assembly on screen failed, in plain words, or null when it did not. */
+  loadError: string | null
+  /** Ask for the Assembly's outputs again. */
+  retry: () => void
   edits: AssemblyEdits
 }
 
@@ -61,7 +65,8 @@ interface Options {
  * Loads one tab's outputs at a time (F17). `reset` starts afresh (another Document, tab or a reconnect: any answer for what
  * was asked before is dropped); `load` asks again after a revision rose. While a fetch is in flight a further `load` only
  * marks that one more is due, so a stream of revisions never cancels the answer on its way, and an answer older than the
- * outputs on screen is dropped.
+ * outputs on screen is dropped. A fetch that fails (or an answer that cannot be decoded) is handed to `failed`, and the next
+ * answer for the same question, or a reset, hands it null: a failure is said, never dropped (FS-78).
  */
 export class AssemblyLoader {
   private gen = 0
@@ -73,10 +78,12 @@ export class AssemblyLoader {
   constructor(
     private readonly fetch: (document: string, tab: string) => Promise<AssemblyOutputs | null>,
     private readonly show: (outputs: AssemblyOutputs) => void,
+    private readonly failed: (error: { error: unknown } | null) => void = () => {},
   ) {}
 
   reset(doc: string, tab: string): void {
     this.gen++
+    this.failed(null)
     this.shown = null
     this.again = false
     this.want = { doc, tab }
@@ -100,12 +107,16 @@ export class AssemblyLoader {
     this.fetch(want.doc, want.tab)
       .then(
         (o) => {
-          if (!o || gen !== this.gen || o.tab !== want.tab) return
+          if (gen !== this.gen) return
+          this.failed(null)
+          if (!o || o.tab !== want.tab) return
           if (this.shown !== null && o.revision < this.shown) return
           this.shown = o.revision
           this.show(o)
         },
-        () => {},
+        (error: unknown) => {
+          if (gen === this.gen) this.failed({ error })
+        },
       )
       .finally(() => {
         if (gen !== this.gen) return
@@ -195,12 +206,17 @@ export function useAssembly({ store, tab, tabKind, readOnly, documentName, onErr
   const documentId = document?.id ?? null
   const mine = tabKind === 'assembly' ? tab : null
   const [loaded, setLoaded] = useState<AssemblyOutputs | null>(null)
-  const [loader] = useState(() => new AssemblyLoader(fetchAssembly, setLoaded))
+  const [failure, setFailure] = useState<{ error: unknown } | null>(null)
+  const [loader] = useState(() => new AssemblyLoader(fetchAssembly, setLoaded, setFailure))
   useEffect(() => {
     if (mine && documentId) loader.reset(documentId, mine)
   }, [loader, mine, documentId, epoch])
   useRefetchOnRevision(store, mine ?? '', () => mine && documentId && loader.load(documentId, mine))
   const outputs = loaded !== null && loaded.tab === mine ? loaded : null
+  const loadError = mine !== null && failure !== null ? explainLoadError(failure.error) : null
+  const retry = useCallback(() => {
+    if (mine && documentId) loader.reset(documentId, mine)
+  }, [loader, mine, documentId])
 
   const [busy, setBusy] = useState(false)
   const inFlight = useRef(false)
@@ -266,5 +282,5 @@ export function useAssembly({ store, tab, tabKind, readOnly, documentName, onErr
     }),
     [busy, disabled, act, drag, store, mine, documentName],
   )
-  return { outputs, edits }
+  return { outputs, loadError, retry, edits }
 }

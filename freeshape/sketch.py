@@ -807,12 +807,14 @@ class Sketch:
         if t == "tangent":
             a, b = R
             if typ(0) != "line" and typ(1) == "line":
-                if ents[a]["type"] == "arc" and {ents[a]["p1"], ents[a]["p2"]} & {ents[b]["p1"], ents[b]["p2"]}:
-                    # an arc ending on the line, stored arc-first: what fillet, slot and offset caps write. Their own
-                    # constraints hold that corner and this has never had an equation; giving it one stalls offset
-                    # caps after a big edit, so it stays as it was. The sketcher stores picked tangents line-first
-                    return None, []
                 a, b = b, a                 # line first, whichever order it was picked in (circle-first: #167)
+            if ents[a]["type"] == "line" and ents[b]["type"] == "arc":
+                joint = {ents[a]["p1"], ents[a]["p2"]} & {ents[b]["p1"], ents[b]["p2"]}
+                if joint:
+                    # the arc ends on the line: tangent there means the radius is square to the line. "The centre is a
+                    # radius away" says the same, but its slope is zero at the answer, so a drag or a big edit stalls
+                    p = min(joint)
+                    return Sketch._make_eq("normal_at", (b, a, p), v, pt, rad, line_dir, pkeys, ekeys, ents)
             if ents[a]["type"] == "line":
                 l1, l2 = ents[a]["p1"], ents[a]["p2"]
                 cc = ents[b]["c"]
@@ -1301,89 +1303,6 @@ class Sketch:
             free = {k for (k, _) in idx}
         self.status = {"ok": not bad, "bad": bad, "free": free, "dof": dof, "skipped": set(self._skipped)}
         return not bad
-
-    def solve_drag(self, base: "Sketch", weights: dict, ignore=None) -> bool:
-        """Solve a drag (#77). `self` is `base` with the dragged items already moved and `weights` holding them.
-        solve() keeps every free variable nearest its old absolute position, so a point riding on a curve
-        (point_on) that the drag moves stays behind and its slack soaks up the drag. After the first solve each
-        such point is put back at the same place on its moved curve and the sketch is solved again from there;
-        if that second solve fails the first result stands. Returns True if every constraint is met.
-        `ignore` (optional): ids of constraints already failing before the drag; they are left out of both solves
-        (as solve(ignore=) does) and a solve counts as met when nothing else fails."""
-        ignore = set(ignore or ()) - {None}
-
-        def met(sk):
-            return not (set(sk.status.get("bad", ())) - ignore)
-
-        if not self.solve(weights=weights, ignore=ignore or None) and not met(self):
-            return False
-        held = {k for (k, _j) in weights}
-        if not self._carry_riders(base, held):
-            return True
-        trial = self.copy()
-        if trial.solve(weights=weights, ignore=ignore or None) or met(trial):
-            self.points, self.status = trial.points, trial.status
-            for eid, e in trial.entities.items():
-                if "r" in e:
-                    self.entities[eid]["r"] = e["r"]
-            for c, t in zip(self.constraints, trial.constraints):    # labels (#152) and driven values, as solved
-                for k in ("pos", "at", "pos_anchor"):
-                    if k in t:
-                        c[k] = t[k]
-                if t.get("driven") and "value" in t:
-                    c["value"] = t["value"]
-        return True
-
-    def _carry_riders(self, base: "Sketch", held) -> bool:
-        """Move each point held on a line, circle or arc by point_on to where it sat on that curve in `base`,
-        relative to the curve's new position here. Points in `held` and curves that did not move are left alone.
-        Repeats so a point riding on a curve whose own ends ride on another follows too. True if anything moved."""
-        def host(sk, e):
-            ent = sk.entities[e]
-            if ent["type"] == "line":
-                return "line", np.array(sk.P(ent["p1"]), float), np.array(sk.P(ent["p2"]), float)
-            c = np.array(sk.P(ent["c"]), float)
-            r = float(ent["r"]) if "r" in ent else float(np.linalg.norm(np.array(sk.P(ent["p1"]), float) - c))
-            return "curve", c, r
-
-        riders = []
-        for c in self.constraints:
-            if c["type"] != "point_on" or len(c.get("refs", ())) != 2:
-                continue
-            p, e = c["refs"]
-            if p in held or p == ORIGIN or p not in self.points or p not in base.points \
-                    or e not in self.entities or e not in base.entities \
-                    or self.entities[e]["type"] not in ("line", "circle", "arc") \
-                    or p in self.entity_points(e) or any(q not in base.points for q in self.entity_points(e)):
-                continue
-            riders.append((p, e))
-        moved = False
-        for _ in range(4):
-            changed = False
-            for p, e in riders:
-                kind, a0, b0 = host(base, e)
-                kind, a1, b1 = host(self, e)
-                q = np.array(base.P(p), float)
-                if kind == "line":
-                    d0, d1 = b0 - a0, b1 - a1
-                    L0, L1 = float(np.linalg.norm(d0)), float(np.linalg.norm(d1))
-                    if L0 < 1e-12 or L1 < 1e-12:
-                        continue
-                    t = float((q - a0) @ d0) / (L0 * L0)
-                    s = float(d0[0] * (q - a0)[1] - d0[1] * (q - a0)[0]) / L0
-                    new = a1 + t * d1 + s * np.array([-d1[1], d1[0]]) / L1
-                else:
-                    if b0 < 1e-12:
-                        continue
-                    new = a1 + (q - a0) * (b1 / b0)
-                if np.allclose(a0, a1, atol=1e-12) and np.allclose(b0, b1, atol=1e-12):
-                    continue                        # the curve did not move: the first solve's answer stands
-                if float(np.max(np.abs(new - np.array(self.P(p), float)))) > 1e-12:
-                    self.points[p] = [float(new[0]), float(new[1])]
-                    changed = moved = True
-            if not changed:
-                break
-        return moved
 
     def is_entity_free(self, eid) -> bool:
         free = self.status.get("free", set())

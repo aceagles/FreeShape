@@ -2139,6 +2139,7 @@ export const shots: ShotState[] = [
       await draw('sk_lpattern')
       await place(page, await screenFor(page, 30, 12))
       await page.getByTestId('copy-panel').waitFor()
+      await page.getByTestId('copy-panel').getByRole('button', { name: /^Instances, / }).click()
       await page.getByTestId('pad').getByRole('button', { name: '4', exact: true }).click()
       await page.locator('.sketch-layer g[data-preview="copies"]').waitFor({ state: 'attached' })
       await settledSketch(page)
@@ -2146,7 +2147,7 @@ export const shots: ShotState[] = [
     after: closeAllDiscard,
   },
   {
-    // I14.3: a circle at (20, 0) selected, Circular pattern, the pen on the origin: Instances 6 and Total angle 360 with the pad up, and the ghost of the six
+    // I14.3: a circle at (20, 0) selected, Circular pattern, the pen on the origin: the two selection boxes filled, Instances 6 and Total angle 360, and the ghost of the six
     name: 'sketch-pattern-circular',
     mock: 'dialog',
     steps: async (page) => {
@@ -2884,8 +2885,7 @@ export const shots: ShotState[] = [
     mock: 'dialog',
     steps: async (page) => {
       await openApp(page)
-      await page.locator('.tool-strip').getByRole('button', { name: /^Copy/ }).click()
-      await page.getByRole('menuitem', { name: /^Mate connector/ }).click()
+      await page.locator('.tool-strip > [data-tool="mate_connector"]').click()
       await page.getByRole('dialog', { name: /^Mate connector/ }).waitFor()
       await page.getByTestId('shell-viewport').and(page.locator('[data-dialog-base]')).waitFor()
       const spots = await faceSpots(page, page.request, 'touch')
@@ -3118,6 +3118,190 @@ export const shots: ShotState[] = [
       await settled(page)
     },
     after: calibrateAfter,
+  },
+  {
+    // FS-78: the bracket's Slot cut (Extrude Remove) open: the slot it removes in red, the part see-through, the result solid
+    name: 'cut-ghost-slot',
+    mock: 'dialog',
+    steps: async (page) => {
+      await openApp(page)
+      await featureRow(page, 'Slot cut').dblclick()
+      await page.waitForFunction(() => (window.__freeshapeViewport?.removedTriangles ?? 0) > 0 && (window.__freeshapeViewport?.cutParts ?? 0) > 0)
+      await settled(page)
+    },
+  },
+  {
+    // FS-78: the bracket's Hole 1 open: the two holes it removes in red
+    name: 'cut-ghost-hole',
+    mock: 'dialog',
+    steps: async (page) => {
+      await openApp(page)
+      await featureRow(page, 'Hole 1').dblclick()
+      await page.waitForFunction(() => (window.__freeshapeViewport?.removedTriangles ?? 0) > 0 && (window.__freeshapeViewport?.cutParts ?? 0) > 0)
+      await settled(page)
+    },
+  },
+  {
+    // FS-78: Desktop mode, the Slot cut's floating dialog over the red ghost of the slot, beside the desktop's dialog
+    name: 'desktop-cut-ghost-slot',
+    mode: 'desktop',
+    desktop: 'desktop-dialog',
+    steps: async (page) => {
+      await openApp(page)
+      await featureRow(page, 'Slot cut').dblclick()
+      await page.waitForFunction(() => (window.__freeshapeViewport?.removedTriangles ?? 0) > 0 && (window.__freeshapeViewport?.cutParts ?? 0) > 0)
+      await settled(page)
+    },
+  },
+  {
+    // FS-78: Desktop mode, Hole 1 open over the red ghost of its holes
+    name: 'desktop-cut-ghost-hole',
+    mode: 'desktop',
+    desktop: 'desktop-dialog',
+    steps: async (page) => {
+      await openApp(page)
+      await featureRow(page, 'Hole 1').dblclick()
+      await page.waitForFunction(() => (window.__freeshapeViewport?.removedTriangles ?? 0) > 0 && (window.__freeshapeViewport?.cutParts ?? 0) > 0)
+      await settled(page)
+    },
+  },
+  {
+    // FS-78: the hinge's Instances list with the Base plate's and the Arm's mate connectors open as rows under them
+    name: 'assembly-connector-rows',
+    mock: 'browsing',
+    steps: async (page) => {
+      await openApp(page, { document: 'Hinge', model: false })
+      const doc = await idOf(page.request, 'Hinge')
+      for (const [fid, name, owner] of [['F90', 'Top', 'F2/1'], ['F91', 'Hub', 'F4/1']] as const) {
+        const params = { name, ref: { origin: true }, kind: 'face', click: null, snap: null, x_ref: null, flip: false, owner }
+        await page.request.post(`/documents/${doc}/tabs/T1/edit`, { data: { op: 'add_feature', feature: { id: fid, type: 'mate_connector', name, suppressed: false, params } } })
+      }
+      await openAssemblyTab(page, 3)
+      await page.locator('button[data-instance-caret]').nth(1).waitFor()
+      for (const caret of await page.locator('button[data-instance-caret]').all()) await caret.click()
+      await page.locator('button[data-connector]', { hasText: 'Hub' }).waitFor()
+      await settledAssembly(page)
+    },
+    after: async (page) => {
+      await closeAll(page.request)
+      await discardAutosaveOf(page.request, 'Hinge')
+    },
+  },
+  {
+    // FS-78: Desktop mode, the same rows at the desktop's density, beside the desktop's Assembly
+    name: 'desktop-assembly-connector-rows',
+    mode: 'desktop',
+    desktop: 'desktop-assembly',
+    steps: async (page) => {
+      await openApp(page, { document: 'Hinge', model: false })
+      const doc = await idOf(page.request, 'Hinge')
+      for (const [fid, name, owner] of [['F90', 'Top', 'F2/1'], ['F91', 'Hub', 'F4/1']] as const) {
+        const params = { name, ref: { origin: true }, kind: 'face', click: null, snap: null, x_ref: null, flip: false, owner }
+        await page.request.post(`/documents/${doc}/tabs/T1/edit`, { data: { op: 'add_feature', feature: { id: fid, type: 'mate_connector', name, suppressed: false, params } } })
+      }
+      await openAssemblyTab(page, 3)
+      await page.locator('button[data-instance-caret]').nth(1).waitFor()
+      for (const caret of await page.locator('button[data-instance-caret]').all()) await caret.click()
+      await page.locator('button[data-connector]', { hasText: 'Hub' }).waitFor()
+      await settledAssembly(page)
+    },
+    after: async (page) => {
+      await closeAll(page.request)
+      await discardAutosaveOf(page.request, 'Hinge')
+    },
+  },
+  {
+    // FS-78: Desktop mode, the Top row of the feature list clicked: the row and the Top plane in the view are selected
+    name: 'desktop-origin-selected',
+    mode: 'desktop',
+    desktop: 'desktop-studio',
+    steps: async (page) => {
+      await openApp(page)
+      await page.locator('[data-origin="Top"]').click()
+      await page.waitForFunction(() => window.__freeshapeViewport?.selection.items.some((i) => i.kind === 'plane' && i.key === 'Top'))
+      await settled(page)
+    },
+  },
+  {
+    // FS-78: two_boxes.step inserted into the Hinge's Assembly by From file…: the view is fitted to take in the new boxes
+    name: 'assembly-insert-fitted',
+    mock: null, // the layout has no Assembly
+    steps: async (page) => {
+      await openApp(page, { document: 'Hinge', model: false })
+      const before = (await openAssemblyTab(page)).drawn
+      await page.locator('[data-strip="assembly"] [data-tool="insert"]').click()
+      const chooser = page.waitForEvent('filechooser')
+      await page.getByTestId('insert-panel').getByRole('button', { name: 'From file…' }).click()
+      await (await chooser).setFiles(new URL('./fixtures/two_boxes.step', import.meta.url).pathname)
+      await page.getByTestId('insert-said').filter({ hasText: 'Inserted 2 parts' }).waitFor()
+      await page.waitForFunction((n) => (window.__freeshapeAssembly?.drawn ?? 0) >= n + 2, before)
+      await settledAssembly(page)
+    },
+  },
+  {
+    // FS-78: Mirror takes the line first: a line of the bracket profile picked as the mirror line, the pen resting on the opposite line: the hint asks for each entity and shows the ghost of its copy
+    name: 'sketch-mirror-each',
+    mock: 'sketch',
+    steps: async (page) => {
+      const opened = editOpened(page)
+      await openApp(page)
+      await openSketchFeature(page, 'Bracket profile')
+      await settledSketch(page)
+      const sk = opened().sketch
+      const lines = Object.keys(sk.entities).filter((k) => sk.entities[k]!.type === 'line')
+      const mid = async (id: string) => {
+        const a = await screenOf(page, 'point', sk.entities[id]!.p1!)
+        const b = await screenOf(page, 'point', sk.entities[id]!.p2!)
+        return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+      }
+      await page.locator('.tool-strip').getByRole('button', { name: /^Draw/ }).click()
+      await page.locator('.group-row[data-tool="sk_mirror"]').click()
+      await page.getByTestId('copy-hint').waitFor()
+      await place(page, await mid(lines[0]!))
+      await page.getByTestId('copy-hint').filter({ hasText: 'each entity' }).waitFor()
+      const at = await mid(lines[2]!)
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 10, x: at.x - 40, y: at.y },
+        { phase: 'move', kind: 'pen', id: 10, ...at },
+      ])
+      await page.locator('.sketch-layer g[data-preview="copies"]').waitFor({ state: 'attached' })
+    },
+    after: closeAllDiscard,
+  },
+  {
+    // FS-78: Desktop mode, Mirror with its line picked and the mouse resting on another line: the hint says Esc or Enter finishes, and the ghost shows the copy
+    name: 'desktop-sketch-mirror-each',
+    mode: 'desktop',
+    desktop: 'desktop-sketch',
+    steps: async (page) => {
+      await openApp(page)
+      await openNewSketch(page, 'Top')
+      const bar = page.locator('[data-strip="sketch"]')
+      const click = (p: { x: number; y: number }) =>
+        sendPointer(page, [
+          { phase: 'move', kind: 'mouse', id: 20, ...p },
+          { phase: 'down', kind: 'mouse', id: 20, ...p, button: 0 },
+          { phase: 'up', kind: 'mouse', id: 20, ...p, button: 0 },
+        ])
+      await bar.getByRole('button', { name: 'Line', exact: true }).click()
+      const a = await screenFor(page, 0, -20)
+      const b = await screenFor(page, 0, 20)
+      for (const p of [a, b, b]) await click(p)
+      const c = await screenFor(page, 15, -10)
+      const d = await screenFor(page, 30, 10)
+      for (const p of [c, d, d]) await click(p)
+      await page.waitForFunction(() => (window.__freeshapeViewport?.sketch?.stats.lines ?? 0) >= 2)
+      await bar.getByRole('button', { name: 'Select', exact: true }).click()
+      await bar.getByRole('button', { name: 'Mirror', exact: true }).click()
+      await click(await screenFor(page, 0, 5))
+      await page.getByTestId('copy-hint').filter({ hasText: 'each entity' }).waitFor()
+      const on = await screenFor(page, 22.5, 0)
+      await sendPointer(page, [{ phase: 'move', kind: 'mouse', id: 20, x: on.x - 40, y: on.y }])
+      await sendPointer(page, [{ phase: 'move', kind: 'mouse', id: 20, ...on }])
+      await page.locator('.sketch-layer g[data-preview="copies"]').waitFor({ state: 'attached' })
+      await settledSketch(page)
+    },
+    after: closeAllDiscard,
   },
 ]
 

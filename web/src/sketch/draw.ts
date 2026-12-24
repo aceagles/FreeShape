@@ -21,18 +21,19 @@ export interface DrawnPoint {
   origin: boolean
 }
 
-export type DimKind = 'length' | 'hlen' | 'vlen' | 'radius' | 'diameter' | 'angle'
+export type DimKind = 'length' | 'hlen' | 'vlen' | 'radius' | 'diameter' | 'angle' | 'gap'
 
 /** A dimension: what it measures, and its label. Where the dimension line sits is a screen matter (layout.ts). */
 export interface Dim {
   id: string
   kind: DimKind
-  /** length, hlen, vlen: the two measured points; angle: a point of each line; radius and diameter: the centre in `a`. */
+  /** length, hlen, vlen: the two measured points; angle: a point of each line; radius, diameter and gap: the centre in `a`. */
   a: Uv
   b: Uv
-  /** angle: the corner where the two lines meet. radius and diameter: the radius in mm in `r`. */
+  /** angle: the corner where the two lines meet. radius and diameter: the radius in mm in `r`. gap: the two radii in `r` and `r2`. */
   corner?: Uv
   r?: number
+  r2?: number
   /** angle: the direction of each line away from the corner. */
   dirs?: [Uv, Uv]
   text: string
@@ -71,9 +72,10 @@ export interface SketchDrawing {
   stats: DrawStats
 }
 
-const DIMENSION_TYPES = new Set(['distance', 'hdistance', 'vdistance', 'radius', 'diameter', 'angle'])
+/** `offset` is drawn only between two circles or arcs (the gap of the first pair); an offset of lines has no label here yet. */
+const DIMENSION_TYPES = new Set(['distance', 'hdistance', 'vdistance', 'radius', 'diameter', 'angle', 'offset'])
 /** Constraints with no glyph: the points they join are drawn already. */
-const NO_GLYPH = new Set(['coincident', 'point_on', 'offset', ...DIMENSION_TYPES])
+const NO_GLYPH = new Set(['coincident', 'point_on', ...DIMENSION_TYPES])
 
 const CIRCLE_SEGMENTS = 64
 
@@ -265,6 +267,16 @@ function dimOf(c: SketchConstraint, data: SketchData, ok: boolean): Dim | null {
     const r = e.type === 'arc' ? len(sub(data.points[e.p1 ?? ''] ?? centre, centre)) : (e.r ?? 0)
     return { id: c.id, kind: c.type, a: centre, b: centre, r, text: `${c.type === 'radius' ? 'R' : '⌀'} ${formatValue(v)} mm`, ok }
   }
+  if (c.type === 'offset') {
+    // the gap between the first (new, source) pair when both are circles or arcs, as the desktop draws it: along a radius
+    const radius = (e: SketchData['entities'][string], centre: Uv): number => (e.type === 'arc' ? len(sub(data.points[e.p1 ?? ''] ?? centre, centre)) : (e.r ?? 0))
+    const [en, es] = [data.entities[refs[0] ?? ''], data.entities[refs[1] ?? '']]
+    const centre = es?.c ? data.points[es.c] : undefined
+    const curve = (e: typeof en): boolean => e?.type === 'circle' || e?.type === 'arc'
+    if (!en || !es || !centre || !curve(en) || !curve(es)) return null
+    const cn = (en.c ? data.points[en.c] : undefined) ?? centre
+    return { id: c.id, kind: 'gap', a: centre, b: centre, r: radius(es, centre), r2: radius(en, cn), text: `${formatValue(Math.abs(v))} mm`, ok }
+  }
   // angle between two lines
   const l1 = lineEnds(refs[0] ?? '', data)
   const l2 = lineEnds(refs[1] ?? '', data)
@@ -289,6 +301,10 @@ function dimAnchor(c: SketchConstraint, data: SketchData): Uv | null {
     const l1 = lineEnds(R[0] ?? '', data)
     const l2 = lineEnds(R[1] ?? '', data)
     return l1 && l2 ? mean([...l1, ...l2]) : null
+  }
+  if (c.type === 'offset') {
+    const e = data.entities[R[1] ?? '']
+    return e?.c ? (data.points[e.c] ?? null) : null
   }
   if (R.length === 1) {
     const ends = lineEnds(R[0]!, data)

@@ -41,3 +41,36 @@ export function installSurfaceGuards(doc: Document = document): () => void {
     doc.removeEventListener('selectstart', guard)
   }
 }
+
+/** Safari's own pinch events (iOS, iPadOS and a Mac trackpad): not in the DOM typings, and no other engine fires them. */
+const GESTURE_EVENTS = ['gesturestart', 'gesturechange', 'gestureend'] as const
+
+/**
+ * Starts keeping the browser's page zoom off `doc` (FS-78); returns the function that stops it.
+ *
+ * The page is an app shell laid out to the screen: zoomed, its bars and panels run off the edges. The CSS half is
+ * `touch-action: pan-x pan-y` on html and body (shell.css), which takes pinch and double-tap zoom away and leaves one-finger
+ * scrolling. This is the event half, for what CSS does not reach:
+ *  - Safari's pinch, which arrives as gesture events: cancelling them stops the zoom where `touch-action` is not honoured
+ *    (older iOS) and for a Mac trackpad, which `touch-action` does not cover;
+ *  - Ctrl+wheel, which is also what a trackpad pinch is in Chromium and Firefox (Cmd+wheel counts the same here).
+ *
+ * Only the default is cancelled, nothing is stopped: the view's pinch and wheel zoom the model through the pointer module
+ * (`src/input/pointer.ts`) exactly as before. The keyboard's Ctrl + and Ctrl - stay with the browser.
+ */
+export function installZoomGuards(doc: Document = document): () => void {
+  const cancel = (e: Event): void => {
+    if (e.cancelable) e.preventDefault()
+  }
+  const wheel = (e: WheelEvent): void => {
+    if ((e.ctrlKey || e.metaKey) && e.cancelable) e.preventDefault()
+  }
+  // not passive: a passive listener may not cancel, and wheel listeners on the document are passive unless told otherwise
+  const active = { passive: false }
+  for (const type of GESTURE_EVENTS) doc.addEventListener(type, cancel, active)
+  doc.addEventListener('wheel', wheel, active)
+  return () => {
+    for (const type of GESTURE_EVENTS) doc.removeEventListener(type, cancel)
+    doc.removeEventListener('wheel', wheel)
+  }
+}

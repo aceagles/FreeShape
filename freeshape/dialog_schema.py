@@ -2338,6 +2338,27 @@ def extrude_arrow(p, base_state, built=None, fid=None):
     return {"origin": origin, "went": went, "depth": depth, "flip": flip, "symmetric": p.get("end") == "symmetric"}
 
 
+def removes_material(ftype, params):
+    """Whether a feature of `ftype` with `params` is set to take material away: a Hole, a Boolean Subtract or
+    Intersect, and any feature whose Remove / Intersect op is chosen (Extrude, Revolve, Sweep, Loft, Thicken, the
+    patterns, Mirror ...). The desktop's Extrude dialog shows such a cut as a red ghost (#57)."""
+    op = (params or {}).get("op")
+    if ftype == "hole":
+        return True
+    if ftype == "boolean":
+        return op in ("subtract", "intersect")
+    return op in ("remove", "intersect")
+
+
+def removed_shape(ftype, params, base_state, built):
+    """The material a previewed feature takes away, as one shape (`features.removed_material` between the model
+    before it and `built`, the previewed model), or None: a feature not set to remove material, or one that took
+    nothing away."""
+    if built is None or not removes_material(ftype, params):
+        return None
+    return F.removed_material(base_state, built)
+
+
 def manipulators(ftype, params, base_state, built=None, fid=None):
     """The drag arrows of a feature dialog as plain data, one dict each (the desktop's `FeatureDialog.manipulators`
     wraps this and adds its closures; the engine preview sends it to the Browser client):

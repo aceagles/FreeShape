@@ -22,8 +22,11 @@ interface Props {
   edits: FeatureEdits
   onEdit?: (feature: FeatureEntry) => void
   onSelect: (id: string) => void
-  /** Desktop mode: the Origin rows (Top, Front, Right) with their eyes, as the desktop's list has them; absent in Tablet mode. */
-  origin?: { hidden: ReadonlySet<string>; toggle: (name: string) => void }
+  /**
+   * Desktop mode: the Origin rows (Top, Front, Right) with their eyes, as the desktop's list has them; absent in Tablet mode.
+   * `pick` is a click on a row (it selects the plane as a click in the view does); `selected` names the planes selected now.
+   */
+  origin?: { hidden: ReadonlySet<string>; toggle: (name: string) => void; pick?: (name: string) => void; selected?: ReadonlySet<string> }
 }
 
 type Dialog = { kind: 'rename' | 'delete'; feature: FeatureEntry }
@@ -115,16 +118,16 @@ function FeatureButton({ feature, index, indent, selected, rolledBack, slot, can
 const ORIGIN_PLANES = ['Top', 'Front', 'Right'] as const
 
 /** One of the default planes: a row with an eye. Their state is the tab's view state (viewport/visibility.ts), not the server's. */
-function OriginRow({ name, hidden, onEye }: { name: string; hidden: boolean; onEye: () => void }) {
+function OriginRow({ name, hidden, selected, onEye, onPick }: { name: string; hidden: boolean; selected: boolean; onEye: () => void; onPick?: () => void }) {
   const { eye, bind } = useRowEye(hidden)
   return (
     <li {...bind} className="feature-eyed" data-origin-row={name} data-hidden={hidden ? '' : undefined}>
-      <span className="panel-row" data-origin={name}>
+      <button type="button" className="panel-row" data-origin={name} aria-current={selected ? 'true' : undefined} onClick={onPick}>
         <Icon d={featureIcon('plane')} px={size.iconSmall} stroke="var(--c-inkSoft)" />
         <span className="row-text">
           <span className="row-name">{name}</span>
         </span>
-      </span>
+      </button>
       <button
         type="button"
         className="icon-button feature-eye"
@@ -305,7 +308,9 @@ export function FeatureList({ outputs, selected, edits, onEdit, onSelect, origin
     <>
       {context.node}
       <ul ref={body} className="feature-list" aria-label="Features">
-        {origin && ORIGIN_PLANES.map((n) => <OriginRow key={`origin:${n}`} name={n} hidden={origin.hidden.has(n)} onEye={() => origin.toggle(n)} />)}
+        {origin && ORIGIN_PLANES.map((n) => (
+          <OriginRow key={`origin:${n}`} name={n} hidden={origin.hidden.has(n)} selected={origin.selected?.has(n) === true} onEye={() => origin.toggle(n)} onPick={origin.pick && (() => origin.pick!(n))} />
+        ))}
         {rows.map((row, at) => {
           const slot = slotBefore(row, rows, at)
           const rolledBack = (row.kind === 'folder' ? row.start : row.index) >= shownRollback

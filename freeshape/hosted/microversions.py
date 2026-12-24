@@ -5,9 +5,9 @@ uses), stages it on the store and commits one Microversion: `ops` the edit dicts
 a short summary such as "set_param Extrude 1 depth", `inverse` the ops that undo it (I5.2, below) and the tab hash
 map of the whole Document (the store builds it from its base head plus the staged tabs). One edit, one transaction.
 
-`inverse` is inverse.inverse_ops of the edited Part Studio tab, its head data before the edit against its data after
-([] when the edit left the tab's data as it was). It is None for a tab of another kind, and for a tab the head does
-not hold yet.
+`inverse` is inverse.inverse_ops of the edited Part Studio, Assembly or Variable Studio tab (INVERSE_KINDS, I5.2 and
+I5.3), its head data before the edit against its data after ([] when the edit left the tab's data as it was). It is
+None for a tab of another kind (a Drawing), and for a tab the head does not hold yet.
 
 An edit the engine refuses writes nothing. When a batch (`submit_edits`) fails part way, or the commit itself
 fails, the tabs the batch touched are reopened in the engine from the store's head data and nothing is staged, so
@@ -25,6 +25,7 @@ import json
 from ..session import DocumentSession, SessionError
 from .inverse import inverse_ops
 
+INVERSE_KINDS = ("studio", "assembly", "variables")     # the tab kinds inverse_ops covers
 OP_FORMAT_VERSION = 1           # microversion.op_format: the shape of the edit dicts in `ops`
 PLACEHOLDER_PERSON = None       # microversion.person until sign-in names one (I2.2)
 
@@ -90,14 +91,14 @@ class HostedSession(DocumentSession):
             self._base[tid] = hashlib.sha256(data).hexdigest()
 
     def _inverse(self, tab, before, after):
-        """inverse_ops of Part Studio tab `tab` from its data `before` the edit to its data `after`; None for another
-        kind of tab or no `before`."""
+        """inverse_ops of tab `tab` from its data `before` the edit to its data `after`; None for a kind of tab not in
+        INVERSE_KINDS or no `before`."""
         entry = next((e for e in self._entries if e["id"] == tab), None)
-        if entry is None or entry["kind"] != "studio" or before is None:
+        if entry is None or entry["kind"] not in INVERSE_KINDS or before is None:
             return None
         if after == before:
             return []
-        return inverse_ops(json.loads(before.decode("utf-8")), json.loads(after.decode("utf-8")))
+        return inverse_ops(json.loads(before.decode("utf-8")), json.loads(after.decode("utf-8")), entry["kind"])
 
     def _roll_back(self, tabs):
         """Reopen `tabs` in the engine from the store's head data, dropping edits not committed. A tab that cannot

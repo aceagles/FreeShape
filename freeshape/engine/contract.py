@@ -122,6 +122,15 @@ ASSEMBLY_OPS = {
     "replace_mate": "mate (a whole mate dict, matched by its id): one undo step",
     "undo": "", "redo": "",
     "save": "path (optional)",
+    # I5.3: raw restore edits, what an inverse op (hosted/inverse.py) is made of. Each changes the data as given,
+    # in one undo step, re-reads parts as undo does and does not solve. `list` is one of instances, mates, groups,
+    # relations, connectors, patterns. Refused, changing nothing, when an expect does not match the tab's data
+    "set_value": "item (an item id; None: the tab's own name / uid / explode), key (a list of keys into it), value, "
+                 "expect (optional: the value the key must hold now)",
+    "add_item": "list, item (a whole item dict; its id must be free), index (optional; default: at the end)",
+    "remove_items": "list, ids, expect_hashes (optional: {id: sha256 of the item's canonical JSON as the tab data "
+                    "holds it})",
+    "replace_item": "list, item (a whole item dict, matched by its id), expect_hash (optional, as remove_items)",
 }
 DRAWING_OPS = {
     "set_source": "source (a drawing source dict: kind, uid, path, part ...)",
@@ -132,8 +141,9 @@ DRAWING_OPS = {
 }
 VARIABLES_OPS = {
     "add_row": "name, expression, index (optional; default: at the end)",
-    "set_row": "index, plus name and / or expression",
-    "remove_row": "index",
+    "set_row": "index, plus name and / or expression, expect (optional: the row {name, expression} as it must be "
+               "now; refused, changing nothing, when it differs)",
+    "remove_row": "index, expect (optional, as set_row)",
     "save": "path (optional)",
 }
 

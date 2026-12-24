@@ -924,6 +924,13 @@ class _StartState:
         return getattr(self._st, name)
 
 
+def _put(node, path, value):
+    """Set `value` at key path `path` (a list) inside dict `node`."""
+    for k in path[:-1]:
+        node = node[k]
+    node[path[-1]] = value
+
+
 class VariablesTab(_Tab):
     kind = "variables"
     OPS = VARIABLES_OPS
@@ -937,11 +944,22 @@ class VariablesTab(_Tab):
     def _add_row(self, edit):
         self.doc.add_row(str(edit.get("name", "")), str(edit.get("expression", "")), edit.get("index"))
 
+    def _expected_row(self, edit):
+        """The index of the row `edit` names, refused when its `expect` (if any) is not that row now."""
+        i = self._row(edit)
+        want = edit.get("expect")
+        if want is not None:
+            row = self.doc.rows[i]
+            if not isinstance(want, dict) or any(str(want.get(k, "")) != row.get(k, "")
+                                                 for k in ("name", "expression")):
+                raise EngineError(f"row {i} of “{self.doc.name}” is not {want!r} now")
+        return i
+
     def _set_row(self, edit):
-        self.doc.set_row(self._row(edit), name=edit.get("name"), expression=edit.get("expression"))
+        self.doc.set_row(self._expected_row(edit), name=edit.get("name"), expression=edit.get("expression"))
 
     def _remove_row(self, edit):
-        self.doc.remove_row(self._row(edit))
+        self.doc.remove_row(self._expected_row(edit))
 
     def values(self):
         return self.doc.values()[0]
@@ -1150,6 +1168,114 @@ class AssemblyTab(_ConsumerTab):
 
     def _solve(self, edit):
         self.doc.solve()
+
+    # -- I5.3: raw restore edits (the ops an inverse is made of, hosted/inverse.py). Each checks against the tab's data
+    # as `data()` gives it (what an inverse was computed from), changes the doc's lists as given, then re-reads parts as
+    # AssemblyDoc.undo does, without a solve.
+    _ITEM_LISTS = ("instances", "mates", "groups", "relations", "connectors", "patterns")
+    _ROOT_KEYS = ("name", "uid", "explode")
+
+    def _list(self, edit):
+        lst = _need(edit, "list")
+        if lst not in self._ITEM_LISTS:
+            raise EngineError(f"list must be one of {', '.join(self._ITEM_LISTS)}")
+        return lst
+
+    def _seen(self):
+        """The tab's data as `data()` gives it, parsed (its blobs left out)."""
+        self.engine.inputs.repair(self.doc)
+        return json.loads(self.doc.to_data())
+
+    def _seen_item(self, seen, iid):
+        for lst in self._ITEM_LISTS:
+            for x in seen.get(lst) or []:
+                if x.get("id") == iid:
+                    return lst, x
+        raise EngineError(f"no item {iid!r} in “{self.doc.name}”")
+
+    def _raw_done(self):
+        doc = self.doc
+        for i in doc.instances:                  # as AssemblyDoc._restore: parts of instances that came back
+            if i["id"] not in doc.parts:
+                try:
+                    doc.parts[i["id"]] = doc._resolve(i)
+                except Exception:
+                    pass
+        doc.refresh(solve=False)
+
+    def _set_value(self, edit):
+        iid, key = edit.get("item"), _need(edit, "key")
+        if not isinstance(key, list) or not key:
+            raise EngineError("key must be a list of keys")
+        seen = self._seen()
+        if iid is None:
+            if key[0] not in self._ROOT_KEYS:
+                raise EngineError(f"the tab's own keys are {', '.join(self._ROOT_KEYS)}")
+            # the data leaves out an explode with no steps; the doc always has one
+            node = {k: seen.get(k, getattr(self.doc, k)) for k in self._ROOT_KEYS}
+            target = {k: getattr(self.doc, k) for k in self._ROOT_KEYS}
+        else:
+            lst, node = self._seen_item(seen, iid)
+            target = next(x for x in getattr(self.doc, lst) if x["id"] == iid)
+        for k in key:
+            if not isinstance(node, dict) or k not in node:
+                raise EngineError(f"no key {key!r} in {iid or 'the tab'!r}")
+            node = node[k]
+        if "expect" in edit and json.dumps(node, sort_keys=True) != json.dumps(edit["expect"], sort_keys=True):
+            raise EngineError(f"{iid or 'the tab'!r} {key!r} has changed since")
+        self.doc.checkpoint()
+        _put(target, key, copy.deepcopy(edit.get("value")))
+        if iid is None:
+            setattr(self.doc, key[0], target[key[0]])
+        self._raw_done()
+
+    def _add_item(self, edit):
+        lst, item = self._list(edit), _need(edit, "item")
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            raise EngineError("item must be a dict with an id")
+        seen = self._seen()
+        if any(x.get("id") == item["id"] for x in sum((seen.get(k) or [] for k in self._ITEM_LISTS), [])):
+            raise EngineError(f"id {item['id']!r} is taken in “{self.doc.name}”")
+        items = getattr(self.doc, lst)
+        index = edit.get("index")
+        if index is not None and (not isinstance(index, int) or not 0 <= index <= len(items)):
+            raise EngineError(f"index must be 0 to {len(items)}")
+        self.doc.checkpoint()
+        items.insert(len(items) if index is None else index, copy.deepcopy(item))
+        self._raw_done()
+
+    def _expect_hash(self, item, want, what):
+        """Refused when `want` is given and is not sha256 of `item` as canonical JSON (inverse.item_hash)."""
+        text = json.dumps(item, sort_keys=True, separators=(",", ":"), default=str)
+        if want is not None and hashlib.sha256(text.encode("utf-8")).hexdigest() != want:
+            raise EngineError(f"{what} has changed since")
+
+    def _remove_items(self, edit):
+        lst, ids = self._list(edit), _need(edit, "ids")
+        if not isinstance(ids, list):
+            raise EngineError("ids must be a list")
+        seen = {x["id"]: x for x in self._seen().get(lst) or []}
+        hashes = edit.get("expect_hashes") or {}
+        for iid in ids:
+            if iid not in seen:
+                raise EngineError(f"no {lst[:-1]} {iid!r} in “{self.doc.name}”")
+            self._expect_hash(seen[iid], hashes.get(iid), repr(iid))
+        self.doc.checkpoint()
+        setattr(self.doc, lst, [x for x in getattr(self.doc, lst) if x["id"] not in set(ids)])
+        self._raw_done()
+
+    def _replace_item(self, edit):
+        lst, item = self._list(edit), _need(edit, "item")
+        if not isinstance(item, dict):
+            raise EngineError("item must be a dict with an id")
+        seen = next((x for x in self._seen().get(lst) or [] if x["id"] == item.get("id")), None)
+        if seen is None:
+            raise EngineError(f"no {lst[:-1]} {item.get('id')!r} in “{self.doc.name}”")
+        self._expect_hash(seen, edit.get("expect_hash"), repr(item["id"]))
+        self.doc.checkpoint()
+        items = getattr(self.doc, lst)
+        items[next(i for i, x in enumerate(items) if x["id"] == item["id"])] = copy.deepcopy(item)
+        self._raw_done()
 
     def _connector(self, c):
         frame = c.get("frame") or {}

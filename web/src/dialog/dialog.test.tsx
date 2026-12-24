@@ -174,6 +174,18 @@ it('a preview that failed shows the message, and an older preview arriving late 
   expect(window.__freeshapeViewport?.preview).toBe(2)
 })
 
+// FS-78: a failed preview comes with the model before the feature. When that model could not be fetched the reason was dropped.
+it('shows why a preview failed even when its model does not arrive', async () => {
+  const { sock, calling } = await setup({ update: () => ({ ...reply(standard), errors: {}, preview: 1 }), preview: null })
+  await openDialog()
+  fireEvent.click(screen.getByRole('switch', { name: 'Draft' }))
+  await waitFor(() => expect(calling('/update').length).toBe(1))
+  const error = 'Fillet 3: Fillet radius too large for these edges (the rounds would overlap or not fit) — about 1.6 mm works here'
+  sock.say({ type: 'preview', document: 'd', tab: 'T1', dialog: 'did1', feature: 'F2', preview: 1, revision: 1, ok: false, outputs: true, error })
+  expect((await screen.findByTestId('preview-error')).textContent).toBe(error)
+  expect(window.__freeshapeViewport?.preview).toBeNull()
+})
+
 // FS-78 ("This fillet isn't resolving"): the server took an update, said it would build preview 2 and never answered (the
 // kernel did not come back). The dialog showed no preview, no message and, after a tap on Accept, a disabled tick.
 it('says a preview is still building until the server answers it, then shows the answer', async () => {

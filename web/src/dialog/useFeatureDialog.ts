@@ -157,6 +157,8 @@ export function useFeatureDialog({ store, documentId, documentName, tab, feature
         setPreviewError(m.error ?? 'The preview could not be built.')
         return
       }
+      // a build that failed says why at once (FS-78): the model that comes with it may not arrive, and the reason must not wait on it
+      if (!m.ok && m.preview === answered.current) setPreviewError(m.error ?? 'The preview could not be built.')
       try {
         const got = await fetchPreviewBytes(documentId, tab, m.dialog, client)
         // a newer preview may have been drawn while this one loaded, or the dialog may be over

@@ -9,7 +9,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
-from PySide6.QtWidgets import QToolButton  # noqa: E402
 
 from conftest import block_doc, rect_lines, sketch_feature  # noqa: E402
 
@@ -52,7 +51,9 @@ def test_a_preselected_region_leaves_the_regions_field_active(win):
     assert d.fields["scope"].isVisibleTo(d)                 # Add: Merge scope is shown and empty
     assert d.active_field is prof, "the next click must add a region, not go to Merge scope"
     d.handle_pick(Pick("region", (win.sid, 1)))
-    assert len(prof.items) == 2 and d.fields["scope"].items == []
+    assert len(prof.items) == 2                             # the region went to Profiles, not to Merge scope:
+    assert all(kind == "part" for kind, _ in d.fields["scope"].items)       # scope holds only the parts the new
+    #                                                         shape touches, filled in for a new Add (upstream's)
 
 
 def test_editing_an_extrude_leaves_its_regions_field_active(win):
@@ -95,11 +96,11 @@ def test_each_listed_pick_has_its_own_remove_button(win):
     prof = d.fields["profiles"]
     first, second = (tuple(it) for it in prof.items)
     prof.refresh(d.doc)
-    buttons = [prof.list.itemWidget(prof.list.item(r)).findChild(QToolButton, "rowRemove")
-               for r in range(prof.list.count())]
-    assert len(buttons) == 2 and all(b is not None for b in buttons)
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    assert prof.list.count() == 2 and all(prof.list.removable(r) for r in range(2))    # each row has its own ×
     assert prof.list.item(1).text() == "Sketch region"
-    buttons[0].click()
+    QTest.mouseClick(prof.list.viewport(), Qt.LeftButton, Qt.NoModifier, prof.list._x_rect(0).center())
     assert [tuple(it) for it in prof.items] == [second]
     assert len(d.feature["params"]["regions"]) == 1
     prof.refresh(d.doc)

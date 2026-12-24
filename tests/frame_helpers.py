@@ -57,7 +57,7 @@ def add_frame(doc, path, expect_error=False, **params):
 
 
 def frame_parts(doc, f):
-    return [p for p in doc.state.parts.values() if p.id.startswith(f["id"] + ":")]
+    return [p for p in doc.state.parts.values() if p.id.startswith(f["id"] + "/")]
 
 
 def volumes(parts):
@@ -88,7 +88,7 @@ def add_box(doc, x0, y0, x1, y1, depth):
     e["params"].update(regions=[F.region_ref(sr, fid, sr.regions[0])], depth=depth, op="new")
     doc.add_feature(e)
     assert not doc.errors, doc.errors
-    return next(p for p in doc.state.parts.values() if p.id.startswith(e["id"] + ":"))
+    return next(p for p in doc.state.parts.values() if p.id.startswith(e["id"] + "/"))
 
 
 def add(doc, ftype, expect_error=False, **params):
@@ -104,7 +104,7 @@ def add(doc, ftype, expect_error=False, **params):
 
 
 def parts_of(doc, f):
-    return [p for p in doc.state.parts.values() if p.id.startswith(f["id"] + ":")]
+    return [p for p in doc.state.parts.values() if p.id.startswith(f["id"] + "/")]
 
 
 def face_ref(doc, part, pick):

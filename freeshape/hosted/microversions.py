@@ -1,0 +1,133 @@
+"""HostedSession: a DocumentSession on a PostgresStore that records one Microversion per edit (I1.7, US-02).
+
+After an edit the engine accepts, the session fetches each changed tab's data from its worker (the path `save()`
+uses), stages it on the store and commits one Microversion: `ops` the edit dicts, `op_format` OP_FORMAT_VERSION,
+a short summary such as "set_param Extrude 1 depth", and the tab hash map of the whole Document (the store builds
+it from its base head plus the staged tabs). One edit, one transaction.
+
+An edit the engine refuses writes nothing. When a batch (`submit_edits`) fails part way, or the commit itself
+fails, the tabs the batch touched are reopened in the engine from the store's head data and nothing is staged, so
+the engine never holds an edit the database does not.
+
+Every edit is committed as it lands, so `save()` has nothing to write: it returns [] and the server answers
+{"saved": []}. The server does not commit open sketches on save for a hosted session (`hosted` is True); drafts
+hold them (I4.4).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+
+from ..session import DocumentSession, SessionError
+
+OP_FORMAT_VERSION = 1           # microversion.op_format: the shape of the edit dicts in `ops`
+PLACEHOLDER_PERSON = None       # microversion.person until sign-in names one (I2.2)
+
+
+class HostedSession(DocumentSession):
+    """A DocumentSession over `store` (a PostgresStore) whose edits are committed as Microversions. `person` is the
+    default author of each Microversion; the other arguments go to DocumentSession. Workers mint ids with the
+    "hosted" policy (I1.6)."""
+
+    hosted = True
+
+    def __init__(self, store, person=PLACEHOLDER_PERSON, **kw):
+        kw.setdefault("id_policy", "hosted")
+        self.person = person
+        super().__init__(store, **kw)
+
+    # ------------------------------------------------------------------ edits
+    def submit_edit(self, tab, edit, person=None):
+        """DocumentSession.submit_edit, then one Microversion holding `edit`. Returns the rebuilt tab ids."""
+        return self.submit_edits(tab, [edit], person)
+
+    def submit_edits(self, tab, edits, person=None):
+        """Apply every edit of `edits` to `tab`, in order, and record one Microversion whose ops are all of them.
+        Returns the rebuilt tab ids (`tab` first, then the consumers, each once). Raises SessionError when any edit
+        is refused; then no edit of the batch stays applied and nothing is committed."""
+        edits = list(edits)
+        if not edits:
+            raise SessionError("submit_edits needs at least one edit")
+        rebuilt = []
+        try:
+            for edit in edits:
+                for t in DocumentSession.submit_edit(self, tab, edit):
+                    if t not in rebuilt:
+                        rebuilt.append(t)
+        except BaseException:
+            self._roll_back(rebuilt or [tab])
+            raise
+        try:
+            self._commit(tab, edits, rebuilt, self.person if person is None else person)
+        except BaseException:
+            self._roll_back(rebuilt)
+            raise
+        return rebuilt
+
+    def _commit(self, tab, edits, rebuilt, person):
+        changed = {}
+        for tid in rebuilt:
+            if tid in self._failed:
+                continue
+            data = self._tab_bytes(tid, self.store.blobs(tid))
+            if not self.store.has_tab(tid) or bytes(self.store.read_tab(tid)) != data:
+                changed[tid] = data
+        for tid, data in changed.items():
+            self.store.write_tab(tid, data)
+        named = changed.get(tab) or (self.store.read_tab(tab) if self.store.has_tab(tab) else None)
+        summary = "; ".join(self._summary(tab, e, named) for e in edits)
+        self.store.commit(list(edits), person, summary, OP_FORMAT_VERSION)
+        for tid in rebuilt:
+            self._edited[tid] = 0
+        for tid, data in changed.items():
+            self._base[tid] = hashlib.sha256(data).hexdigest()
+
+    def _roll_back(self, tabs):
+        """Reopen `tabs` in the engine from the store's head data, dropping edits not committed. A tab that cannot
+        be reopened is marked failed, as a tab that did not open."""
+        for tid in tabs:
+            entry = next((e for e in self._entries if e["id"] == tid), None)
+            if entry is None or tid in self._failed or not self.store.has_tab(tid):
+                continue
+            try:
+                raw = bytes(self.store.read_tab(tid))
+                self._eng.close_tab(tid)
+                self._eng.open_tab_data(entry["kind"], raw, tid, entry["name"], blobs=self.store.blobs(tid))
+            except Exception as ex:          # noqa: BLE001 -- that tab's failure, reported by tabs()
+                self._failed[tid] = f"{type(ex).__name__}: {ex}"
+                continue
+            self._edited[tid] = 0
+        for tid in tabs:
+            self._refresh_state(tid)
+
+    @staticmethod
+    def _summary(tab, edit, data):
+        """"<op> <feature name> <key>": the parts the edit has, the feature named as the tab data names it."""
+        parts = [str(edit.get("op", "edit"))]
+        fid = edit.get("feature")
+        if isinstance(fid, str):
+            parts.append(_feature_name(data, fid) or fid)
+        if isinstance(edit.get("key"), str):
+            parts.append(edit["key"])
+        return " ".join(parts)
+
+    # ------------------------------------------------------------------ save
+    def save(self):
+        """Nothing to write: every edit is a Microversion already. Returns []."""
+        self._need_alive()
+        return []
+
+    def has_unsaved(self):
+        """Only a tab-list change (not committed by this card) is unsaved; edits are committed as they land."""
+        return self._manifest_dirty
+
+
+def _feature_name(data, fid):
+    if data is None:
+        return None
+    try:
+        features = json.loads(bytes(data).decode("utf-8")).get("features") or []
+    except (ValueError, AttributeError):
+        return None
+    return next((f.get("name") for f in features if isinstance(f, dict) and f.get("id") == fid and f.get("name")),
+                None)

@@ -2455,7 +2455,8 @@ class _Server:
                 data = await self._off_loop(pack, folder)
             else:
                 if save == "1":                                    # the save route's own check, then its own save
-                    await self._save_open_sketches(d, client)      # FS-78: an open sketch is an unsaved edit
+                    if not getattr(d.session, "hosted", False):  # hosted: drafts hold open sketches (I4.4)
+                        await self._save_open_sketches(d, client)  # FS-78: an open sketch is an unsaved edit
                     def check():
                         d.check_writable()
                         return d.session.has_unsaved()
@@ -2997,7 +2998,8 @@ class _Server:
         return None
 
     async def _save(self, d, client):
-        await self._save_open_sketches(d, client)                      # FS-78 (#76): the file has what a sketch shows
+        if not getattr(d.session, "hosted", False):            # hosted: drafts hold open sketches (I4.4)
+            await self._save_open_sketches(d, client)                  # FS-78 (#76): the file has what a sketch shows
 
         def work():
             d.check_writable()

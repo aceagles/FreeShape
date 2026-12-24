@@ -502,9 +502,11 @@ class FeatureDialog:
 class DocumentSession:
     """See the module docstring. `store` is a DocumentStore or the path of a Document folder; `spares` and
     `meshes` go to the ProcessEngine; `edit_timeout` (seconds, None for none) bounds how long `submit_edit` waits
-    for a worker."""
+    for a worker; `id_policy` is how the workers mint new ids (document.set_id_policy: None or "hosted")."""
 
-    def __init__(self, store, spares=1, meshes=True, edit_timeout=300.0):
+    hosted = False                              # True for a hosted session (freeshape.hosted.microversions)
+
+    def __init__(self, store, spares=1, meshes=True, edit_timeout=300.0, id_policy=None):
         if isinstance(store, (str, os.PathLike)):
             store = DS.FolderStore(os.fspath(store))
         self.store = store
@@ -534,7 +536,7 @@ class DocumentSession:
                           "name": e.get("name") or e.get("kind") or ""}
                          for e in manifest.get("tabs", [])]
         self._fd = self._manifest_folder(manifest)
-        self._eng = ProcessEngine(meshes=meshes, spares=spares)
+        self._eng = ProcessEngine(meshes=meshes, spares=spares, id_policy=id_policy)
         try:
             self._eng.use_document(self.id)
             self._open_all()

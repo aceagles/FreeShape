@@ -505,6 +505,13 @@ refusal is the error message naming the field, and the sketch, its status and bo
                 position is used, not a link), "count"?: 2 to 500, default 6, "angle"?: degrees, default 360, zero and
                 negative allowed, "preview"?}  360 divides by the count, any other angle by count - 1. made
                 {"entities", "count", "angle", "centre": [u, v]}.
+  sketch.offset {"type": "sketch.offset", "entity": a line's, arc's or circle's id, "distance": number or expression
+                (not 0; negative is the other side), "both"?: bool, "preview"?}  the desktop's Offset tool
+                (sketch_ops.offset): a copy of the whole chain of lines and arcs the entity is in, or of the circle,
+                held by one offset dimension (sketch.dimension.set changes it). Positive is outward on a closed chain
+                and a circle, left of an open chain's direction. "both" makes both sides. A distance too large for
+                the shape is an error naming "distance". made {"entities": [the new ids], "constraint": the
+                dimension's id}.
   "preview": true runs the same call on a copy of the sketch and answers {"type": "sketch.previewed", "for": the message
                 type, "made": as above, "outlines": [[[u, v], ...], ...]} (Sketch.polylines(eid, 24) of each new entity
                 in made.entities order; text gives one per glyph outline); no step, no revision change, no broadcast.
@@ -3234,6 +3241,7 @@ class _Server:
                       "sketch.dimension.set": {"constraint", "value", "pos"}, "sketch.fillet": {"point", "radius"},
                       "sketch.trim": {"entity", "at"}, "sketch.use_edge": {"pick", "construction", "revision"},
                       "sketch.mirror": {"ids", "line", "preview"},
+                      "sketch.offset": {"entity", "distance", "both", "preview"},
                       "sketch.linear_pattern": {"ids", "line", "at", "count", "spacing", "floor", "preview"},
                       "sketch.circular_pattern": {"ids", "centre", "count", "angle", "preview"},
                       "sketch.drag.begin": {"point", "entity", "at"},
@@ -3314,7 +3322,8 @@ class _Server:
                     made = sk.trim(body)
                 elif kind == "sketch.use_edge":
                     made = sk.use_edge(body, got)
-                elif kind in ("sketch.mirror", "sketch.linear_pattern", "sketch.circular_pattern"):
+                elif kind in ("sketch.mirror", "sketch.linear_pattern", "sketch.circular_pattern",
+                              "sketch.offset"):
                     made = getattr(sk, kind[7:])(body)
                     if body.get("preview"):                      # nothing changed: only this client is answered
                         return {"type": "sketch.previewed", "for": kind, **made}

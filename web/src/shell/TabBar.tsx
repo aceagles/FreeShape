@@ -14,6 +14,8 @@ interface Props {
   currentTab: string | null
   /** The Document is open read-only: adding, renaming and deleting are off. */
   readOnly: boolean
+  /** Why the Document is read-only, as the tooltip of the disabled add-tab button. */
+  readOnlyReason?: string
   onSelect: (id: string) => void
   onAdd: (kind: 'studio' | 'assembly') => void
   onRename: (tab: TabInfo) => void
@@ -50,7 +52,7 @@ function TabButton({ tab, current, canMenu, icon, onSelect, onMenu, onContext }:
  * The tab switcher and the add-tab button of the top bar. A short press switches tab; a press held for 500 ms opens
  * the tab's menu (Rename, Delete); a read-only Document opens no menu. The add-tab button opens a choice between a Part Studio and an Assembly.
  */
-export function TabBar({ tabs, currentTab, readOnly, onSelect, onAdd, onRename, onDelete, strip }: Props) {
+export function TabBar({ tabs, currentTab, readOnly, readOnlyReason, onSelect, onAdd, onRename, onDelete, strip }: Props) {
   const [open, setOpen] = useState<Open | null>(null)
   const close = () => setOpen(null)
   const context = useContextMenu()
@@ -63,14 +65,14 @@ export function TabBar({ tabs, currentTab, readOnly, onSelect, onAdd, onRename, 
       icon={strip !== undefined}
       onSelect={() => onSelect(t.id)}
       onMenu={(el) => setOpen({ kind: 'tab', tab: t, anchor: anchorOf(el) })}
-      onContext={(x, y) => context.open({ x, y, label: `${t.name} menu`, ...tabMenu({ rename: () => onRename(t), close: () => onDelete(t) }) })}
+      onContext={(x, y) => !readOnly && context.open({ x, y, label: `${t.name} menu`, ...tabMenu({ rename: () => onRename(t), close: () => onDelete(t) }) })}
     />
   ))
   return (
     <nav className={strip ? 'tab-strip' : 'top-bar-tabs'} aria-label="Tabs" data-region={strip ? 'tab-strip' : undefined}>
       {strip && (
         <>
-          <MenuButton label="Add tab" entries={createMenu} commands={strip.commands} state={strip.state} placement="above" className="strip-plus" ariaLabel="Add tab" title="Create a Part Studio, an Assembly or a Drawing" disabled={readOnly}>
+          <MenuButton label="Add tab" entries={createMenu} commands={strip.commands} state={strip.state} placement="above" className="strip-plus" ariaLabel="Add tab" title={readOnly && readOnlyReason ? readOnlyReason : 'Create a Part Studio, an Assembly or a Drawing'} disabled={readOnly}>
             <Icon d={paths.plus} px={20} sw={1.6} />
           </MenuButton>
           <div className="strip-document" data-testid="strip-document" title={strip.documentName}>
@@ -91,6 +93,7 @@ export function TabBar({ tabs, currentTab, readOnly, onSelect, onAdd, onRename, 
           type="button"
           className="icon-button"
           aria-label="Add tab"
+          title={readOnly ? readOnlyReason : undefined}
           aria-haspopup="menu"
           disabled={readOnly}
           onClick={(e) => setOpen({ kind: 'add', anchor: anchorOf(e.currentTarget) })}

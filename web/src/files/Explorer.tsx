@@ -32,6 +32,8 @@ export interface ImportTarget {
   /** The tab on screen is an Assembly: an entry or a file is inserted into it (I11.11), and a new Part Studio is not offered (the route refuses new_tab there). */
   assembly?: boolean
   readOnly: boolean
+  /** Why it is read-only, when the Document says (a view-only Document). */
+  readOnlyReason?: string
 }
 
 export interface ExplorerProps {
@@ -271,7 +273,7 @@ export function Explorer({ mode, placement, uiMode, target, onOpenDocument, onIm
     target === null
       ? 'Open a Document to add parts to it.'
       : target.readOnly
-        ? 'This Document is open read-only here, so nothing can be added.'
+        ? `${target.readOnlyReason ?? 'This Document is open read-only here'}, so nothing can be added.`
         : target.tab === null
           ? 'This Document has no tab to add to.'
           : asm

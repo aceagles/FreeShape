@@ -1,4 +1,5 @@
 import type { TabInfo } from './connection'
+import type { Owner, Role } from './me'
 
 /** Who holds a Document's lock, as the server's routes and socket messages report it. */
 export interface Holder {
@@ -24,6 +25,9 @@ export interface DocumentRow {
   missing: boolean
   /** Unsaved edits the server kept that nobody holds the lock of: they can be recovered. Absent on an older server. */
   autosave?: AutosaveMark | null
+  /** Hosted mode only: the person's role on it, and who owns it. */
+  role?: Role
+  owner?: Owner
 }
 
 /**
@@ -50,6 +54,8 @@ export interface DocumentReply {
   holder: Holder | null
   /** A recoverable autosave of this Document, or null. */
   autosave?: AutosaveOffer | null
+  /** Hosted mode only: the person's role on the Document (view means no edits). */
+  role?: Role | null
 }
 
 /** What POST .../recover answers: the tabs now in the open Document (all unsaved), and what could not be put back. */

@@ -183,3 +183,17 @@ def test_first_request_in_another_case_finds_the_person_made_by_sharing(hosted):
     assert _view(hosted, "New@Example.TEST") == 200
     with db.connect(hosted.dsn) as conn:
         assert conn.execute("SELECT count(*) FROM person WHERE lower(email) = %s", (NEW,)).fetchone()[0] == 1
+
+
+def test_list_names_the_owner_and_open_says_the_role(hosted):
+    """I2.5: GET /documents has each Document's owner ({name, email}); the open reply has the person's role."""
+    hosted.start()
+    assert _put(hosted, [{"kind": "person", "email": BOB, "role": "view"}])[0] == 200
+    for who, role in ((None, "owner"), (BOB, "view")):
+        status, out = call(hosted, "GET", "/documents", who)
+        assert status == 200, out
+        row = next(d for d in out["documents"] if d["id"] == str(hosted.document))
+        assert status == 200 and row["role"] == role and row["owner"]["email"] == "dev@freeshape.invalid", row
+        assert set(row["owner"]) == {"name", "email"}
+        status, opened = call(hosted, "POST", f"/documents/{hosted.document}/open", who, {})
+        assert status == 200 and opened["role"] == role, opened

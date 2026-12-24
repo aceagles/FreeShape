@@ -11,6 +11,9 @@ import { DebugPopover, LinkStatusButton, useDebugPanel } from '../shell/LinkStat
 import { ConfirmDialog } from '../shell/Modal'
 import { TextPrompt } from '../shell/TextPrompt'
 import { tokenVars } from '../shell/vars'
+import { PersonChip } from '../app/PersonChip'
+import { canShare, roleLabel, useMe } from '../net/me'
+import { ShareDialog } from '../share/ShareDialog'
 import { AutosaveDialog } from './AutosaveDialog'
 import { RowMenu } from './RowMenu'
 import { formatModified, recoverMark, rowStatus } from './format'
@@ -22,6 +25,7 @@ type Modal =
   | { kind: 'other'; blocker: { id: string; name: string }; wanted: { id: string; name: string } }
   | { kind: 'message'; title: string; text: string }
   | { kind: 'autosave'; reply: DocumentReply }
+  | { kind: 'share'; doc: { id: string; name: string } }
 
 /** Newest first; a Document with no known time last. */
 function byModified(a: DocumentRow, b: DocumentRow): number {
@@ -57,6 +61,8 @@ export function Home({
   const [uiMode] = useState(initialMode)
   const debug = useDebugPanel()
   const { client } = useConnection(store)
+  // hosted mode only: who is signed in (null in folder mode, where none of the hosted controls shows)
+  const me = useMe()
 
   const load = useCallback(() => {
     listDocuments().then(
@@ -171,6 +177,7 @@ export function Home({
           <Icon d={paths.plus} />
           <span>New Document</span>
         </button>
+        <PersonChip />
         <LinkStatusButton store={store} open={debug.open} onToggle={debug.toggle} />
       </header>
       <main className="home-body" data-region="home">
@@ -214,8 +221,18 @@ export function Home({
                           {status?.readOnly && busy !== row.id ? ', opens read-only here' : ''}
                         </span>
                       </span>
-                      {(status || recover) && (
+                      {me !== null && row.owner && (
+                        <span className="doc-owner" data-testid="doc-owner" title={row.owner.email}>
+                          {row.owner.name || row.owner.email}
+                        </span>
+                      )}
+                      {(status || recover || (me !== null && row.role)) && (
                         <span className="doc-badges">
+                          {me !== null && row.role && (
+                            <span className="doc-badge" data-tone="role" data-testid="doc-role">
+                              {roleLabel(row.role)}
+                            </span>
+                          )}
                           {recover && (
                             <span className="doc-badge" data-tone="recover" data-testid="recover-mark">
                               {recover}
@@ -229,7 +246,7 @@ export function Home({
                         </span>
                       )}
                     </button>
-                    {!row.missing && <RowMenu name={row.name} nameId={`doc-name-${row.id}`} disabled={busy !== null || download.busy} onDownload={() => download.start(row, status?.readOnly === true)} />}
+                    {!row.missing && <RowMenu name={row.name} nameId={`doc-name-${row.id}`} disabled={busy !== null || download.busy} onDownload={() => download.start(row, status?.readOnly === true)} onShare={me !== null && canShare(row.role) ? () => setModal({ kind: 'share', doc: row }) : undefined} />}
                   </li>
                 )
               })}
@@ -261,6 +278,7 @@ export function Home({
           }}
         />
       )}
+      {modal?.kind === 'share' && <ShareDialog document={modal.doc} onClose={() => setModal(null)} />}
       {modal?.kind === 'other' && (
         <ConfirmDialog
           title="Another Document is open"

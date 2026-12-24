@@ -75,6 +75,10 @@ import { explainError, explainLoadError } from './errors'
 import { DebugPopover, useDebugPanel } from './LinkStatus'
 import { ConfirmDialog } from './Modal'
 import { ReadOnlyBanner } from './ReadOnlyBanner'
+import { ViewOnlyBanner } from '../app/ViewOnlyBanner'
+import { ShareDialog } from '../share/ShareDialog'
+import { canShare, isViewOnly, useMe, VIEW_ONLY_REASON } from '../net/me'
+import type { Role } from '../net/me'
 import { LoadErrorBanner } from './LoadErrorBanner'
 import { holderPlace } from './holder'
 import { TextPrompt } from './TextPrompt'
@@ -170,13 +174,21 @@ interface ShellProps {
   store: ConnectionStore
   documentId: string
   version?: string
+  /** Hosted mode: the person's role on this Document. View means a view-only Document: the banner shows and every edit control is off. */
+  role?: Role | null
   /** Close this Document and go home; `next` is a Document to open there, which the explorer's Documents root asks for. */
   onLeave: (next?: { id: string; name: string }) => void
 }
 
-function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
+function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
   const mode = useMode()
-  const { tabs, document: doc, readOnly, holder, client } = useConnection(store)
+  const { tabs, document: doc, readOnly: lockReadOnly, holder, client } = useConnection(store)
+  const me = useMe()
+  // a view-only Document (hosted role view) is read-only for good: there is nobody to take it over from
+  const viewOnly = isViewOnly(role)
+  const readOnly = lockReadOnly || viewOnly
+  const readOnlyWhy = viewOnly ? VIEW_ONLY_REASON : 'This Document is open read-only here'
+  const [sharing, setSharing] = useState(false)
   const [selected, setSelected] = useState<string | null>(null)
   // One selection for the view, the chip and the Parts list; a part is one kind of item in it (see ShellApi.selection)
   const [selection] = useState(() => new SelectionStore())
@@ -376,7 +388,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const panelEdits = useMemo(() => (editingHere ? { ...edits, disabled: true } : edits), [edits, editingHere])
   const startEdit = useCallback(
     (feature: { id: string; name: string }) => {
-      if (currentTab === null || dialog !== null) return
+      if (currentTab === null || dialog !== null || readOnly) return
       // a sketch is edited in the sketch session, not in a feature dialog
       if (studio?.features.find((f) => f.id === feature.id)?.type === 'sketch') {
         if (docId.current !== null) sketchStore.open({ document: docId.current, tab: currentTab, feature: feature.id })
@@ -390,7 +402,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
       setHoldUntil(null)
       setEditing({ tab: currentTab, id: feature.id, name: feature.name })
     },
-    [currentTab, dialog, studio, sketchStore],
+    [currentTab, dialog, readOnly, studio, sketchStore],
   )
   // a mouse double click (`_viewport_double`): a sketch's region opens the sketch, a plane of the studio opens its dialog; nothing else, and nothing while a dialog or a sketch has the view
   useEffect(() => {
@@ -413,7 +425,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const toolTypes = useToolTypes(doc?.id ?? null, tabKind === 'studio' ? currentTab : null, studio?.revision ?? 0, picks, editing !== null || dialog !== null)
   const startTool = useCallback(
     (type: string, withPicks?: Pick[], params?: Record<string, unknown>) => {
-      if (currentTab === null || tabKind !== 'studio' || editing !== null || dialog !== null) return false
+      if (currentTab === null || tabKind !== 'studio' || editing !== null || dialog !== null || readOnly) return false
       setCollapsed(false)
       setExporting(null)
       setExploring(null)
@@ -424,7 +436,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
       selection.clear()
       return true
     },
-    [currentTab, tabKind, editing, dialog, toolTypes, picks, selection],
+    [currentTab, tabKind, editing, dialog, readOnly, toolTypes, picks, selection],
   )
   // the Canvas tool (card I12.5): the device's picker for a PNG or JPEG, then the generic dialog for a new canvas on the uploaded
   // image, with the selected face picked. Starting the dialog closes the explorer and the Export dialog, as every tool does.
@@ -505,7 +517,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   // It takes the area from the Insert panel, the explorer and Export (they close, as every tool closes them) and refuses to start while another dialog has it.
   const mating = mateStart !== null && mateStart.tab === currentTab && tabKind === 'assembly'
   const partCount = assembly.outputs?.instances.filter((i) => i.part !== null).length ?? 0
-  const mateOff = readOnly ? 'This Document is open read-only here' : assembly.outputs === null || partCount < 2 ? NEED_TWO_PARTS : dialog !== null ? 'Finish or cancel the open dialog first' : null
+  const mateOff = readOnly ? readOnlyWhy : assembly.outputs === null || partCount < 2 ? NEED_TWO_PARTS : dialog !== null ? 'Finish or cancel the open dialog first' : null
   const beginMate = (what: MateStart['what']) => {
     if (currentTab === null || tabKind !== 'assembly') return
     setCollapsed(false)
@@ -630,6 +642,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const currentInfo = tabs.find((t) => t.id === currentTab) ?? null
   const menuState: MenuState = {
     readOnly,
+    readOnlyReason: readOnlyWhy,
     tabKind,
     sketchOpen: sketchHere,
     checks: { 'view.planes': anyPlaneShown(viewState, studio), 'view.constraints': sketch.showConstraints, ...Object.fromEntries(FILTER_KEYS.map((k) => [`select.${k}`, viewState.select[k]])) },
@@ -796,6 +809,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     instances: assembly.outputs?.instances ?? [],
     selected: instancesOf(picked.items),
     readOnly,
+    readOnlyReason: readOnlyWhy,
     undo: assembly.edits.undo,
     redo: assembly.edits.redo,
     setFixedAll: assembly.edits.setFixedAll,
@@ -941,7 +955,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   }
 
   // what a tool button of a Part Studio does and whether it can: Sketch asks the server for nothing, Canvas needs a writable studio and a picked image first (card I12.5)
-  const studioToolState = (id: string) => (id === 'sketch' ? 'ok' : id === 'canvas' ? (tabKind === 'studio' && !readOnly ? 'ok' : 'off') : stateOf(toolTypes, id))
+  const studioToolState = (id: string) => (readOnly ? 'off' : id === 'sketch' ? 'ok' : id === 'canvas' ? (tabKind === 'studio' ? 'ok' : 'off') : stateOf(toolTypes, id))
   const runTool = (id: string) => {
     if (id === 'sketch') return beginSketch()
     if (id !== 'canvas') return startTool(id)
@@ -1039,6 +1053,8 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
           onDownload={downloadDocument}
           canExport={exportable}
           onToggleDebug={debug.toggle}
+          onShare={me !== null && canShare(role) ? () => setSharing(true) : undefined}
+          readOnlyReason={readOnly ? readOnlyWhy : undefined}
           menu={{ commands, state: menuState }}
           palette={{ open: paletteOpen, toggle: () => setPaletteOpen((o) => !o), shortcuts: () => setModal({ kind: 'shortcuts' }) }}
           narrow={width < NARROW_BELOW}
@@ -1051,7 +1067,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
             <UploadProgress upload={dropping} onCancel={() => dropCtl.current?.abort()} />
           </div>
         )}
-        {readOnly && <ReadOnlyBanner name={name} holder={holder} onTakeOver={() => setModal({ kind: 'takeover' })} />}
+        {viewOnly ? <ViewOnlyBanner name={name} /> : lockReadOnly && <ReadOnlyBanner name={name} holder={holder} onTakeOver={() => setModal({ kind: 'takeover' })} />}
         {loadError !== null && <LoadErrorBanner {...loadError} />}
         {sketchHere && desktop ? (
           <DesktopToolbar strip="sketch" layout={DESKTOP_SKETCH_TOOLBAR} stateOf={() => 'ok'} commands={sketchCommands} onStart={() => {}} />
@@ -1103,13 +1119,15 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
             commands={toolbarCommands}
             busy={editing !== null || dialog !== null || sketch.open || sketch.opening}
             onStart={runTool}
+            offNote={readOnly ? readOnlyWhy : undefined}
           />
         ) : (
           <ToolStrip
             strip="feature"
             defs={FEATURE_STRIP}
-            stateOf={(id) => (id === 'import' && tabKind === 'studio' ? 'ok' : studioToolState(id))}
-            disabled={tabKind !== 'studio' || editing !== null || dialog !== null || sketch.open || sketch.opening}
+            stateOf={(id) => (readOnly ? 'off' : id === 'import' && tabKind === 'studio' ? 'ok' : studioToolState(id))}
+            disabled={tabKind !== 'studio' || editing !== null || dialog !== null || sketch.open || sketch.opening || readOnly}
+            note={readOnly ? () => readOnlyWhy : undefined}
             width={width}
             onStart={(id) => (id === 'import' ? openExplorer('add') : runTool(id))}
           />
@@ -1227,7 +1245,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
                 mode={exploring}
                 placement={desktop ? 'float' : 'column'}
                 uiMode={mode}
-                target={{ document: doc.id, tab: currentTab, studio: tabKind === 'studio' && !sketchHere && editingHere === null, assembly: tabKind === 'assembly', readOnly }}
+                target={{ document: doc.id, tab: currentTab, studio: tabKind === 'studio' && !sketchHere && editingHere === null, assembly: tabKind === 'assembly', readOnly, readOnlyReason: readOnlyWhy }}
                 currentDocument={doc.id}
                 onOpenDocument={(row) => {
                   setExploring(null)
@@ -1279,6 +1297,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
             tabs={tabs}
             currentTab={currentTab}
             readOnly={readOnly}
+            readOnlyReason={readOnlyWhy}
             onSelect={setSelected}
             onAdd={(kind) => void add(kind)}
             onRename={(tab) => setModal({ kind: 'rename', tab })}
@@ -1374,6 +1393,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
             onKeep={closeModal}
           />
         )}
+        {sharing && <ShareDialog document={{ id: documentId, name }} onClose={() => setSharing(false)} />}
         {modal?.kind === 'takeover' && (
           <ConfirmDialog
             title={`Take over "${name}"?`}

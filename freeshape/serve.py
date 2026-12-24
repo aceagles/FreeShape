@@ -27,13 +27,13 @@ Routes (an exact table; no part of a request is ever joined to a file path):
     GET  /documents             {"documents": [{id, name, modified, holder, open, missing}]}  (ids from the registry)
     POST /documents             body {"name"}; makes a Document folder under the root, reply 201 {id, name}
                                 With --hosted (I1.9) these are database rows: GET lists the Documents not deleted that the
-                                person may view, each with their "role" (owner, admin, edit or view; I2.3), POST {"name"}
+                                person may view, each with their "role" (owner, admin, edit or view; I2.3) and the "owner" ({name, email}; I2.5), POST {"name"}
                                 makes one (400 for a bad name, checked as a tab name), POST /documents/<id>/rename {"name"}
                                 renames it as a Microversion, DELETE /documents/<id> soft-deletes it (its session closes, its
                                 sockets get `closed` with reason "deleted", 404 afterwards)
     POST /documents/<id>/open   opens the session and takes the lock as holder "browser"; 409 naming the open one
                                 when another Document is open; read-only (reply read_only true, holder) when the
-                                lock is held elsewhere
+                                lock is held elsewhere; with --hosted the reply also has the person's "role" (I2.5)
     POST /documents/<id>/close  releases the lock, closes the session
     POST /documents/<id>/take-over   takes the lock from whoever holds it and reloads the session from the folder
     POST /documents/<id>/recover     loads the recoverable autosave(s) into the open session as unsaved edits (never
@@ -1085,6 +1085,10 @@ class _HostedBackend:
     def list(self, person):
         """The Documents `person` may view, each with their role (I2.3)."""
         return self._access.list_documents(person)
+
+    def role(self, person, doc_id):
+        """The role of `person` on a Document: owner, admin, edit, view or None (I2.5)."""
+        return self._access.role(person, doc_id)
 
     def shares(self, doc_id):
         """{"owner", "grants"} of a Document (I2.4)."""
@@ -2478,8 +2482,11 @@ class _Server:
             stages = stages + [("tabs", time.perf_counter() - t1)]
             _log(f"open {_clean(doc_id)} {_ms(time.perf_counter() - t0)} ms: "
                  + " ".join(f"{name}={_ms(s)}" for name, s in stages) + f" (ms; {len(tabs)} tabs)")
+        role = {}
+        if self.hosted is not None:                              # I2.5: the client disables edits for "view"
+            role = {"role": await self._off_loop(self.hosted.role, _PERSON.get(), split_key(doc_id)[0])}
         return self._json(200, {"document": {"id": d.id, "name": d.name}, **self._ws_field(d), "tabs": tabs,
-                                "autosave": offer, **state},
+                                "autosave": offer, **role, **state},
                           [("Server-Timing", _server_timing(stages))] if stages else ())
 
     def _start_document(self, doc_id, folder):

@@ -13,6 +13,8 @@ import { chordFor } from '../input/bindings'
 export interface MenuState {
   /** The Document is open read-only: nothing that edits or saves. */
   readOnly: boolean
+  /** Why it is read-only, as the reason a disabled item gives (a view-only Document says so). */
+  readOnlyReason?: string
   /** The kind of the tab on screen (studio, assembly, ...), or null with no tab. */
   tabKind: string | null
   /** A sketch is open on the tab on screen. */

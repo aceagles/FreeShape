@@ -73,6 +73,8 @@ export interface AssemblyToolbarEnv {
   selected: readonly string[]
   /** The Document is read-only here. */
   readOnly: boolean
+  /** Why the edit buttons are off while `readOnly` (their tooltip). */
+  readOnlyReason?: string
   undo: () => void
   redo: () => void
   setFixedAll: (instances: readonly string[], fixed: boolean) => Promise<void>
@@ -100,15 +102,17 @@ export interface AssemblyToolbarEnv {
 export function assemblyCommands(env: AssemblyToolbarEnv): Record<string, ToolbarCommand> {
   const named = typeInfo(env.types)
   const chosen = env.instances.filter((i) => env.selected.includes(i.id))
+  const off = env.readOnly ? env.readOnlyReason : undefined
   const out: Record<string, ToolbarCommand> = {
-    undo: { run: env.undo, enabled: !env.readOnly },
-    redo: { run: env.redo, enabled: !env.readOnly },
+    undo: { run: env.undo, enabled: !env.readOnly, note: off },
+    redo: { run: env.redo, enabled: !env.readOnly, note: off },
     fit: { run: () => env.view('fit') },
     iso: { run: () => env.view('iso') },
     export: { run: env.openExport },
-    insert: { run: env.toggleInsert, enabled: !env.readOnly && env.mateType === null, pressed: env.insertOpen },
+    insert: { run: env.toggleInsert, enabled: !env.readOnly && env.mateType === null, pressed: env.insertOpen, note: off },
     asm_fix: {
       enabled: !env.readOnly,
+      note: off,
       // every selected instance fixed: free them; otherwise fix the ones that are free
       pressed: chosen.length > 0 && chosen.every((i) => i.fixed),
       run: () => {
@@ -119,6 +123,7 @@ export function assemblyCommands(env: AssemblyToolbarEnv): Record<string, Toolba
     },
     move: {
       enabled: !env.readOnly,
+      note: off,
       run: () => {
         // the gizmo shows on the one free instance that is selected; this says why it is not there
         if (chosen.length === 0) return env.say('Move', 'Select an instance to move.')

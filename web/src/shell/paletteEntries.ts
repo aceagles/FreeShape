@@ -104,7 +104,7 @@ function menuEntries(env: PaletteEnv, onToolbar: boolean): PaletteEntry[] {
     const run = commandOf(item, env.menuCommands)
     let disabled = ''
     if (!isWired(item, env.menuCommands) || run === undefined) disabled = item.note ?? DESKTOP_ONLY
-    else if (item.enabled?.(env.menuState) === false) disabled = env.menuState.readOnly ? 'This Document is open read-only' : NOT_NOW
+    else if (item.enabled?.(env.menuState) === false) disabled = env.menuState.readOnly ? (env.menuState.readOnlyReason ?? 'This Document is open read-only') : NOT_NOW
     out.push({ id: item.command, name, description: '', keywords: '', group, icon: null, chord: item.chord ?? chordFor(item.command), disabled, run: run ?? (() => {}) })
   }
   for (const menu of MENU_BAR) {

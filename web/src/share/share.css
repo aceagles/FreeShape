@@ -1,0 +1,71 @@
+/* The Share dialog of a hosted Document. */
+.share-dialog {
+  width: min(560px, calc(100vw - 32px));
+}
+.share-list {
+  list-style: none;
+  margin: 0 0 var(--sp-12);
+  padding: 0;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.share-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  padding: var(--sp-6) 0;
+  border-bottom: 1px solid var(--c-line);
+}
+.share-who {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.share-name {
+  font-weight: 600;
+}
+.share-email {
+  color: var(--c-muted, inherit);
+  font-size: var(--fs-small, 0.85em);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.share-fixed {
+  flex: none;
+  padding: 0 var(--sp-8);
+}
+.share-role {
+  flex: none;
+  height: var(--touch);
+}
+.share-add {
+  display: flex;
+  gap: var(--sp-8);
+  align-items: center;
+}
+.share-add .modal-input {
+  flex: 1;
+  min-width: 0;
+}
+/* the signed-in person, at the right of a top bar */
+.person-chip {
+  flex: none;
+  padding: 0 var(--sp-8);
+  max-width: 14em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.share-button {
+  flex: none;
+  height: var(--touch);
+  padding: 0 var(--sp-14);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: var(--c-white);
+  color: var(--c-ink);
+  cursor: pointer;
+}

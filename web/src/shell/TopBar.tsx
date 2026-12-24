@@ -10,6 +10,8 @@ import { chordFor } from '../input/bindings'
 import { MENU_BAR } from './menus'
 import type { Commands, MenuState } from './menus'
 import { TabBar } from './TabBar'
+import { PersonChip } from '../app/PersonChip'
+import '../share/share.css'
 import { useMode, useSetMode } from './mode'
 import type { Mode } from './mode'
 import { fullscreenSupported, toggleFullscreen, useFullscreen } from './fullscreen'
@@ -93,6 +95,10 @@ interface Props {
   /** Tablet mode: Download Document, the Export menu's second item (card I11.10). Absent: the button opens the dialog as it did. */
   onDownload?: () => void
   onToggleDebug: () => void
+  /** Hosted mode, for the owner and admins: opens the Share dialog. Absent: no Share button. */
+  onShare?: () => void
+  /** Why the edit buttons are off, as their tooltip (a read-only Document). */
+  readOnlyReason?: string
   /** Desktop mode: what the menus run, and what their enabled rules read. */
   menu: { commands: Commands; state: MenuState }
   /** Desktop mode: the Search tools palette is open; the button opens and closes it, and the ? button opens the shortcut list. */
@@ -109,17 +115,17 @@ interface Props {
  * The top bar: back to the home screen, the Document name, the tab switcher with add tab, undo and redo (on while the current
  * Part Studio can undo or redo), save with a dot while something is unsaved, and the connection state.
  */
-export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, onUndo, onRedo, debugOpen, onSelectTab, onAddTab, onRenameTab, onDeleteTab, onBack, onSave, onExport, canExport, onDownload, onToggleDebug, menu, palette, narrow, compact = false, panel }: Props) {
+export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, onUndo, onRedo, debugOpen, onSelectTab, onAddTab, onRenameTab, onDeleteTab, onBack, onSave, onExport, canExport, onDownload, onToggleDebug, onShare, readOnlyReason, menu, palette, narrow, compact = false, panel }: Props) {
   const { document, tabs } = useConnection(store)
   const mode = useMode()
   const setMode = useSetMode()
   const dirty = tabs.some((t) => t.dirty)
   const undoRedoSave = (
     <>
-      <button type="button" className="icon-button undo-button" aria-label="Undo" disabled={readOnly || !canUndo} onClick={onUndo}>
+      <button type="button" className="icon-button undo-button" aria-label="Undo" title={readOnly ? readOnlyReason : undefined} disabled={readOnly || !canUndo} onClick={onUndo}>
         <Icon d={paths.undo} />
       </button>
-      <button type="button" className="icon-button redo-button" aria-label="Redo" disabled={readOnly || !canRedo} onClick={onRedo}>
+      <button type="button" className="icon-button redo-button" aria-label="Redo" title={readOnly ? readOnlyReason : undefined} disabled={readOnly || !canRedo} onClick={onRedo}>
         <Icon d={paths.redo} />
       </button>
       <button
@@ -128,12 +134,24 @@ export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, 
         aria-label={dirty ? 'Save, unsaved changes' : 'Save'}
         aria-busy={saving}
         data-dirty={dirty ? '' : undefined}
+        title={readOnly ? readOnlyReason : undefined}
         disabled={readOnly || saving}
         onClick={onSave}
       >
         <Icon d={paths.save} />
         {dirty && <span className="dirty-dot" data-testid="dirty-dot" />}
       </button>
+    </>
+  )
+  // hosted mode: the Share button (owner and admins) and the signed-in person
+  const person = (
+    <>
+      {onShare && (
+        <button type="button" className="share-button" aria-label="Share" title="Share this Document" onClick={onShare}>
+          Share
+        </button>
+      )}
+      <PersonChip />
     </>
   )
   // full screen for the whole app (fullscreen.ts); not shown where the browser has no Fullscreen API
@@ -180,6 +198,7 @@ export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, 
         </div>
         <div className="top-bar-gap" />
         {undoRedoSave}
+        {person}
         <LinkStatusButton store={store} open={debugOpen} onToggle={onToggleDebug} />
         {modeToggle}
         {fullscreen}
@@ -208,12 +227,13 @@ export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, 
           <Icon d={panel.open ? paths.collapse : paths.expand} />
         </button>
       )}
-      <TabBar tabs={tabs} currentTab={currentTab} readOnly={readOnly} onSelect={onSelectTab} onAdd={onAddTab} onRename={onRenameTab} onDelete={onDeleteTab} />
+      <TabBar tabs={tabs} currentTab={currentTab} readOnly={readOnly} readOnlyReason={readOnlyReason} onSelect={onSelectTab} onAdd={onAddTab} onRename={onRenameTab} onDelete={onDeleteTab} />
       <div className="top-bar-gap" />
       {undoRedoSave}
       <ExportButton canExport={canExport} onExport={onExport} onDownload={onDownload} />
       {modeToggle}
       {fullscreen}
+      {person}
       <LinkStatusButton store={store} open={debugOpen} onToggle={onToggleDebug} />
     </header>
   )

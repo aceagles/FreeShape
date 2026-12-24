@@ -10,8 +10,10 @@ import type { ConnectionStore } from './net/connection'
 import { useConnection } from './net/react'
 import { Shell } from './shell/Shell'
 import { UpdateBanner } from './shell/UpdateBanner'
+import { fetchMe, MeContext } from './net/me'
+import type { Me, Role } from './net/me'
 
-type Screen = { kind: 'starting' } | { kind: 'home'; notice?: string; open?: { id: string; name: string } } | { kind: 'document'; id: string; name: string }
+type Screen = { kind: 'starting' } | { kind: 'home'; notice?: string; open?: { id: string; name: string } } | { kind: 'document'; id: string; name: string; role?: Role }
 
 /**
  * The client: the home screen (src/home) and, inside a Document, the app shell (src/shell), over the live connection.
@@ -26,10 +28,18 @@ type Screen = { kind: 'starting' } | { kind: 'home'; notice?: string; open?: { i
 export function App({ store, build }: { store: ConnectionStore; build?: BuildCheck }) {
   const [version, setVersion] = useState<string | undefined>()
   const [screen, setScreen] = useState<Screen>({ kind: 'starting' })
+  // who is signed in: null in folder mode (GET /me answers 404), and until the answer comes
+  const [me, setMe] = useState<Me | null>(null)
   const { ended } = useConnection(store)
 
   useEffect(() => installSurfaceGuards(), [])
   useEffect(() => installDropGuard(), [])
+
+  useEffect(() => {
+    const ctl = new AbortController()
+    fetchMe(ctl.signal).then((m) => !ctl.signal.aborted && setMe(m))
+    return () => ctl.abort()
+  }, [])
 
   useEffect(() => {
     let live = true
@@ -45,7 +55,7 @@ export function App({ store, build }: { store: ConnectionStore; build?: BuildChe
   const enter = useCallback(
     (reply: DocumentReply) => {
       store.watch(reply.document.id, reply)
-      setScreen({ kind: 'document', id: reply.document.id, name: reply.document.name })
+      setScreen({ kind: 'document', id: reply.document.id, name: reply.document.name, role: reply.role ?? undefined })
     },
     [store],
   )
@@ -94,16 +104,16 @@ export function App({ store, build }: { store: ConnectionStore; build?: BuildChe
   const banner = build && <UpdateBanner build={build} />
   const body =
     screen.kind === 'document' ? (
-      <Shell store={store} documentId={screen.id} version={version} onLeave={leave} />
+      <Shell store={store} documentId={screen.id} version={version} role={screen.role} onLeave={leave} />
     ) : screen.kind === 'home' ? (
       <Home store={store} version={version} notice={screen.notice} openNow={screen.open} onOpened={enter} />
     ) : (
       <div className="app-starting" data-testid="starting" />
     )
   return (
-    <>
+    <MeContext.Provider value={me}>
       {banner}
       {body}
-    </>
+    </MeContext.Provider>
   )
 }

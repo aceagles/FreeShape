@@ -115,19 +115,21 @@ class Access:
         return role
 
     def list_documents(self, person):
-        """[{"id", "name", "modified", "role"}] of the live Documents `person` may view, by name; `modified` in epoch
-        seconds. An admin sees every Document."""
+        """[{"id", "name", "modified", "role", "owner": {"name", "email"}}] of the live Documents `person` may view, by
+        name; `modified` in epoch seconds. An admin sees every Document."""
         if person is None:
             return []
         admin = is_admin(person.email, self.admins)
         with self._connect() as conn:
             rows = conn.execute(
                 f"SELECT * FROM (SELECT d.id, d.name, EXTRACT(EPOCH FROM d.modified), d.owner = %(p)s AS mine, "
-                f"{_GRANT_LEVEL} AS level FROM document d WHERE d.deleted IS NULL) AS x "
+                f"{_GRANT_LEVEL} AS level, o.name AS owner_name, o.email AS owner_email FROM document d JOIN person o ON o.id = d.owner "
+                "WHERE d.deleted IS NULL) AS x "
                 "WHERE %(admin)s OR x.mine OR x.level IS NOT NULL ORDER BY x.name, x.id",
                 {"p": person.id, "admin": admin}).fetchall()
-        return [{"id": str(i), "name": n, "modified": float(m), "role": _role(mine, level, admin)}
-                for i, n, m, mine, level in rows]
+        return [{"id": str(i), "name": n, "modified": float(m), "role": _role(mine, level, admin),
+                 "owner": {"name": on, "email": oe}}
+                for i, n, m, mine, level, on, oe in rows]
 
 
 # --------------------------------------------------------------------------- sharing and teams (I2.4)

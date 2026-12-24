@@ -35,6 +35,8 @@ export interface DesktopToolbarProps {
   onStart: (id: string) => void
   /** Which row this is, for `data-strip` (default the feature row): 'sketch', 'assembly'. */
   strip?: string
+  /** Why the feature buttons are off, as their tooltip, in place of "Desktop only for now" (a read-only Document). */
+  offNote?: string
 }
 
 /**
@@ -44,7 +46,7 @@ export interface DesktopToolbarProps {
  * (it starts nothing until the selection fits), desktop and off are disabled with "Desktop only for now". A command
  * button is disabled with the same note unless the shell supplies it.
  */
-export function DesktopToolbar({ layout, stateOf, commands, busy, onStart, strip = 'feature' }: DesktopToolbarProps) {
+export function DesktopToolbar({ layout, stateOf, commands, busy, onStart, strip = 'feature', offNote }: DesktopToolbarProps) {
   const button = (e: Exclude<DesktopEntry, { kind: 'separator' }>) => {
     const id = e.tool.id
     const tip = desktopTip(e)
@@ -71,7 +73,7 @@ export function DesktopToolbar({ layout, stateOf, commands, busy, onStart, strip
       )
     }
     const state: ToolState = busy ? 'off' : stateOf(id)
-    const title = state === 'desktop' || (state === 'off' && !busy) ? DESKTOP_ONLY_NOTE : state === 'dimmed' ? `${tip} — pick something it can use first` : tip
+    const title = offNote !== undefined && state === 'off' ? offNote : state === 'desktop' || (state === 'off' && !busy) ? DESKTOP_ONLY_NOTE : state === 'dimmed' ? `${tip} — pick something it can use first` : tip
     return (
       <button
         key={id}

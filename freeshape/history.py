@@ -391,6 +391,22 @@ def version_snapshot(folder, name) -> dict:
         view.close()
 
 
+def store_snapshot(store, tabs=None, manifest_hash=None) -> dict:
+    """`document_snapshot` of the Document any DocumentStore holds, with no folder or git behind it.
+
+    `tabs` (a Microversion's tab id -> content hash map) and `manifest_hash` (its manifest's content hash) read
+    that Microversion through `store.at_tabs(tabs, manifest_hash)` (a PostgresStore, which reads each hash from
+    `tab_content`) instead of the store's own head. Pass both for a Microversion that added or removed a tab; with
+    `manifest_hash` None the store's base manifest is used."""
+    from .doc_folder import FolderDocument
+    view = store if tabs is None else store.at_tabs(tabs, manifest_hash)
+    doc = FolderDocument.open_on(view)
+    try:
+        return document_snapshot(doc)
+    finally:
+        doc.close()
+
+
 def compare_documents(old, new) -> dict:
     """What changed from Document snapshot `old` to `new` (see `document_snapshot`), tab by tab.
 

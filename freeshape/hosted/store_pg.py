@@ -21,6 +21,7 @@ A content hash is the sha256 hex of the bytes. Tab data and the manifest must be
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import uuid
 
@@ -113,6 +114,20 @@ class PostgresStore(DocumentStore):
                 raise K.KernelError(f"{self.describe()}: its head Microversion {head} is missing")
             tabs, manifest = dict(mv[0]), mv[1]
         self.head, self._base_tabs, self._base_manifest, self._loaded = head, tabs, manifest, True
+
+    def at_tabs(self, tabs, manifest_hash=None):
+        """A read-only view of this Document with `tabs` (tab id -> content hash) as its tab data and the manifest
+        whose content hash is `manifest_hash` (a Microversion's `tabs` and `manifest_hash`). Without
+        `manifest_hash` it keeps this store's base manifest. Staged writes are not in the view; it shares the
+        content cache."""
+        self._load()
+        view = copy.copy(self)
+        view._conn = None
+        view._base_tabs = dict(tabs)
+        if manifest_hash is not None:
+            view._base_manifest = manifest_hash
+        view._manifest, view._staged, view._files = None, {}, {}
+        return view
 
     def _read_content(self, h, label) -> bytes:
         data = self._content.get(h)

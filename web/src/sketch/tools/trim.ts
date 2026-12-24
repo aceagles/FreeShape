@@ -3,7 +3,7 @@ import type { SketchData, Uv } from '../wire'
 const P = (sk: SketchData, id: string | undefined): Uv | null => (id === undefined ? null : (sk.points[id] ?? null))
 
 /** The tools of this file's sibling, the edit tool: Trim, corner Fillet and Use edge (I7.12). */
-export const EDIT_TOOLS: ReadonlySet<string> = new Set(['trim', 'corner_fillet', 'use_edge'])
+export const EDIT_TOOLS: ReadonlySet<string> = new Set(['trim', 'corner_fillet', 'use_edge', 'offset'])
 
 /** Where the line a-b is crossed by the entity `oid`: the parameters t of a-b (not limited to 0..1), as the server's `_intersections_with_line` finds them. */
 function crossings(sk: SketchData, oid: string, a: Uv, b: Uv): number[] {

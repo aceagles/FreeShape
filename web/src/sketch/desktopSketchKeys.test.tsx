@@ -149,12 +149,13 @@ describe('the tool keys', () => {
     expect(r.store.getState().tool).toBe('select')
   })
 
-  it('O shows the hint Desktop only for now, changes no tool, and the hint goes with the next tool', () => {
+  it('O chooses Offset (FS-78); a notice over the view goes with the next tool', () => {
     const r = rig()
     r.key('L')
     const view = render(<SketchChip store={r.store} />, { wrapper: ModeProvider })
     expect(r.key('O').defaultPrevented).toBe(true)
-    expect(r.store.getState().tool).toBe('line')
+    expect(r.store.getState().tool).toBe('offset')
+    act(() => r.store.showNotice('Desktop only for now'))
     expect(r.store.getState().notice).toBe('Desktop only for now')
     expect(screen.getByTestId('sketch-notice').textContent).toBe('Desktop only for now')
     expect(r.sent.filter((m) => m['type'] !== 'sketch.fits')).toEqual([])

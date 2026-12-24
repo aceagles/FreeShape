@@ -175,6 +175,12 @@
 .dimension-kinds {
   margin-bottom: var(--sp-8);
 }
+/* Offset's note on the distance pad: how to change the side. */
+.offset-note {
+  margin-top: var(--sp-8);
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+}
 /* The server's refusal of a dimension's value, in the dialog area above the pad. */
 .dimension-refusal {
   margin-top: var(--sp-8);

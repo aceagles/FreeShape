@@ -779,6 +779,39 @@ class SketchSession:
         line = self._copy_line(body, ids, "mirror about")
         return self._copy_run(body, lambda sk: {"entities": OPS.mirror(sk, ids, line)})
 
+    def offset(self, body):
+        """{"entity": a line's, arc's or circle's id, "distance": number or expression, "both"?: bool, "preview"?: bool}:
+        offset the whole chain of lines and arcs the entity is in, or the circle (sketch_ops.offset, the desktop's
+        Offset tool), as one step. A positive distance goes outward on a closed chain and a circle, and to the left of
+        an open chain's direction; a negative one to the other side; `both` makes both sides, driven by the one
+        dimension. The copies are held by one `offset` dimension of |distance| (which keeps the expression when it
+        names a #variable and is positive). Returns made {"entities": [the new ids], "constraint": the offset
+        dimension's id}; with preview true {"made", "outlines"} and nothing changes."""
+        _only(body, {"entity", "distance", "both", "preview"}, "offset")
+        eid = body.get("entity")
+        e = self.sk.entities.get(eid) if isinstance(eid, str) else None
+        if e is None or e["type"] not in ("line", "arc", "circle"):
+            raise SketchError("offset.entity: must be the id of a line, arc or circle of the sketch")
+        distance = body.get("distance")
+        d = self._number(distance, "offset.distance", positive=False)
+        if abs(d) < 1e-9:
+            raise SketchError("offset.distance: must not be 0")
+        both = body.get("both", False)
+        if not isinstance(both, bool):
+            raise SketchError("offset.both: must be true or false")
+        text = distance if isinstance(distance, str) and has_vars(distance) and d > 0 else None
+
+        def build(sk):
+            try:
+                new = OPS.offset(sk, eid, d, both=both)
+            except ValueError as err:
+                raise SketchError(f"offset.distance: {err}") from None
+            c = next(c for c in reversed(sk.constraints) if c["type"] == "offset")
+            if text:
+                c["expr"] = text
+            return {"entities": new, "constraint": c["id"]}
+        return self._copy_run(body, build)
+
     def linear_pattern(self, body):
         """{"ids": [...], "line": the direction line, "at": [u, v] the tapped point (it picks the side of the line the
         copies go towards: sketch_ops.pattern_direction), "count"?: whole number or expression (default 3, 2 to

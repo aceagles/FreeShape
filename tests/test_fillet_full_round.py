@@ -345,13 +345,22 @@ def test_the_floor_of_a_slot_is_not_built_here():
 
 # ------------------------------------------------------------------------------------------ names
 
-def post_doc(radius, height=30.0):
-    """Sketch, extrude, sketch, extrude, fillet: a 10 x 15 post on a plate with its two 10 long top edges rounded."""
+def post_doc(radius, height=30.0, bushing=False):
+    """Sketch, extrude, sketch, extrude, fillet: a 10 x 15 post on a plate with its two 10 long top edges rounded.
+    bushing=True adds a boss of radius 8 with a hole of radius 4 elsewhere on the plate, before the fillet: two
+    cylinder faces on one axis and pairs of circles on one centre."""
     doc = Document()
     s1 = sketch_feature(doc, lambda s: rect_lines(s, 0, 0, 100, 100))
     add(doc, "extrude", regions=region_refs(doc, s1), depth=5, op="new")
     s2 = sketch_feature(doc, lambda s: rect_lines(s, 40, 50, 10, 15))
     ex = add(doc, "extrude", regions=region_refs(doc, s2), depth=height, op="add")
+    if bushing:
+        def circles(s):
+            c = s.add_point(80, 20)
+            s.add_circle(c, 8)
+            s.add_circle(c, 4)
+        s3 = sketch_feature(doc, circles)
+        add(doc, "extrude", regions=region_refs(doc, s3, lambda i: abs(i["area"] - math.pi * 48) < 1.0), depth=10, op="add")
     part = only_part(doc)
 
     def top(i):
@@ -438,6 +447,61 @@ def test_a_later_feature_on_a_round_survives_the_radius_crossing_half_the_width(
         assert sorted(K.face_info(f)["c"][1] < 57.5 for f in chamfers) == [False, True]
         assert all(abs(K.face_info(f)["c"][0] - 40) < 0.5 for f in chamfers)
     assert len(K.faces(only_part(doc).shape)) == faces0 and abs(K.volume(only_part(doc).shape) - volume0) < 1e-6
+
+
+def test_a_part_with_concentric_round_features_keeps_its_names_too():
+    """The walls of a bushing share an axis and its circles a centre, so place alone does not tell the twin's
+    elements apart; size and radius do. Only the strip's elements may be without their name."""
+    below_f, below_e = name_maps(post_doc(7.4, bushing=True)[0])
+    doc, _, fillet, err, _ = post_doc(7.5, bushing=True)
+    assert err is None, err
+    full_f, full_e = name_maps(doc)
+    assert len(full_f) == 16 and len(full_e) == 33
+    assert set(full_f) <= set(below_f) and set(full_e) <= set(below_e)
+    assert [where(below_f[n]) for n in set(below_f) - set(full_f)] == [(PLANE, [45.0, 57.5, 30.0])]
+    gone = [below_e[n] for n in set(below_e) - set(full_e)]
+    assert len(gone) == 3 and all(abs(K.edge_info(e)["c"][2] - 30) < 1e-9 and 40 <= K.edge_info(e)["c"][0] <= 50
+                                  and abs(K.edge_info(e)["c"][1] - 57.5) < 0.2 for e in gone)
+    for name, f in full_f.items():                                  # each name is on the same element, bushing included
+        a, b = K.face_info(f), K.face_info(below_f[name])
+        assert a["type"] == b["type"] and np.linalg.norm(np.array(a["c"]) - b["c"]) < 1.0, name
+        assert abs(a.get("r", 0) - b.get("r", 0)) < 0.2, name       # the rounds are 7.5 and 7.4; the bushing 8 and 4
+    for name, e in full_e.items():
+        a, b = K.edge_info(e), K.edge_info(below_e[name])
+        assert a["type"] == b["type"] and np.linalg.norm(np.array(a["c"]) - b["c"]) < 1.0, name
+        assert abs(a.get("r", 0) - b.get("r", 0)) < 0.2, name
+
+
+def test_a_later_feature_on_a_round_survives_the_crossing_on_a_part_with_a_bushing():
+    doc, _, fillet, err, _ = post_doc(7.4, bushing=True)
+    assert err is None, err
+    part = only_part(doc)
+    ref = F.make_ref(part.id, arc_of_a_round(doc), "edge", part.shape, doc.state.named(part.id))
+    add(doc, "chamfer", edges=[ref], distance=0.5)
+    volume0 = K.volume(only_part(doc).shape)
+    for r in (7.5, 7.4):
+        g = dict(fillet)
+        g["params"] = dict(fillet["params"], radius=r)
+        doc.replace_feature(g)
+        assert not doc.errors, (r, doc.errors)
+        assert K.is_valid(only_part(doc).shape)
+    assert abs(K.volume(only_part(doc).shape) - volume0) < 1e-6
+
+
+def test_a_twin_that_raises_costs_the_names_not_the_full_round(monkeypatch, caplog):
+    def broken(*a, **k):
+        raise RuntimeError("the twin step failed")
+    monkeypatch.setattr(K, "_full_round_twin", broken)
+    s = slab()
+    info = {}
+    with caplog.at_level("WARNING"):
+        out, _ = K.fillet(s, slab_top_edges(s), 7.5, with_history=True, info=info)
+    assert kinds(out) == {PLANE: 5, CYLINDER: 2} and "full_round" not in info
+    assert any("no twin" in r.getMessage() for r in caplog.records)
+    doc, _, fillet, err, picked = post_doc(7.5)                     # and the feature still builds, with the fallback names
+    assert err is None, err
+    fs, _ = name_maps(doc)
+    assert any(n.startswith(picked[0] + f";:G;{N.OP_FOR['fillet']};:H{fillet['id']}:") for n in fs)
 
 
 def test_without_a_twin_the_full_round_is_still_named(monkeypatch):

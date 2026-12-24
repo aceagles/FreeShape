@@ -1852,7 +1852,12 @@ def _full_round(shape, edge_list, radius, with_history, naming=None):
             return None
         out, hist = more[0], _chain(hist, more[1])
     if naming is not None:
-        twin = _full_round_twin(shape, edge_list, min([float(radius)] + [g["radius"] for g in pairs]), out)
+        try:                                    # the names are an extra: a failure here must not cost the full round
+            twin = _full_round_twin(shape, edge_list, min([float(radius)] + [g["radius"] for g in pairs]), out)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).warning("full round fillet: no twin to name it from", exc_info=True)
+            twin = None
         if twin is not None:
             naming["full_round"] = twin
     return (out, hist) if with_history else out
@@ -1864,8 +1869,10 @@ def _full_round_twin(shape, edge_list, radius, out):
 
     The twin is OpenCascade's fillet of the same edges at a radius _FULL_ROUND_TWIN smaller, where the strip
     between the rounds still exists and the fillet builds. Every face, edge and vertex of `out` is matched to
-    the twin's element of the same type at the same place. Two twin elements answer where the strip closed up
-    (its two long edges are the one edge where the rounds meet; its corners likewise), and both are listed.
+    the twin's element of the same type at the same place (its centre of mass). Elements that share a centre,
+    such as the two walls of a bushing or two concentric circles, are told apart by size (area or length) and
+    radius. Two twin elements still answer where the strip closed up (its two long edges are the one edge
+    where the rounds meet; its corners likewise), and both are listed.
     None when the twin does not build or an element of `out` has no match."""
     twin = _try_blend(BRepFilletAPI_MakeFillet, shape, edge_list, radius - _FULL_ROUND_TWIN, True)
     if twin is None:
@@ -1876,10 +1883,11 @@ def _full_round_twin(shape, edge_list, radius, out):
         out_ = []
         for x in _sub_shapes(s, kind):
             if kind == TopAbs_VERTEX:
-                out_.append((x, 0, _vertex_xyz(x)))
+                out_.append((x, 0, _vertex_xyz(x), 0.0, 0.0))
             else:
                 i = face_info(_as_face(x)) if kind == TopAbs_FACE else edge_info(_as_edge(x))
-                out_.append((x, i["type"], i["c"]))
+                out_.append((x, i["type"], i["c"], float(i["area"] if kind == TopAbs_FACE else i["len"]),
+                             float(i.get("r", 0.0))))
         return out_
 
     match = []
@@ -1887,14 +1895,20 @@ def _full_round_twin(shape, edge_list, radius, out):
         theirs = described(twin[0], kind)
         if not theirs:
             return None
-        types = np.array([t for _, t, _ in theirs])
-        at = np.array([c for _, _, c in theirs], float)
-        for x, t, c in described(out, kind):
+        types = np.array([d[1] for d in theirs])
+        at = np.array([d[2] for d in theirs], float)
+        sizes = np.array([d[3] for d in theirs])
+        radii = np.array([d[4] for d in theirs])
+        for x, t, c, size, r in described(out, kind):
             d = np.where(types == t, np.linalg.norm(at - np.asarray(c, float), axis=1), np.inf)
             near = float(d.min())
             if near > reach:
                 return None
-            match.append((x, [theirs[i][0] for i in np.flatnonzero(d <= near + tie)]))
+            here = np.flatnonzero(d <= near + tie)
+            if len(here) > 1:                   # one centre, several elements: the nearest in size and radius
+                off = np.abs(sizes[here] - size) / (1.0 + size) + np.abs(radii[here] - r) / (1.0 + r)
+                here = here[off <= off.min() + tie]
+            match.append((x, [theirs[i][0] for i in here]))
     return {"twin": twin, "match": match}
 
 

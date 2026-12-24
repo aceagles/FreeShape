@@ -273,6 +273,51 @@ describe('the centre arc and polygon tools', () => {
   })
 })
 
+describe('the slot and ellipse tools', () => {
+  const A2: [number, number] = [10, 30]
+  const B2: [number, number] = [20, 30]
+  it('a slot takes two centres and a third point whose distance from the line is half the width', async () => {
+    r.store.chooseTool('slot')
+    r.stroke(r.at(A2))
+    r.stroke(r.at(B2))
+    expect(r.adds()).toHaveLength(0)
+    r.stroke(r.at([15, 33]))
+    await r.flush()
+    expect(r.adds()).toHaveLength(1)
+    const m = r.adds()[0]!
+    expect(m['shape']).toBe('slot')
+    expect((m['picks'] as number[][]).length).toBe(2)
+    expect(m['width'] as number).toBeGreaterThan(4) // twice the pen's distance from the line (3 units there)
+  })
+  it('an ellipse takes the centre, the major end and a minor radius from the third point', async () => {
+    r.store.chooseTool('ellipse')
+    r.stroke(r.at(A2))
+    r.stroke(r.at(B2))
+    r.stroke(r.at([15, 27]))
+    await r.flush()
+    const m = r.adds()[0]!
+    expect(m['shape']).toBe('ellipse')
+    expect(m['minor'] as number).toBeGreaterThan(2)
+  })
+  it('a width set on the pad ends the slot at its second centre', async () => {
+    r.store.setDims({ width: 4 })
+    r.store.chooseTool('slot')
+    r.stroke(r.at(A2))
+    r.stroke(r.at(B2))
+    await r.flush()
+    expect(r.adds()).toHaveLength(1)
+    expect(r.adds()[0]).toMatchObject({ shape: 'slot', width: 4 })
+  })
+  it('shows the outline as the band once both centres are placed', () => {
+    r.store.chooseTool('slot')
+    r.stroke(r.at(A2))
+    r.stroke(r.at(B2))
+    r.pen('pointerdown', r.at([15, 33]))
+    r.mode.update()
+    expect(r.parent.querySelectorAll('[data-kind="band"]').length).toBe(2)
+  })
+})
+
 // F13: a line chain ends the way the desktop sketcher ends it (freeshape/ui/sketcher.py: escape, double_click, _draw_click)
 describe('ending a shape without adding it', () => {
   const mouse = (type: 'pointerdown' | 'pointermove' | 'pointerup', p: { x: number; y: number }, button = 0) =>

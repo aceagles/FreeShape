@@ -1,9 +1,19 @@
 import type { Snap } from './snap'
 import type { Uv } from '../wire'
 
-/** The tools that place points: the strip's Line, Rectangle, Circle, Arc, Center arc, Polygon and Point; 'center_rectangle' is the Rectangle's other form. */
-export type DrawTool = 'line' | 'rectangle' | 'center_rectangle' | 'circle' | 'arc' | 'arc_center' | 'polygon' | 'point'
-export const DRAW_TOOLS: readonly string[] = ['line', 'rectangle', 'center_rectangle', 'circle', 'arc', 'arc_center', 'polygon', 'point']
+/** The tools that place points: the strip's Line, Rectangle, Circle, Arc, Center arc, Polygon, Slot, Ellipse and Point; 'center_rectangle' is the Rectangle's other form. */
+export type DrawTool = 'line' | 'rectangle' | 'center_rectangle' | 'circle' | 'arc' | 'arc_center' | 'polygon' | 'slot' | 'ellipse' | 'point'
+export const DRAW_TOOLS: readonly string[] = ['line', 'rectangle', 'center_rectangle', 'circle', 'arc', 'arc_center', 'polygon', 'slot', 'ellipse', 'point']
+
+/**
+ * The Slot's width and the Ellipse's minor radius when they are typed on the pad (null: the pen sets them, as the distance of a
+ * third point from the axis). A set value ends the shape at its second point.
+ */
+export interface ShapeDims {
+  width: number | null
+  minor: number | null
+}
+export const SHAPE_DIMS_DEFAULT: ShapeDims = { width: null, minor: null }
 
 /** The polygon's panel: how many sides (3 to 30, the server's bounds) and whether the pen's point is a corner or the middle of a side. */
 export type PolygonMode = 'inscribed' | 'circumscribed'
@@ -19,7 +29,12 @@ export const POLYGON_DEFAULT: PolygonSettings = { sides: 6, mode: 'inscribed' }
 export interface ShapeExtra {
   polygon?: PolygonSettings
   turn?: number
+  /** The pad's width (Slot) or minor radius (Ellipse), when one is set. */
+  fixed?: number | null
 }
+/** How many points the shape takes now: a Slot or Ellipse with its width or minor on the pad has no third point. */
+export const picksNeeded = (tool: DrawTool, fixed?: number | null): number => (PICKS[tool] === 3 && (tool === 'slot' || tool === 'ellipse') && fixed ? 2 : PICKS[tool])
+
 export const isDrawTool = (id: string): id is DrawTool => DRAW_TOOLS.includes(id)
 
 /** A committed point of a shape: where, what it snapped to, and (a line's chain) the id of the existing point it is. */
@@ -32,9 +47,9 @@ export interface Pick {
 }
 
 /** How many committed points make the shape: a circle's second is its rim, an arc's third is a point it passes through. */
-export const PICKS: Record<DrawTool, number> = { line: 2, rectangle: 2, center_rectangle: 2, circle: 2, arc: 3, arc_center: 3, polygon: 2, point: 1 }
+export const PICKS: Record<DrawTool, number> = { line: 2, rectangle: 2, center_rectangle: 2, circle: 2, arc: 3, arc_center: 3, polygon: 2, slot: 3, ellipse: 3, point: 1 }
 
-const SHAPE: Record<DrawTool, string> = { line: 'line', rectangle: 'rect', center_rectangle: 'center_rect', circle: 'circle', arc: 'arc3', arc_center: 'arc_center', polygon: 'polygon', point: 'point' }
+const SHAPE: Record<DrawTool, string> = { line: 'line', rectangle: 'rect', center_rectangle: 'center_rect', circle: 'circle', arc: 'arc3', arc_center: 'arc_center', polygon: 'polygon', slot: 'slot', ellipse: 'ellipse', point: 'point' }
 
 export interface Constraint {
   type: string
@@ -50,7 +65,7 @@ export function snapConstraints(tool: DrawTool, picks: readonly Pick[]): Constra
   const out: Constraint[] = []
   // the picks that become the sketch's own points: a circle's rim and an arc's through point are not constrained
   // (an arc's end only gives a direction, and a polygon's corner is where its first corner or side goes)
-  const placed = tool === 'circle' || tool === 'polygon' ? 1 : tool === 'arc' || tool === 'arc_center' ? 2 : picks.length
+  const placed = tool === 'circle' || tool === 'polygon' ? 1 : tool === 'slot' || tool === 'ellipse' ? 2 : tool === 'arc' || tool === 'arc_center' ? 2 : picks.length
   for (let i = 0; i < Math.min(placed, picks.length); i++) {
     const p = picks[i]!
     if (p.point) continue
@@ -67,11 +82,14 @@ const pickBody = (p: Pick): Uv | { at: Uv; point: string } => (p.point ? { at: p
 /** The sketch.add message (without its type) for a finished shape. */
 export function addBody(tool: DrawTool, picks: readonly Pick[], construction = false, extra: ShapeExtra = {}): Record<string, unknown> {
   const constraints = snapConstraints(tool, picks)
-  const body: Record<string, unknown> = { shape: SHAPE[tool], picks: (tool === 'circle' ? picks.slice(0, 1) : picks).map(pickBody) }
+  const kept = tool === 'circle' ? 1 : tool === 'slot' || tool === 'ellipse' ? 2 : picks.length
+  const body: Record<string, unknown> = { shape: SHAPE[tool], picks: picks.slice(0, kept).map(pickBody) }
   if (tool === 'circle') {
     const [c, r] = [picks[0]!.uv, picks[1]!.uv]
     body['radius'] = Math.hypot(r[0] - c[0], r[1] - c[1])
   }
+  if (tool === 'slot') body['width'] = extra.fixed || 2 * axisDistance(picks[0]!.uv, picks[1]!.uv, picks[2]!.uv)
+  if (tool === 'ellipse') body['minor'] = extra.fixed || axisDistance(picks[0]!.uv, picks[1]!.uv, picks[2]!.uv)
   if (tool === 'arc_center') body['sweep'] = arcTurn(picks, extra.turn)
   if (tool === 'polygon') {
     const { sides, mode } = extra.polygon ?? POLYGON_DEFAULT
@@ -91,6 +109,12 @@ export function arcTurn(picks: readonly Pick[], turn?: number): number {
   return x < 0 ? -1 : 1
 }
 
+/** How far `p` is from the line through a and b: half the Slot's width and the Ellipse's minor radius when the pen is on the edge. */
+export function axisDistance(a: Uv, b: Uv, p: Uv): number {
+  const len = dist(a, b)
+  return len === 0 ? dist(a, p) : Math.abs(cross(a, b, p)) / len
+}
+
 const dist = (a: Uv, b: Uv): number => Math.hypot(a[0] - b[0], a[1] - b[1])
 
 /** Whether the next point is too close to the ones before it to make the shape (a zero length line, a zero radius circle). */
@@ -104,6 +128,8 @@ export function degenerate(tool: DrawTool, picks: readonly Pick[], next: Uv): bo
     const [c, a] = [picks[0]!.uv, picks[1]!.uv]
     return Math.abs(cross(c, a, next)) < eps * Math.max(1, dist(c, a), dist(c, next)) && (a[0] - c[0]) * (next[0] - c[0]) + (a[1] - c[1]) * (next[1] - c[1]) > 0
   }
+  // the pen on the axis makes a slot or an ellipse of no width
+  if ((tool === 'slot' || tool === 'ellipse') && picks.length === 2) return axisDistance(picks[0]!.uv, picks[1]!.uv, next) < eps
   if (tool.endsWith('rectangle') && picks.length === 1) return Math.abs(next[0] - picks[0]!.uv[0]) < eps || Math.abs(next[1] - picks[0]!.uv[1]) < eps
   return false
 }
@@ -169,9 +195,47 @@ export function rubberBand(tool: DrawTool, picks: readonly Pick[], cur: Uv, extr
       const { sides, mode } = extra.polygon ?? POLYGON_DEFAULT
       return [polygonCorners(p0, cur, sides, mode)]
     }
+    case 'slot': {
+      if (picks.length === 0) return []
+      const b = picks.length === 1 ? cur : picks[1]!.uv
+      if (picks.length === 1 && !extra.fixed) return [[p0, cur]]
+      const w = extra.fixed || 2 * axisDistance(p0, b, cur)
+      return [slotOutline(p0, b, w), [p0, b]]
+    }
+    case 'ellipse': {
+      const b = picks.length === 1 ? cur : picks[1]!.uv
+      if (picks.length === 1 && !extra.fixed) return [[p0, cur]]
+      return [ellipseOutline(p0, b, extra.fixed || axisDistance(p0, b, cur)), [p0, b]]
+    }
     default:
       return []
   }
+}
+
+/** The closed outline of the slot the server makes (sketch_ops.slot): two lines and a half circle round each centre. */
+export function slotOutline(a: Uv, b: Uv, width: number): Uv[] {
+  const len = dist(a, b)
+  if (len === 0 || width <= 0) return [a]
+  const w = width / 2
+  const d: Uv = [(b[0] - a[0]) / len, (b[1] - a[1]) / len]
+  const base = Math.atan2(d[1], d[0])
+  const half = SEGMENTS / 2
+  const round = (c: Uv, from: number): Uv[] => Array.from({ length: half + 1 }, (_, i) => [c[0] + w * Math.cos(from + (Math.PI * i) / half), c[1] + w * Math.sin(from + (Math.PI * i) / half)] as Uv)
+  // round b from its right side to its left, then round a from its left side to its right
+  const out = [...round(b, base - Math.PI / 2), ...round(a, base + Math.PI / 2)]
+  return [...out, out[0]!]
+}
+
+/** The closed outline of the ellipse centred on c, major axis out to `end`, with minor radius `minor`. */
+export function ellipseOutline(c: Uv, end: Uv, minor: number): Uv[] {
+  const major = dist(c, end)
+  if (major === 0 || minor <= 0) return [c]
+  const [ux, uy] = [(end[0] - c[0]) / major, (end[1] - c[1]) / major]
+  return Array.from({ length: SEGMENTS + 1 }, (_, i) => {
+    const t = (TAU * i) / SEGMENTS
+    const [x, y] = [major * Math.cos(t), minor * Math.sin(t)]
+    return [c[0] + x * ux - y * uy, c[1] + x * uy + y * ux] as Uv
+  })
 }
 
 const TAU = 2 * Math.PI

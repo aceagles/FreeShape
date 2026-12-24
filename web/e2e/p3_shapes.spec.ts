@@ -8,7 +8,7 @@ import { sendPointer } from './support/pointer.ts'
 import type { Point } from './support/pointer.ts'
 import { openNewSketch, settledSketch } from './support/sketch.ts'
 
-// Browser Parity P3, card I3.3: the Center arc and the Polygon in the sketch's Draw group, drawn with the pen (an Aim while it
+// Browser Parity P3, cards I3.3 and I3.4 (the Slot and the Ellipse at the end): the Center arc and the Polygon in the sketch's Draw group, drawn with the pen (an Aim while it
 // is down, a Commit when it lifts). The arc's sweep follows the pen's turn round the centre; the polygon's sides and mode are on
 // a small panel with the pad. A new sketch on Top is drawn in and never committed, so the spec shares the served copy with the
 // other p3 specs. Tablet mode (1024 x 768, touch) first, then Desktop mode with the mouse's toolbar.
@@ -79,14 +79,66 @@ test('with the pen a centre arc follows the pen\'s turn and a six sided polygon 
   await expect(panel).toHaveCount(0)
 })
 
+test('with the pen a slot is two lines and two arcs round one region, and an ellipse one entity round one region', async ({ page }) => {
+  await openApp(page)
+  await openNewSketch(page, 'Top')
+  await strip(page).getByRole('button', { name: /^Draw/ }).click()
+  const menu = page.getByRole('menu', { name: 'Draw' })
+  for (const name of [/^Slot/, /^Ellipse/]) await expect(menu.getByRole('menuitem', { name })).toBeEnabled()
+
+  // the Slot: the two end centres, then the pen goes down 3 mm from their line: the Aim shows the outline, the lift makes the slot
+  await menu.getByRole('menuitem', { name: /^Slot/ }).click()
+  await expect(page.getByTestId('shape-value-panel')).toBeVisible()
+  await place(page, await screenFor(page, -30, 10))
+  await place(page, await screenFor(page, -18, 10))
+  const edge = await screenFor(page, -24, 13)
+  await sendPointer(page, [down(edge)])
+  await expect(page.locator('[data-kind="band"]')).toHaveCount(2)
+  await sendPointer(page, [up(edge)])
+  await expect
+    .poll(async () => {
+      const { stats } = await settledSketch(page)
+      return { lines: stats.lines - stats.dashed, arcs: stats.arcs, regions: stats.regions, ellipses: stats.ellipses }
+    })
+    .toEqual({ lines: 2, arcs: 2, regions: 1, ellipses: 0 }) // the two sides; the centre line is construction
+
+  // the Ellipse: the centre, the end of the major axis, then the pen 4 mm off the axis
+  await choose(page, /^Ellipse/)
+  await place(page, await screenFor(page, 10, -10))
+  await place(page, await screenFor(page, 22, -10))
+  const minor = await screenFor(page, 16, -6)
+  await sendPointer(page, [down(minor)])
+  await expect(page.locator('[data-kind="band"]')).toHaveCount(2)
+  await sendPointer(page, [up(minor)])
+  await expect
+    .poll(async () => {
+      const { stats } = await settledSketch(page)
+      return { ellipses: stats.ellipses, regions: stats.regions }
+    })
+    .toEqual({ ellipses: 1, regions: 2 })
+
+  // a width typed on the pad ends the slot at its second centre
+  await choose(page, /^Slot/)
+  await page.getByTestId('shape-value-panel').getByRole('button', { name: /^Width/ }).click()
+  await page.getByTestId('pad').getByRole('button', { name: '4', exact: true }).click()
+  await page.getByTestId('pad').getByRole('button', { name: 'Enter', exact: true }).click()
+  await place(page, await screenFor(page, -30, -20))
+  await place(page, await screenFor(page, -18, -20))
+  await expect.poll(async () => (await settledSketch(page)).stats.regions).toBe(3)
+
+  // leaving the tool takes the panel away
+  await choose(page, /^Slot/)
+  await expect(page.getByTestId('shape-value-panel')).toHaveCount(0)
+})
+
 test.describe('Desktop mode', () => {
   test.use({ ...desktopMode, viewport: { width: 1440, height: 900 } })
 
-  test('Polygon and Center arc are enabled on the sketch toolbar and choose their tools', async ({ page }) => {
+  test('Polygon, Center arc, Slot and Ellipse are enabled on the sketch toolbar and choose their tools', async ({ page }) => {
     await openApp(page)
     await openNewSketch(page, 'Top')
     const bar = page.locator('[data-strip="sketch"]')
-    for (const [name, tool] of [['Polygon', 'polygon'], ['Center arc', 'arc_center']] as const) {
+    for (const [name, tool] of [['Polygon', 'polygon'], ['Center arc', 'arc_center'], ['Slot', 'slot'], ['Ellipse', 'ellipse']] as const) {
       const b = bar.getByRole('button', { name, exact: true })
       await expect(b).toBeEnabled()
       await b.click()

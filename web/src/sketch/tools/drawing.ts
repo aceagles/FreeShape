@@ -5,7 +5,7 @@ import type { P } from '../layout'
 import type { SketchStore } from '../store'
 import { sketchColor } from '../svg'
 import type { Uv } from '../wire'
-import { addBody, degenerate, isDrawTool, PICKS, rubberBand } from './shapes'
+import { addBody, degenerate, isDrawTool, picksNeeded, rubberBand } from './shapes'
 import type { DrawTool, Pick, ShapeExtra } from './shapes'
 import { snapAim } from './snap'
 import type { Aim, SnapContext } from './snap'
@@ -49,6 +49,8 @@ const HINT: Record<DrawTool, string> = {
   arc: 'Arc: place the start, the end, then a point on the arc.',
   arc_center: 'Center arc: place the centre and the start, then turn the pen round the centre to the end.',
   polygon: 'Polygon: place the centre, then a corner. Set the sides in the panel.',
+  slot: 'Slot: place the two end centres, then lift the pen as far from the line as the slot is wide, or type the width in the panel.',
+  ellipse: 'Ellipse: place the centre and the end of the major axis, then lift the pen as far from the axis as the minor radius, or type it in the panel.',
   point: 'Point: place a point.',
 }
 
@@ -193,7 +195,8 @@ export class DrawTools {
   }
 
   private extra(): ShapeExtra {
-    return { polygon: this.store.getState().polygon, turn: this.turn }
+    const { polygon, dims } = this.store.getState()
+    return { polygon, turn: this.turn, fixed: this.tool === 'slot' ? dims.width : this.tool === 'ellipse' ? dims.minor : null }
   }
 
   private dropAim(): void {
@@ -220,7 +223,7 @@ export class DrawTools {
     const tool = this.tool
     if (degenerate(tool, this.picks, pick.uv)) return
     const picks = [...this.picks, pick]
-    if (picks.length < PICKS[tool]) {
+    if (picks.length < picksNeeded(tool, this.extra().fixed)) {
       this.picks = picks
       this.turnAt = null
       this.turn = 0

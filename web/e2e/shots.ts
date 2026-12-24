@@ -3949,3 +3949,41 @@ shots.push(
     after: closeAllDiscard,
   },
 )
+
+
+shots.push(
+  {
+    name: 'sketch-slot-aim',
+    mock: 'dialog', // the Slot tool with both end centres placed and the pen down 3 mm off their line: the stadium outline as the band, the Width panel in the dialog area
+    steps: async (page) => {
+      await drawingWith(page, /^Slot/)
+      await place(page, await screenFor(page, -30, 10))
+      await place(page, await screenFor(page, -18, 10))
+      const edge = await screenFor(page, -24, 13)
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 10, x: edge.x - 12, y: edge.y },
+        { phase: 'move', kind: 'pen', id: 10, ...edge },
+      ])
+      await page.locator('[data-kind="band"]').first().waitFor({ state: 'attached' })
+      await page.getByTestId('shape-value-panel').waitFor()
+    },
+    after: closeAllDiscard,
+  },
+  {
+    name: 'sketch-ellipse-aim',
+    mock: 'dialog', // the Ellipse tool with the centre and the major end placed and the pen down 4 mm off the axis: the outline and the axis as the band, the Minor radius panel
+    steps: async (page) => {
+      await drawingWith(page, /^Ellipse/)
+      await place(page, await screenFor(page, -30, 10))
+      await place(page, await screenFor(page, -16, 10))
+      const edge = await screenFor(page, -30, 14)
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 10, x: edge.x - 12, y: edge.y },
+        { phase: 'move', kind: 'pen', id: 10, ...edge },
+      ])
+      await page.locator('[data-kind="band"]').first().waitFor({ state: 'attached' })
+      await page.getByTestId('shape-value-panel').waitFor()
+    },
+    after: closeAllDiscard,
+  },
+)

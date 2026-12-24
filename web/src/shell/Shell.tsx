@@ -61,7 +61,7 @@ import { DimensionTool } from '../sketch/dimension'
 import { CopyHint, EditDock, EditHint } from '../sketch/EditPad'
 import { CopyTools } from '../sketch/tools/copy'
 import { CopyDock } from '../sketch/CopyPanel'
-import { PolygonDock } from '../sketch/PolygonPanel'
+import { dockKind, ShapeDock } from '../sketch/ShapeValuePanel'
 import { EditTools } from '../sketch/tools/edit'
 import { constructionPressed, SketchStore } from '../sketch/store'
 import { ConstraintHint, ConstraintNote } from '../sketch/ConstraintNote'
@@ -505,11 +505,11 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   useEffect(() => dock.bind(api, variables))
   useEffect(() => editDock.bind(api, variables))
   useEffect(() => copyDock.bind(api, variables))
-  // the Polygon tool's sides and mode panel is in the dialog area for as long as the tool is on
-  const [polygonDock] = useState(() => new PolygonDock())
+  // the Polygon's sides and mode, and the Slot's width and Ellipse's minor radius, are in the dialog area for as long as the tool is on
+  const [shapeDock] = useState(() => new ShapeDock())
   useEffect(() => {
-    polygonDock.bind(api)
-    polygonDock.sync(sketchStore, sketch.open && sketch.tool === 'polygon')
+    shapeDock.bind(api)
+    shapeDock.sync(sketchStore, dockKind(sketch.open, sketch.tool))
   })
   const assembly = useAssembly({ store, tab: currentTab, tabKind, readOnly, documentName: name, onError: failText })
   // the model of the tab on screen did not load: said in a banner, and in the panel in place of its "Loading" line (FS-78)

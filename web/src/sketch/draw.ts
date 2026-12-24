@@ -53,6 +53,7 @@ export interface Glyph {
 export interface DrawStats {
   lines: number
   circles: number
+  ellipses: number
   arcs: number
   points: number
   dashed: number
@@ -376,6 +377,7 @@ export function drawSketch(data: SketchData, status: SketchStatus): SketchDrawin
     stats: {
       lines: count('line'),
       circles: count('circle'),
+      ellipses: count('ellipse'),
       arcs: count('arc'),
       points: count('point'),
       dashed: strokes.filter((s) => s.construction).length,

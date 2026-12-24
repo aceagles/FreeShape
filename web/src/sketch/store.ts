@@ -3,8 +3,8 @@ import type { LiveDrag } from './drag'
 import type { SketchHit } from './pick'
 import type { PickPointer } from '../viewport/pick'
 import { constructionPlan, deletionIds } from './select'
-import { isDrawTool, POLYGON_DEFAULT } from './tools/shapes'
-import type { PolygonSettings } from './tools/shapes'
+import { isDrawTool, POLYGON_DEFAULT, SHAPE_DIMS_DEFAULT } from './tools/shapes'
+import type { PolygonSettings, ShapeDims } from './tools/shapes'
 import { parseSketchFrame, parseSketchView } from './wire'
 import type { SketchFrame, SketchView, Uv } from './wire'
 
@@ -83,6 +83,8 @@ export interface SketchState {
   showConstraints: boolean
   /** The Polygon tool's sides and mode, set on its panel; kept from one sketch to the next, as a drawing tool's panel is on the desktop. */
   polygon: PolygonSettings
+  /** The Slot's width and the Ellipse's minor radius when set on the pad; kept like the polygon's settings. */
+  dims: ShapeDims
 }
 
 /** What a `sketch.add` made: the ids of the point of each pick and of the entities. */
@@ -91,7 +93,7 @@ export interface Made {
   entities: string[]
 }
 
-const CLOSED: SketchState = { open: false, opening: false, view: null, nav: '2d', selected: [], aimed: null, multi: false, error: null, faceSeq: 0, openSeq: 0, committed: null, tool: 'select', toolSeq: 0, picking: false, drawing: 0, live: null, preview: null, construction: false, notice: null, showConstraints: true, polygon: POLYGON_DEFAULT }
+const CLOSED: SketchState = { open: false, opening: false, view: null, nav: '2d', selected: [], aimed: null, multi: false, error: null, faceSeq: 0, openSeq: 0, committed: null, tool: 'select', toolSeq: 0, picking: false, drawing: 0, live: null, preview: null, construction: false, notice: null, showConstraints: true, polygon: POLYGON_DEFAULT, dims: SHAPE_DIMS_DEFAULT }
 
 /** localStorage key holding Show constraints on this device ('0' is off; anything else, or nothing, is on). */
 export const SHOW_CONSTRAINTS_KEY = 'freeshape.sketch.constraints'
@@ -245,6 +247,11 @@ export class SketchStore {
   setPolygon(patch: Partial<PolygonSettings>): void {
     const polygon = { ...this.state.polygon, ...patch }
     if (polygon.sides !== this.state.polygon.sides || polygon.mode !== this.state.polygon.mode) this.set({ polygon })
+  }
+  /** Set or clear (null) the Slot's width or the Ellipse's minor radius; the next slot or ellipse takes it. */
+  setDims(patch: Partial<ShapeDims>): void {
+    const dims = { ...this.state.dims, ...patch }
+    if (dims.width !== this.state.dims.width || dims.minor !== this.state.dims.minor) this.set({ dims })
   }
   /** Drop the refusal on show (a tool that shows it itself, as the Dimension pad does). */
   clearError(): void {
@@ -481,12 +488,12 @@ export class SketchStore {
       case 'sketch.committed':
         this.frame = null
         this.settleAdds(null, true)
-        this.set({ ...CLOSED, showConstraints: this.state.showConstraints, polygon: this.state.polygon, openSeq: this.state.openSeq, faceSeq: this.state.faceSeq, committed: typeof m['revision'] === 'number' ? m['revision'] : null })
+        this.set({ ...CLOSED, showConstraints: this.state.showConstraints, polygon: this.state.polygon, dims: this.state.dims, openSeq: this.state.openSeq, faceSeq: this.state.faceSeq, committed: typeof m['revision'] === 'number' ? m['revision'] : null })
         return
       case 'sketch.cancelled':
         this.frame = null
         this.settleAdds(null, true)
-        this.set({ ...CLOSED, showConstraints: this.state.showConstraints, polygon: this.state.polygon, openSeq: this.state.openSeq, faceSeq: this.state.faceSeq })
+        this.set({ ...CLOSED, showConstraints: this.state.showConstraints, polygon: this.state.polygon, dims: this.state.dims, openSeq: this.state.openSeq, faceSeq: this.state.faceSeq })
         return
       case 'error':
         if (m['for'] === 'sketch.add') this.settleAdds(null)

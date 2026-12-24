@@ -1,7 +1,6 @@
 import { useState, useSyncExternalStore } from 'react'
 import { NumberPad, PadField } from '../pad/NumberPad'
 import { usePadEditor } from '../pad/usePadEditor'
-import type { ShellApi } from '../shell/ShellContext'
 import type { SketchStore } from './store'
 import { POLYGON_MAX_SIDES, POLYGON_MIN_SIDES } from './tools/shapes'
 import type { PolygonMode } from './tools/shapes'
@@ -90,27 +89,4 @@ export function PolygonPanel({ store }: { store: SketchStore }) {
       </div>
     </div>
   )
-}
-
-/**
- * Opens the polygon panel in the shell's dialog area while the Polygon tool is on and closes it after, but never closes a
- * dialog that is not its own (a tool chosen next may have opened one). The shell binds its API after each render.
- */
-export class PolygonDock {
-  private api: ShellApi | null = null
-  private shown = false
-
-  bind(api: ShellApi): void {
-    this.api = api
-  }
-  /** Show or hide the panel to match the tool. */
-  sync(store: SketchStore, on: boolean): void {
-    if (on && !this.shown) {
-      this.shown = true
-      this.api?.openDialog('Polygon', <PolygonPanel store={store} />)
-    } else if (!on && this.shown) {
-      this.shown = false
-      this.api?.closeDialog()
-    }
-  }
 }

@@ -15,6 +15,8 @@ export interface ToolSession {
   boxOf(owner: string): PaperBox | null
   /** Send one drawing edit. Resolves once the server has taken it; a refusal is shown to the person and rejects. */
   send(edit: Record<string, unknown>): Promise<void>
+  /** Ask for a line of text in a dialog; null when it is cancelled. */
+  ask(title: string, label: string): Promise<string | null>
   /** Leave the tool (back to Select). */
   done(): void
   /** The zoom, screen pixels per paper mm (a touch radius in pixels is this many times fewer mm). */

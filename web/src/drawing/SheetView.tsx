@@ -7,6 +7,7 @@ import type { HandleSpot } from './sheetController'
 import { parseToolId } from './tools'
 import { dimensionTextEdit, dimensionValueEdit, DIM_TYPES } from './tools/dimension'
 import { DimensionValuePad } from './tools/DimensionValuePad'
+import { TextPrompt } from '../shell/TextPrompt'
 import { DragHandle } from './tools/DragHandle'
 import { moveViewEdit, MOVE_MIN } from './tools/move'
 import { useDrawingTools } from './tools/store'
@@ -31,6 +32,7 @@ export function SheetView({ outputs, tools, send }: { outputs: DrawingOutputs | 
   const [selected, setSelected] = useState<string | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
   const [handle, setHandle] = useState<HandleSpot | null>(null)
+  const [prompt, setPrompt] = useState<{ title: string; label: string; answer: (text: string | null) => void } | null>(null)
   const state = useDrawingTools(tools)
   // the pen tool that is on, read again after each thing the pen does (its hint and options follow its picks)
   const pen = useRef<PenTool | null>(null)
@@ -77,6 +79,7 @@ export function SheetView({ outputs, tools, send }: { outputs: DrawingOutputs | 
             throw e
           },
         ),
+      ask: (title, label) => new Promise((resolve) => setPrompt({ title, label, answer: resolve })),
       done: () => tools.choose(tools.getState().tool),
       scale: () => c.scale,
     }
@@ -180,6 +183,22 @@ export function SheetView({ outputs, tools, send }: { outputs: DrawingOutputs | 
             // a dimension's text: its stored position moves by the drag
             const pos = latest.current.outputs?.annots.find((a) => a.id === handle.owner)?.pos
             if (pos) session.current?.send(dimensionTextEdit(handle.owner, [pos[0] + delta[0], pos[1] + delta[1]])).catch(() => undefined)
+          }}
+        />
+      )}
+      {prompt !== null && (
+        <TextPrompt
+          title={prompt.title}
+          label={prompt.label}
+          confirmLabel="Place"
+          maxLength={200}
+          onSubmit={(text) => {
+            prompt.answer(text)
+            setPrompt(null)
+          }}
+          onCancel={() => {
+            prompt.answer(null)
+            setPrompt(null)
           }}
         />
       )}

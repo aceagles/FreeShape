@@ -1615,6 +1615,55 @@ class DrawingTab(_ConsumerTab):
         self.doc.changed()
     # ---- end of the I4.7 block
 
+    # ---- I4.9 (one block): notes, balloons and the parts list
+    def _add_note(self, edit):
+        op = "add_note"
+        text = _need(edit, "text")
+        if not isinstance(text, str) or not text.strip():
+            raise EngineError(f"{op}: text is a non-empty string")
+        pos = self._nums(edit, "pos", 2, op)
+        height = self._positive(edit, "height", op, D.TEXT_H)
+        self.doc.add_annot({"type": "note", "text": text.strip(), "pos": pos, "height": height})
+
+    def _need_bom(self, op):
+        if not self.doc.bom:
+            raise EngineError(f"{op}: this drawing's model has no parts list (draw an Assembly, or all the parts "
+                              f"of a Part Studio)")
+
+    def _add_balloon(self, edit):
+        op = "add_balloon"
+        v = self._parent_view(dict(edit, parent=_need(edit, "view")), op)
+        pos = self._nums(edit, "pos", 2, op)
+        self._need_bom(op)
+        if "at" in edit:
+            hit = self.doc.part_at(v, self._nums(edit, "at", 2, op))
+            if hit is None:
+                raise EngineError(f"{op}: no part of the parts list is at {edit['at']!r} in view {v['id']}")
+            item, anchor = self.doc.bom[hit[0]]["item"], [float(c) for c in hit[1]]
+        else:
+            item = _need(edit, "item")
+            if isinstance(item, bool) or not isinstance(item, int) or not any(r["item"] == item for r in self.doc.bom):
+                raise EngineError(f"{op}: item {item!r} is not an item of the parts list "
+                                  f"(1 .. {len(self.doc.bom)})")
+            anchor = self._nums(edit, "anchor", 3, op)
+        self.doc.add_balloon(v, item, anchor, pos)
+
+    def _auto_balloons(self, edit):
+        op = "auto_balloons"
+        v = self._parent_view(dict(edit, parent=_need(edit, "view")), op)
+        self._need_bom(op)
+        if not self.doc.auto_balloons(v):
+            raise EngineError(f"{op}: every part seen in view {v['id']} has a balloon there already")
+
+    def _add_bom(self, edit):
+        op = "add_bom"
+        pos = self._nums(edit, "pos", 2, op) if edit.get("pos") is not None else None
+        self._need_bom(op)
+        if any(a["type"] == "bom" for a in self.doc.annots):
+            raise EngineError(f"{op}: this drawing has its parts list already")
+        self.doc.add_bom_table(pos)
+    # ---- end of the I4.9 block
+
     def _auto_layout(self, edit):
         self.doc.auto_layout()
 
@@ -1746,6 +1795,7 @@ class InProcessEngine(Engine):
             else:
                 doc = D.DrawingDoc.from_data(data, path=path, resolver=self.inputs.drawing_shape, blobs=blobs)
                 doc.named_resolver = self.inputs.drawing_named    # dimension ends store Element names (I4.7)
+                doc.bom_resolver = self.inputs.drawing_bom        # the parts list and its balloons (I4.9)
         if name:
             doc.name = str(name)
         tab = self._register(kind, doc, tab, used)
@@ -1781,6 +1831,7 @@ class InProcessEngine(Engine):
             doc = D.DrawingDoc()
             doc.resolver = self.inputs.drawing_shape
             doc.named_resolver = self.inputs.drawing_named
+            doc.bom_resolver = self.inputs.drawing_bom
         if name:
             doc.name = str(name)
         tab = self._register(kind, doc, tab)

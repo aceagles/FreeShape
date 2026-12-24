@@ -159,6 +159,20 @@ DRAWING_OPS = {
     "set_dimension": "id (a dimension's id), pos (paper point: where its text sits), dp (decimal places 0 .. 4, or "
                      "null for automatic), text (an override shown instead of the value; empty: the value again); "
                      "any of them, one undo step",
+    # I4.9 (one block): notes, balloons and the parts list
+    "add_note": "text (non-empty; lines split by newlines), pos (paper point of the first line's top left), height "
+                "(optional, > 0 paper mm; default 3.5); one undo step",
+    "add_balloon": "view (view id), pos (paper point: where the balloon sits), and the part it points at: either at "
+                   "(a paper point on the part in that view; the engine finds the part and a point on it) or item "
+                   "(a parts list item number) with anchor (a model point, 3 numbers); one undo step. Refused, "
+                   "changing nothing, for a drawing with no parts list, an unknown view, an at with no part under "
+                   "it and an unknown item",
+    "auto_balloons": "view (view id): a balloon for every parts list item seen in that view that has none there, "
+                     "fanned out round the view; one undo step. Refused, changing nothing, for a drawing with no "
+                     "parts list and a view where every item has its balloon already",
+    "add_bom": "pos (optional paper point: the table's bottom-right corner; default on the title block): the parts "
+               "list as a table; one undo step. Refused, changing nothing, for a drawing with no parts list (its "
+               "source is neither an Assembly nor all the parts of a Part Studio) and one that has the table already",
     "auto_layout": "",
     "refresh": "",
     "undo": "", "redo": "",

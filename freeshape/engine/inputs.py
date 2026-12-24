@@ -127,6 +127,11 @@ class CrossTabInputs:
         with self._resolving(src):
             return self.resolver.resolve_drawing_source(src)
 
+    def drawing_bom(self, src):
+        """A DrawingDoc.bom_resolver (I4.9): the parts list rows of the source, read with its tabs recorded."""
+        with self._resolving(src):
+            return self.resolver.resolve_drawing_bom(src)
+
     def named(self, src):
         """The element map (naming.NamedShape) of the part `part(src)` returns, or None (a part that has none, a
         Part Studio that is not open). Read for the Assembly's outputs only, which name what a pick hits (I8.1)."""

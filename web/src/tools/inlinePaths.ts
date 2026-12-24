@@ -18,6 +18,8 @@ export const inlinePaths: Readonly<Record<string, string>> = {
   base_view: 'M4 7h12v12H4z M9 3h11v11',
   projected_view: 'M3 4h8v8H3z M14 14h7v7h-7z M7 12v5h5 M10 14.5l3 2.5-3 2.5',
   delete: 'M5 7h14 M9 7V4h6v3 M7 7l1 13h8l1-13',
+  note: 'M5 4h14v13H9l-4 4z M9 9h6 M9 13h4',
+  balloon: 'M12 3a5 5 0 1 0 0 10a5 5 0 0 0 0-10z M12 13v8 M5 21h14',
   coincident: 'M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0-6 0 M4 20l5-5 M20 4l-5 5',
   horizontal: 'M4 12h16',
   vertical: 'M12 4v16',

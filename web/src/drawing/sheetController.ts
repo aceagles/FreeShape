@@ -33,6 +33,8 @@ export interface SheetReport {
   snapOf(view: string): { points: { x: number; y: number; centre: boolean }[]; circles: { x: number; y: number; r: number }[] } | null
   /** The texts of an owner's items, in order (card I4.8). */
   texts(owner: string): string[]
+  /** The corners of an owner's items on screen (CSS pixels from the view's top left; y down), or null when it has none. */
+  screenBox(owner: string): { x0: number; y0: number; x1: number; y1: number } | null
 }
 
 declare global {
@@ -492,6 +494,13 @@ export class SheetController {
         }
       },
       texts: (owner) => (this.outputs?.groups ?? []).filter((g) => g.owner === owner).flatMap((g) => g.items.flatMap((it) => (it.kind === 'text' ? [it.text] : []))),
+      screenBox: (owner) => {
+        const b = this.boxes.get(owner)
+        if (!b) return null
+        const [x0, y1] = toScreen(this.camera, this.width, this.height, [b[0], b[1]])
+        const [x1, y0] = toScreen(this.camera, this.width, this.height, [b[2], b[3]])
+        return { x0, y0, x1, y1 }
+      },
     }
   }
 }

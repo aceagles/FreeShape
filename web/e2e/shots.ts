@@ -3942,3 +3942,50 @@ shots.push(
     after: (page) => closeAll(page.request),
   },
 )
+
+/** I4.9: the bracket's front view with a note, a balloon and the parts list placed with the pen (the pen is up). */
+async function placeAnnotations(page: Page, upTo: 'note-dialog' | 'all'): Promise<void> {
+  const base = await placeBaseView(page)
+  const strip = page.locator('[data-region="tool-strip"]')
+  await strip.locator('button[data-tool="note"]').click()
+  await penStroke(page, { x: base.x + 120, y: base.y + 150 }, { x: base.x + 140, y: base.y + 160 }, { moves: 3 })
+  const dialog = page.getByRole('dialog', { name: 'Note' })
+  await dialog.waitFor()
+  if (upTo === 'note-dialog') {
+    await dialog.getByRole('textbox').fill('BREAK ALL EDGES')
+    return
+  }
+  await dialog.getByRole('textbox').fill('BREAK ALL EDGES')
+  await dialog.getByRole('button', { name: 'Place', exact: true }).click()
+  await dialog.waitFor({ state: 'detached' })
+  const sb = (await page.evaluate((v) => window.__freeshapeSheet!.screenBox(v), base.id))!
+  const onPart = { x: sb.x0 + (sb.x1 - sb.x0) * 0.1, y: sb.y1 - (sb.y1 - sb.y0) * 0.1 }
+  await strip.locator('button[data-tool="balloon"]').click()
+  await penStroke(page, onPart, onPart, { moves: 2 })
+  await penStroke(page, onPart, { x: sb.x0 - 50, y: sb.y0 - 30 }, { moves: 4 })
+  await strip.locator('button[data-tool="bom"]').click()
+  const box = (await page.getByTestId('sheet-canvas').boundingBox())!
+  const cam = await page.evaluate(() => window.__freeshapeSheet!.camera)
+  const corner = { x: box.width / 2 + (400 - cam.cx) * cam.k, y: box.height / 2 - (60 - cam.cy) * cam.k }
+  await penStroke(page, corner, corner, { moves: 2 })
+  await page.waitForFunction(() => (window.__freeshapeSheet?.counts.filter((c) => c.owner !== null && !/^V/.test(c.owner)).length ?? 0) >= 3)
+}
+
+shots.push(
+  // I4.9: the Note tool's text dialog, and the sheet with a note, a balloon and the parts list placed
+  {
+    name: 'drawing-note-text',
+    mock: null, // the layout has no Drawing
+    steps: (page) => placeAnnotations(page, 'note-dialog'),
+    after: (page) => closeAll(page.request),
+  },
+  {
+    name: 'drawing-annotated',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      await placeAnnotations(page, 'all')
+      await page.waitForTimeout(150)
+    },
+    after: (page) => closeAll(page.request),
+  },
+)

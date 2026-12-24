@@ -165,8 +165,8 @@ def item_label(doc, item):
         return tr("Sketch curve") if isinstance(ref, dict) and ref.get("kind") == "sketch_curve" else tr("Edge")
     if kind == "vertex":
         return tr("Sketch point") if ref.get("kind") == "sketch_point" else tr("Vertex")
-    if kind == "sketch":                 # a Mate connector on sketch geometry (ADR 0011)
-        f = doc.feature(ref.get("sketch"))
+    if kind == "sketch" and isinstance(ref, dict):       # a Mate connector on sketch geometry (ADR 0011); a
+        f = doc.feature(ref.get("sketch"))               # sketch id on its own is a Frame's path (below)
         what = {"point": N_("point"), "centre": N_("centre"), "end1": N_("end 1"), "end2": N_("end 2"),
                 "mid": N_("middle")}
         role = ref.get("role")
@@ -294,7 +294,7 @@ def item_geometry(state, item, plane_half=40.0, plane_rect=None):
         if kind == "sketch_line":        # the Axis tool's refs
             a, d = F.resolve_axis(state, ref)
             return ("poly", np.array([a - d * plane_half * 1.5, a + d * plane_half * 1.5]))
-        if kind == "sketch":
+        if kind == "sketch" and isinstance(ref, dict):       # (a sketch id on its own is a Frame's path: no mark)
             c = F._axis_point(state, kind, ref)
             s = plane_half * 0.06
             return ("poly", np.array([c - (s, 0, 0), c + (s, 0, 0), c, c - (0, s, 0), c + (0, s, 0), c,
@@ -791,7 +791,6 @@ class SelectionField(QFrame):
                 it.setToolTip(tr("{label} — its reference could not be found. Click × to remove it").format(label=label))
             else:
                 it.setToolTip(tr("Click × to remove {label}").format(label=label))
-            self.list.addItem(it)
             self.list.addItem(it)
             if self.number:                                     # a number row has its own box and ✕ (a widget)
                 self._number_row(it, i, label)
@@ -1717,6 +1716,15 @@ class FeatureDialog(_ResizableFrame):
     # Shared state: `self._derived_fills` holds one refill callback per tick list; a change of source clears the
     # params the lists own and calls each. A later row that lists the source's output (Mate connectors) appends
     # its own callback and registers its params key in `_derived_owned`.
+    def _doc_registry(self):
+        """The Document registry the pickers list from: the open Document's, or the default one when the window has
+        no Document folder (a loose Part Studio: the rows are still built, e.g. when a saved feature is opened)."""
+        fd = getattr(self.main, "folder", None)
+        if fd is not None and getattr(fd, "registry", None) is not None:
+            return fd.registry
+        from .. import doc_registry
+        return doc_registry.default_registry()
+
     def _derived_tabs(self):
         """The Part Studio tabs of the open Document's manifest other than this one, open or not; with another
         Document chosen (`_derived_scope` = (document id, Version)), the Part Studio tabs of that Version."""
@@ -1725,7 +1733,7 @@ class FeatureDialog(_ResizableFrame):
             if scope[1] is None:
                 return []
             try:
-                tabs = self.main.folder.registry.describe(scope[0], scope[1])["tabs"]
+                tabs = self._doc_registry().describe(scope[0], scope[1])["tabs"]
             except K.KernelError:
                 return []
             return [SimpleNamespace(id=t["id"], name=t["name"], kind=t["kind"]) for t in tabs
@@ -1767,13 +1775,13 @@ class FeatureDialog(_ResizableFrame):
         """`This Document`, or another Document and one of its Versions (ui.document_picker). The chosen scope decides
         which Part Studio tabs `derived_source` lists; the source is re-read when it changes."""
         from .document_picker import DocumentVersionPicker
-        fd = self.main.folder
+        fd = getattr(self.main, "folder", None)
         def local_versions():                   # I1.11: newest first; none for a Document without Versions
             try:
-                return [v["name"] for v in reversed(fd.versions())]
+                return [v["name"] for v in reversed(fd.versions())] if fd is not None else []
             except K.KernelError:
                 return []
-        pk = DocumentVersionPicker(fd.registry, exclude_id=getattr(fd, "id", None), local_label="This Document",
+        pk = DocumentVersionPicker(self._doc_registry(), exclude_id=getattr(fd, "id", None), local_label="This Document",
                                    local_versions=local_versions)
         pk.setObjectName("derived_document")
         src = p.get(spec["key"]) or {}
@@ -2170,7 +2178,7 @@ class FeatureDialog(_ResizableFrame):
             if scope[1] is None:
                 return []
             try:
-                tabs = self.main.folder.registry.describe(scope[0], scope[1])["tabs"]
+                tabs = self._doc_registry().describe(scope[0], scope[1])["tabs"]
             except K.KernelError:
                 return []
             return [SimpleNamespace(id=t["id"], name=t["name"], kind=t["kind"]) for t in tabs
@@ -2217,8 +2225,8 @@ class FeatureDialog(_ResizableFrame):
         """`This Document`, or another Document and one of its Versions (ui.document_picker). The chosen scope decides
         which Variable Studios `studio_choice` lists; changing it clears the source and the ticked names."""
         from .document_picker import DocumentVersionPicker
-        fd = self.main.folder
-        pk = DocumentVersionPicker(fd.registry, exclude_id=getattr(fd, "id", None), local_label="This Document")
+        fd = getattr(self.main, "folder", None)
+        pk = DocumentVersionPicker(self._doc_registry(), exclude_id=getattr(fd, "id", None), local_label="This Document")
         pk.setObjectName("variable_document")
         src = p.get(spec["key"]) or {}
         self._ref_scope = None

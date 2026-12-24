@@ -7,7 +7,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "smoke"))
 
-from s0_goldens import compare_golden_data  # noqa: E402
+from s0_goldens import NAMED_EXCEPTIONS, compare_entries, compare_golden_data  # noqa: E402
 
 BASE = {
     "_meta": {"cadquery-ocp": "7.9.3.1.1"},
@@ -62,3 +62,69 @@ def test_missing_whole_file_entry_is_reported():
     current = {"part": {}}
     problems, _ = compare_golden_data(BASE, current)
     assert problems == ["/part/F2:1", "/part/F4:2"]
+
+
+# --- named exceptions (NAMED_EXCEPTIONS): one reworded message, and nothing wider ---------------------------
+# tests/test_golden_rekey.py proves the same for the other frozen check, which shares the table.
+
+OLD_TEXT = "Missing edge reference"
+NEW_TEXT = "None of the edges picked can be found any more (the part has changed) \u2014 edit it and pick them again"
+REKEY = {"toponaming/chamfer_suppressed_boss": {"F2:1": "F2/1"}, "toponaming/fillet_suppressed_boss": {"F2:1": "F2/1"}}
+
+
+def _topo_base():
+    entry = {"outcome": "error", "after": {"F2:1": {"volume": 7999.999999999998, "faces": 6}}, "errors": [OLD_TEXT]}
+    return {"_meta": {"cadquery-ocp": "7.9.3.1.1"}, "chamfer_suppressed_boss": copy.deepcopy(entry),
+            "fillet_suppressed_boss": copy.deepcopy(entry)}
+
+
+def _topo_current(errors=(NEW_TEXT,)):
+    out = _topo_base()
+    for entry in ("chamfer_suppressed_boss", "fillet_suppressed_boss"):
+        out[entry]["after"] = {"F2/1": out[entry]["after"]["F2:1"]}
+    out["chamfer_suppressed_boss"]["errors"] = list(errors)
+    return out
+
+
+def test_the_exception_table_is_exactly_the_one_reworded_message():
+    assert NAMED_EXCEPTIONS == {("toponaming.json", "chamfer_suppressed_boss", "errors"): ([OLD_TEXT], [NEW_TEXT])}
+    assert "\u2014" in NEW_TEXT and NEW_TEXT.count("\u2014") == 1          # an em dash, not a hyphen
+
+
+def test_named_exception_lets_the_reworded_message_through():
+    problems, compared = compare_entries("toponaming.json", _topo_base(), _topo_current(), REKEY)
+    assert problems == []
+    assert compared == 8
+    assert compare_entries("toponaming.json", _topo_base(), _topo_current([OLD_TEXT]), REKEY)[0] == []
+
+
+def test_named_exception_refuses_a_third_wording():
+    for errors in (["Missing edge references"], [NEW_TEXT + "."], [NEW_TEXT.replace("\u2014", "-")], [NEW_TEXT.lower()]):
+        problems, _ = compare_entries("toponaming.json", _topo_base(), _topo_current(errors), REKEY)
+        assert problems == ["/chamfer_suppressed_boss/errors[0]"], errors
+    for errors in ([NEW_TEXT, "Another error"], []):                       # more or fewer messages
+        problems, _ = compare_entries("toponaming.json", _topo_base(), _topo_current(errors), REKEY)
+        assert problems == ["/chamfer_suppressed_boss/errors"], errors
+
+
+def test_named_exception_does_not_reach_another_scenario_or_file():
+    current = _topo_current()
+    current["fillet_suppressed_boss"]["errors"] = [NEW_TEXT]
+    assert compare_entries("toponaming.json", _topo_base(), current, REKEY)[0] == ["/fillet_suppressed_boss/errors[0]"]
+    other = {k.replace("toponaming/", "scenarios_naming/"): v for k, v in REKEY.items()}
+    assert compare_entries("scenarios_naming.json", _topo_base(), _topo_current(), other)[0] == \
+        ["/chamfer_suppressed_boss/errors[0]"]
+
+
+def test_named_exception_covers_only_the_errors_field():
+    current = _topo_current()
+    current["chamfer_suppressed_boss"]["outcome"] = "resolved"
+    current["chamfer_suppressed_boss"]["after"]["F2/1"]["faces"] = 7
+    problems, _ = compare_entries("toponaming.json", _topo_base(), current, REKEY)
+    assert sorted(problems) == ["/chamfer_suppressed_boss/after/F2:1/faces", "/chamfer_suppressed_boss/outcome"]
+
+
+def test_named_exception_needs_the_old_text_at_the_base():
+    base = _topo_base()
+    base["chamfer_suppressed_boss"]["errors"] = ["Some other base message"]
+    assert compare_entries("toponaming.json", base, _topo_current(), REKEY)[0] == ["/chamfer_suppressed_boss/errors[0]"]

@@ -133,6 +133,16 @@ class CrossTabInputs:
         with self._resolving(src):
             return self.resolver.resolve_named(src)
 
+    def drawing_named(self, src):
+        """A DrawingDoc.named_resolver (I4.7): the element map of the shape `drawing_shape(src)` returns, so a
+        dimension end added through the engine stores the Element name the desktop's stores and follows the model by
+        it. None when the source has none (an assembly, a flat pattern, a compound of parts) or cannot be read."""
+        with self._resolving(src):
+            try:
+                return self.resolver.resolve_drawing_named(src)
+            except K.KernelError:
+                return None
+
     def part_named(self, src):
         """An AssemblyDoc.named_resolver: the element map of the part `part(src)` returns, so a mate end picked through
         the engine stores the persistent Element name the desktop's (LinkResolver.resolve_named) stores. A worker's

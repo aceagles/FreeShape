@@ -144,6 +144,21 @@ DRAWING_OPS = {
                  "one undo step",
     "set_view": "view (view id), scale (number > 0, or null for the sheet's), hidden (bool), tangent (bool), "
                 "centre_marks (bool); any of them, one undo step",
+    # I4.7 (one block): dimensions. An end is a reference into the view's snap data (DrawingOutputs.snap):
+    # {"point": k} (snap["points"][k], a corner or a hole centre), {"circle": k} (snap["circles"][k], a round edge
+    # or hole seen end-on) or {"at": [x, y]} (a paper point on a corner or a drawn line's end, as snap["lines"] gives
+    # them). The engine stores it as the desktop does (DrawingDoc.add_annot): named after the element it sits on, so
+    # it follows that element when the model changes.
+    "add_dimension": "dimension: {type, view, pos (paper point), ends, plus optional orient, dp, text, prefix, suffix}. "
+                     "type and its ends: lin (a, b; orient h | v | a, default worked out from pos as the desktop "
+                     "does) · pl (a, the point; b, b2, the line) · ang (a, b and c, d: two lines that cross) · dia, "
+                     "rad (a: a circle, or a centre point that has a radius); also linear (= lin), aligned (= lin, "
+                     "orient a), point_line (= pl), angle, diameter, radius. One undo step. Refused, changing "
+                     "nothing, for an unknown view, a reference past the view's snap data, a point that is not a "
+                     "corner or line end, and two parallel lines for an angle",
+    "set_dimension": "id (a dimension's id), pos (paper point: where its text sits), dp (decimal places 0 .. 4, or "
+                     "null for automatic), text (an override shown instead of the value; empty: the value again); "
+                     "any of them, one undo step",
     "auto_layout": "",
     "refresh": "",
     "undo": "", "redo": "",
@@ -394,6 +409,11 @@ class DrawingOutputs(TabOutputs):
     # tri p0 p1 p2 (filled) · text pos text height angle_deg halign valign. Absent in an older payload: [].
     items: list = field(default_factory=list)
     paper: list = field(default_factory=list)          # [width, height] of the sheet in mm, as oriented ([] if older)
+    # What a client hit-tests to pick a dimension end (I4.7): per view id, DrawingDoc.snap_data(view) as plain arrays
+    # in paper mm. {"points": [[x, y]] (corners and hole centres; add_dimension's {"point": k}), "centre": [bool]
+    # (points[k] is a hole centre), "lines": [[ax, ay, bx, by]] (straight edges as drawn; their ends are {"at"}
+    # ends), "circles": [[cx, cy, r]] (round edges and holes seen end-on; {"circle": k})}. Absent if older: {}.
+    snap: dict = field(default_factory=dict)
 
 
 # =========================================================================== plain data

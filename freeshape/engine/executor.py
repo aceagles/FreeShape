@@ -1496,6 +1496,125 @@ class DrawingTab(_ConsumerTab):
             doc._line_up(v)
         doc.changed()
 
+    # ---- I4.7 (one block): dimensions. Notes, balloons and parts lists (I4.9) go in a block of their own below.
+    DIM_TYPES = {"lin": ("a", "b"), "pl": ("a", "b", "b2"), "ang": ("a", "b", "c", "d"), "dia": ("a",), "rad": ("a",)}
+    DIM_ALIASES = {"linear": ("lin", None), "aligned": ("lin", "a"), "point_line": ("pl", None),
+                   "angle": ("ang", None), "diameter": ("dia", None), "radius": ("rad", None)}
+
+    def _dim_end(self, v, sd, key, ref, op):
+        """A dimension end as DrawingDoc stores it, from a reference into the view's snap data (see DRAWING_OPS)."""
+        doc = self.doc
+        if not isinstance(ref, dict) or len(ref) != 1 or next(iter(ref)) not in ("point", "circle", "at"):
+            raise EngineError(f"{op}: end {key} is {{\"point\": k}}, {{\"circle\": k}} or {{\"at\": [x, y]}}")
+        if "at" in ref:
+            q = np.asarray(self._nums(ref, "at", 2, f"{op}: end {key}"), float)
+            tol = 1e-3 * max(doc.view_scale(v), 1e-9) + 1e-6       # the desktop's: a drawn line's end on a corner
+            vx = [(k, it) for k, it in enumerate(sd["items"]) if it[0] == "vertex"]
+            if vx:
+                dd = np.linalg.norm(np.array([it[2] for _k, it in vx], float) - q, axis=1)
+                j = int(np.argmin(dd))
+                if dd[j] <= tol:
+                    return self._dim_end(v, sd, key, {"point": vx[j][0]}, op)
+            ends = np.concatenate([sd["LA"], sd["LB"]])
+            if not len(ends) or float(np.linalg.norm(ends - q, axis=1).min()) > tol:
+                raise EngineError(f"{op}: end {key} at {q.tolist()} is not a corner or a line's end in this view")
+            return {"kind": "uv", "uv": [float(c) for c in doc.from_paper(v, q)]}
+        name = next(iter(ref))
+        k = ref[name]
+        pool = sd["items"] if name == "point" else sd["circ"]
+        if isinstance(k, bool) or not isinstance(k, int) or not 0 <= k < len(pool):
+            raise EngineError(f"{op}: end {key}: {name} {k!r} is not in the view's snap data "
+                              f"(it has {len(pool)} {name}s)")
+        if name == "point":
+            kind, P3, _xy, extra = pool[k]
+            end = {"kind": kind, "p": [float(c) for c in P3], "i": int(extra["i"]), "n": int(extra["n"])}
+            if kind == "centre" and extra.get("r"):
+                end["r"] = float(extra["r"])
+            return end
+        P3, r, _xy, ci = pool[k]
+        return {"kind": "centre", "p": [float(c) for c in P3], "r": float(r), "i": int(ci),
+                "n": len(doc._snapdata()[1])}
+
+    @staticmethod
+    def _dim_orient(A, B, P):
+        """lin's orient when none is given: the desktop dimension tool's rule (drawing_ui _orient)."""
+        if abs(A[1] - B[1]) < 1e-6:
+            return "h"
+        if abs(A[0] - B[0]) < 1e-6:
+            return "v"
+        lo, hi = np.minimum(A, B), np.maximum(A, B)
+        if lo[0] <= P[0] <= hi[0] and not (lo[1] <= P[1] <= hi[1]):
+            return "h"
+        if lo[1] <= P[1] <= hi[1] and not (lo[0] <= P[0] <= hi[0]):
+            return "v"
+        return "a"
+
+    def _dim_options(self, src, a, op):
+        """The optional text settings of a dimension (dp, text, prefix, suffix) from `src` into `a`."""
+        if "dp" in src:
+            dp = src["dp"]
+            if dp is not None and (isinstance(dp, bool) or not isinstance(dp, int) or not 0 <= dp <= 4):
+                raise EngineError(f"{op}: dp is 0 .. 4, or null for automatic")
+            a["dp"] = dp
+        for k in ("text", "prefix", "suffix"):
+            if k in src:
+                if not isinstance(src[k], str):
+                    raise EngineError(f"{op}: {k} is a string")
+                if src[k].strip():
+                    a[k] = src[k]
+                else:
+                    a.pop(k, None)
+
+    def _add_dimension(self, edit):
+        op = "add_dimension"
+        spec = _need(edit, "dimension")
+        if not isinstance(spec, dict):
+            raise EngineError(f"{op}: dimension is a dict")
+        t, orient = spec.get("type"), spec.get("orient")
+        if t in self.DIM_ALIASES:
+            t, forced = self.DIM_ALIASES[t]
+            orient = forced or orient
+        if t not in self.DIM_TYPES:
+            raise EngineError(f"{op}: type {spec.get('type')!r} is not one of {', '.join(self.DIM_TYPES)}, "
+                              f"{', '.join(self.DIM_ALIASES)}")
+        v = self._parent_view(dict(spec, parent=_need(spec, "view")), op)
+        pos = self._nums(spec, "pos", 2, op)
+        if orient is not None and (t != "lin" or orient not in ("h", "v", "a")):
+            raise EngineError(f"{op}: orient is h, v or a, and only for a linear dimension")
+        sd = self.doc.snap_data(v)
+        a = {"type": t, "view": v["id"], "pos": pos}
+        for k in self.DIM_TYPES[t]:
+            a[k] = self._dim_end(v, sd, k, _need(spec, k), op)
+        if t in ("dia", "rad") and (a["a"]["kind"] != "centre" or not a["a"].get("r")):
+            raise EngineError(f"{op}: a {t} dimension's end is a circle, or a hole centre that has a radius")
+        if t == "lin":
+            P = lambda e: self.doc.to_paper(v, self.doc.end_uv(v, e))  # noqa: E731
+            a["orient"] = orient or self._dim_orient(P(a["a"]), P(a["b"]), pos)
+        self._dim_options(spec, a, op)
+        g = self.doc.dim_geometry(a)
+        if g is None or not np.isfinite(g[2]):
+            raise EngineError(f"{op}: those ends give no {t} dimension (two parallel lines for an angle?)")
+        if t in ("lin", "pl") and g[2] < 1e-9:
+            raise EngineError(f"{op}: the two ends are the same point")
+        self.doc.add_annot(a)                   # one undo step; names the ends after their elements
+
+    def _set_dimension(self, edit):
+        op = "set_dimension"
+        a = self.doc.annot(_need(edit, "id"))
+        if a is None or a.get("type") not in self.DIM_TYPES:
+            raise EngineError(f"{op}: no dimension {edit['id']!r} on this drawing")
+        if not any(k in edit for k in ("pos", "dp", "text")):
+            raise EngineError(f"{op} needs a pos, dp or text")
+        new = dict(a)
+        if "pos" in edit:
+            new["pos"] = self._nums(edit, "pos", 2, op)
+        self._dim_options({k: edit[k] for k in ("dp", "text") if k in edit}, new, op)
+        self.doc.checkpoint()
+        a.clear()
+        a.update(new)
+        self.doc.changed()
+    # ---- end of the I4.7 block
+
     def _auto_layout(self, edit):
         self.doc.auto_layout()
 
@@ -1519,7 +1638,8 @@ class DrawingTab(_ConsumerTab):
                               annots=plain(copy.deepcopy(doc.annots)), curves=curves, model=model,
                               items=[{"owner": owner, "items": [_item_out(it) for it in lst]}
                                      for owner, lst in doc.items_by_owner().items()],
-                              paper=[float(x) for x in doc.sheet_size()])
+                              paper=[float(x) for x in doc.sheet_size()],
+                              snap={str(v["id"]): _snap_out(doc.snap_data(v)) for v in doc.views})
 
 
 def _item_out(x):
@@ -1528,6 +1648,13 @@ def _item_out(x):
     if isinstance(x, (tuple, list, np.ndarray)):
         return [_item_out(v) for v in x]
     return plain(x)
+
+
+def _snap_out(sd):
+    """DrawingDoc.snap_data(view) as DrawingOutputs.snap carries it (I4.7): plain lists of floats in paper mm."""
+    return {"points": sd["xy"].tolist(), "centre": [bool(c) for c in sd["centre"]],
+            "lines": np.concatenate([sd["LA"], sd["LB"]], axis=1).tolist(),
+            "circles": np.concatenate([sd["cC"], sd["cR"].reshape(-1, 1)], axis=1).tolist()}
 
 
 _TAB_CLASS = {"studio": StudioTab, "assembly": AssemblyTab, "drawing": DrawingTab, "variables": VariablesTab}
@@ -1618,6 +1745,7 @@ class InProcessEngine(Engine):
                 doc.named_resolver = self.inputs.part_named     # mate ends store Element names, as on the desktop
             else:
                 doc = D.DrawingDoc.from_data(data, path=path, resolver=self.inputs.drawing_shape, blobs=blobs)
+                doc.named_resolver = self.inputs.drawing_named    # dimension ends store Element names (I4.7)
         if name:
             doc.name = str(name)
         tab = self._register(kind, doc, tab, used)
@@ -1652,6 +1780,7 @@ class InProcessEngine(Engine):
         else:
             doc = D.DrawingDoc()
             doc.resolver = self.inputs.drawing_shape
+            doc.named_resolver = self.inputs.drawing_named
         if name:
             doc.name = str(name)
         tab = self._register(kind, doc, tab)

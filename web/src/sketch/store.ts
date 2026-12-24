@@ -237,7 +237,21 @@ export class SketchStore {
   cancel(): void {
     if (this.state.open) this.transport.send({ type: 'sketch.cancel' })
   }
+  /** What the drawing tools offer a spline in progress: stop it where it is, and take back its last point. Set by DrawTools while it is mounted; returns the way to unset them. */
+  private shapeHooks: { finish: () => void; undoPoint: () => boolean } | null = null
+  setShapeHooks(hooks: { finish: () => void; undoPoint: () => boolean }): () => void {
+    this.shapeHooks = hooks
+    return () => {
+      if (this.shapeHooks === hooks) this.shapeHooks = null
+    }
+  }
+  /** Finish the spline in progress as an open spline (the panel's Finish). */
+  finishShape(): void {
+    this.shapeHooks?.finish()
+  }
+  /** Undo: inside a spline in progress it takes back the last point; otherwise it is the sketch's own undo step. */
   undo(): void {
+    if (this.state.open && this.state.tool === 'spline' && this.state.drawing > 0 && this.shapeHooks?.undoPoint()) return
     if (this.state.open && this.state.view?.canUndo) this.transport.send({ type: 'sketch.undo' })
   }
   redo(): void {

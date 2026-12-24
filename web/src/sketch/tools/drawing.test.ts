@@ -467,3 +467,83 @@ describe('ending a shape without adding it', () => {
     expect(picks()).toBe(0)
   })
 })
+
+describe('the spline tool', () => {
+  const PTS: [number, number][] = [[6, 38], [16, 42], [26, 38], [36, 42], [44, 40]]
+  beforeEach(() => r.store.chooseTool('spline'))
+  const place = (n: number) => PTS.slice(0, n).forEach((p) => r.stroke(r.at(p)))
+
+  it('each commit adds a point and nothing is sent until the spline is finished', () => {
+    place(4)
+    expect(r.mode.report()!.draw.picks).toHaveLength(4)
+    expect(r.adds()).toHaveLength(0)
+    expect(r.store.getState().drawing).toBe(4)
+  })
+
+  it('Finish sends an open spline through the points placed', async () => {
+    place(5)
+    r.store.finishShape()
+    await r.flush()
+    expect(r.adds()).toHaveLength(1)
+    const m = r.adds()[0]!
+    expect(m['shape']).toBe('spline')
+    expect(m['closed']).toBeUndefined()
+    const picks = m['picks'] as number[][]
+    expect(picks).toHaveLength(5)
+    close(picks[0]!, PTS[0]!)
+    close(picks[4]!, PTS[4]!)
+    expect(r.mode.report()!.draw.picks).toHaveLength(0)
+  })
+
+  it('a second commit on the last point also finishes it open', async () => {
+    place(4)
+    r.stroke(r.at(PTS[3]!))
+    await r.flush()
+    expect(r.adds()).toHaveLength(1)
+    expect((r.adds()[0]!['picks'] as number[][]).length).toBe(4)
+    expect(r.adds()[0]!['closed']).toBeUndefined()
+  })
+
+  it('a commit on the first point closes it', async () => {
+    place(5)
+    r.stroke(r.at(PTS[0]!))
+    await r.flush()
+    expect(r.adds()).toHaveLength(1)
+    const m = r.adds()[0]!
+    expect(m['shape']).toBe('spline')
+    expect(m['closed']).toBe(true)
+    expect((m['picks'] as number[][]).length).toBe(5)
+  })
+
+  it('a commit on the first point with only two points places a third instead of closing', () => {
+    place(2)
+    r.stroke(r.at(PTS[0]!))
+    expect(r.adds()).toHaveLength(0)
+  })
+
+  it('Finish with one point sends nothing and drops it', async () => {
+    place(1)
+    r.store.finishShape()
+    await r.flush()
+    expect(r.adds()).toHaveLength(0)
+    expect(r.mode.report()!.draw.picks).toHaveLength(0)
+  })
+
+  it('undo takes back the last point; with none left it is the sketch\'s own undo', () => {
+    place(3)
+    r.store.undo()
+    expect(r.mode.report()!.draw.picks).toHaveLength(2)
+    expect(r.store.getState().drawing).toBe(2)
+    r.store.undo()
+    r.store.undo()
+    expect(r.mode.report()!.draw.picks).toHaveLength(0)
+    expect(r.sent.some((m) => m['type'] === 'sketch.undo')).toBe(false) // the fixture sketch has nothing to undo
+  })
+
+  it('shows the curve through the points and the aim as the band', () => {
+    place(3)
+    r.pen('pointerdown', r.at(PTS[3]!))
+    r.mode.update()
+    expect(r.parent.querySelectorAll('[data-kind="band"]').length).toBe(1)
+  })
+})

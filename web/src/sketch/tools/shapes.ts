@@ -1,9 +1,10 @@
 import type { Snap } from './snap'
+import { splinePoints } from '../draw'
 import type { Uv } from '../wire'
 
-/** The tools that place points: the strip's Line, Rectangle, Circle, Arc, Center arc, Polygon, Slot, Ellipse and Point; 'center_rectangle' is the Rectangle's other form. */
-export type DrawTool = 'line' | 'rectangle' | 'center_rectangle' | 'circle' | 'arc' | 'arc_center' | 'polygon' | 'slot' | 'ellipse' | 'point'
-export const DRAW_TOOLS: readonly string[] = ['line', 'rectangle', 'center_rectangle', 'circle', 'arc', 'arc_center', 'polygon', 'slot', 'ellipse', 'point']
+/** The tools that place points: the strip's Line, Rectangle, Circle, Arc, Center arc, Polygon, Slot, Ellipse, Spline and Point; 'center_rectangle' is the Rectangle's other form. */
+export type DrawTool = 'line' | 'rectangle' | 'center_rectangle' | 'circle' | 'arc' | 'arc_center' | 'polygon' | 'slot' | 'ellipse' | 'spline' | 'point'
+export const DRAW_TOOLS: readonly string[] = ['line', 'rectangle', 'center_rectangle', 'circle', 'arc', 'arc_center', 'polygon', 'slot', 'ellipse', 'spline', 'point']
 
 /**
  * The Slot's width and the Ellipse's minor radius when they are typed on the pad (null: the pen sets them, as the distance of a
@@ -31,6 +32,8 @@ export interface ShapeExtra {
   turn?: number
   /** The pad's width (Slot) or minor radius (Ellipse), when one is set. */
   fixed?: number | null
+  /** A spline whose last pick was a Commit on its first point: the curve closes. */
+  closed?: boolean
 }
 /** How many points the shape takes now: a Slot or Ellipse with its width or minor on the pad has no third point. */
 export const picksNeeded = (tool: DrawTool, fixed?: number | null): number => (PICKS[tool] === 3 && (tool === 'slot' || tool === 'ellipse') && fixed ? 2 : PICKS[tool])
@@ -47,9 +50,14 @@ export interface Pick {
 }
 
 /** How many committed points make the shape: a circle's second is its rim, an arc's third is a point it passes through. */
-export const PICKS: Record<DrawTool, number> = { line: 2, rectangle: 2, center_rectangle: 2, circle: 2, arc: 3, arc_center: 3, polygon: 2, slot: 3, ellipse: 3, point: 1 }
+/** The server's bounds on a spline's points (sketch.add: 2 to 200); a closing spline needs a third to make a loop. */
+export const SPLINE_MIN_POINTS = 2
+export const SPLINE_MAX_POINTS = 200
+export const SPLINE_MIN_CLOSED = 3
 
-const SHAPE: Record<DrawTool, string> = { line: 'line', rectangle: 'rect', center_rectangle: 'center_rect', circle: 'circle', arc: 'arc3', arc_center: 'arc_center', polygon: 'polygon', slot: 'slot', ellipse: 'ellipse', point: 'point' }
+export const PICKS: Record<DrawTool, number> = { line: 2, rectangle: 2, center_rectangle: 2, circle: 2, arc: 3, arc_center: 3, polygon: 2, slot: 3, ellipse: 3, spline: SPLINE_MAX_POINTS, point: 1 }
+
+const SHAPE: Record<DrawTool, string> = { line: 'line', rectangle: 'rect', center_rectangle: 'center_rect', circle: 'circle', arc: 'arc3', arc_center: 'arc_center', polygon: 'polygon', slot: 'slot', ellipse: 'ellipse', spline: 'spline', point: 'point' }
 
 export interface Constraint {
   type: string
@@ -90,6 +98,7 @@ export function addBody(tool: DrawTool, picks: readonly Pick[], construction = f
   }
   if (tool === 'slot') body['width'] = extra.fixed || 2 * axisDistance(picks[0]!.uv, picks[1]!.uv, picks[2]!.uv)
   if (tool === 'ellipse') body['minor'] = extra.fixed || axisDistance(picks[0]!.uv, picks[1]!.uv, picks[2]!.uv)
+  if (tool === 'spline' && extra.closed) body['closed'] = true
   if (tool === 'arc_center') body['sweep'] = arcTurn(picks, extra.turn)
   if (tool === 'polygon') {
     const { sides, mode } = extra.polygon ?? POLYGON_DEFAULT
@@ -206,6 +215,10 @@ export function rubberBand(tool: DrawTool, picks: readonly Pick[], cur: Uv, extr
       const b = picks.length === 1 ? cur : picks[1]!.uv
       if (picks.length === 1 && !extra.fixed) return [[p0, cur]]
       return [ellipseOutline(p0, b, extra.fixed || axisDistance(p0, b, cur)), [p0, b]]
+    }
+    case 'spline': {
+      const pts = [...picks.map((q) => q.uv), cur]
+      return [splinePoints(pts, extra.closed === true)]
     }
     default:
       return []

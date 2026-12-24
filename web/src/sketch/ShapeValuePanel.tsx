@@ -3,6 +3,7 @@ import { NumberPad, PadField } from '../pad/NumberPad'
 import { usePadEditor } from '../pad/usePadEditor'
 import type { ShellApi } from '../shell/ShellContext'
 import { PolygonPanel } from './PolygonPanel'
+import { SplinePanel } from './SplinePanel'
 import type { SketchStore } from './store'
 import '../dialog/dialog.css'
 import './sketch.css'
@@ -89,9 +90,9 @@ export function ShapeValuePanel({ store, kind }: { store: SketchStore; kind: Sha
   )
 }
 
-/** What the dock shows for a tool: the Polygon's panel, the Slot's or Ellipse's value, or nothing. */
-export type DockKind = 'polygon' | ShapeKind | null
-export const dockKind = (open: boolean, tool: string): DockKind => (open && (tool === 'polygon' || tool === 'slot' || tool === 'ellipse') ? tool : null)
+/** What the dock shows for a tool: the Polygon's panel, the Spline's Finish, the Slot's or Ellipse's value, or nothing. */
+export type DockKind = 'polygon' | 'spline' | ShapeKind | null
+export const dockKind = (open: boolean, tool: string): DockKind => (open && (tool === 'polygon' || tool === 'spline' || tool === 'slot' || tool === 'ellipse') ? tool : null)
 
 /**
  * Opens a drawing tool's panel in the shell's dialog area while the tool is on and closes it after, but never closes a
@@ -110,6 +111,7 @@ export class ShapeDock {
     this.shown = kind
     if (kind === null) this.api?.closeDialog()
     else if (kind === 'polygon') this.api?.openDialog('Polygon', <PolygonPanel store={store} />)
+    else if (kind === 'spline') this.api?.openDialog('Spline', <SplinePanel store={store} />)
     else this.api?.openDialog(kind === 'slot' ? 'Slot' : 'Ellipse', <ShapeValuePanel store={store} kind={kind} />)
   }
 }

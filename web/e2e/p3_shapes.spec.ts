@@ -131,14 +131,60 @@ test('with the pen a slot is two lines and two arcs round one region, and an ell
   await expect(page.getByTestId('shape-value-panel')).toHaveCount(0)
 })
 
+test('five pen points and Finish give an open spline with no region; five and a Commit on the first give one closed region', async ({ page }) => {
+  await openApp(page)
+  await openNewSketch(page, 'Top')
+  await choose(page, /^Spline/)
+  const panel = page.getByTestId('spline-panel')
+  await expect(panel).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Finish spline' })).toBeDisabled()
+
+  // five points, each a Commit on lift, then Finish: one open spline, nothing enclosed
+  const open = [[-30, 20], [-24, 25], [-18, 20], [-12, 25], [-6, 20]]
+  for (const [u, v] of open) await place(page, await screenFor(page, u!, v!))
+  await expect(page.getByTestId('spline-count')).toHaveText('5')
+  await expect(page.locator('[data-kind="band"]')).toHaveCount(0)
+  await panel.getByRole('button', { name: 'Finish spline' }).click()
+  await expect
+    .poll(async () => {
+      const { stats } = await settledSketch(page)
+      return { splines: stats.splines, regions: stats.regions }
+    })
+    .toEqual({ splines: 1, regions: 0 })
+
+  // Undo inside the tool takes back the last point
+  await place(page, await screenFor(page, -30, -10))
+  await place(page, await screenFor(page, -20, -5))
+  await expect(page.getByTestId('spline-count')).toHaveText('2')
+  await panel.getByRole('button', { name: 'Undo point' }).click()
+  await expect(page.getByTestId('spline-count')).toHaveText('1')
+  await panel.getByRole('button', { name: 'Undo point' }).click()
+  await expect(page.getByTestId('spline-count')).toHaveText('0')
+
+  // five points and a Commit on the first: a closed spline, one region
+  const loop = [[10, 0], [20, -6], [28, 2], [22, 10], [12, 8]]
+  for (const [u, v] of loop) await place(page, await screenFor(page, u!, v!))
+  await place(page, await screenFor(page, 10, 0))
+  await expect
+    .poll(async () => {
+      const { stats } = await settledSketch(page)
+      return { splines: stats.splines, regions: stats.regions }
+    })
+    .toEqual({ splines: 2, regions: 1 })
+
+  // leaving the tool takes the panel away
+  await choose(page, /^Spline/)
+  await expect(panel).toHaveCount(0)
+})
+
 test.describe('Desktop mode', () => {
   test.use({ ...desktopMode, viewport: { width: 1440, height: 900 } })
 
-  test('Polygon, Center arc, Slot and Ellipse are enabled on the sketch toolbar and choose their tools', async ({ page }) => {
+  test('Polygon, Center arc, Slot, Ellipse and Spline are enabled on the sketch toolbar and choose their tools', async ({ page }) => {
     await openApp(page)
     await openNewSketch(page, 'Top')
     const bar = page.locator('[data-strip="sketch"]')
-    for (const [name, tool] of [['Polygon', 'polygon'], ['Center arc', 'arc_center'], ['Slot', 'slot'], ['Ellipse', 'ellipse']] as const) {
+    for (const [name, tool] of [['Polygon', 'polygon'], ['Center arc', 'arc_center'], ['Slot', 'slot'], ['Ellipse', 'ellipse'], ['Spline', 'spline']] as const) {
       const b = bar.getByRole('button', { name, exact: true })
       await expect(b).toBeEnabled()
       await b.click()

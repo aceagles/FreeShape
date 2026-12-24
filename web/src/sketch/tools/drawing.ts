@@ -5,7 +5,7 @@ import type { P } from '../layout'
 import type { SketchStore } from '../store'
 import { sketchColor } from '../svg'
 import type { Uv } from '../wire'
-import { addBody, degenerate, isDrawTool, picksNeeded, rubberBand } from './shapes'
+import { addBody, degenerate, isDrawTool, picksNeeded, rubberBand, SPLINE_MIN_CLOSED, SPLINE_MIN_POINTS } from './shapes'
 import type { DrawTool, Pick, ShapeExtra } from './shapes'
 import { snapAim } from './snap'
 import type { Aim, SnapContext } from './snap'
@@ -51,6 +51,7 @@ const HINT: Record<DrawTool, string> = {
   polygon: 'Polygon: place the centre, then a corner. Set the sides in the panel.',
   slot: 'Slot: place the two end centres, then lift the pen as far from the line as the slot is wide, or type the width in the panel.',
   ellipse: 'Ellipse: place the centre and the end of the major axis, then lift the pen as far from the axis as the minor radius, or type it in the panel.',
+  spline: 'Spline: place the points the curve passes through. Tap the last point or Finish to stop; tap the first point to close it.',
   point: 'Point: place a point.',
 }
 
@@ -79,6 +80,7 @@ export class DrawTools {
   private turn = 0
   private turnAt: number | null = null
   private readonly off: () => void
+  private readonly offHooks: () => void
 
   constructor(
     private readonly host: DrawHost,
@@ -89,11 +91,13 @@ export class DrawTools {
     this.layer.dataset['testid'] = 'sketch-aim-layer'
     host.overlayParent.append(this.layer)
     this.off = store.subscribe(() => this.onStore())
+    this.offHooks = store.setShapeHooks({ finish: () => this.stopShape(), undoPoint: () => this.undoPoint() })
     this.onStore()
   }
 
   dispose(): void {
     this.off()
+    this.offHooks()
     this.layer.remove()
   }
 
@@ -161,7 +165,31 @@ export class DrawTools {
 
   /** A finger taps: with a drawing tool on it places nothing, but a tap on the last point ends the shape there. */
   tap(x: number, y: number): void {
-    if (this.active && this.onLastPoint(x, y, 'touch')) this.endShape()
+    if (this.active && this.onLastPoint(x, y, 'touch')) this.stopShape()
+  }
+
+  /** Whether a pointer at (x, y) is on the first point of a spline that has enough points to close into a loop. */
+  private onFirstPoint(x: number, y: number, kind: PickPointer): boolean {
+    const first = this.picks[0]
+    const ctx = first && this.tool === 'spline' && this.picks.length >= SPLINE_MIN_CLOSED ? this.host.context(kind) : null
+    if (!first || !ctx) return false
+    const at = ctx.toView(first.uv)
+    return Math.hypot(at.x - x, at.y - y) <= LAST_POINT_REACH[kind]
+  }
+
+  /** "Stop here": a spline with two points or more is sent open (the curve so far); any other shape in progress is dropped. */
+  private stopShape(): void {
+    if (this.tool === 'spline' && this.picks.length >= SPLINE_MIN_POINTS) this.finish('spline', this.picks, false)
+    else this.endShape()
+  }
+
+  /** Undo inside the spline tool: the last point placed goes. False when there is none to take back (the sketch's own undo runs then). */
+  private undoPoint(): boolean {
+    if (!this.active || this.tool !== 'spline' || this.picks.length === 0) return false
+    this.picks = this.picks.slice(0, -1)
+    this.store.setDrawing(this.picks.length)
+    this.host.requestRender()
+    return true
   }
 
   private anchor(): Uv | null {
@@ -196,7 +224,9 @@ export class DrawTools {
 
   private extra(): ShapeExtra {
     const { polygon, dims } = this.store.getState()
-    return { polygon, turn: this.turn, fixed: this.tool === 'slot' ? dims.width : this.tool === 'ellipse' ? dims.minor : null }
+    const aim = this.aim
+    const closing = this.tool === 'spline' && aim !== null && this.onFirstPoint(aim.at.x, aim.at.y, this.lastKind)
+    return { polygon, turn: this.turn, fixed: this.tool === 'slot' ? dims.width : this.tool === 'ellipse' ? dims.minor : null, closed: closing }
   }
 
   private dropAim(): void {
@@ -212,7 +242,8 @@ export class DrawTools {
   private commitAt(p: PenPoint, kind: PickPointer): void {
     if (this.outside(p)) return this.dropAim()
     // a click or lift on the last point placed stops the shape there, as a double click does; nothing is added
-    if (this.onLastPoint(p.x, p.y, kind)) return this.endShape()
+    if (this.onLastPoint(p.x, p.y, kind)) return this.stopShape()
+    if (this.onFirstPoint(p.x, p.y, kind)) return this.finish('spline', this.picks, true)
     const aim = this.aimAt(p, kind)
     this.aim = null
     this.host.requestRender()
@@ -234,9 +265,9 @@ export class DrawTools {
     this.finish(tool, picks)
   }
 
-  private finish(tool: DrawTool, picks: Pick[]): void {
+  private finish(tool: DrawTool, picks: Pick[], closed = false): void {
     const end = picks[picks.length - 1]!
-    const extra = this.extra()
+    const extra = { ...this.extra(), closed }
     this.turnAt = null
     this.turn = 0
     this.sent++

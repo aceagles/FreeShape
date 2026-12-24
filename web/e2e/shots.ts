@@ -4034,3 +4034,23 @@ shots.push({
   steps: fillFourEdges,
   after: (page) => dropFixture(page.request),
 })
+
+
+shots.push(
+  {
+    name: 'sketch-spline-progress',
+    mock: 'dialog', // the Spline tool with four points placed and the pen down on a fifth: the curve through them as the band, the panel with the point count and Finish
+    steps: async (page) => {
+      await drawingWith(page, /^Spline/)
+      for (const [u, v] of [[-30, 10], [-22, 16], [-14, 8], [-6, 16]]) await place(page, await screenFor(page, u!, v!))
+      const aim = await screenFor(page, 2, 8)
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 10, x: aim.x - 12, y: aim.y },
+        { phase: 'move', kind: 'pen', id: 10, ...aim },
+      ])
+      await page.locator('[data-kind="band"]').first().waitFor({ state: 'attached' })
+      await page.getByTestId('spline-panel').waitFor()
+    },
+    after: closeAllDiscard,
+  },
+)

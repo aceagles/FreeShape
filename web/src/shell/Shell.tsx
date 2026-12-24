@@ -203,7 +203,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const dismissSaved = useCallback(() => setSavedNote(null), [])
   // the feature dialog open over the panel (the dialog area is its own: it carries Cancel and Accept), and the preview it drew
   const [editing, setEditing] = useState<{ tab: string; id: string; name: string; create?: { type: string; picks: Pick[]; params?: Record<string, unknown> } } | null>(null)
-  const [preview, setPreview] = useState<(PreviewState & { feature: string }) | null>(null)
+  const [preview, setPreview] = useState<(PreviewState & { feature: string; tab: string }) | null>(null)
   // the model the open dialog picks against (card F3): drawn while the dialog is open, with its preview as a ghost over it
   const [dialogBase, setDialogBase] = useState<StudioOutputs | null>(null)
   // after Accept the preview stays drawn until the revision it made arrives, so the view does not flash the old model
@@ -468,7 +468,8 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   // where this tab's canvases fetch their pictures (card I12.5); the same function while the tab is, so the textures are kept
   const canvasDoc = doc?.id ?? null
   const canvasImages = useMemo(() => (canvasDoc !== null && currentTab !== null ? (blob: string) => fetchCanvasImage(canvasDoc, currentTab, blob, client) : null), [canvasDoc, currentTab, client])
-  const showPreview = preview !== null && (editingHere !== null || (holdUntil !== null && (studio?.revision ?? 0) < holdUntil))
+  // the preview is its dialog's tab's: `holdUntil` is a revision of that tab, and another Part Studio (a new one starts at 0) must not draw it
+  const showPreview = preview !== null && preview.tab === currentTab && (editingHere !== null || (holdUntil !== null && (studio?.revision ?? 0) < holdUntil))
   // while a dialog is open the view draws its base (what picks resolve against) and the preview as a ghost over it;
   // until the base has arrived, and after Accept, the preview itself is drawn as before
   const base = editingHere !== null && dialogBase !== null && dialogBase.tab === editingHere.tab ? dialogBase : null
@@ -1129,7 +1130,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
                 outputs={drawn}
                 base={base}
                 revision={studio?.revision ?? null}
-                onPreview={(p) => setPreview(p === null ? null : { ...p, feature: editingHere.id })}
+                onPreview={(p) => setPreview(p === null ? null : { ...p, feature: editingHere.id, tab: editingHere.tab })}
                 onBase={setDialogBase}
                 onDone={endEdit}
               />

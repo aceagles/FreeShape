@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QLineEdit
 from .. import kernel as K
 from .. import features as F
 from ..sketch import Sketch, ORIGIN, DIMENSIONS, CONSTRAINT_LABELS
+from ..sketch_drag import SketchDrag
 from . import theme
 from . import boxsel
 from .icons import CONSTRAINT_GLYPHS
@@ -858,7 +859,6 @@ class Sketcher:
             d["orig"] = self.sk.to_dict()
         sk = self.sk
         kind, i = d["kind"], d["id"]
-        delta = uv - d["start"]
         if kind == "constraint" and sk.points.get(self._resolve_pick(i)) is not None \
                 and (self._constraint(i) or {}).get("type") not in DIMENSIONS:
             kind, i = "point", self._resolve_pick(i)   # a point's badge (e.g. the "M" of a midpoint) drags the point
@@ -868,36 +868,12 @@ class Sketcher:
                     sk.place_dim(c, uv)
             self.on_change(False)
             return
-        # restore original then apply the drag delta (avoids drift)
-        base = Sketch.from_dict(d["orig"])
-        sk.points = base.points
-        for eid, ent in base.entities.items():
-            if eid in sk.entities and "r" in ent:
-                sk.entities[eid]["r"] = ent["r"]
-        weights = {}
-        if kind == "point":
-            if i == ORIGIN:
-                return
-            sk.points[i] = (np.array(base.points[i]) + delta).tolist()
-            weights = {(i, 0): 1e3, (i, 1): 1e3}
-        elif kind == "entity":
-            ent = sk.entities[i]
-            if ent["type"] == "circle":
-                c = np.array(base.points[ent["c"]])
-                ent["r"] = float(max(np.linalg.norm(uv - c), 1e-3))
-                weights = {(i, "r"): 1e3}
-            else:
-                for pid in sk.entity_points(i):
-                    if pid == ORIGIN:
-                        continue
-                    sk.points[pid] = (np.array(base.points[pid]) + delta).tolist()
-                    weights[(pid, 0)] = 1e3
-                    weights[(pid, 1)] = 1e3
-        sk.solve_drag(Sketch.from_dict(d["orig"]), weights)   # #77: riders come along; base shares sk.points
-        if not sk.status.get("ok", True):
-            # couldn't satisfy constraints with the dragged geometry there: fall back to the original
-            sk.points = Sketch.from_dict(d["orig"]).points
-            sk.solve()
+        if kind == "point" and i == ORIGIN:
+            return
+        if d.get("solver") is None:
+            d["solver"] = SketchDrag(Sketch.from_dict(d["orig"]), kind, i, d["start"])
+        d["solver"].move(uv)                       # FS-78: as near the pointer as the constraints let it (sketch_drag.py)
+        d["solver"].result(sk)
         self.on_change(False)
 
     def _box_pick(self, vp, box, additive):

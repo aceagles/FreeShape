@@ -44,11 +44,14 @@ Routes (an exact table; no part of a request is ever joined to a file path):
     POST /documents/<id>/tabs/<tab>/measure    body: {"picks": [pick, ...]}; reply {"document", "tab", "revision",
                                 "measure": null or {"title", "rows", "line"}} (F38; see "Measure" below)
     POST /documents/<id>/tabs/<tab>/import[?name=<file>&new_tab=1]  body: the STEP or BREP bytes (application/octet-stream,
-                                up to MAX_UPLOAD, this route only); one add_feature of an import feature (I11.1); reply
+                                up to MAX_UPLOAD, 256 MiB, this route only); one add_feature of an import feature
+                                (I11.1); reply
                                 {"document", "tab", "feature", "parts", "rebuilt", "tabs"}; 415 not STEP/BREP, 413, 423;
                                 or the body {"root", "entry"} (application/json): the entry of a file root (I11.2)
     GET  /files                                the file roots: {"roots": [{"name", "files", "max_upload"}],
-                                "export_roots": [{"name", "max_bytes"}]} (I11.2, I11.13; see "File roots" below)
+                                "max_upload", "export_roots": [{"name", "max_bytes"}]} (I11.2, I11.13; see "File roots"
+                                below); "max_upload" is MAX_UPLOAD, the most an upload from a device may be (each root
+                                repeats it for older clients; it is not a limit on the root's own files)
     GET  /files/<root>[?dir=<folder>&q=<words>&offset=&limit=]  one folder of the root, or the search results
     POST /files/<root>/rescan                  rebuild the root's index; reply {"root", "files"}
     GET  /documents/<id>/archive[?save=1]      the Document's saved folder as one .fsdoc download (I11.5; see "Archive"
@@ -97,7 +100,8 @@ JPEG on a plane; the image is a blob of the Part Studio.
   POST /documents/<id>/tabs/<tab>/images?name=<file name>   body: the image (application/octet-stream, at most
                          MAX_IMAGE = 20 MiB, Content-Length required; X-Client-Id required: the upload belongs to that
                          client). 200 {"document", "tab", "blob": sha256 hex, "filename", "format": "png" | "jpeg",
-                         "pixels": [w, h], "width", "height"} (the default size in mm: the pixels at the image's own
+                         "pixels": [w, h], "width", "height"} (all as shown, an Exif quarter turn applied; the default
+                         size in mm: the pixels at the image's own
                          resolution, else 96 dpi). The bytes are held among the tab's blobs (engine request hold_blob):
                          nothing is edited, no revision moves; they are written on a save only if a canvas names them.
                          415 unless the body starts as a whole PNG or JPEG (the message says what the file is), 413 over
@@ -365,6 +369,8 @@ The answer goes to the sending socket only. A message with an unknown field, a v
 sketch cannot take is answered with
     {"type": "error", "id", "for": <the message type>, "message": a sentence naming the field}
 and changes nothing; the socket stays open. A step that is refused leaves the sketch and its undo stack as they were.
+Each refusal is one line in the server log, "sketch refused: tab <tab> sketch <feature id, or name of a new one>:
+<message type>: <reason>" (a refused sketch.drag.move is left out: a drag sends many a second).
   sketch.open   {"type": "sketch.open", "document", "tab", "feature": id}  an existing sketch feature of a Part Studio, or
                 {"type": "sketch.open", "document", "tab", "plane": ref}   a new sketch on a plane reference, as a sketch's
                 "plane" param stores it: {"kind": "std", "name": "Top" | "Front" | "Right"}, {"kind": "plane", "fid"}
@@ -378,7 +384,15 @@ and changes nothing; the socket stays open. A step that is refused leaves the sk
                            "constraints": {id: "ok" | "conflicting"}} (sketch_session.status_of);
                   frame    {"origin", "xdir", "ydir", "normal"} and edges [{"pick", "points", "height"}]: the engine's
                            sketch_frame (contract.Engine.sketch_frame, I7.1);
-                  revision the tab's revision when it opened; name "Sketch <n>" for a new sketch.
+                  revision the tab's revision the frame and the edges were read at; name "Sketch <n>" for a new
+                           sketch.
+  sketch.frame  a push, never asked for (FS-78): {"type": "sketch.frame", "document", "tab", "feature", "frame", "edges",
+                "revision"}, sent to the sockets of the client whose sketch is open on `tab` after every rebuild of
+                that tab (an edit by any client, undo, redo, recover, a save that commits the open sketch). `frame`,
+                `edges` and `revision` replace the ones sketch.opened gave: the edges are numbered by the model as it
+                is, so a pick from an older list would name another edge, or none. The sketch, its undo stack and a
+                drag in progress are untouched. When the engine cannot give the frame any more (the sketch's plane
+                or feature is gone) nothing is sent, the server logs it, and the session keeps what it had.
   sketch.add    {"type": "sketch.add", "shape", "picks", "construction"?, "radius"?, "sweep"?, "constraints"?}
                 shape "point" (1 pick), "line" (start, end), "rect" (corner, opposite corner), "center_rect" (centre,
                 corner), "circle" (centre, and "radius"), "arc3" (start, end, a point it passes through: a clockwise
@@ -393,8 +407,8 @@ and changes nothing; the socket stays open. A step that is refused leaves the sk
                 Each of these four answers {"type": "sketch.changed", "document", "tab", "feature", "name", "plane",
                 "sketch", "status", "can_undo", "can_redo"}, the whole sketch after the step's solve; sketch.add adds
                 "made": {"points": [point id per pick], "entities": [ids the builder returned]}.
-  sketch.state  {"type": "sketch.state"}  answers {"type": "sketch.state"} with the fields of sketch.opened but
-                "revision" (a client that reconnected asks for it).
+  sketch.state  {"type": "sketch.state"}  answers {"type": "sketch.state"} with the fields of sketch.opened, the
+                frame, edges and revision as the newest sketch.frame gave them (a client that reconnected asks for it).
   sketch.commit {"type": "sketch.commit"}  writes the sketch through the normal edit path: replace_feature (an
                 existing sketch) or add_feature (a new one, at the rollback bar), so the `changed` push and the revision
                 are an edit's; the regions and names come from the rebuild. Answer {"type": "sketch.committed",
@@ -407,16 +421,16 @@ Dragging in a sketch (I7.4; Sketcher.mouse_drag is the model). The sketch stays 
 is one undo step. Other steps, undo, redo and commit are refused while one is open.
   sketch.drag.begin {"type": "sketch.drag.begin", "point": id | "entity": id, "at": [u, v]}  start dragging a point
                 (not the origin) or an entity (a circle's radius follows `at`; a line or arc moves by its points) from
-                `at`, sketch coordinates. Answer {"type": "sketch.drag.begun"}.
-  sketch.drag.move  {"type": "sketch.drag.move", "at": [u, v], "t"?: number}  put the items at their place at the
-                start plus the offset from the start, weight them heavily and solve, starting from the last move that
-                solved; a move that does not solve in one go is walked towards `at` in smaller steps (FS-78). `t` is
-                the client's send time. The answer {"type": "sketch.drag.moved", "t": echoed, "solve_ms": the server's
-                solve time, "points": {id: [u, v]}, "radii": {entity id: r}, "held": bool} comes from a solve off the
-                event loop; `held` is true when the constraints would not let the items reach `at`, and the furthest
-                place they reached is returned (the original when they reached nowhere). Latest wins: a move that arrives
-                while one is solving replaces any waiting move, and the replaced move gets no answer. The sketch itself
-                is unchanged until the end.
+                `at`, sketch coordinates. Answer {"type": "sketch.drag.begun", "follow"} (see the next message).
+  sketch.drag.move  {"type": "sketch.drag.move", "at": [u, v], "t"?: number}  move the item by the offset from the
+                start, or as near to that as the constraints let it, with what is joined to it (FS-78,
+                freeshape/sketch_drag.py). `t` is the client's send time. The answer {"type": "sketch.drag.moved", "t":
+                echoed, "at": echoed, "solve_ms": the server's solve time, "points": {id: [u, v]}, "radii": {entity id:
+                r}, "held": bool, "follow": {"points": {id: [du/dx, dv/dx, du/dy, dv/dy]}, "radii": {id: [dr/dx,
+                dr/dy]}}} comes from a solve off the event loop; `held` is true when the item is not where the pointer
+                has it; `follow` is how far everything moves per mm the pointer goes on from `at`, to draw the next moves
+                before their answers. Latest wins: a move that arrives while one is solving replaces any waiting move,
+                and the replaced move gets no answer. The sketch itself is unchanged until the end.
   sketch.drag.end   {"type": "sketch.drag.end", "cancel"?: bool}  waits for the waiting move to be solved, then keeps
                 the last solved result as one undo step and answers sketch.changed (as the steps above); a drag
                 that never got anything to move, or left everything where it was, adds no step; `cancel` drops the result.
@@ -466,8 +480,11 @@ dimension as its "expr", as the desktop does.
   sketch.trim   {"type": "sketch.trim", "entity": an entity's id, "at": [u, v]}  remove the piece under `at` as the
                 desktop's Trim tool (sketch_ops.trim): a line is cut back to its neighbouring crossings with other lines,
                 circles and arcs; a circle or arc goes whole. made {"removed": id, "made": [ids of the lines left]}.
-  sketch.use_edge {"type": "sketch.use_edge", "pick": {"part", "index"}: an `edges[].pick` of sketch.opened,
-                "construction"?: bool (default true)}  bring a model edge in as fixed geometry through the engine's
+  sketch.use_edge {"type": "sketch.use_edge", "pick": {"part", "index"}: an `edges[].pick` of sketch.opened or of
+                the newest sketch.frame, "construction"?: bool (default true), "revision"?: the `revision` that came
+                with that edge list}  With "revision", a pick whose list is older than the tab is refused (an error
+                naming "pick") instead of being read against the new numbers; the sketch.frame with the new list is
+                on its way or already there. Bring a model edge in as fixed geometry through the engine's
                 project_edge, with its reference stored as `src` so it follows the part (the desktop's Use tool). An
                 edge that is neither straight nor circular on the plane is an error. An edge already in the sketch is
                 not added again (no step; "construction" given sets the flag of the one there). made {"entity": id
@@ -529,13 +546,16 @@ to a path (`dir` is looked up in the index's folders, files are reached by opaqu
                          "licence", "authors" and "url" are as the root's manifest.csv wrote them, or null.
   POST /files/<root>/rescan  body {}; rebuilds the index; {"root", "files"}
   POST .../tabs/<tab>/import with {"root", "entry"}: the entry's file is read through the index (409 if it is no longer a
-                         regular file inside the root, 413 over MAX_UPLOAD, 404 for an unknown root or entry) and imported
-                         as an upload named after the file; `new_tab` works as for an upload.
+                         regular file inside the root, 404 for an unknown root or entry) and imported
+                         as an upload named after the file; `new_tab` works as for an upload. MAX_UPLOAD does not apply:
+                         the file is on the server already. The one size refusal (413, from the file's size, before it
+                         is read) is MAX_ROOT_IMPORT, 2 GiB, the largest imported file a Document can read back.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import errno
 import gzip
 import json
@@ -552,6 +572,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import autosave as AS
+from . import blobstore
 from . import doc_lock
 from . import export_roots as ER
 from . import file_roots as FR
@@ -986,8 +1007,11 @@ class _Open:
         raise DocumentLocked(self.id, state["holder"])
 
 
-MAX_UPLOAD = 64 * 1024 * 1024   # the body limit of POST .../import alone (the component library's largest file is 52 MB)
-UPLOAD_DEADLINE = 120.0         # seconds for the whole body of that upload
+MAX_UPLOAD = 256 * 1024 * 1024  # the body limit of a STEP or BREP uploaded to POST .../import, that route alone
+UPLOAD_DEADLINE = 300.0         # seconds for the whole body of that upload (as ARCHIVE_DEADLINE: the same size)
+# A file root's entry imported by {root, entry} is not an upload (the file is on the server already), so MAX_UPLOAD
+# does not apply. The one limit left is the largest imported file a Document can read back from its blobs.
+MAX_ROOT_IMPORT = blobstore.IMPORT_MAX_BYTES
 _IMPORT_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/tabs/([A-Za-z0-9_-]{1,64})/import$")
 MAX_ARCHIVE = 256 * 1024 * 1024     # the body limit of POST /documents/archive (I11.5), the other one besides MAX_UPLOAD
 ARCHIVE_DEADLINE = 300.0        # seconds for the whole body of that upload
@@ -2133,7 +2157,9 @@ class _Server:
         the Part Studio `tab`, or of a new Part Studio named after the file with new_tab=1. 200 {"document", "tab",
         "feature": {"id", "name", "error"}, "parts": [{"id", "name"}], "rebuilt", "tabs"}. 415 unless the body starts
         with ISO-10303-21; (STEP) or DBRep_DrawableShape (BREP); 413 over MAX_UPLOAD, from the Content-Length, before
-        any of it is read; 423 on a read-only Document. `name` is shown only (see `step_import.clean_file_name`).
+        any of it is read (the text gives both sizes in MiB and says a bigger file goes through a file root); 423 on
+        a read-only Document. `name` is shown only (see `step_import.clean_file_name`). A file root's entry is held to
+        MAX_ROOT_IMPORT instead, never to MAX_UPLOAD.
         On an Assembly tab (I11.6) the body is a STEP file only: one `insert_step` edit, one instance per solid, one
         undo step; 200 {"document", "tab", "rebuilt", "tabs", "instances": [{"id", "name"}]}; 400 with new_tab=1,
         415 for a body that is not STEP (BREP too), 400 for a STEP that cannot be read or has no solid."""
@@ -2160,7 +2186,7 @@ class _Server:
                 return self._fail(400, "Content-Length is not a number")
             n = int(raw)
             if n > MAX_UPLOAD:
-                return self._fail(413, f"body over {MAX_UPLOAD} bytes")
+                return self._fail(413, self._upload_too_big(n))
 
         def check():                                                 # refused before the body is read
             d.check_writable()
@@ -2173,7 +2199,7 @@ class _Server:
         name = request.query.get("name")
         if by_ref:
             try:
-                name, data = await self._off_loop(root.read, eid, MAX_UPLOAD)
+                name, data = await self._off_loop(root.read, eid, MAX_ROOT_IMPORT)
             except FR.FileRootError as e:
                 return self._fail(e.status, str(e))
         else:
@@ -2190,17 +2216,23 @@ class _Server:
             return self._fail(415, "an Assembly takes a STEP file (ISO-10303-21;) only")
         fname = step_import.clean_file_name(name, fmt)
         client, _ = self._edit_meta(request.headers.get("X-Client-Id"), None)
+        # The edit carries the file as base64 text. The bytes are let go of first, and the encoder's own bytes before
+        # the edit runs, so only the text (4/3 of the file) is held here while the engine works.
+        text = base64.b64encode(data)
+        del data
+        text = text.decode("ascii")
         if kind == "assembly":                                       # I11.6: the solids become instances
-            return await self._import_step_into_assembly(d, tab, fname, data, client)
+            return await self._import_step_into_assembly(d, tab, fname, text, client)
         if new_tab == "1":
             if len(d.tab_ids) >= MAX_TABS:
                 return self._fail(409, f"a Document holds at most {MAX_TABS} tabs")
             stem = os.path.splitext(fname)[0]
             tab, _ = await self._tabs_changed(d, lambda: d.session.add_tab("studio", stem))
         before = await self._in_session(d, lambda: d.session.outputs(tab))
-        feature = step_import.import_feature(fname, data)
-        del data
+        feature = step_import.import_feature_base64(fname, text)
+        del text
         rebuilt = await self._edit(d, tab, {"op": "add_feature", "feature": feature}, client, None)
+        del feature
         after, tabs = await self._in_session(d, lambda: (d.session.outputs(tab), self._tab_view(d)))
         seen = {f.id for f in before.features}
         made = next((f for f in after.features if f.id not in seen), None)
@@ -2210,14 +2242,20 @@ class _Server:
             "feature": None if made is None else {"id": made.id, "name": made.name, "error": made.error},
             "parts": [{"id": p.id, "name": p.name} for p in after.parts if p.id not in held]})
 
-    async def _import_step_into_assembly(self, d, tab, fname, data, client):
-        """The Assembly branch of `_import` (I11.6): one `insert_step` edit carrying the bytes (base64, inside the
-        engine only; the HTTP body was octet-stream, so MAX_BODY does not apply). A refused edit changes nothing."""
-        import base64
+    def _upload_too_big(self, n):
+        """The 413 text for an uploaded file of `n` bytes: both sizes in MiB, and where a bigger file goes."""
+        where = ("A bigger file can be imported from a server folder (Component library)." if self.file_roots else
+                 "A bigger file can be imported from a server folder: start serve with --file-root NAME=PATH.")
+        return (f"the file is {FR.size_text(n)}; an upload can be at most {FR.size_text(MAX_UPLOAD)}. {where}")
+
+    async def _import_step_into_assembly(self, d, tab, fname, text, client):
+        """The Assembly branch of `_import` (I11.6): one `insert_step` edit carrying the file as base64 `text` (inside
+        the engine only; the HTTP body was octet-stream, so MAX_BODY does not apply). A refused edit changes nothing."""
         before = await self._in_session(d, lambda: d.session.outputs(tab))
-        edit = {"op": "insert_step", "data": base64.b64encode(data).decode(), "filename": fname}
-        del data
+        edit = {"op": "insert_step", "data": text, "filename": fname}
+        del text
         rebuilt = await self._edit(d, tab, edit, client, None)      # a refusal is the usual 400
+        del edit
         after, tabs = await self._in_session(d, lambda: (d.session.outputs(tab), self._tab_view(d)))
         held = {i.id for i in before.instances}
         return self._json(200, {
@@ -2288,7 +2326,7 @@ class _Server:
         key = await self._in_session(d, lambda: d.session.hold_blob(tab, data))
         del data
         width, height = info.default_size_mm()
-        made = {"filename": filename, "format": info.format, "pixels": [info.width, info.height],
+        made = {"filename": filename, "format": info.format, "pixels": list(info.shown_pixels()),
                 "width": width, "height": height}
         table = self._client_images(client, make=True)
         mine = table.setdefault((d.id, tab), {})
@@ -2491,7 +2529,7 @@ class _Server:
             for r in self.file_roots.values():
                 index = await self._off_loop(r.index)
                 roots.append({"name": r.name, "files": len(index.items), "max_upload": MAX_UPLOAD})
-            return self._json(200, {"roots": roots, "export_roots": [
+            return self._json(200, {"roots": roots, "max_upload": MAX_UPLOAD, "export_roots": [
                 {"name": r.name, "max_bytes": MAX_EXPORT_SAVE} for r in self.export_roots.values()]})
         root = self._file_root(_FILES_PATH.match(request.raw_path.split("?", 1)[0]).group(1))
         if root is None:
@@ -2944,6 +2982,8 @@ class _Server:
         if sig != d.tabs_sig:
             d.tabs_sig = sig
             await self._broadcast({"type": "tabs", "document": d.id, "tabs": tabs}, d)
+        if changed.get("rebuilt"):
+            await self._refresh_sketch_frames(d, changed["rebuilt"])
 
     async def _broadcast(self, message, d):
         """`message` as JSON text to every socket subscribed to Document `d`; one that is slow or dead is dropped."""
@@ -3162,6 +3202,7 @@ class _Server:
             await self._push(ws, {"type": "error", "id": ident, "for": kind, "document": e.document,
                                   "message": str(e), "locked": True, "holder": e.holder})
         except (self.session_error, SketchError) as e:
+            self._log_refused(client, kind, e)
             await self._push(ws, {"type": "error", "id": ident, "for": kind[:40], "message": str(e)})
         except Exception as e:                                   # noqa: BLE001
             _log(f"sketch message {_clean(kind, 40)}: {type(e).__name__}: {_clean(str(e), 300)}")
@@ -3169,6 +3210,18 @@ class _Server:
         else:
             if out is not None:                                  # a drag move is answered by its solve, later
                 await self._push(ws, {**out, "id": ident})
+
+    def _log_refused(self, client, kind, error):
+        """One log line for a sketch message that was refused: the tab, the sketch (its feature id, or its name
+        while it is new), the message type and the reason. A drag sends many moves a second, so a refused move
+        is left out."""
+        if kind == "sketch.drag.move":
+            return
+        entry = self.clients.get(client)
+        sk = entry.data.get("sketch") if entry is not None else None
+        where = "no sketch open" if sk is None else \
+            f"tab {_clean(str(sk.tab), 64)} sketch {_clean(str(sk.feature or sk.name), 64)}"
+        _log(f"sketch refused: {where}: {_clean(str(kind), 40)}: {_clean(str(error), 300)}")
 
     MAX_SKETCHES = 64                                            # sketch sessions open on this server at once
 
@@ -3179,7 +3232,7 @@ class _Server:
                       "sketch.cancel": set(), "sketch.constrain": {"tool", "picks"}, "sketch.unconstrain": {"constraint"},
                       "sketch.fits": {"selection"}, "sketch.dimension": {"picks", "pos", "kind", "value"},
                       "sketch.dimension.set": {"constraint", "value", "pos"}, "sketch.fillet": {"point", "radius"},
-                      "sketch.trim": {"entity", "at"}, "sketch.use_edge": {"pick", "construction"},
+                      "sketch.trim": {"entity", "at"}, "sketch.use_edge": {"pick", "construction", "revision"},
                       "sketch.mirror": {"ids", "line", "preview"},
                       "sketch.linear_pattern": {"ids", "line", "at", "count", "spacing", "floor", "preview"},
                       "sketch.circular_pattern": {"ids", "centre", "count", "angle", "preview"},
@@ -3224,12 +3277,18 @@ class _Server:
             if d is None:
                 raise SketchError("the sketch's Document is not open")
 
+            seen = body.pop("revision", None)                    # the revision of the edge list the pick is from
+            if seen is not None and (isinstance(seen, bool) or not isinstance(seen, int)):
+                raise SketchError("revision: must be a whole number (the revision of the edges the pick is from)")
+
             def project():
                 with sk.lock:
                     if sk.committing:
                         raise SketchError("the sketch is being committed")
                     sk._not_dragging()
                     pick, plane = sk.use_edge_pick(body), sk.plane
+                if seen is not None and seen != d.revisions.get(sk.tab):
+                    raise SketchError("pick: the model has changed since this edge was shown; pick the edge again")
                 return d.session.project_edge(sk.tab, plane, pick)
             got = await self._in_session(d, project)
 
@@ -3285,9 +3344,8 @@ class _Server:
                 with sk.lock:
                     if sk.committing:
                         raise SketchError("the sketch is being committed")
-                    sk.drag_begin(body)
-            await self._off_loop(begin)
-            return {"type": "sketch.drag.begun"}
+                    return sk.drag_begin(body)
+            return {"type": "sketch.drag.begun", **await self._off_loop(begin)}
         if kind == "sketch.drag.move":
             if sk.drag is None:
                 raise SketchError("no drag is in progress")
@@ -3336,7 +3394,53 @@ class _Server:
     @staticmethod
     def _sketch_full(sk):
         with sk.lock:
-            return {**sk.view(), "frame": sk.frame, "edges": sk.edges}
+            return {**sk.view(), "frame": sk.frame, "edges": sk.edges, "revision": sk.frame_revision}
+
+    @classmethod
+    def _take_frame(cls, sk, frame, revision):
+        """Give sketch `sk` what the engine's sketch_frame answered at tab revision `revision`: the plane's frame,
+        the model edges a pick names, and the variables an expression may use. All three depend on the model."""
+        took = {k: [float(x) for x in frame[k]] for k in ("origin", "xdir", "ydir", "normal")}
+        edges = cls._json_plain(frame["edges"])
+        variables = {k: v for k, v in dict(frame.get("variables") or {}).items()
+                     if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool)}
+        with sk.lock:
+            sk.frame, sk.edges, sk.variables, sk.frame_revision = took, edges, variables, revision
+
+    async def _refresh_sketch_frames(self, d, rebuilt, only=None):
+        """FS-78. The tabs `rebuilt` of Document `d` have a new revision: every sketch open on one of them gets the
+        engine's sketch_frame again (the model edges are numbered by the model as it is now, so a list from before
+        would name other edges, or none), and its client is sent
+            {"type": "sketch.frame", "document", "tab", "feature", "frame", "edges", "revision"}.
+        The sketch itself, its undo stack and a drag in progress are untouched. A sketch that is being committed
+        is left out (its session ends, or `_save_open_sketches` asks for it by `only` once the commit is done). A
+        frame the engine cannot give any more (the sketch's plane or feature is gone) is logged and the sketch
+        keeps what it had."""
+        for c in self.clients.ids():
+            entry = self.clients.get(c)
+            sk = entry.data.get("sketch") if entry is not None else None
+            if sk is None or sk.document != d.id or sk.tab not in rebuilt:
+                continue
+            if (sk is not only) if only is not None else sk.committing:
+                continue
+
+            def work(sk=sk):
+                frame = d.session.sketch_frame(sk.tab, sk.feature if sk.feature is not None else sk.plane)
+                return frame, d.revisions.get(sk.tab)
+            try:
+                frame, revision = await self._in_session(d, work)
+                self._take_frame(sk, frame, revision)
+            except Exception as e:                               # noqa: BLE001  (the edit itself is done and answered)
+                _log(f"sketch frame not refreshed: tab {_clean(str(sk.tab), 64)} sketch "
+                     f"{_clean(str(sk.feature or sk.name), 64)}: {type(e).__name__}: {_clean(str(e), 300)}")
+                continue
+            if entry.data.get("sketch") is not sk:
+                continue                                         # cancelled or committed meanwhile
+            message = {"type": "sketch.frame", "document": d.id, "tab": sk.tab, "feature": sk.feature,
+                       "frame": sk.frame, "edges": sk.edges, "revision": revision}
+            for ws, owner in list(self._sockets.items()):
+                if owner == c and d.id in self._subs.get(ws, ()):
+                    await self._push(ws, message)
 
     @classmethod
     def _json_plain(cls, x):
@@ -3404,16 +3508,13 @@ class _Server:
                 while f"Sketch {n}" in names:
                     n += 1
                 sk = SketchSession(d.id, tab, None, plane, None, name=f"Sketch {n}")
-            sk.frame = {k: [float(x) for x in frame[k]] for k in ("origin", "xdir", "ydir", "normal")}
-            sk.edges = self._json_plain(frame["edges"])
-            sk.variables = {k: v for k, v in dict(frame.get("variables") or {}).items()
-                            if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool)}
+            self._take_frame(sk, frame, d.revisions.get(tab))
             return sk, d.revisions.get(tab)
-        sk, revision = await self._in_session(d, work)
+        sk, _ = await self._in_session(d, work)
         if entry.data.get("sketch") is not None:                 # another socket of this client opened one meanwhile
             raise SketchError("a sketch is already open for this client; commit or cancel it first")
         entry.data["sketch"] = sk
-        return {"type": "sketch.opened", **await self._off_loop(self._sketch_full, sk), "revision": revision}
+        return {"type": "sketch.opened", **await self._off_loop(self._sketch_full, sk)}
 
     async def _sketch_commit(self, entry, sk, client):
         from .sketch_session import SketchError
@@ -3483,6 +3584,7 @@ class _Server:
                     stored = await self._in_session(d, lambda: d.session.sketch_feature(sk.tab, fid))
                     with sk.lock:
                         sk.feature, sk.stored = fid, stored
+                await self._refresh_sketch_frames(d, [sk.tab], only=sk)     # the commit rebuilt what follows it
             except DocumentLocked:
                 raise
             except (SketchError, self.session_error) as e:

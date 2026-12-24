@@ -39,7 +39,7 @@ def test_without_the_width_dimension_a_corner_moves_along_the_free_direction_onl
     s, corner = _rect(("v",))
     s.drag_begin({"point": corner, "at": [40, 30]})
     out = s.drag_move({"at": [48, 37]})
-    assert out["held"] is False
+    assert out["held"] is True                                                  # it is not where the pointer is
     assert out["points"][corner] == pytest.approx([48.0, 30.0], abs=1e-2)       # x follows, y does not
     assert out["solve_ms"] > 0
     s.drag_end()

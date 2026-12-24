@@ -154,6 +154,21 @@ def test_read_refuses_a_file_that_grew_over_the_limit_after_indexing(tmp_path):
     assert r.read(eid, 5000)[1].endswith(b"x" * 2000)
 
 
+def test_read_without_a_limit_takes_a_file_of_any_size_and_a_refusal_says_both_sizes_in_mib(tmp_path):
+    r, idx, root, out = _index(tmp_path)
+    eid = idx.by_rel["top.step"].id
+    size = 65 * 1024 * 1024                                         # over the 64 MiB that serve once passed here
+    with open(os.path.join(root, "top.step"), "ab") as fh:
+        fh.truncate(size)
+    name, data = r.read(eid)
+    assert name == "top.step" and len(data) == size and data.startswith(STEP)
+    del data
+    with pytest.raises(FR.FileRootError) as e:
+        r.read(eid, 64 * 1024 * 1024)
+    assert e.value.status == 413 and str(e.value) == "the file is 65 MiB; the most that can be imported is 64 MiB"
+    assert FR.size_text(70_200_000) == "66.9 MiB" and FR.size_text(256 * 2 ** 20) == "256 MiB"
+
+
 def test_a_manifest_that_is_a_link_out_of_the_root_is_ignored(tmp_path):
     root, out = make_root(tmp_path)
     os.remove(os.path.join(root, "manifest.csv"))

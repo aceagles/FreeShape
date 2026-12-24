@@ -13,6 +13,17 @@ const HAS_ARROWS: ReadonlySet<string> = new Set(['extrude', 'plane'])
 /** The types that ask for a preview as soon as they open: those with arrows, and a Canvas, whose preview is the picture itself (card I12.5). */
 const PREVIEW_ON_OPEN: ReadonlySet<string> = new Set([...HAS_ARROWS, 'canvas'])
 
+/**
+ * Whether a dialog's feature takes material away (FS-78; the server's dialog_schema.removes_material): a Hole, a Boolean Subtract
+ * or Intersect, or a feature whose op is Remove or Intersect. Its preview carries the red ghost of what it cuts, so it previews on
+ * open as the desktop does: a cut sits inside the solid and is not seen otherwise.
+ */
+export function removesMaterial(type: string, values: Readonly<Record<string, { value: unknown } | undefined>>): boolean {
+  const op = values['op']?.value
+  if (type === 'hole') return true
+  return (type === 'boolean' ? ['subtract', 'intersect'] : ['remove', 'intersect']).includes(String(op))
+}
+
 /** The model a dialog's update produced, drawn in place of the committed one. */
 export interface PreviewState {
   outputs: StudioOutputs
@@ -239,13 +250,19 @@ export function useFeatureDialog({ store, documentId, documentName, tab, feature
   // The server previews on an update, not on open. A dialog of a feature that has drag arrows (or a Canvas) sends its first number back
   // unchanged once it is open, so the preview (and the arrows it carries) is there from the start, as on the desktop.
   useEffect(() => {
-    if (!opened || !PREVIEW_ON_OPEN.has(opened.description.type)) return
+    if (!opened || !(PREVIEW_ON_OPEN.has(opened.description.type) || removesMaterial(opened.description.type, opened.values))) return
     const text = (key: string | null): string => {
       const v = key ? opened.values[key] : undefined
       return v?.text ? v.text : typeof v?.value === 'number' ? String(v.value) : ''
     }
     const row = opened.description.fields.find((f) => f.kind === 'num' && f.visible && f.key && text(f.key) !== '')
-    if (row?.key) set({ [row.key]: text(row.key) })
+    if (row?.key) {
+      set({ [row.key]: text(row.key) })
+      return
+    }
+    // no number shows (Extrude's Through all, a Hole by standard size): its first choice goes back unchanged instead (FS-78)
+    const choice = opened.description.fields.find((f) => f.kind === 'choice' && f.visible && f.key && typeof opened.values[f.key]?.value === 'string')
+    if (choice?.key) set({ [choice.key]: opened.values[choice.key]!.value })
   }, [opened, set])
 
   const accept = useCallback(async () => {

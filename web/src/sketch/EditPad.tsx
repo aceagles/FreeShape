@@ -1,7 +1,9 @@
 import { useSyncExternalStore } from 'react'
 import { NumberPad, PadField } from '../pad/NumberPad'
 import { usePadEditor } from '../pad/usePadEditor'
+import { useMode } from '../shell/mode'
 import type { ShellApi } from '../shell/ShellContext'
+import { MIRROR_EACH_HINT } from './tools/copy'
 import type { CopyTools } from './tools/copy'
 import type { EditTools, FilletPadState } from './tools/edit'
 import './sketch.css'
@@ -39,13 +41,19 @@ export function EditHint({ tool }: { tool: EditTools }) {
   )
 }
 
-/** What Mirror wants next, or the server's refusal of it, in the same place as the edit tools' hint. */
+/**
+ * What Mirror wants next, or the server's refusal of it, in the same place as the edit tools' hint. While Mirror mirrors each
+ * pick it also says how to finish (FS-78): Esc or Enter in Desktop mode, as the desktop says; the Select tool in Tablet mode.
+ */
 export function CopyHint({ tool }: { tool: CopyTools }) {
   const { hint } = useSyncExternalStore(tool.subscribe, tool.getState)
+  const desktop = useMode() === 'desktop'
   if (hint === null) return null
+  const finish = hint === MIRROR_EACH_HINT ? (desktop ? ' Esc or Enter to finish.' : ' Tap Select to finish.') : ''
   return (
     <div className="sketch-hint" role="status" data-testid="copy-hint">
       {hint}
+      {finish}
     </div>
   )
 }

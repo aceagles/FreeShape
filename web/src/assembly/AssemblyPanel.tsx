@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
+import type React from 'react'
 import { Icon, paths } from '../shell/icons'
 import { ConfirmDialog } from '../shell/Modal'
 import { useMode } from '../shell/mode'
@@ -7,7 +8,7 @@ import type { Anchor } from '../shell/Popover'
 import { useMenuPress } from '../shell/rightClick'
 import { size } from '../theme/tokens'
 import { cssColor } from '../features/partPalette'
-import type { AssemblyOutputs, InstanceEntry, MateEntry } from '../wire'
+import type { AssemblyOutputs, InstanceConnector, InstanceEntry, MateEntry } from '../wire'
 import type { AssemblyEdits } from './useAssembly'
 import { useRowEye } from '../features/useRowEye'
 import '../features/features.css'
@@ -27,12 +28,19 @@ interface Props {
   locked: boolean
   /** The Assembly's outputs, or null while they load. */
   outputs: AssemblyOutputs | null
+  /** The load of this Assembly failed (the shell's banner says why): with no outputs, the body says so, not "Loading". */
+  failed?: boolean
   /** The instance selected (alone) in the view or the list, or null. */
   selected: string | null
   edits: AssemblyEdits
   /** Edit, Rename, Suppress and Delete of a mate; without it the Mates list is read-only. */
   mates?: MateRowActions
   onSelect: (instance: InstanceEntry) => void
+  /**
+   * A mate connector row under an instance (FS-78, as the desktop's Instances list): while a mate is being made the
+   * connector is one end of it, else its instance is selected. Without it a connector row selects its instance.
+   */
+  onConnector?: (instance: InstanceEntry, connector: InstanceConnector) => void
   /** Desktop mode: a right click on an instance row or a mate row (x, y: where, in window coordinates); the shell opens the menu. */
   onContext?: (target: { kind: 'instance'; instance: InstanceEntry } | { kind: 'mate'; mate: MateEntry }, x: number, y: number) => void
   onCollapsedChange: (collapsed: boolean) => void
@@ -41,7 +49,41 @@ interface Props {
 /** Mate types as the desktop spells them in its list ("revolute" -> "Revolute"). */
 const typeLabel = (t: string): string => (t.length === 0 ? t : t[0]!.toUpperCase() + t.slice(1).replace(/_/g, ' '))
 
-function InstanceRow({ inst, error, selected, edits, onSelect, onMenu, onContext }: { inst: InstanceEntry; error: string | undefined; selected: boolean; edits: AssemblyEdits; onSelect: () => void; onMenu: (el: HTMLElement) => void; onContext: (x: number, y: number) => void }) {
+/**
+ * The caret before an instance that offers mate connectors (FS-78): it shows or hides them as rows under the instance,
+ * like the desktop's ▸ / ▾. `null` keeps the caret's column empty, so the names of a list that has carets line up.
+ */
+function ConnectorCaret({ inst, open, onToggle }: { inst: InstanceEntry; open: boolean | null; onToggle: () => void }) {
+  if (open === null) return <span className="instance-caret" aria-hidden="true" />
+  return (
+    <button type="button" className="icon-button instance-caret" data-instance-caret={inst.id} aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} the mate connectors of ${inst.name}`} title={`${open ? 'Hide' : 'Show'} the mate connectors`} onClick={onToggle}>
+      <Icon d={open ? paths.chevronDown : paths.chevronRight} px={size.iconSmall} stroke="var(--c-muted)" />
+    </button>
+  )
+}
+
+/** The desktop's words for a connector row: its name, or "Mate connector" when it has none. */
+export const connectorLabel = (c: InstanceConnector): string => c.name || 'Mate connector'
+
+/**
+ * A mate connector row under its instance (FS-78), as the desktop lists them: indented, muted, no icon, the name only. A tap or
+ * click does what the desktop's click does (see `Props.onConnector`); it has no menu, as the desktop's row has none.
+ */
+function ConnectorRow({ inst, connector, onClick }: { inst: InstanceEntry; connector: InstanceConnector; onClick: () => void }) {
+  const name = connectorLabel(connector)
+  const from = connector.kind === 'origin' ? 'at its origin' : 'from its Part Studio'
+  return (
+    <li className="part-row connector-row" data-connector-row={`${inst.id}/${connector.id}`}>
+      <button type="button" className="panel-row connector-select" data-connector={connector.id} data-connector-of={inst.id} title={`Mate connector “${name}” of ${inst.name}, ${from}\nClick it while adding a mate to use it as one end`} onClick={onClick}>
+        <span className="row-text">
+          <span className="row-name">{name}</span>
+        </span>
+      </button>
+    </li>
+  )
+}
+
+function InstanceRow({ inst, error, selected, edits, caret, onSelect, onMenu, onContext }: { inst: InstanceEntry; error: string | undefined; selected: boolean; edits: AssemblyEdits; caret: React.ReactNode; onSelect: () => void; onMenu: (el: HTMLElement) => void; onContext: (x: number, y: number) => void }) {
   const state = error !== undefined ? 'failed' : undefined
   const off = edits.disabled || edits.busy
   const eyeOf = useRowEye(inst.hidden)
@@ -49,8 +91,10 @@ function InstanceRow({ inst, error, selected, edits, onSelect, onMenu, onContext
   const right = useMenuPress(!edits.disabled, onMenu, onContext)
   return (
     <li {...eyeOf.bind} className="part-row instance-row" data-instance-row={inst.id} data-hidden={inst.hidden ? '' : undefined} data-fixed={inst.fixed ? '' : undefined} data-selected={selected ? '' : undefined}>
+      {caret}
       <button type="button" className="panel-row part-select" data-instance={inst.id} data-state={state} aria-current={selected ? 'true' : undefined} aria-haspopup={edits.disabled ? undefined : 'menu'} onClick={onSelect} {...right}>
-        <Icon d={paths.cube} px={size.iconSmall} stroke="var(--c-inkSoft)" />
+        {/* a list with carets has the caret where the cube was (the desktop's row: caret, then the name; the swatch stays) */}
+        {caret === null && <Icon d={paths.cube} px={size.iconSmall} stroke="var(--c-inkSoft)" />}
         <span className="row-text">
           <span className="row-name">{inst.name}</span>
           {error !== undefined && <span className="row-message">{error}</span>}
@@ -107,8 +151,10 @@ function MateRow({ mate, names, error, canEdit, onEdit, onMenu, onContext }: { m
  * Desktop mode (card F18), as the desktop's panel: "Instances (n)" is the title row itself, Delete is a small icon in it
  * (and the Delete key), and a mate row shows its name only.
  */
-export function AssemblyPanel({ collapsed, locked, outputs, selected, edits, mates, onSelect, onContext, onCollapsedChange }: Props) {
+export function AssemblyPanel({ collapsed, locked, outputs, failed = false, selected, edits, mates, onSelect, onConnector, onContext, onCollapsedChange }: Props) {
   const [deleting, setDeleting] = useState<InstanceEntry | null>(null)
+  // the instances whose mate connectors are listed under them (FS-78); all shut at first, as on the desktop
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set())
   const [menu, setMenu] = useState<{ instance: InstanceEntry; anchor: Anchor } | null>(null)
   const [mateMenu, setMateMenu] = useState<{ mate: MateEntry; anchor: Anchor } | null>(null)
   const desktop = useMode() === 'desktop'
@@ -130,6 +176,13 @@ export function AssemblyPanel({ collapsed, locked, outputs, selected, edits, mat
   const canDelete = outputs !== null && selected !== null && !edits.disabled
   const askDelete = () => setDeleting(outputs?.instances.find((i) => i.id === selected) ?? null)
   const deleteLabel = `Delete ${(selected !== null && names.get(selected)) || selected}`
+  const carets = outputs?.instances.some((i) => i.connectors.length > 0) ?? false
+  const toggle = (id: string) =>
+    setOpened((was) => {
+      const next = new Set(was)
+      if (!next.delete(id)) next.add(id)
+      return next
+    })
   return (
     <section className="panel" data-testid="assembly-panel" aria-label="Assembly panel" data-selected-instance={selected ?? undefined}>
       <div className="panel-header">
@@ -151,7 +204,7 @@ export function AssemblyPanel({ collapsed, locked, outputs, selected, edits, mat
       </div>
       <div className="panel-body" data-testid="panel-body">
         {outputs === null ? (
-          <p className="panel-empty">Loading the Assembly</p>
+          <p className="panel-empty">{failed ? 'The Assembly could not be loaded.' : 'Loading the Assembly'}</p>
         ) : (
           <>
             {errors[''] !== undefined && <p className="panel-empty assembly-error">{errors['']}</p>}
@@ -161,9 +214,16 @@ export function AssemblyPanel({ collapsed, locked, outputs, selected, edits, mat
               </div>
             )}
             <ul className="parts-list" aria-labelledby="instances-heading" data-testid="instance-list">
-              {outputs.instances.map((inst) => (
-                <InstanceRow key={inst.id} inst={inst} error={errors[inst.id]} selected={inst.id === selected} edits={edits} onSelect={() => onSelect(inst)} onMenu={(el) => setMenu({ instance: inst, anchor: anchorOf(el) })} onContext={(x, y) => onContext?.({ kind: 'instance', instance: inst }, x, y)} />
-              ))}
+              {outputs.instances.map((inst) => {
+                const has = inst.connectors.length > 0
+                const open = has && opened.has(inst.id)
+                return (
+                  <Fragment key={inst.id}>
+                    <InstanceRow inst={inst} error={errors[inst.id]} selected={inst.id === selected} edits={edits} caret={carets ? <ConnectorCaret inst={inst} open={has ? open : null} onToggle={() => toggle(inst.id)} /> : null} onSelect={() => onSelect(inst)} onMenu={(el) => setMenu({ instance: inst, anchor: anchorOf(el) })} onContext={(x, y) => onContext?.({ kind: 'instance', instance: inst }, x, y)} />
+                    {open && inst.connectors.map((c) => <ConnectorRow key={c.id} inst={inst} connector={c} onClick={() => (onConnector ? onConnector(inst, c) : onSelect(inst))} />)}
+                  </Fragment>
+                )
+              })}
             </ul>
             {!desktop && canDelete && (
               <div className="instance-actions">

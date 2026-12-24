@@ -105,3 +105,16 @@ it('resumes the one open Document of several after a reload', async () => {
   expect(await screen.findByTestId('shell')).toBeTruthy()
   expect(screen.getByTestId('document-name').textContent).toBe('Hinge')
 })
+
+it('shows the new-version banner over the home screen once the build check finds another build, and not before', async () => {
+  server([row('a', 'Bracket', false), row('b', 'Hinge', false)])
+  const { BuildCheck } = await import('./net/buildCheck')
+  const build = new BuildCheck('A', async () => 'B')
+  render(<App store={store().store} build={build} />)
+  const home = await screen.findByTestId('home')
+  expect(screen.queryByTestId('update-banner')).toBeNull()
+  await act(() => build.check())
+  expect(screen.getByTestId('update-banner')).toBeTruthy()
+  // the screen under it is the same element: the banner's arrival remounts nothing
+  expect(screen.getByTestId('home')).toBe(home)
+})

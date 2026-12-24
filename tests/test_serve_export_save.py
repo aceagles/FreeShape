@@ -229,7 +229,7 @@ def test_an_unknown_root_and_a_file_roots_name_are_404_and_the_file_root_is_unch
 def test_with_no_export_root_the_list_is_empty_and_the_post_is_404(srv):
     s, doc_id, _ = _open(srv, export_roots=False)
     status, reply, _ = s.request("GET", "/files")
-    assert status == 200 and reply == {"roots": [], "export_roots": []}
+    assert status == 200 and reply == {"roots": [], "max_upload": SV.MAX_UPLOAD, "export_roots": []}
     assert s.save(doc_id, {"root": "out", "format": "stl"})[0] == 404
     assert _listing(s.out) == []
 
@@ -237,7 +237,8 @@ def test_with_no_export_root_the_list_is_empty_and_the_post_is_404(srv):
 def test_files_lists_an_export_root_by_name_and_limit_only_and_it_is_not_browsed(srv):
     s = srv()
     status, reply, raw = s.request("GET", "/files")
-    assert status == 200 and reply == {"roots": [], "export_roots": [{"name": "out", "max_bytes": SV.MAX_EXPORT_SAVE}]}
+    assert status == 200 and reply == {"roots": [], "max_upload": SV.MAX_UPLOAD,
+                                      "export_roots": [{"name": "out", "max_bytes": SV.MAX_EXPORT_SAVE}]}
     assert s.out not in raw.decode() and str(s.tmp) not in raw.decode()
     for path in ("/files/out", "/files/out/rescan"):
         assert s.request("GET" if path == "/files/out" else "POST", path)[0] == 404

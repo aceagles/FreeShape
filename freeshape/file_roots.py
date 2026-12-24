@@ -150,6 +150,15 @@ def build_index(root):
     return Index(items)
 
 
+def size_text(n) -> str:
+    """`n` bytes as text in MiB: "256 MiB" for a whole number of them, else one decimal ("70.2 MiB")."""
+    return f"{n // 2 ** 20} MiB" if n % 2 ** 20 == 0 else f"{n / 2 ** 20:.1f} MiB"
+
+
+def too_big(size, max_bytes) -> FileRootError:
+    return FileRootError(413, f"the file is {size_text(size)}; the most that can be imported is {size_text(max_bytes)}")
+
+
 class FileRoot:
     """One named, read-only root. `index`, `rescan` and `read` block (walk or read files): run them off the loop."""
 
@@ -172,9 +181,10 @@ class FileRoot:
             self._index = build_index(self.path)
             return self._index
 
-    def read(self, eid, max_bytes):
+    def read(self, eid, max_bytes=None):
         """`(file name, bytes)` of the entry `eid`. Raises FileRootError: 404 for an id the index does not hold,
-        409 when the file is no longer a regular file inside the root, 413 when it is over `max_bytes`."""
+        409 when the file is no longer a regular file inside the root, 413 when it is over `max_bytes` (None: no
+        limit; the size is checked before any of the file is read)."""
         item = self.index().by_id.get(eid) if ID_RE.fullmatch(eid) else None
         if item is None:
             raise FileRootError(404, "not found")
@@ -190,12 +200,12 @@ class FileRoot:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):                        # a folder, a FIFO, a device
                 raise changed
-            if st.st_size > max_bytes:
-                raise FileRootError(413, f"the file is over {max_bytes} bytes")
+            if max_bytes is not None and st.st_size > max_bytes:
+                raise too_big(st.st_size, max_bytes)
             with os.fdopen(fd, "rb", closefd=False) as fh:
-                data = fh.read(max_bytes + 1)
+                data = fh.read() if max_bytes is None else fh.read(max_bytes + 1)
         finally:
             os.close(fd)
-        if len(data) > max_bytes:
-            raise FileRootError(413, f"the file is over {max_bytes} bytes")
+        if max_bytes is not None and len(data) > max_bytes:                 # it grew while it was read
+            raise too_big(len(data), max_bytes)
         return item.entry.rel.rsplit("/", 1)[-1], data

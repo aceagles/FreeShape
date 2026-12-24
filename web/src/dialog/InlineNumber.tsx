@@ -206,9 +206,9 @@ export function InlineNumber({
           if (padPress.current) {
             padPress.current = false
             e.currentTarget.blur()
-            return
           }
-          if (draft === null) setDraft(value)
+          // No draft is taken on focus (FS-78): only typing starts one. An untouched field keeps showing `value`, so an
+          // answer that changes it while focused (Height following Width) shows, and leaving it sends nothing stale.
         }}
         onChange={(e) => {
           touched.current = true

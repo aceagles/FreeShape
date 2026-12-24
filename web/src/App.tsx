@@ -3,11 +3,13 @@ import { fetchHealth } from './health'
 import { installSurfaceGuards } from './input/surface'
 import { installDropGuard } from './viewport/fileDrop'
 import { Home } from './home/Home'
+import type { BuildCheck } from './net/buildCheck'
 import { listDocuments, openDocument } from './net/api'
 import type { DocumentReply } from './net/api'
 import type { ConnectionStore } from './net/connection'
 import { useConnection } from './net/react'
 import { Shell } from './shell/Shell'
+import { UpdateBanner } from './shell/UpdateBanner'
 
 type Screen = { kind: 'starting' } | { kind: 'home'; notice?: string; open?: { id: string; name: string } } | { kind: 'document'; id: string; name: string }
 
@@ -18,8 +20,10 @@ type Screen = { kind: 'starting' } | { kind: 'home'; notice?: string; open?: { i
  * all and it is open: that is a server started on one Document folder, and the home screen would be a pointless
  * extra tap there. It does the same after a reload when the Documents root has one Document open. In every other
  * case it starts on the home screen. The server version from /health shows in the debug panel.
+ *
+ * With `build` (main.tsx), a row above either screen offers a reload once the server serves a newer client (UpdateBanner).
  */
-export function App({ store }: { store: ConnectionStore }) {
+export function App({ store, build }: { store: ConnectionStore; build?: BuildCheck }) {
   const [version, setVersion] = useState<string | undefined>()
   const [screen, setScreen] = useState<Screen>({ kind: 'starting' })
   const { ended } = useConnection(store)
@@ -86,7 +90,20 @@ export function App({ store }: { store: ConnectionStore }) {
     [store],
   )
 
-  if (screen.kind === 'document') return <Shell store={store} documentId={screen.id} version={version} onLeave={leave} />
-  if (screen.kind === 'home') return <Home store={store} version={version} notice={screen.notice} openNow={screen.open} onOpened={enter} />
-  return <div className="app-starting" data-testid="starting" />
+  // the banner keeps the first slot whether it shows or not, so its coming and going never remounts the screen under it
+  const banner = build && <UpdateBanner build={build} />
+  const body =
+    screen.kind === 'document' ? (
+      <Shell store={store} documentId={screen.id} version={version} onLeave={leave} />
+    ) : screen.kind === 'home' ? (
+      <Home store={store} version={version} notice={screen.notice} openNow={screen.open} onOpened={enter} />
+    ) : (
+      <div className="app-starting" data-testid="starting" />
+    )
+  return (
+    <>
+      {banner}
+      {body}
+    </>
+  )
 }

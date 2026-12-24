@@ -90,7 +90,7 @@ export const SKETCH_TEXT: Readonly<Record<string, PaletteText>> = {
   corner_fillet: { name: "Sketch fillet", description: "Click a corner where two lines meet, then type the radius.", keywords: "round corner radius", group: "Sketch" },
   offset: { name: "Offset", description: "Click a line, arc or circle to offset its whole chain; type the distance (negative = other side). Switch on Both sides to offset to both sides at once.", keywords: "parallel copy both sides", group: "Sketch" },
   slot: { name: "Slot", description: "Click the two end centres of the slot, then type its width — or click an existing line, arc or chain to wrap a slot round it.", keywords: "obround stadium offset both sides bi-directional offset wall and slot from curve", group: "Sketch" },
-  sk_mirror: { name: "Mirror", description: "Select geometry, then click the line to mirror it about.", keywords: "symmetry", group: "Sketch" },
+  sk_mirror: { name: "Mirror", description: "Select the mirror line.", keywords: "symmetry", group: "Sketch" },
   sk_lpattern: { name: "Linear pattern", description: "Select geometry, then click a line for the direction; type the count and spacing.", keywords: "array copies", group: "Sketch" },
   sk_cpattern: { name: "Circular pattern", description: "Select geometry, then click the centre point; type the count and angle.", keywords: "array copies polar", group: "Sketch" },
   use_edge: { name: "Use", description: "Click part edges to project them into the sketch.", keywords: "project convert intersect part edges", group: "Sketch" },

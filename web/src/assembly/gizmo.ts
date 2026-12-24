@@ -236,7 +236,10 @@ export function hitHandle(shape: Pick<GizmoShape, 'origin' | 'axes'>, p: Pt, poi
   return best ? (best as { ref: HandleRef; score: number }).ref : null
 }
 
-/** A drag of one handle, worked out against the placement it began with (so a dropped sample loses nothing). */
+/**
+ * A drag of one handle, worked out against the placement it began with (so a dropped sample loses nothing; a ring only
+ * needs two samples in a row to be less than half a turn apart).
+ */
 export class HandleDrag {
   private readonly axis: V3
   private readonly origin: V3
@@ -245,6 +248,8 @@ export class HandleDrag {
   private readonly screenOrigin: Pt
   private readonly flip: number
   private readonly startAngle: number
+  /** How far round the ring the pointer has gone since the press, radians on screen; more than half a turn counts on. */
+  private turned = 0
 
   constructor(
     view: ViewCamera,
@@ -272,9 +277,10 @@ export class HandleDrag {
       const mm = l2 < 1e-9 ? 0 : ((p.x - this.start.x) * this.screenAxis.x + (p.y - this.start.y) * this.screenAxis.y) / l2
       return { T: translationMotion(this.axis, mm), value: mm }
     }
-    let da = Math.atan2(p.y - this.screenOrigin.y, p.x - this.screenOrigin.x) - this.startAngle
-    da = Math.atan2(Math.sin(da), Math.cos(da)) // the short way round
-    const rad = da * this.flip
+    // each sample goes the short way round from the one before, so a turn past 180 degrees keeps counting (as the desktop's)
+    const step = Math.atan2(p.y - this.screenOrigin.y, p.x - this.screenOrigin.x) - this.startAngle - this.turned
+    this.turned += Math.atan2(Math.sin(step), Math.cos(step))
+    const rad = this.turned * this.flip
     return { T: rotationMotion(this.axis, rad, this.origin), value: (rad * 180) / Math.PI }
   }
 }

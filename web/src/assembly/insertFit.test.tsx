@@ -91,6 +91,18 @@ describe('AssemblyController.fitWhenShown', () => {
     expect(fit).toHaveBeenCalledTimes(1)
     store.stop()
   })
+
+  it('an insert still fits after the person has moved the view (the automatic fits keep a moved view, eb5ff2b; an insert is asked for)', async () => {
+    const { store } = await shell('desktop')
+    const c = viewOnScreen() as AssemblyController
+    const fitted = JSON.stringify(c.view.state())
+    act(() => void c.panStep(0.3, 0.2))
+    const moved = JSON.stringify(c.view.state())
+    expect(moved).not.toBe(fitted)
+    c.fitWhenShown(Object.keys(window.__freeshapeAssembly!.placements))
+    expect(JSON.stringify(c.view.state())).not.toBe(moved)
+    store.stop()
+  })
 })
 
 describe('every insert into an Assembly asks the view to fit what it made', () => {

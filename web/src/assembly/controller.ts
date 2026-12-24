@@ -9,7 +9,7 @@ import { ViewCamera, STANDARD_VIEWS } from '../viewport/camera'
 import type { CameraState, StandardView } from '../viewport/camera'
 import { viewportBackground } from '../viewport/colors'
 import { rayPoint, viewRay } from '../viewport/pick'
-import { panView, turnView } from '../viewport/controller'
+import { panView, sameView, turnView } from '../viewport/controller'
 import type { PickFilter, PickPointer } from '../viewport/pick'
 import type { ConnectorPick, ElementPick } from '../viewport/pick'
 import type { ConnectorScreen } from '../viewport/controller'
@@ -82,6 +82,8 @@ export class AssemblyController implements NavHost {
   private frames = 0
   private pending = 0
   private fitted = false
+  /** The camera as the fit of an Assembly with nothing drawn left it; null before that fit and once a model is drawn (as the Part Studio's, eb5ff2b). */
+  private emptyFit: CameraState | null = null
   /** The instances an insert made (FS-78): the view is fitted once all of them are drawn, as the desktop fits after an insert. */
   private fitFor: ReadonlySet<string> | null = null
   private disposed = false
@@ -266,7 +268,7 @@ export class AssemblyController implements NavHost {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     this.renderer.setSize(width, height, false)
     this.view.resize(width, height)
-    if (!this.fitted && this.built) this.fit()
+    this.autoFit()
     this.requestRender()
   }
 
@@ -288,9 +290,20 @@ export class AssemblyController implements NavHost {
     this.picker = new AssemblyPickIndex(outputs, this.built)
     this.applyLook()
     this.revision = outputs.revision
-    if (!this.fitted) this.fit()
+    this.autoFit()
     this.fitIfShown()
     this.requestRender()
+  }
+
+  /**
+   * The fits nobody asked for, by the Part Studio's rule (eb5ff2b): the first scene since the view was cleared, and, while
+   * nothing solid has been drawn, each later scene, but only while the camera is still where that fit left it. A view the
+   * person has moved is kept. An insert's fit (`fitWhenShown`) is asked for, as the desktop's, and is made either way.
+   */
+  private autoFit(): void {
+    if (!this.built) return
+    if (!this.fitted || (this.emptyFit !== null && sameView(this.emptyFit, this.view.state()))) this.fit()
+    else if (this.built.hasModel) this.emptyFit = null
   }
 
   /**
@@ -342,6 +355,7 @@ export class AssemblyController implements NavHost {
     this.live = null
     this.dragging = false
     this.fitted = false
+    this.emptyFit = null
     this.fitFor = null
     this.requestRender()
   }
@@ -357,7 +371,8 @@ export class AssemblyController implements NavHost {
   fit(): void {
     if (!this.built) return
     this.view.fit(this.built.bounds)
-    this.fitted = this.built.hasModel
+    this.fitted = true
+    this.emptyFit = this.built.hasModel ? null : this.view.state()
     this.requestRender()
   }
 

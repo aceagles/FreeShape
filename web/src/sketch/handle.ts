@@ -39,15 +39,19 @@ function anchorOf(layout: ScreenLayout, hit: SketchHit): P | null {
  * The Drag handles of the selected items that can be moved, on screen. A handle sits up and to the right of its item,
  * or down and to the left of it where that would leave the view.
  */
+export function placeHandle(a: P, width: number): { x: number; y: number } {
+  const right = a.x + HANDLE.offset <= width - HANDLE.edge
+  const up = a.y - HANDLE.offset >= HANDLE.edge
+  return { x: right ? a.x + HANDLE.offset : a.x - HANDLE.offset, y: up ? a.y - HANDLE.offset : a.y + HANDLE.offset }
+}
+
 export function handleSpots(layout: ScreenLayout, selected: readonly SketchHit[], sketch: Parameters<typeof isMovable>[0], width: number): HandleSpot[] {
   const out: HandleSpot[] = []
   for (const h of selected) {
     if (!isMovable(sketch, h)) continue
     const a = anchorOf(layout, h)
     if (!a) continue
-    const right = a.x + HANDLE.offset <= width - HANDLE.edge
-    const up = a.y - HANDLE.offset >= HANDLE.edge
-    out.push({ hit: h, anchor: a, x: right ? a.x + HANDLE.offset : a.x - HANDLE.offset, y: up ? a.y - HANDLE.offset : a.y + HANDLE.offset })
+    out.push({ hit: h, anchor: a, ...placeHandle(a, width) })
   }
   return out
 }
@@ -55,31 +59,39 @@ export function handleSpots(layout: ScreenLayout, selected: readonly SketchHit[]
 const n = (v: number): string => String(Math.round(v * 100) / 100)
 const BLUE = '#155bb0'
 
+function oneHandle(s: { anchor: P; x: number; y: number }, attrs: string, down: boolean): string {
+  const dx = s.x - s.anchor.x
+  const dy = s.y - s.anchor.y
+  const l = Math.hypot(dx, dy) || 1
+  const u = { x: dx / l, y: dy / l }
+  const from = { x: s.anchor.x + u.x * 9, y: s.anchor.y + u.y * 9 }
+  const to = { x: s.x - u.x * (HANDLE.radius + 2), y: s.y - u.y * (HANDLE.radius + 2) }
+  return (
+    `<g ${attrs}>` +
+    `<path d="M${n(from.x)} ${n(from.y)}L${n(to.x)} ${n(to.y)}" fill="none" stroke="${BLUE}" stroke-width="1.5" stroke-dasharray="3 4"/>` +
+    `<circle cx="${n(s.x)}" cy="${n(s.y)}" r="${HANDLE.radius}" fill="${down ? '#dbe8f9' : '#ffffff'}" stroke="${BLUE}" stroke-width="2.5"/>` +
+    `<path d="M0-13v26M-13 0h26M-4-9l4-4 4 4M-4 9l4 4 4-4M-9-4l-4 4 4 4M9-4l4 4-4 4" transform="translate(${n(s.x)} ${n(s.y)})" fill="none" stroke="${BLUE}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>`
+  )
+}
+
 /** The handles as SVG markup for the sketch layer; `grabbed` is the one being dragged. */
 export function handleMarkup(spots: readonly HandleSpot[], grabbed: SketchHit | null = null): string {
   return spots
-    .map((s) => {
-      const dx = s.x - s.anchor.x
-      const dy = s.y - s.anchor.y
-      const l = Math.hypot(dx, dy) || 1
-      const u = { x: dx / l, y: dy / l }
-      const from = { x: s.anchor.x + u.x * 9, y: s.anchor.y + u.y * 9 }
-      const to = { x: s.x - u.x * (HANDLE.radius + 2), y: s.y - u.y * (HANDLE.radius + 2) }
-      const down = grabbed !== null && grabbed.kind === s.hit.kind && grabbed.id === s.hit.id
-      return (
-        `<g data-handle="${s.hit.kind}" data-id="${s.hit.id.replace(/"/g, '&quot;')}">` +
-        `<path d="M${n(from.x)} ${n(from.y)}L${n(to.x)} ${n(to.y)}" fill="none" stroke="${BLUE}" stroke-width="1.5" stroke-dasharray="3 4"/>` +
-        `<circle cx="${n(s.x)}" cy="${n(s.y)}" r="${HANDLE.radius}" fill="${down ? '#dbe8f9' : '#ffffff'}" stroke="${BLUE}" stroke-width="2.5"/>` +
-        `<path d="M0-13v26M-13 0h26M-4-9l4-4 4 4M-4 9l4 4 4-4M-9-4l-4 4 4 4M9-4l4 4-4 4" transform="translate(${n(s.x)} ${n(s.y)})" fill="none" stroke="${BLUE}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>`
-      )
-    })
+    .map((s) => oneHandle(s, `data-handle="${s.hit.kind}" data-id="${s.hit.id.replace(/"/g, '&quot;')}"`, grabbed !== null && grabbed.kind === s.hit.kind && grabbed.id === s.hit.id))
     .join('')
+}
+
+/** The Offset tool's handle (I3.6): the same round handle, on the copy of the picked curve. */
+export function offsetHandleMarkup(spot: { anchor: P; x: number; y: number }, down: boolean): string {
+  return oneHandle(spot, 'data-handle="offset"', down)
 }
 
 /** What the Drag handles need of the sketch mode that draws them. */
 export interface HandleHost extends DragView {
   /** The handles on screen now. */
   spots(): readonly HandleSpot[]
+  /** The Offset tool's handle (I3.6): where it is on screen, and the pointer's drag of it in view pixels. */
+  offset?: { spot(): { anchor: P; x: number; y: number } | null; dragTo(x: number, y: number): void; end(): void }
 }
 
 /**
@@ -91,6 +103,9 @@ export class SketchHandles implements HandleHandler {
   private readonly drag: PointerDrag
   /** The handle held, for its look. */
   grabbed: SketchHit | null = null
+  /** The Offset handle is held. */
+  offsetGrabbed = false
+  private gap = { x: 0, y: 0 }
 
   constructor(
     store: SketchStore,
@@ -101,6 +116,14 @@ export class SketchHandles implements HandleHandler {
   }
 
   press(p: PenPoint, pointer: 'pen' | 'mouse' | 'touch' = 'touch'): boolean {
+    const o = this.host.offset?.spot()
+    if (o && Math.hypot(o.x - p.x, o.y - p.y) <= HIT[pointer]) {
+      this.offsetGrabbed = true
+      // the handle is held where it sits, off the copy: the copy follows the pointer by the same gap
+      this.gap = { x: o.x - o.anchor.x, y: o.y - o.anchor.y }
+      this.changed()
+      return true
+    }
     let best: HandleSpot | null = null
     let bestD = HIT[pointer]
     for (const s of this.host.spots()) {
@@ -117,20 +140,23 @@ export class SketchHandles implements HandleHandler {
   }
 
   move(p: PenPoint): void {
-    this.drag.move(p.x, p.y)
+    if (this.offsetGrabbed) this.host.offset!.dragTo(p.x - this.gap.x, p.y - this.gap.y)
+    else this.drag.move(p.x, p.y)
   }
 
   release(p: PenPoint): void {
-    this.drag.release(p.x, p.y)
+    if (!this.offsetGrabbed) this.drag.release(p.x, p.y)
     this.done()
   }
 
   cancel(): void {
-    this.drag.cancel()
+    if (!this.offsetGrabbed) this.drag.cancel()
     this.done()
   }
 
   private done(): void {
+    if (this.offsetGrabbed) this.host.offset!.end()
+    this.offsetGrabbed = false
     this.grabbed = null
     this.changed()
   }

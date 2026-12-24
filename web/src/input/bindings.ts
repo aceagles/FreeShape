@@ -53,8 +53,7 @@ const STANDARD_VIEWS = [
 
 /**
  * The sketch's tool keys (card I9.7): freeshape/ui/sketcher.py TOOL_KEYS. The tool is the client's id (sketch/strip.ts); the
- * desktop's Center rectangle, 3-point arc and Use are the strip's 'center_rectangle', 'arc' and 'use_edge'. Offset is not
- * built yet: its key shows the hint "Desktop only for now".
+ * desktop's Center rectangle, 3-point arc and Use are the strip's 'center_rectangle', 'arc' and 'use_edge'.
  */
 const SKETCH_TOOL_KEYS = [
   ['L', 'line', 'Line'],

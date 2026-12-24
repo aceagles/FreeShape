@@ -4,7 +4,7 @@ import type { PickPointer } from '../viewport/pick'
 import { applyLive, PointerDrag } from './drag'
 import { drawSketch } from './draw'
 import type { SketchDrawing } from './draw'
-import { handleSpots, SketchHandles } from './handle'
+import { handleSpots, placeHandle, SketchHandles } from './handle'
 import type { HandleSpot } from './handle'
 import { boxSelection, clickSelection, isMovable, sketchBoxHits } from './select'
 import { uvToView, viewToUv } from './frame'
@@ -58,6 +58,8 @@ export interface SketchReport {
   tilt: number
   /** Where an item's Drag handle is on screen (CSS pixels from the view's top left), or null when it shows none. */
   handleOf(kind: 'point' | 'entity' | 'dimension', id: string): { x: number; y: number } | null
+  /** Where the Offset tool's Drag handle is on screen, or null when it shows none (I3.6). */
+  offsetHandle(): { x: number; y: number } | null
   /** Times the sketch layer was written. */
   paints: number
   /** The drawing tools: the tool on, the shape in progress and where the pen's Aim is (I7.8). */
@@ -116,7 +118,22 @@ export class SketchMode {
     this.menu = new QuickMenu({ overlayParent: host.overlayParent, width: () => host.view.width, height: () => host.view.height }, store, sketchToolState)
     const dragView = { uvAt: (x: number, y: number) => this.uvAt(x, y), labelUv: (id: string) => this.labelUv(id) }
     this.penDrag = new PointerDrag(store, dragView)
-    this.handles = new SketchHandles(store, { ...dragView, spots: () => this.spots() }, () => this.host.requestRender())
+    this.handles = new SketchHandles(
+      store,
+      {
+        ...dragView,
+        spots: () => this.spots(),
+        offset: {
+          spot: () => this.offsetSpot(),
+          dragTo: (x, y) => {
+            const uv = this.uvAt(x, y)
+            if (uv) store.offsetHandle?.dragTo(uv)
+          },
+          end: () => store.offsetHandle?.dragEnd(),
+        },
+      },
+      () => this.host.requestRender(),
+    )
     this.wirePointer()
     this.off = store.subscribe(() => this.onStore())
     this.onStore()
@@ -282,7 +299,16 @@ export class SketchMode {
   /** Select is the tool: no drawing tool and no Dimension is on, so an item can be dragged. */
   private get selecting(): boolean {
     const tool = this.store.getState().tool
-    return !this.draw.active && tool !== 'dimension' && !EDIT_TOOLS.has(tool) && !COPY_TOOLS.has(tool)
+    return !this.draw.active && tool !== 'dimension' && tool !== 'offset' && !EDIT_TOOLS.has(tool) && !COPY_TOOLS.has(tool)
+  }
+
+  /** The Offset tool's Drag handle on screen now: on the copy of the picked curve, up and to the right of it. */
+  private offsetSpot(): { anchor: { x: number; y: number }; x: number; y: number } | null {
+    const s = this.store.getState()
+    const uv = s.open && s.view && s.tool === 'offset' ? this.store.offsetHandle?.mark() : null
+    if (!uv || !s.view) return null
+    const anchor = uvToView(this.host.view, s.view.frame, uv)
+    return { anchor, ...placeHandle(anchor, this.host.view.width) }
   }
 
   /** The Drag handles of the selected items now. */
@@ -391,7 +417,7 @@ export class SketchMode {
     }
     this.layout = layoutSketch(this.drawing!, (uv) => uvToView(view, f, uv), { glyphs: s.showConstraints })
     const handles = this.spots()
-    const markup = sketchMarkup(this.layout, { selected: s.selected, aimed: s.aimed, handles, grabbed: this.handles.grabbed, preview: this.previewPath(s.preview) }, view.width, view.height)
+    const markup = sketchMarkup(this.layout, { selected: s.selected, aimed: s.aimed, handles, grabbed: this.handles.grabbed, offsetHandle: this.offsetSpot(), offsetGrabbed: this.handles.offsetGrabbed, preview: this.previewPath(s.preview) }, view.width, view.height)
     if (markup !== this.lastMarkup) {
       this.lastMarkup = markup
       this.layer.innerHTML = markup
@@ -401,10 +427,13 @@ export class SketchMode {
   }
 
   /** The screen path of the tool's preview, for the layer. */
-  private previewPath(p: SketchPreview | null): { kind: 'trim' | 'edge'; pts: { x: number; y: number }[] } | { kind: 'copies'; lines: { x: number; y: number }[][] } | null {
+  private previewPath(
+    p: SketchPreview | null,
+  ): { kind: 'trim' | 'edge'; pts: { x: number; y: number }[] } | { kind: 'copies'; lines: { x: number; y: number }[][] } | { kind: 'offset'; chain: { x: number; y: number }[][]; copies: { x: number; y: number }[][] } | null {
     const f = this.store.getState().view?.frame
     if (!p || !f) return null
     const { view } = this.host
+    if (p.kind === 'offset') return { kind: 'offset', chain: p.chain.map((o) => o.map((uv) => uvToView(view, f, uv))), copies: p.copies.map((o) => o.map((uv) => uvToView(view, f, uv))) }
     if (p.kind === 'copies') return { kind: 'copies', lines: p.outlines.map((o) => o.map((uv) => uvToView(view, f, uv))) }
     return { kind: p.kind, pts: (p.kind === 'trim' ? [p.from, p.to] : p.points).map((uv) => uvToView(view, f, uv)) }
   }
@@ -455,6 +484,10 @@ export class SketchMode {
         const l = layout()
         const spot = handleSpots(l, s.selected, s.view!.sketch, view.width).find((h) => h.hit.kind === kind && h.hit.id === id)
         return spot ? { x: spot.x, y: spot.y } : null
+      },
+      offsetHandle: () => {
+        const o = this.offsetSpot()
+        return o ? { x: o.x, y: o.y } : null
       },
       pickAt: (px, py, pointer) => pickSketch(layout(), px, py, pointer),
       uvAt: (px, py) => viewToUv(view, f, px, py),

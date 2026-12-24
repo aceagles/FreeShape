@@ -7,14 +7,14 @@ import type { SketchStore } from './store'
 /** The hint for a key whose tool the client does not have yet. */
 export const NOT_YET = 'Desktop only for now'
 
-/** The tools the sketcher takes a key for that the client lacks (the desktop's Offset). */
-const MISSING: ReadonlySet<string> = new Set(['offset'])
+/** The tools the sketcher takes a key for that the client lacks (none now: Offset has landed). */
+const MISSING: ReadonlySet<string> = new Set()
 
 /**
  * A tool key, as the desktop's `Sketcher.key_press` runs it (`set_tool`). A drawing tool, Select, Dimension and Use take the key
  * at once and drop the selection; a tool already on starts over rather than going back to Select as its button does. A Constrain
  * tool is tool-first, as its button: a selection that fits is applied, else it waits for picks; the key for the tool already
- * collecting picks does nothing. Offset shows a hint.
+ * collecting picks does nothing.
  */
 function toolKey(store: SketchStore, constraints: ConstraintStore, id: string): boolean {
   if (!store.getState().open) return false

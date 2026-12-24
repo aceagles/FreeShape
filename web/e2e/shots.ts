@@ -4054,3 +4054,29 @@ shots.push(
     after: closeAllDiscard,
   },
 )
+
+
+/** A 24 x 14 rectangle on a new sketch, Offset chosen and one side picked: the chain, the copy at 5 mm, the Drag handle and the Distance pad (card I3.6). */
+async function offsetPicked(page: Page, both: boolean): Promise<void> {
+  await openApp(page)
+  await openNewSketch(page, 'Top')
+  const strip = page.locator('.tool-strip')
+  await strip.getByRole('button', { name: /^Draw/ }).click()
+  await page.getByRole('menu', { name: 'Draw' }).getByRole('menuitem', { name: /^Rectangle/ }).click()
+  await place(page, await screenFor(page, -26, -8))
+  await place(page, await screenFor(page, 2, 8))
+  await strip.getByRole('button', { name: /^Draw/ }).click()
+  await page.getByRole('menu', { name: 'Draw' }).getByRole('menuitem', { name: /^Offset/ }).click()
+  await place(page, await screenFor(page, -12, -8))
+  await page.getByRole('dialog', { name: 'Offset' }).waitFor()
+  if (both) {
+    await page.getByRole('switch', { name: 'Both sides' }).click()
+    await page.keyboard.type('4')
+  }
+  await page.locator('g[data-preview="offset"] path[data-part="copies"]').waitFor({ state: 'attached' })
+}
+
+shots.push(
+  { name: 'sketch-offset-distance', mock: 'dialog', steps: (page) => offsetPicked(page, false), after: closeAllDiscard },
+  { name: 'sketch-offset-both-sides', mock: 'dialog', steps: (page) => offsetPicked(page, true), after: closeAllDiscard },
+)

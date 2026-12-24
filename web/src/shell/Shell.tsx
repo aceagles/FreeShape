@@ -64,6 +64,8 @@ import { CopyTools } from '../sketch/tools/copy'
 import { CopyDock } from '../sketch/CopyPanel'
 import { dockKind, ShapeDock } from '../sketch/ShapeValuePanel'
 import { EditTools } from '../sketch/tools/edit'
+import { OffsetTools } from '../sketch/tools/offset'
+import { OffsetDock, OffsetHint } from '../sketch/OffsetPad'
 import { constructionPressed, SketchStore } from '../sketch/store'
 import { ConstraintHint, ConstraintNote } from '../sketch/ConstraintNote'
 import { attachKeys, keymapFor } from '../input/keys'
@@ -281,6 +283,13 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     edit.attach()
     return () => edit.detach()
   }, [edit])
+  // Offset (I3.6): the distance pad and the Both sides toggle open in the dialog area; the Drag handle is the sketch layer's
+  const [offsetDock] = useState(() => new OffsetDock())
+  const [offset] = useState(() => new OffsetTools({ sketch: sketchStore, transport: store, openPad: offsetDock.open, closePad: offsetDock.close }))
+  useEffect(() => {
+    offset.attach()
+    return () => offset.detach()
+  }, [offset])
   // Mirror (I14.2), and the patterns after it: the copy tools collect picks, preview and send in one place
   const [copyDock] = useState(() => new CopyDock())
   const [copy] = useState(() => new CopyTools({ sketch: sketchStore, transport: store, openPanel: copyDock.open, closePanel: copyDock.close, variables: copyDock.variables }))
@@ -370,9 +379,10 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     if (!api.dialogOpen) {
       dimension.padGone()
       edit.padGone()
+      offset.padGone()
       copy.panelGone()
     }
-  }, [api, dimension, edit, copy])
+  }, [api, dimension, edit, offset, copy])
   useEffect(() => {
     window.__freeshape = {
       shell: api,
@@ -507,6 +517,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const variables = useMemo(() => Object.keys(studio?.variables ?? {}).map((n) => n.replace(/^#/, '')), [studio])
   useEffect(() => dock.bind(api, variables))
   useEffect(() => editDock.bind(api, variables))
+  useEffect(() => offsetDock.bind(api, variables))
   useEffect(() => copyDock.bind(api, variables))
   // the Polygon's sides and mode, and the Slot's width and Ellipse's minor radius, are in the dialog area for as long as the tool is on
   const [shapeDock] = useState(() => new ShapeDock())
@@ -1411,6 +1422,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
                 {sketchHere && <ConstraintHint store={constraints} sketch={sketchStore} />}
                 {sketchHere && <DimensionHint tool={dimension} />}
                 {sketchHere && <EditHint tool={edit} />}
+                {sketchHere && <OffsetHint tool={offset} />}
                 {sketchHere && <CopyHint tool={copy} />}
               </div>
             )}

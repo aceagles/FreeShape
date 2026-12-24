@@ -40,7 +40,22 @@ export interface SketchPointerTool {
 }
 
 /** What the Trim, Use edge and copy tools show for the Aim: the piece of a line a Trim would remove, the model edge a Use would bring in, or the copies a Mirror would make (each an outline). All in sketch coordinates. */
-export type SketchPreview = { kind: 'trim'; from: Uv; to: Uv } | { kind: 'edge'; points: readonly Uv[] } | { kind: 'copies'; outlines: readonly (readonly Uv[])[] }
+export type SketchPreview =
+  | { kind: 'trim'; from: Uv; to: Uv }
+  | { kind: 'edge'; points: readonly Uv[] }
+  | { kind: 'copies'; outlines: readonly (readonly Uv[])[] }
+  /** Offset (I3.6): the chain a pick would offset (highlighted) and the copies it would make (dashed). */
+  | { kind: 'offset'; chain: readonly (readonly Uv[])[]; copies: readonly (readonly Uv[])[] }
+
+/** The Drag handle of the Offset tool (I3.6): the pointer module asks where it is and tells it where it is dragged. */
+export interface OffsetHandleSource {
+  /** Where the handle sits, in sketch coordinates; null when Offset has nothing picked. */
+  mark(): Uv | null
+  /** The handle is dragged to this sketch point. */
+  dragTo(uv: Uv): void
+  /** The handle was let go (or the drag cancelled). */
+  dragEnd(): void
+}
 
 export interface SketchState {
   /** No sketch is open. */
@@ -154,6 +169,8 @@ export class SketchStore {
   private frame: SketchFrame | null = null
   /** The tool that takes Commits first, if one is on (set by the tool itself). */
   pointerTool: SketchPointerTool | null = null
+  /** The Offset tool's Drag handle, while the tool is attached (set by the tool itself). */
+  offsetHandle: OffsetHandleSource | null = null
   /** More tools that take Commits and Aims first (Trim, Fillet and Use edge, I7.12); each takes them only while it is the tool on. */
   private readonly extraTools = new Set<SketchPointerTool>()
   /** The `sketch.add` messages sent and not yet answered, oldest first. The server answers a client's messages in order. */

@@ -90,14 +90,14 @@ it('the tooltips carry the desktop sketch keys', () => {
   })
 })
 
-it('Insert DXF/SVG, Text, Offset and Extend are disabled with the desktop-only note; Line, Corner rectangle and Circle choose their tool and show pressed', async () => {
+it('Insert DXF/SVG, Text and Extend are disabled with the desktop-only note; Line, Corner rectangle and Circle choose their tool and show pressed', async () => {
   const { store, sock } = await mountSketch()
-  for (const id of ['insert_file', 'text', 'offset', 'extend']) {
+  for (const id of ['insert_file', 'text', 'extend']) {
     expect(button(id).disabled).toBe(true)
     expect(button(id).title).toBe(DESKTOP_ONLY)
   }
   // every tool the client has is on
-  for (const id of ['select', 'line', 'rectangle', 'center_rectangle', 'circle', 'polygon', 'arc', 'arc_center', 'slot', 'ellipse', 'spline', 'point', 'construct', 'dimension', 'coincident', 'normal', 'corner_fillet', 'use_edge', 'trim', 'sk_mirror', 'sk_lpattern', 'sk_cpattern', 'delete', 'normal_to', 'fit', 'finish']) {
+  for (const id of ['select', 'line', 'rectangle', 'center_rectangle', 'circle', 'polygon', 'arc', 'arc_center', 'slot', 'ellipse', 'spline', 'point', 'construct', 'dimension', 'coincident', 'normal', 'corner_fillet', 'use_edge', 'trim', 'offset', 'sk_mirror', 'sk_lpattern', 'sk_cpattern', 'delete', 'normal_to', 'fit', 'finish']) {
     expect(button(id).disabled, id).toBe(false)
   }
   expect(button('select').getAttribute('aria-pressed')).toBe('true')

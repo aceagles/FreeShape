@@ -2,7 +2,7 @@ import { color } from '../theme/tokens'
 import { inlinePaths } from '../tools/inlinePaths'
 import type { P, ScreenDim, ScreenGlyph, ScreenLayout, ScreenStroke } from './layout'
 import { DIM } from './layout'
-import { handleMarkup } from './handle'
+import { handleMarkup, offsetHandleMarkup } from './handle'
 import type { HandleSpot } from './handle'
 import { PREVIEW_DIM } from './pick'
 import type { SketchHit } from './pick'
@@ -38,7 +38,10 @@ export interface SketchLook {
   handles?: readonly HandleSpot[]
   grabbed?: SketchHit | null
   /** What a Trim would remove or a Use edge would bring in, in view pixels (I7.12). */
-  preview?: { kind: 'trim' | 'edge'; pts: readonly P[] } | { kind: 'copies'; lines: readonly (readonly P[])[] } | null
+  preview?: { kind: 'trim' | 'edge'; pts: readonly P[] } | { kind: 'copies'; lines: readonly (readonly P[])[] } | { kind: 'offset'; chain: readonly (readonly P[])[]; copies: readonly (readonly P[])[] } | null
+  /** The Offset tool's Drag handle (I3.6), and whether it is held. */
+  offsetHandle?: { anchor: P; x: number; y: number } | null
+  offsetGrabbed?: boolean
 }
 
 const colourOf = (s: ScreenStroke | { status: Status; construction?: boolean }): string =>
@@ -120,7 +123,17 @@ export function sketchMarkup(layout: ScreenLayout, look: SketchLook, width: numb
   }
   for (const d of layout.dims) out.push(dimMarkup(d, look))
   for (const g of layout.glyphs) out.push(glyphMarkup(g, look))
-  if (look.preview?.kind === 'copies') {
+  if (look.preview?.kind === 'offset') {
+    // Offset: the chain a pick would copy in a wide accent stroke, and the copies it would make dashed
+    const chain = look.preview.chain.map((l) => path(l, false)).join('')
+    const copies = look.preview.copies.map((l) => path(l, false)).join('')
+    out.push(
+      `<g data-kind="preview" data-preview="offset">` +
+        (chain === '' ? '' : `<path data-part="chain" d="${chain}" fill="none" stroke="${color.accent}" stroke-width="9" stroke-opacity="0.35" stroke-linecap="round" stroke-linejoin="round"/>`) +
+        (copies === '' ? '' : `<path data-part="copies" d="${copies}" fill="none" stroke="${color.accent}" stroke-width="2.5" stroke-opacity="0.9" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="7 5"/>`) +
+        `</g>`,
+    )
+  } else if (look.preview?.kind === 'copies') {
     // the copies a Mirror would make: a dashed ghost in the accent colour, nothing hit-tested
     const d = look.preview.lines.map((l) => path(l, false)).join('')
     if (d !== '') out.push(`<g data-kind="preview" data-preview="copies"><path d="${d}" fill="none" stroke="${color.accent}" stroke-width="2.5" stroke-opacity="0.85" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="7 5"/></g>`)
@@ -133,6 +146,7 @@ export function sketchMarkup(layout: ScreenLayout, look: SketchLook, width: numb
     )
   }
   if (look.handles) out.push(handleMarkup(look.handles, look.grabbed ?? null))
+  if (look.offsetHandle) out.push(offsetHandleMarkup(look.offsetHandle, look.offsetGrabbed === true))
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="Sketch">${out.join('')}</svg>`
 }
 

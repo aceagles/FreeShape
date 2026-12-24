@@ -118,10 +118,9 @@ test('a key pressed right after clicking a toolbar button, the 3D view or a clos
   await keyboard.press('p')
   await pressed(page, 'Point')
 
-  // O has no tool yet: the hint, no change of tool
+  // O chooses Offset (card I3.6)
   await keyboard.press('o')
-  await expect(page.getByTestId('sketch-notice')).toHaveText('Desktop only for now')
-  await pressed(page, 'Point')
+  await pressed(page, 'Offset')
 })
 
 test('in a Part Studio, F and Shift+7 reach the view right after a click on a toolbar button and in the 3D view', async ({ page }) => {

@@ -129,6 +129,8 @@ function tabletIo(page: Page): Io {
     },
     pattern: async (count, second) => {
       await expect(copyPanel(page)).toBeVisible()
+      // FS-78: the pad opens on a number when it is tapped, not with the panel
+      await row('Instances').tap()
       await keys(count)
       await pad('Enter')
       if (second !== null) {
@@ -342,16 +344,17 @@ async function run(page: Page, io: Io, name: string): Promise<void> {
 
   // the circular pattern: the first circle, then the origin; 6 over 360
   await io.tool('sk_cpattern', 'Circular pattern')
-  await expect(page.getByTestId('copy-hint')).toHaveText('Circular pattern: tap the geometry, then the centre point.')
-  await click(await rim(c1[0], c1[1], 3))
-  await expect(page.getByTestId('copy-hint')).toHaveText('Circular pattern: tap the centre point.')
-  await click(await screenOf(page, 'point', 'origin'))
+  // FS-78: the panel opens with the tool; the entities box is the active one, then the Centre point box is tapped
   await expect(copyPanel(page)).toBeVisible()
+  await expect(page.getByTestId('copy-need')).toHaveText('Tap the entities to pattern in the sketch.')
+  await click(await rim(c1[0], c1[1], 3))
+  await expect(copyPanel(page).getByTestId('sel-ids').getByTestId('sel-chip')).toHaveCount(1)
+  await copyPanel(page).getByTestId('sel-target').locator('.dlg-sel-tap').click()
+  await click(await screenOf(page, 'point', 'origin'))
   await expect.poll(() => w.of('sketch.circular_pattern', true).length).toBe(1)
   expect(w.of('sketch.circular_pattern', true)[0]).toMatchObject({ count: 6, angle: 360, centre: { point: 'origin' } })
   await expect(ghost(page)).toBeAttached()
   expect(w.circles()).toHaveLength(2)
-  if (io.mode === 'tablet') await page.getByTestId('pad').getByRole('button', { name: 'Enter', exact: true }).click()
   await io.accept()
   await expect.poll(() => w.circles().length).toBe(7)
   await expect(copyPanel(page)).toHaveCount(0)
@@ -373,6 +376,7 @@ async function run(page: Page, io: Io, name: string): Promise<void> {
   await click(await rim(c2[0], c2[1], 2))
   await click(await rim(-c2[0], c2[1], 2))
   await expect.poll(async () => (await readSketch(page)).selected.length).toBe(2)
+  await copyPanel(page).getByTestId('sel-target').locator('.dlg-sel-tap').click()
   await click(await screenFor(page, W / 2, -20))
   await io.pattern('2', '40')
   await expect.poll(() => w.of('sketch.linear_pattern', true).at(-1)).toMatchObject({ count: 2, spacing: 40 })

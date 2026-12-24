@@ -30,6 +30,7 @@ import { endOnScreen } from '../canvas/ruler'
 import type { RulerView } from '../canvas/ruler'
 import { TextureCache } from './canvases'
 import type { ImageFetcher } from './canvases'
+import { setSnapshotSource } from './snapshot'
 
 /** What `window.__freeshapeViewport` reports, for tests that look at the page from outside. */
 export interface ViewportReport extends SceneStats {
@@ -265,6 +266,9 @@ export class ViewportController implements NavHost {
   /** The line of the measured distance (card F38), drawn over the model while the readout shows it. */
   private readonly measure = new MeasureLine()
 
+  /** Takes this view away as the source of pictures (viewport/snapshot.ts). Set once the view is whole: a constructor that throws names nothing. */
+  private dropSnapshot: () => void = () => {}
+
   /** Throws when the browser cannot create a WebGL context. The viewport draws and picks for `selection`. */
   constructor(
     readonly canvas: HTMLCanvasElement,
@@ -285,7 +289,15 @@ export class ViewportController implements NavHost {
       this.syncConnectors()
       this.drawLook()
     })
+    this.dropSnapshot = setSnapshotSource(() => this.frameNow())
     this.report()
+  }
+
+  /** Draw a frame now and give the canvas: what a picture of the view is copied from (viewport/snapshot.ts). */
+  private frameNow(): HTMLCanvasElement | null {
+    if (this.disposed) return null
+    this.render()
+    return this.canvas
   }
 
   /** Draw the line between the two measured points (card F38), or none for null. */
@@ -719,6 +731,7 @@ export class ViewportController implements NavHost {
 
   dispose(): void {
     this.disposed = true
+    this.dropSnapshot()
     this.sketchMode?.dispose()
     this.sketchMode = null
     this.unsubscribe()

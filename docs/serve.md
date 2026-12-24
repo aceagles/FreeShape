@@ -98,6 +98,18 @@ A Document travels as one `.fsdoc` file (`freeshape/doc_archive.py`, ADR 0017). 
   (not a zip, a path that leaves the folder, too many or too large entries, a bad manifest) is a 422 with the reason and
   leaves nothing in the root or the registry. The unpacking runs off the event loop.
 
+## Pictures on the home page
+
+Each Document's card on the client's home page shows a small picture of its model (FS-78). The client takes it from
+the 3D view (288 x 216, PNG) after a save, and when a Document with nothing unsaved is left, and sends it with
+`POST /documents/<id>/thumbnail` (`image/png`, `Content-Length` required, at most 512 KiB and 1024 pixels a side; 415
+for anything that is not a PNG, 413 over the limit, 404 for an id the server does not have, 409 on a server with no
+data folder). The server keeps one per Document in `<data dir>/thumbnails-server/`, named by a hash of the Document
+id, so it is still there after a restart. Nothing is written into the Document folder: `document.json` and the desktop
+app are not affected, and the desktop keeps its own pictures. `GET /documents` gives each row `thumbnail` (a stamp, or
+null) and `GET /documents/<id>/thumbnail?v=<stamp>` serves the picture. A Document that has no picture yet shows the
+plain icon until it is next opened and left, or saved, with a Part Studio or Assembly on screen.
+
 ## Reaching it from the iPad
 
 The iPad cannot reach a loopback port, so a tunnel sits in front of serve and gives it a public HTTPS name:

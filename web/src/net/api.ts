@@ -24,6 +24,8 @@ export interface DocumentRow {
   missing: boolean
   /** Unsaved edits the server kept that nobody holds the lock of: they can be recovered. Absent on an older server. */
   autosave?: AutosaveMark | null
+  /** The stamp of the picture the server keeps of the Document, or null when it has none. Absent on an older server. */
+  thumbnail?: number | null
 }
 
 /**
@@ -122,6 +124,16 @@ export async function json<T>(method: string, path: string, init?: Parameters<ty
 export async function listDocuments(signal?: AbortSignal): Promise<DocumentRow[]> {
   const out = await json<{ documents: DocumentRow[] }>('GET', '/documents', { signal })
   return out.documents
+}
+
+/** Where the picture of a Document's card is, or null when the server has none. The stamp makes a new picture a new address. */
+export const thumbnailUrl = (row: Pick<DocumentRow, 'id' | 'thumbnail'>): string | null =>
+  typeof row.thumbnail === 'number' ? `${docPath(row.id)}/thumbnail?v=${row.thumbnail}` : null
+
+/** Give the server a new picture (a PNG) of a Document for its card. */
+export async function postThumbnail(doc: string, png: Blob): Promise<void> {
+  const res = await fetch(`${docPath(doc)}/thumbnail`, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: png })
+  if (!res.ok) throw new ApiError(res.status, `The server answered ${res.status}.`)
 }
 
 export const createDocument = (name: string) => json<{ id: string; name: string }>('POST', '/documents', { body: { name } })

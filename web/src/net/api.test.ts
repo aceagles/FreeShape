@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { stubFetch } from '../test/fakes'
-import { ApiError, addTab, deleteTab, fetchOutputsBytes, openDocument, postEdit, renameTab, saveDocument } from './api'
+import { ApiError, addTab, deleteTab, fetchOutputsBytes, openDocument, postEdit, postThumbnail, renameTab, saveDocument, thumbnailUrl } from './api'
 import { fetchStudio } from '../viewport/StudioViewport'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -64,4 +64,17 @@ it('says the server did not answer when the request fails outright', async () =>
   const e = await openDocument('d').catch((x: unknown) => x)
   expect((e as ApiError).status).toBe(0)
   expect((e as ApiError).message).toMatch(/did not answer/)
+})
+
+it('names the picture of a Document by its stamp, and has none without one (FS-78)', () => {
+  expect(thumbnailUrl({ id: 'doc-1', thumbnail: 1766586000123 })).toBe('/documents/doc-1/thumbnail?v=1766586000123')
+  expect(thumbnailUrl({ id: 'doc-1', thumbnail: null })).toBeNull()
+  expect(thumbnailUrl({ id: 'doc-1' })).toBeNull() // an older server
+})
+
+it('posts a picture as a PNG to the Document, and a refusal is an ApiError (FS-78)', async () => {
+  const calls = stubFetch((c) => (c.url === '/documents/doc-1/thumbnail' ? { json: { thumbnail: 5 } } : { status: 413 }))
+  await postThumbnail('doc-1', new Blob(['png']))
+  expect(calls.map((c) => `${c.method} ${c.url} ${c.headers['Content-Type']}`)).toEqual(['POST /documents/doc-1/thumbnail image/png'])
+  await expect(postThumbnail('doc-2', new Blob(['png']))).rejects.toMatchObject({ status: 413 })
 })

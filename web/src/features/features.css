@@ -443,16 +443,57 @@
   background: var(--c-line);
 }
 
-/* The defined-variables panel (card I1.1): a narrow column beside the left column, a name and its value per row. */
+/* The defined-variables panel (cards I1.1, fix-up): a card floating at the foot left of the view, inset as the selection
+   chip is, so no layout region changes size. Above the floating dialog (z 6) so a name stays tappable while one is open. */
+.variables-panel,
+.variables-toggle {
+  position: absolute;
+  left: var(--inset);
+  bottom: max(var(--inset), var(--safe-bottom, 0px));
+  z-index: 7;
+}
+.variables-panel[data-lifted],
+.variables-toggle[data-lifted] {
+  bottom: calc(max(var(--inset), var(--safe-bottom, 0px)) + 48px);
+}
 .variables-panel {
-  flex: none;
   box-sizing: border-box;
   width: 168px;
+  max-height: 40%;
   display: flex;
   flex-direction: column;
-  min-height: 0;
-  border-right: 1px solid var(--c-line);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
   background: var(--c-white);
+  box-shadow: 0 2px 8px var(--c-shadow);
+  overflow: hidden;
+}
+.variables-panel .panel-body {
+  min-height: 0;
+  overflow-y: auto;
+}
+.variables-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.variables-collapse {
+  min-width: 44px;
+  min-height: 44px;
+  border: 0;
+  background: none;
+  color: var(--c-muted);
+  font-size: 20px;
+}
+.variables-toggle {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 var(--sp-12);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: var(--c-white);
+  color: var(--c-ink);
+  box-shadow: 0 2px 8px var(--c-shadow);
 }
 .variables-list {
   margin: 0;

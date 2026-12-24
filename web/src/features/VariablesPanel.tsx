@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { typeVariableIntoPad } from '../pad/padSink'
 import { formatNumber } from '../pad/editor'
 import type { StudioOutputs } from '../wire'
@@ -8,14 +9,26 @@ const bare = (key: string): string => key.replace(/^#/, '')
 
 /**
  * The defined variables of the Part Studio at the rollback bar: each name with its value, in the outputs' order. While a
- * number field is being edited on the pad, a tap on a name types `#name` into it.
+ * number field is being edited on the pad, a tap on a name types `#name` into it. A card floating at the foot left of the
+ * view (no layout region changes size), collapsible to a "Variables" button; `lifted` raises it above a sketch's aim hint.
  */
-export function VariablesPanel({ outputs }: { outputs: StudioOutputs | null }) {
+export function VariablesPanel({ outputs, lifted = false }: { outputs: StudioOutputs | null; lifted?: boolean }) {
+  const [open, setOpen] = useState(true)
   const entries = outputs === null ? [] : Object.entries(outputs.variables)
+  if (!open) {
+    return (
+      <button type="button" className="variables-toggle" data-testid="variables-open" data-lifted={lifted ? '' : undefined} onClick={() => setOpen(true)}>
+        Variables
+      </button>
+    )
+  }
   return (
-    <section className="variables-panel" data-testid="variables-panel" aria-label="Defined variables">
-      <div className="panel-header">
+    <section className="variables-panel" data-testid="variables-panel" data-lifted={lifted ? '' : undefined} aria-label="Defined variables">
+      <div className="panel-header variables-header">
         <div className="panel-title">Variables</div>
+        <button type="button" className="variables-collapse" data-testid="variables-collapse" aria-label="Collapse variables" onClick={() => setOpen(false)}>
+          ×
+        </button>
       </div>
       <div className="panel-body">
         {entries.length === 0 ? (

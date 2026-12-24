@@ -1269,7 +1269,6 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
             )}
           </div>
           {desktop && !collapsed && <Splitter width={column} onResize={resizeLeft} />}
-          {tabKind === 'studio' && !phone && <VariablesPanel outputs={studio} />}
           {/* data-dialog-base: the view draws an open dialog's base model, the one its picks resolve against (a test hook) */}
           <div className="shell-viewport" ref={setViewportEl} data-region="viewport" data-testid="shell-viewport" data-dialog-base={base !== null ? '' : undefined}>
             {tabKind === 'variables' ? (
@@ -1300,6 +1299,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
                 {sketchHere && <CopyHint tool={copy} />}
               </div>
             )}
+            {tabKind === 'studio' && !phone && <VariablesPanel outputs={studio} lifted={sketchHere} />}
             {measured.measure !== null && <MeasureReadout measure={measured.measure} pending={measured.pending} />}
           </div>
         </div>

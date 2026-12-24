@@ -119,7 +119,7 @@ it('a desktop or off tool is disabled with the desktop-only note, a dimmed tool 
 it('a button that is not a feature is disabled with the desktop-only note unless the shell has it', () => {
   const run = vi.fn()
   render(<DesktopToolbar layout={DESKTOP_TOOLBAR} stateOf={layoutOk} commands={{ fit: { run }, redo: { run, enabled: false } }} onStart={() => {}} />)
-  for (const id of ['variable', 'configs', 'history', 'plugin', 'import', 'export', 'section', 'interference', 'flat', 'flat_dxf', 'nest']) {
+  for (const id of ['configs', 'history', 'plugin', 'import', 'export', 'section', 'interference', 'flat', 'flat_dxf', 'nest']) {
     expect(button(id).disabled).toBe(true)
     expect(button(id).title).toBe(DESKTOP_ONLY_NOTE)
   }

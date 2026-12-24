@@ -3341,7 +3341,56 @@ export const shots: ShotState[] = [
     },
     after: async (page) => dropConfigFixture(page.request),
   },
+  // I1.1: no mock state has the Variable dialog or the variables panel
+  {
+    name: 'variable-dialog',
+    mock: null,
+    steps: async (page) => {
+      await startVariable(page)
+      await page.getByRole('dialog', { name: /Variable/ }).getByRole('button', { name: /^Name/ }).click()
+      await page.getByRole('textbox').fill('w')
+      await page.getByRole('button', { name: 'Done', exact: true }).click()
+    },
+    after: closeAllDiscard,
+  },
+  {
+    name: 'variables-panel',
+    mock: null,
+    steps: async (page) => {
+      await startVariable(page)
+      const dialog = page.getByRole('dialog', { name: /Variable/ })
+      await dialog.getByRole('button', { name: /^Name/ }).click()
+      await page.getByRole('textbox').fill('w')
+      await page.getByRole('button', { name: 'Done', exact: true }).click()
+      await dialog.getByRole('button', { name: /^Value/ }).click()
+      await padKeys(page, '2', '0', 'Enter')
+      await page.locator('.dialog-header').getByRole('button', { name: 'Accept', exact: true }).click()
+      await page.getByRole('dialog').waitFor({ state: 'detached' })
+      await dragRollbackTo(page, null)
+      await page.getByTestId('variables-panel').locator('.variables-row').waitFor()
+      await settled(page)
+    },
+    after: closeAllDiscard,
+  },
+  {
+    name: 'variables-panel-empty',
+    mock: null,
+    steps: async (page) => {
+      await openApp(page)
+      await page.getByTestId('variables-panel').getByText('No variables yet').waitFor()
+      await settled(page)
+    },
+  },
 ]
+
+/** I1.1: the Bracket open at the rollback bar above its first feature, and the Variable dialog open from the Create group. */
+async function startVariable(page: Page): Promise<void> {
+  await openApp(page)
+  await dragRollbackTo(page, /^Bracket profile$/)
+  await page.locator('.tool-strip').getByRole('button', { name: /^Create/ }).click()
+  await page.getByRole('menuitem', { name: /^Variable/ }).click()
+  await page.getByRole('dialog', { name: /Variable/ }).waitFor()
+}
 
 /** I11.14: the server lists an export root "shared" (the shots server has none); a save answers 409 exists when `taken`, else 201. */
 async function mockExportRoot(page: Page, taken: boolean): Promise<void> {

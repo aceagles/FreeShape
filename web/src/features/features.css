@@ -442,3 +442,27 @@
   margin: 2px 0;
   background: var(--c-line);
 }
+
+/* The defined-variables panel (card I1.1): a narrow column beside the left column, a name and its value per row. */
+.variables-panel {
+  flex: none;
+  box-sizing: border-box;
+  width: 168px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--c-line);
+  background: var(--c-white);
+}
+.variables-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.variables-row {
+  justify-content: space-between;
+}
+.variables-value {
+  font-family: ui-monospace, monospace;
+  color: var(--c-muted);
+}

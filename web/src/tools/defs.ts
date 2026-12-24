@@ -31,7 +31,7 @@ export const FEATURE_STRIP: readonly StripDef[] = [
     key: 'create',
     name: 'Create',
     gap: space.s10,
-    tools: [t('extrude', 'Extrude'), t('revolve', 'Revolve'), t('sweep', 'Sweep'), t('rib', 'Rib'), t('loft', 'Loft'), t('boundary_surface', 'Boundary surface'), t('derived', 'Derived'), t('import', 'Import'), t('canvas', 'Canvas')],
+    tools: [t('extrude', 'Extrude'), t('revolve', 'Revolve'), t('sweep', 'Sweep'), t('rib', 'Rib'), t('loft', 'Loft'), t('boundary_surface', 'Boundary surface'), t('variable', 'Variable'), t('derived', 'Derived'), t('import', 'Import'), t('canvas', 'Canvas')],
   },
   {
     kind: 'group',
@@ -132,7 +132,7 @@ export const DESKTOP_TOOLBAR: DesktopLayout = {
     command(t('undo', 'Undo'), 'Ctrl+Z'),
     command(t('redo', 'Redo'), 'Ctrl+Y'),
     SEP,
-    command(t('variable', 'Variable')),
+    fromStrip('variable'),
     feature(t('variable_studio_ref', 'Variable Studio reference')),
     command(t('configs', 'Configurations')),
     fromStrip('derived'),

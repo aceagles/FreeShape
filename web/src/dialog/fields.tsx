@@ -254,16 +254,18 @@ export function InfoRow({ text }: { text: string }) {
  * names of tabs and parts are typed, so the dialog holds no native input under the pen. An empty answer is not taken by the
  * prompt: the name stays as it was.
  */
-export function TextRow({ spec, value, error, onCommit }: { spec: FieldSpec; value: string; error: string | null; onCommit: (text: string) => void }) {
+export function TextRow({ spec, value, error, variables = [], onCommit }: { spec: FieldSpec; value: string; error: string | null; variables?: readonly string[]; onCommit: (text: string) => void }) {
   const [asking, setAsking] = useState(false)
   const label = labelOf(spec)
+  // an expression row (the Variable's Value) is typed on the pad, whose keys and # list make the expression
+  if (asking && spec.expr === true) return <Row label={label} message={error}><PadNumber spec={spec} text={value} variables={variables} flip={null} onCommit={onCommit} onDone={() => setAsking(false)} /></Row>
   return (
     <Row label={label} message={error}>
       <button type="button" className="dlg-field dlg-field-choice dlg-text" aria-haspopup="dialog" aria-label={`${label}, ${value === '' ? 'empty' : value}`} onClick={() => setAsking(true)}>
         <span className={value === '' ? 'dlg-text-empty' : undefined}>{value === '' ? (spec.placeholder ?? '') : value}</span>
         <Icon d={paths.sketch} px={20} stroke="var(--c-muted)" />
       </button>
-      {asking && (
+      {asking && spec.expr !== true && (
         <TextPrompt
           title={label}
           label={label}

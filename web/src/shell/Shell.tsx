@@ -34,6 +34,7 @@ import { NEED_TWO_PARTS, preselection, previewOutputs } from '../assembly/mates'
 import type { MateView } from '../assembly/mates'
 import { assemblyCommands, assemblyStrip, assemblyToolState, instancesOf, useAssemblyTypes } from '../assembly/strip'
 import { FeaturePanel } from '../features/FeaturePanel'
+import { VariablesPanel } from '../features/VariablesPanel'
 import { useFeatureEdits } from '../features/useFeatureEdits'
 import { useStudioOutputs } from '../features/studioOutputs'
 import { MeasureReadout } from '../measure/MeasureReadout'
@@ -1249,6 +1250,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
             )}
           </div>
           {desktop && !collapsed && <Splitter width={column} onResize={resizeLeft} />}
+          {tabKind === 'studio' && !phone && <VariablesPanel outputs={studio} />}
           {/* data-dialog-base: the view draws an open dialog's base model, the one its picks resolve against (a test hook) */}
           <div className="shell-viewport" ref={setViewportEl} data-region="viewport" data-testid="shell-viewport" data-dialog-base={base !== null ? '' : undefined}>
             {tabKind === 'variables' ? (

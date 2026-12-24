@@ -6124,6 +6124,8 @@ def draft(shape, face_list, pull_dir, angle_deg, neutral: Plane, with_history=Fa
     # that fails mustn't damage the part as it was, which is what's kept)
     from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
     cp = BRepBuilderAPI_Copy(shape, True, False)
+    # (the history asked for must start at the shape given, whose elements carry the names, not at the copy)
+    copied = _maker_history(cp, [shape]) if with_history else None
     shape = cp.Shape()
     face_list = [_as_face(cp.Modified(f).First()) if cp.Modified(f).Size() else f for f in face_list]
     mk = BRepOffsetAPI_DraftAngle(shape)
@@ -6144,7 +6146,7 @@ def draft(shape, face_list, pull_dir, angle_deg, neutral: Plane, with_history=Fa
     # draft of that angle can move — at most each face's area times its height above the neutral plane times tan
     broken = ("The draft made a broken solid here — this usually happens where a drafted face meets a fillet or "
               "chamfer. Try the draft before the fillet / chamfer, or a smaller angle")
-    hist = _maker_history(mk, [shape]) if with_history else None
+    hist = _chain(copied, _maker_history(mk, [shape])) if with_history else None
     if not is_valid(out):
         fix = _repair(out, with_history=with_history)
         if fix is None:

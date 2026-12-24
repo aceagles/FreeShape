@@ -955,6 +955,20 @@ textarea,
   .shell[data-mode='tablet'] .top-bar .link-status[data-status='connected'] .link-label {
     display: none;
   }
+  /* The sketch strip (six tools, then 2D and 3D, Normal to, Cancel and Done) is wider than a phone on its side between
+     its insets, and Done ran off the right edge. The tools give way: they narrow from 72 px as far as the strip needs,
+     and Cancel and Done lose some padding. A strip that fits is not changed. */
+  .shell[data-mode='tablet'] .tool-strip > .strip-button {
+    flex-shrink: 1;
+    min-width: 0;
+    padding: 0 var(--sp-2);
+  }
+  .shell[data-mode='tablet'] .tool-strip .sketch-cancel {
+    padding: 0 var(--sp-10);
+  }
+  .shell[data-mode='tablet'] .tool-strip .sketch-done {
+    padding: 0 var(--sp-12);
+  }
 }
 
 /* ------------------------------------------------------------------------------------------------------------------

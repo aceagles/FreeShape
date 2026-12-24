@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import type { Locator, Page } from '@playwright/test'
 import { openApp } from './support/app.ts'
 import { closeAll } from './support/docs.ts'
+import { openNewSketch } from './support/sketch.ts'
 import { viewCanvas } from './support/viewport.ts'
 
 // FS-78: a phone on its side. The page covers the whole screen (viewport-fit=cover), so the bars and the view run to the
@@ -140,6 +141,27 @@ test.describe('a phone on its side, 874 x 402', () => {
     await turnTo(page, 'landscape-primary', 0)
     await expect(page.locator(':root')).not.toHaveAttribute('data-notch')
     await expect.poll(edges).toEqual({ ...notchLeft, barRight: PHONE.width - INSET.right, cube: PHONE.width - INSET.right })
+  })
+
+  test("a sketch: the strip ends inside the screen, Done clear of both sides' insets", async ({ page }) => {
+    // the side of the notch not known: the full inset on both sides, the least room the strip ever has
+    await turned(page, null)
+    await openApp(page)
+    await setInsets(page)
+    await openNewSketch(page, 'Top')
+    const bar = page.locator('[data-strip="sketch"]')
+    expect((await rect(bar.locator('.strip-button').first())).left).toBeGreaterThanOrEqual(INSET.left)
+    expect((await rect(page.getByTestId('sketch-done'))).right).toBeLessThanOrEqual(PHONE.width - INSET.right)
+    // every tool is still there to tap, at least 44 px wide, in one row
+    const tools = bar.locator(':scope > .strip-button')
+    await expect(tools).toHaveCount(6)
+    const first = await rect(tools.first())
+    for (const tool of await tools.all()) {
+      const r = await rect(tool)
+      expect(r.right - r.left).toBeGreaterThanOrEqual(44)
+      expect(r.top).toBe(first.top)
+    }
+    expect((await rect(page.getByTestId('sketch-done'))).top).toBeLessThan(first.bottom)
   })
 
   test('the mode switch is one button: it shows the current mode, and a tap changes to the other and back', async ({ page }) => {

@@ -1,7 +1,8 @@
 /**
  * Touch, pen and mouse on the sheet viewer (card I4.2). One finger (or a mouse drag) pans, two fingers pinch-zoom
  * and pan by their middle, the wheel zooms at the pointer; a short press that did not move is a tap, and a second
- * tap close in time and place is a double tap. The pen taps but never pans, as in the 3D view.
+ * tap close in time and place is a double tap. The pen taps but never pans, as in the 3D view. While a tool takes the pen
+ * (`pen.active()`), the pen and the mouse go to it whole (press, move, lift) and never tap or pan; fingers still do both.
  */
 export interface SheetGestureHandler {
   pan(dx: number, dy: number): void
@@ -9,7 +10,19 @@ export interface SheetGestureHandler {
   zoom(factor: number, x: number, y: number): void
   tap(x: number, y: number): void
   doubleTap(x: number, y: number): void
+  /** The drawing tool that takes the pen and the mouse while it is on (card I4.5). Positions are view pixels. */
+  pen?: {
+    active(): boolean
+    down(x: number, y: number): void
+    move(x: number, y: number): void
+    /** The pen lifted at (`x`, `y`) in the view. */
+    up(x: number, y: number): void
+    cancel(): void
+  }
 }
+
+/** A pen that lifts further than this outside the view (CSS px) cancels what it was aiming, as in the sketch. */
+export const OUTSIDE_MARGIN = 40
 
 /** A press moves this far (pixels) before it pans: less is still a tap. */
 export const TAP_SLOP = { touch: 10, pen: 6, mouse: 4 } as const
@@ -31,6 +44,8 @@ interface Contact {
 export class SheetGestures {
   private readonly contacts = new Map<number, Contact>()
   private panning = false
+  /** The pointer a tool has, while one is down. */
+  private penId: number | null = null
   private multi = false
   private lastTap: { x: number; y: number; t: number } | null = null
   private readonly off: (() => void)[] = []
@@ -71,11 +86,21 @@ export class SheetGestures {
       // a pointer the browser does not know (a test's synthetic one) cannot be captured; its events still come here
     }
     const [x, y] = this.local(e)
+    if (e.pointerType !== 'touch' && this.penId === null && this.handler.pen?.active()) {
+      this.penId = e.pointerId
+      this.handler.pen.down(x, y)
+      return
+    }
     this.contacts.set(e.pointerId, { kind: e.pointerType, x0: x, y0: y, x, y, t0: this.now() })
     if (this.contacts.size > 1) this.multi = true
   }
 
   private move(e: PointerEvent): void {
+    if (e.pointerId === this.penId) {
+      const [x, y] = this.local(e)
+      this.handler.pen?.move(x, y)
+      return
+    }
     const c = this.contacts.get(e.pointerId)
     if (!c) return
     const [x, y] = this.local(e)
@@ -109,6 +134,15 @@ export class SheetGestures {
   }
 
   private up(e: PointerEvent, cancelled: boolean): void {
+    if (e.pointerId === this.penId) {
+      this.penId = null
+      const [x, y] = this.local(e)
+      const r = this.el.getBoundingClientRect()
+      const outside = x < -OUTSIDE_MARGIN || y < -OUTSIDE_MARGIN || x > r.width + OUTSIDE_MARGIN || y > r.height + OUTSIDE_MARGIN
+      if (cancelled || outside) this.handler.pen?.cancel()
+      else this.handler.pen?.up(x, y)
+      return
+    }
     const c = this.contacts.get(e.pointerId)
     if (!c) return
     this.contacts.delete(e.pointerId)

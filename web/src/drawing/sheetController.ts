@@ -2,6 +2,7 @@ import type { DrawingOutputs, SheetItem, SheetPoint } from '../wire'
 import { FIT_TOP, fitCamera, LAYER_COLOUR, LAYER_PEN, ownerAt, ownerBoxes, panCamera, SELECTED_COLOUR, toPaper, toScreen, ZOOM_IN, ZOOM_OUT, zoomCamera } from './sheet'
 import type { PaperBox, SheetCamera } from './sheet'
 import { SheetGestures } from './sheetGestures'
+import type { Ghost, Paper, PenTool } from './tools/types'
 
 /** What `window.__freeshapeSheet` reports, for tests that look at the page from outside. */
 export interface SheetReport {
@@ -16,6 +17,12 @@ export interface SheetReport {
   /** The zoom (pixels per mm) that fits the whole sheet. */
   fitK: number
   selected: string | null
+  /** The drawing tool that is on (a strip id such as `base:front`), or null. */
+  tool: string | null
+  /** What the pen is aiming at, or null: where a lift would act and what it would do. */
+  ghost: Ghost | null
+  /** A view being dragged and how far (mm), or null. */
+  dragging: { owner: string; delta: Paper } | null
   frames: number
   /** The middle of an owner's items on screen (CSS pixels from the view's top left), or null when it has none. */
   screenOf(owner: string): { x: number; y: number } | null
@@ -30,6 +37,14 @@ declare global {
 /** A tap within this many pixels of an owner's items picks it. */
 const PICK_PX = 10
 const BACKGROUND = 'rgb(236,238,241)'
+/** Where a Drag handle sits from the top right corner of its view's box, pixels (right and up), kept this far inside the sheet view. */
+const HANDLE_OFFSET = 30
+const HANDLE_EDGE = 28
+export interface HandleSpot {
+  owner: string
+  x: number
+  y: number
+}
 /** Cap height and descent of the sans-serif face as a fraction of its em (Arial's), to put text where the desktop does. */
 const CAP_EM = 0.716
 const DESCENT_EM = 0.212
@@ -51,10 +66,16 @@ export class SheetController {
   private pending = 0
   private readonly gestures: SheetGestures
   private readonly ctx: CanvasRenderingContext2D
+  private pen: PenTool | null = null
+  private toolId: string | null = null
+  /** A view dragged by its handle (a finger), drawn where it is going before the engine has moved it. */
+  private handleDrag: { owner: string; delta: Paper } | null = null
+  private spot: HandleSpot | null = null
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly onSelect: (owner: string | null) => void,
+    private readonly onHandle: (spot: HandleSpot | null) => void = () => undefined,
   ) {
     const ctx = canvas.getContext('2d')
     if (!ctx) throw new Error('the 2D canvas is not available')
@@ -64,6 +85,16 @@ export class SheetController {
       zoom: (f, x, y) => this.move(zoomCamera(this.camera, this.width, this.height, x, y, f, this.fitK() * ZOOM_OUT, this.fitK() * ZOOM_IN)),
       tap: (x, y) => this.tap(x, y),
       doubleTap: () => this.fit(),
+      pen: {
+        active: () => this.pen !== null,
+        down: (x, y) => this.penDo('down', x, y),
+        move: (x, y) => this.penDo('move', x, y),
+        up: (x, y) => this.penDo('up', x, y),
+        cancel: () => {
+          this.pen?.cancel()
+          this.request()
+        },
+      },
     })
     this.report()
   }
@@ -85,6 +116,46 @@ export class SheetController {
       this.camera = fitCamera(out.paper, this.width, this.height, FIT_TOP)
     }
     if (this.selected !== null && !this.boxes.has(this.selected)) this.select(null)
+    this.request()
+  }
+
+  /** The drawing tool that takes the pen, or null for none (Select). `id` is its strip id, for the test report. */
+  setPenTool(tool: PenTool | null, id: string | null): void {
+    this.pen?.cancel()
+    this.pen = tool
+    this.toolId = id
+    this.request()
+  }
+
+  /** The paper box of an owner's items, or null. */
+  boxOf(owner: string): PaperBox | null {
+    return this.boxes.get(owner) ?? null
+  }
+
+  /** The view (not an annotation) under paper point `p`, within the pick distance, or null. */
+  viewAt(p: Paper): string | null {
+    const views = new Map<string, PaperBox>()
+    for (const v of this.outputs?.views ?? []) {
+      const b = this.boxes.get(v.id)
+      if (b) views.set(v.id, b)
+    }
+    return ownerAt(views, p, PICK_PX / this.camera.k)
+  }
+
+  /** The zoom, pixels per mm. */
+  get scale(): number {
+    return this.camera.k
+  }
+
+  /** Draw a view as if it were moved by `delta` mm (a handle drag in progress); null for none. */
+  setHandleDrag(drag: { owner: string; delta: Paper } | null): void {
+    this.handleDrag = drag
+    this.request()
+  }
+
+  private penDo(phase: 'down' | 'move' | 'up', x: number, y: number): void {
+    const p = toPaper(this.camera, this.width, this.height, x, y)
+    this.pen?.[phase](p)
     this.request()
   }
 
@@ -150,19 +221,90 @@ export class SheetController {
       const [x0, y0] = toScreen(this.camera, this.width, this.height, [0, out.paper[1]])
       c.fillStyle = 'white'
       c.fillRect(x0, y0, out.paper[0] * this.camera.k, out.paper[1] * this.camera.k)
+      const drag = this.pen?.drag() ?? this.handleDrag
       for (const g of out.groups) {
         const sel = g.owner !== null && g.owner === this.selected
+        this.shift = drag !== null && g.owner === drag.owner ? drag.delta : [0, 0]
         for (const it of g.items) this.item(it, sel)
       }
+      this.shift = [0, 0]
+      const ghost = this.pen?.ghost()
+      if (ghost) this.paintGhost(ghost)
     }
+    this.placeHandle()
     this.frames++
     this.report()
+  }
+
+  /** The offset (mm) the item being drawn is shifted by: a view that is being dragged. */
+  private shift: Paper = [0, 0]
+
+  private paintGhost(g: Ghost): void {
+    const c = this.ctx
+    const S = (p: Paper) => toScreen(this.camera, this.width, this.height, [p[0], p[1]])
+    const [x, y] = S(g.at)
+    c.save()
+    c.strokeStyle = SELECTED_COLOUR
+    c.fillStyle = SELECTED_COLOUR
+    c.lineWidth = 2
+    c.setLineDash([])
+    if (g.from) {
+      const [fx, fy] = S(g.from)
+      c.setLineDash([6, 5])
+      c.beginPath()
+      c.moveTo(fx, fy)
+      c.lineTo(x, y)
+      c.stroke()
+      c.setLineDash([])
+    }
+    c.beginPath()
+    c.moveTo(x - 14, y)
+    c.lineTo(x + 14, y)
+    c.moveTo(x, y - 14)
+    c.lineTo(x, y + 14)
+    c.stroke()
+    c.beginPath()
+    c.arc(x, y, 7, 0, Math.PI * 2)
+    c.stroke()
+    c.font = '600 13px system-ui, sans-serif'
+    const w = c.measureText(g.label).width + 16
+    // the label sits right of the mark, or left of it at the view's right edge
+    const lx = x + 18 + w > this.width ? x - 18 - w : x + 18
+    const ly = Math.max(4, Math.min(this.height - 28, y - 14))
+    c.fillStyle = 'white'
+    c.fillRect(lx, ly, w, 24)
+    c.strokeRect(lx, ly, w, 24)
+    c.fillStyle = SELECTED_COLOUR
+    c.textBaseline = 'middle'
+    c.fillText(g.label, lx + 8, ly + 12)
+    c.restore()
+  }
+
+  /** Tell the host where the selected view's Drag handle goes (when a view is selected and no placing tool is on), if that changed. */
+  private placeHandle(): void {
+    let spot: HandleSpot | null = null
+    const sel = this.selected
+    const box = sel !== null && (this.toolId === null || this.toolId === 'move') && this.outputs?.views.some((v) => v.id === sel) ? this.boxes.get(sel) : undefined
+    if (sel !== null && box) {
+      const d = this.pen?.drag() ?? this.handleDrag
+      const sh = d !== null && d.owner === sel ? d.delta : ([0, 0] as const)
+      const [x, y] = toScreen(this.camera, this.width, this.height, [box[2] + sh[0], box[3] + sh[1]])
+      spot = {
+        owner: sel,
+        x: Math.round(Math.max(HANDLE_EDGE, Math.min(this.width - HANDLE_EDGE, x + HANDLE_OFFSET))),
+        y: Math.round(Math.max(HANDLE_EDGE + 60, Math.min(this.height - HANDLE_EDGE, y - HANDLE_OFFSET))),
+      }
+    }
+    if (spot?.owner !== this.spot?.owner || spot?.x !== this.spot?.x || spot?.y !== this.spot?.y) {
+      this.spot = spot
+      this.onHandle(spot)
+    }
   }
 
   private item(it: SheetItem, selected: boolean): void {
     const c = this.ctx
     const k = this.camera.k
-    const S = (p: SheetPoint) => toScreen(this.camera, this.width, this.height, p)
+    const S = (p: SheetPoint) => toScreen(this.camera, this.width, this.height, [p[0] + this.shift[0], p[1] + this.shift[1]])
     const colour = selected ? SELECTED_COLOUR : (LAYER_COLOUR[it.layer] ?? 'black')
     if (it.kind === 'text') {
       if (!it.text) return
@@ -230,6 +372,9 @@ export class SheetController {
       camera: { ...this.camera },
       fitK: this.fitK(),
       selected: this.selected,
+      tool: this.toolId,
+      ghost: this.pen?.ghost() ?? null,
+      dragging: this.pen?.drag() ?? this.handleDrag,
       frames: this.frames,
       screenOf: (owner) => {
         const b = this.boxes.get(owner)

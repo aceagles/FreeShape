@@ -3799,3 +3799,71 @@ shots.push(
     after: (page) => closeAll(page.request),
   },
 )
+
+/** I4.5: an empty A3 landscape drawing of the bracket's first part, open on its sheet. */
+async function openEmptySheet(page: Page): Promise<void> {
+  await openApp(page)
+  await page.getByRole('button', { name: 'Add tab' }).click()
+  await page.getByRole('menuitem', { name: 'Drawing' }).click()
+  const dialog = page.getByRole('dialog', { name: 'New drawing' })
+  await dialog.getByTestId('new-drawing-part').selectOption({ index: 0 })
+  await dialog.getByTestId('new-drawing-size').selectOption('A3')
+  await dialog.getByTestId('new-drawing-orientation').selectOption('landscape')
+  await dialog.getByTestId('new-drawing-layout').uncheck()
+  await dialog.getByRole('button', { name: 'Create', exact: true }).click()
+  await dialog.waitFor({ state: 'detached' })
+  await page.getByTestId('sheet-view').waitFor()
+}
+
+/** I4.5: place a Front base view on the empty sheet with the pen; returns its centre on screen. */
+async function placeBaseView(page: Page): Promise<{ x: number; y: number; id: string }> {
+  await openEmptySheet(page)
+  const box = (await page.getByTestId('sheet-canvas').boundingBox())!
+  await page.locator('[data-region="tool-strip"] [data-group="base"]').click()
+  await page.getByRole('menuitem', { name: 'Front', exact: true }).click()
+  const at = { x: box.width * 0.3, y: box.height * 0.45 }
+  await penStroke(page, at, at, { moves: 2 })
+  await page.waitForFunction(() => (window.__freeshapeSheet?.counts.filter((c) => c.owner !== null && c.items > 0).length ?? 0) >= 1)
+  const id = await page.evaluate(() => window.__freeshapeSheet!.counts.find((c) => c.owner !== null)!.owner!)
+  const c = (await page.evaluate((v) => window.__freeshapeSheet!.screenOf(v), id))!
+  return { ...c, id }
+}
+
+shots.push(
+  // I4.5: the Drawing tab's tool strip with a base view placed, and a projected view being placed (the pen is down, aiming right of the parent)
+  {
+    name: 'drawing-strip',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      await placeBaseView(page)
+      await page.waitForTimeout(100)
+    },
+    after: (page) => closeAll(page.request),
+  },
+  {
+    name: 'drawing-handle',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      const base = await placeBaseView(page)
+      await fingerTap(page, base)
+      await page.getByTestId('drag-handle').waitFor()
+    },
+    after: (page) => closeAll(page.request),
+  },
+  {
+    name: 'drawing-projected',
+    mock: null, // the layout has no Drawing
+    steps: async (page) => {
+      const base = await placeBaseView(page)
+      await page.locator('[data-region="tool-strip"] button[data-tool="projected"]').click()
+      await penStroke(page, base, base, { moves: 2 })
+      await page.getByTestId('sheet-selection').filter({ hasText: `View ${base.id}` }).waitFor()
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 10, x: base.x + 200, y: base.y },
+        { phase: 'move', kind: 'pen', id: 10, x: base.x + 280, y: base.y + 10 },
+      ])
+      await page.waitForTimeout(150)
+    },
+    after: (page) => closeAll(page.request),
+  },
+)

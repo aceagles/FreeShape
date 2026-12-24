@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import type { ConnectionStore } from '../net/connection'
-import { addTab, ApiError, closeDocument, deleteTab, fetchDocumentTabs, renameTab, saveDocument, takeOver } from '../net/api'
+import { addTab, ApiError, closeDocument, deleteTab, fetchDocumentTabs, postEdit, renameTab, saveDocument, takeOver } from '../net/api'
 import type { NewTabKind, TabInfo } from '../net/connection'
 import { useConnection } from '../net/react'
 import { PadDemo, padResult } from '../pad/PadDemo'
@@ -28,6 +28,8 @@ import type { ViewContextEvent } from '../selection/aimCommit'
 import { useAssembly } from '../assembly/useAssembly'
 import { StudioTable } from '../variables/StudioTable'
 import { SheetView } from '../drawing/SheetView'
+import { DrawingStrip } from '../drawing/DrawingStrip'
+import { DrawingTools } from '../drawing/tools/store'
 import { useDrawingOutputs } from '../drawing/useDrawingOutputs'
 import { useVariablesOutputs } from '../variables/useVariables'
 import { InsertPanel } from '../assembly/InsertPanel'
@@ -230,6 +232,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const context = useContextMenu()
   // the sketch this client has open (one at a time, kept on the server); the sketch strip and view show it on its tab
   const [sketchStore] = useState(() => new SketchStore(store))
+  const [drawingTools] = useState(() => new DrawingTools())
   useEffect(() => {
     sketchStore.attach()
     return () => sketchStore.detach()
@@ -300,6 +303,13 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const tabKind = tabs.find((t) => t.id === currentTab)?.kind ?? null
   const variableStudio = useVariablesOutputs(store, currentTab, tabKind === 'variables')
   const drawingOutputs = useDrawingOutputs(store, currentTab, tabKind === 'drawing')
+  // one edit of the Drawing on screen, from the drawing tools (card I4.5)
+  const sendDrawingEdit = useCallback(
+    async (edit: Record<string, unknown>) => {
+      if (currentTab !== null) await postEdit(documentId, currentTab, edit, client, null)
+    },
+    [documentId, currentTab, client],
+  )
   const { outputs, error: studioError, retry: retryStudio } = useStudioOutputs(store, currentTab)
   // the outputs of the tab on screen (the loader keeps the last Part Studio's while an Assembly is open)
   const studio = outputs !== null && outputs.tab === currentTab && tabKind === 'studio' ? outputs : null
@@ -1100,6 +1110,8 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
               />
             }
           />
+        ) : tabKind === 'drawing' ? (
+          <DrawingStrip tools={drawingTools} width={width} disabled={readOnly || dialog !== null} />
         ) : tabKind === 'assembly' ? (
           desktop ? (
             <DesktopToolbar layout={ASSEMBLY_TOOLBAR} strip="assembly" stateOf={() => 'off'} commands={assemblyTools} onStart={() => {}} />
@@ -1282,7 +1294,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
             {tabKind === 'variables' ? (
               <StudioTable outputs={variableStudio} store={store} tab={currentTab} />
             ) : tabKind === 'drawing' ? (
-              <SheetView outputs={drawingOutputs} />
+              <SheetView outputs={drawingOutputs} tools={drawingTools} send={sendDrawingEdit} />
             ) : tabKind === 'assembly' ? (
               <AssemblyViewport outputs={drawnAssembly} selection={selection} drag={mating ? undefined : assembly.edits.drag} visibility={viewState} measureLine={measureLine} onContext={onAssemblyContext} />
             ) : (

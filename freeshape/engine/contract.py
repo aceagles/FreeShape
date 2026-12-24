@@ -336,6 +336,12 @@ class StudioOutputs(TabOutputs):
     # Intersect, and only when it took something away. The client draws it as the desktop's red cut ghost (#57).
     # Only a preview carries it; committed outputs, and an older payload, give None.
     removed: MeshOut | None = None
+    # The configuration table (I1.5), as the document stores it: `configs` is the rows ({"name", "vars": {name:
+    # expression}, "suppress": [feature id]}), `config_names` their names in order, `active_config` the index of
+    # the active row (0 with no rows). Absent in an older payload: from_wire then gives [], [] and 0.
+    configs: list = field(default_factory=list)
+    config_names: list = field(default_factory=list)
+    active_config: int = 0
 
 
 @dataclass

@@ -259,6 +259,19 @@ export interface StudioOutputs {
    * Only a preview has one; committed outputs, and an older payload, give null.
    */
   readonly removed: PartMesh | null
+  /** The configuration table as stored (I1.5); [] for an older payload or a studio with none. */
+  readonly configs: readonly ConfigRow[]
+  /** The row names, in order. */
+  readonly configNames: readonly string[]
+  /** Index into `configs` of the active row; 0 when there are none or the payload is older. */
+  readonly activeConfig: number
+}
+
+/** One configuration row: variable expressions by name, and the ids of the features it suppresses. */
+export interface ConfigRow {
+  readonly name: string
+  readonly vars: Readonly<Record<string, string>>
+  readonly suppress: readonly string[]
 }
 
 /**

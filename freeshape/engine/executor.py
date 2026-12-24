@@ -747,12 +747,15 @@ class StudioTab(_Tab):
         canvases = [CanvasOut(**plain(dict(c)), hidden=fid in doc.hidden_features)
                     for fid, c in getattr(st, "canvases", {}).items()]
         features, folders, rollback = feature_list(doc)
+        rows = plain(list(doc.configs.get("rows", [])))      # I1.5: the configuration table
+        active = min(max(int(doc.configs.get("active", 0)), 0), len(rows) - 1) if rows else 0
         return StudioOutputs(tab=self.tab, kind=self.kind, name=str(doc.name), revision=self.revision,
                              errors=plain(dict(errors)), consumes=self.consumes, parts=parts, context=context,
                              sketches=sketches, connectors=connectors, variables=plain(dict(st.vars)),
                              planes=planes, axes=axes, error_refs=plain(dict(error_refs)),
                              features=features, folders=folders, rollback=rollback,
-                             can_undo=bool(doc.can_undo()), can_redo=bool(doc.can_redo()), canvases=canvases)
+                             can_undo=bool(doc.can_undo()), can_redo=bool(doc.can_redo()), canvases=canvases,
+                             configs=rows, config_names=list(doc.config_names()), active_config=active)
 
 
 def _need_index(at, what, n, index):

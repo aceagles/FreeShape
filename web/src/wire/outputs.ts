@@ -20,6 +20,7 @@ import type {
   PlaneOut,
   Sketch,
   SketchRegion,
+  ConfigRow,
   StudioOutputs,
   TabOutputs,
   Vec3,
@@ -297,6 +298,20 @@ function studio(f: Fields, common: Common): StudioOutputs {
     manipulators: f['manipulators'] === undefined ? [] : list(f['manipulators'], `${w}.manipulators`).map((m, i) => manipulator(m, `${w}.manipulators[${i}]`)),
     // only a preview of a feature that takes material away has one (FS-78); an older payload has no field
     removed: f['removed'] === undefined || f['removed'] === null ? null : mesh(f['removed'], `${w}.removed`),
+    // an older payload has no configuration fields (I1.5)
+    configs: f['configs'] === undefined ? [] : list(f['configs'], `${w}.configs`).map((r, i) => configRow(r, `${w}.configs[${i}]`)),
+    configNames: f['config_names'] === undefined ? [] : list(f['config_names'], `${w}.config_names`).map((n, i) => str(n, `${w}.config_names[${i}]`)),
+    activeConfig: f['active_config'] === undefined ? 0 : num(f['active_config'], `${w}.active_config`),
+  }
+}
+
+function configRow(x: unknown, where: string): ConfigRow {
+  const r = record(x, where)
+  const vars = r['vars'] === undefined ? {} : record(r['vars'], `${where}.vars`)
+  return {
+    name: str(r['name'], `${where}.name`),
+    vars: Object.fromEntries(Object.entries(vars).map(([k, v]) => [k, typeof v === 'number' ? String(v) : str(v, `${where}.vars.${k}`)])),
+    suppress: r['suppress'] === undefined ? [] : list(r['suppress'], `${where}.suppress`).map((v, i) => str(v, `${where}.suppress[${i}]`)),
   }
 }
 

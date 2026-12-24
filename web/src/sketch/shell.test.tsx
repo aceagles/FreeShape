@@ -112,6 +112,24 @@ it('the Draw group ends with Mirror and the two patterns, all three wired (d-s14
   expect([sketchToolState('sk_mirror'), sketchToolState('sk_lpattern'), sketchToolState('sk_cpattern')]).toEqual(['ok', 'ok', 'ok'])
 })
 
+it('the Draw menu lists Offset after Corner fillet with its pin, and choosing it turns the tool on (FS-78)', async () => {
+  const { store, sock } = await shell()
+  await openSketch(sock)
+  const draw = SKETCH_STRIP.find((d) => d.kind === 'group' && d.key === 'draw')
+  const ids = draw?.kind === 'group' ? draw.tools.map((t) => t.id) : []
+  expect(ids.slice(ids.indexOf('corner_fillet'), ids.indexOf('corner_fillet') + 2)).toEqual(['corner_fillet', 'offset'])
+  expect(sketchToolState('offset')).toBe('ok')
+  fireEvent.click(document.querySelector('[data-strip="sketch"] [data-group="draw"]')!)
+  const row = document.querySelector('.group-row[data-tool="offset"]')!
+  expect(row.textContent).toContain('Offset')
+  expect(row.querySelectorAll('button').length).toBe(2) // the tool and its pin
+  expect(row.querySelector('.group-tool svg path')?.getAttribute('d')).toBeTruthy()
+  fireEvent.pointerUp(row.querySelector('.group-tool')!)
+  expect(document.querySelector('[data-strip="sketch"] [data-group="draw"]')?.hasAttribute('data-active')).toBe(true)
+  expect(screen.getByTestId('edit-hint').textContent).toContain('Offset: tap a line, arc or circle')
+  store.stop()
+})
+
 it('Construct with nothing selected shows pressed on the strip, and the mode ends when the sketch closes (F20)', async () => {
   const { store, sock } = await shell()
   await openSketch(sock)

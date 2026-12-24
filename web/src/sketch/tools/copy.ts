@@ -512,7 +512,7 @@ export class CopyTools implements SketchPointerTool {
 }
 
 /** The polylines of a `sketch.previewed` answer: the ones made of well-formed points. */
-function outlinesOf(v: unknown): Uv[][] {
+export function outlinesOf(v: unknown): Uv[][] {
   if (!Array.isArray(v)) return []
   const out: Uv[][] = []
   for (const line of v) {

@@ -910,6 +910,14 @@ class SelectionField(QFrame):
             gone = set().union(*have)
             self.items = [it for i, it in enumerate(self.items) if i not in gone]
         else:
+            for r, h in zip(refs, have):
+                # an edge the box has at this place under another name (the face grew, so its edges were renamed):
+                # the click's own reference replaces the old one, which no longer finds the edge
+                for i in h:
+                    old = self.items[i][1]
+                    if isinstance(old, dict) and isinstance(r, dict) and r.get("name") \
+                            and old.get("name") != r.get("name"):
+                        self.items[i] = ("edge", r)
             self.items += [("edge", r) for r, h in zip(refs, have) if not h]
         self.changed.emit()
 

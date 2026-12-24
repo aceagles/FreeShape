@@ -8,6 +8,8 @@ import { DimensionPad } from './DimensionPad'
 import { SketchStore } from './store'
 import type { SketchTransport } from './store'
 import { drawSketch } from './draw'
+import { layoutSketch } from './layout'
+import { pickSketch } from './pick'
 import type { Dim } from './draw'
 import { openedMessage, rectAndCircle, statusOf } from './testFixture'
 import type { SketchConstraint, SketchData, Uv } from './wire'
@@ -269,4 +271,68 @@ it('the label place per kind: where it was tapped when that suits the kind, else
   expect(place('e1', 'e7', 'distance', [30, 30])).toEqual([37, 6.5]) // past the end, 20 to the left: left of its middle, by its length at most
   expect(place('e1', 'e7', 'distance', [51, -9])).toEqual([52.6, 6.5]) // 1 to the right: right, by a fifth of its length at least
   expect(place('e1', 'e7', 'distance', [50, 40])).toEqual([52.6, 6.5]) // straight past the end: the side the line runs to
+})
+
+// FS-78: two circles (or a circle and an arc) about one centre take the gap between them. In the cases' sketch e5 is the
+// circle of radius 10 about c1 (30, 24), e12 the one of radius 4 and e10 an arc of radius 10 about the same centre.
+it('two circles about one centre open the pad on the gap between them, drawn along a radius, and Enter sends the picks', () => {
+  for (const picks of [['e5', 'e12'], ['e12', 'e5'], ['e12', 'e10']] as const) {
+    const r = rig()
+    picks.forEach((id) => r.pick(id))
+    expect(r.tool.getState().picks.map((p) => p.id), picks.join()).toEqual([...picks])
+    r.place([50, 24])
+    expect(r.tool.getState().pad?.mode, picks.join()).toBe('new')
+    expect(r.chooser()).toBeNull()
+    expect([r.label(), r.field()]).toEqual(['Offset', '6 mm'])
+    const larger = picks.find((id) => id !== 'e12')!
+    expect(r.preview()).toMatchObject({ id: '__preview', type: 'offset', refs: [larger, 'e12'], value: 6, pos: [50, 24] })
+    expect(r.drawn()).toMatchObject({ kind: 'gap', a: [30, 24], r: 4, r2: 10, text: '6 mm', at: [50, 24] })
+    r.tap('Enter')
+    expect(r.sent).toEqual([{ type: 'sketch.dimension', picks: [...picks], pos: [50, 24] }])
+    cleanup()
+  }
+})
+
+it('circles of one size about one centre, and circles apart, still measure centre to centre', () => {
+  const sk = CASES.sketch
+  expect(dimensionKinds(sk, 'e5', 'e10')).toEqual(['distance', 'hdistance', 'vdistance'])
+  const apart: SketchData = { ...sk, points: { ...sk.points, c2: [50, 24] }, entities: { ...sk.entities, e13: { type: 'circle', c: 'c2', r: 3 } } }
+  expect(dimensionSpec(apart, 'e5', 'e13', null)).toMatchObject({ type: 'distance', refs: ['c1', 'c2'], value: 20 })
+})
+
+it('a placed gap is a line along the radius towards its label from one circle to the other, and its label opens the pad', () => {
+  const proj = (uv: Uv) => ({ x: 100 + uv[0] * 4, y: 400 - uv[1] * 4 })
+  const gap = (pos?: Uv): SketchConstraint => ({ id: 'k9', type: 'offset', refs: ['e5', 'e12'], value: 6, ...(pos ? { pos } : {}) })
+  const laid = (pos?: Uv) => {
+    const sk = { ...CASES.sketch, constraints: [gap(pos)] }
+    return layoutSketch(drawSketch(sk, statusOf(sk)), proj)
+  }
+  // the label between the circles: the line is just the gap, an arrow at each circle pointing out of it
+  let dim = laid([37, 24]).dims[0]!
+  expect(dim.segs).toEqual([[{ x: 236, y: 304 }, { x: 260, y: 304 }]])
+  expect(dim.arrows).toEqual([{ tip: { x: 236, y: 304 }, dir: { x: -1, y: -0 } }, { tip: { x: 260, y: 304 }, dir: { x: 1, y: 0 } }])
+  expect(dim.label.text).toBe('6 mm')
+  // the label outside the larger circle, straight up: the line turns to it and reaches it
+  const out = laid([30, 44])
+  dim = out.dims[0]!
+  expect(dim.segs).toHaveLength(1)
+  expect(dim.segs[0]![0]).toEqual({ x: 220, y: 288 })
+  expect(dim.segs[0]![1].x).toBeCloseTo(220)
+  expect(dim.segs[0]![1].y).toBeCloseTo(224)
+  expect(dim.arrows.map((a) => a.tip.y)).toEqual([288, 264])
+  expect(pickSketch(out, dim.label.x + dim.label.w / 2, dim.label.y + dim.label.h / 2)).toEqual({ kind: 'dimension', id: 'k9' })
+  // never placed (a sketch from the desktop): it is still drawn, the label beyond the larger circle
+  dim = laid().dims[0]!
+  expect(dim.segs).toHaveLength(1)
+  expect(dim.label.x + dim.label.w / 2).toBeGreaterThan(220 + 40 * Math.SQRT1_2)
+  // an offset of lines is not drawn (as before), and no offset has a glyph
+  const lines = { ...CASES.sketch, constraints: [{ id: 'k8', type: 'offset', refs: ['e3', 'e1'], value: 48 }] }
+  const d = drawSketch(lines, statusOf(lines))
+  expect([d.dims, d.glyphs]).toEqual([[], []])
+
+  // a double tap on the label opens the pad on the value, and Enter sets it
+  const r = rig({ ...CASES.sketch, constraints: [gap([37, 24])] })
+  act(() => void r.tool.doubleTap({ kind: 'dimension', id: 'k9' }))
+  expect(r.tool.getState().pad?.mode).toBe('set')
+  expect([r.label(), r.field()]).toEqual(['Offset', '6 mm'])
 })

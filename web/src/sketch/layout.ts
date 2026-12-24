@@ -139,6 +139,24 @@ function layoutDim(d: Dim, proj: Project, centre: P): ScreenDim {
     out.label = lab
     return out
   }
+  if (d.kind === 'gap') {
+    // two curves about one centre: a line along the radius towards the label, from one curve to the other
+    const [r1, r2] = [Math.min(d.r ?? 0, d.r2 ?? 0), Math.max(d.r ?? 0, d.r2 ?? 0)]
+    const v = d.at ? [d.at[0] - d.a[0], d.at[1] - d.a[1]] : [1, 1]
+    const n = Math.hypot(v[0]!, v[1]!)
+    const u = n < 1e-9 ? [Math.SQRT1_2, Math.SQRT1_2] : [v[0]! / n, v[1]! / n]
+    const A = proj([d.a[0] + u[0]! * r1, d.a[1] + u[1]! * r1])
+    const B = proj([d.a[0] + u[0]! * r2, d.a[1] + u[1]! * r2])
+    const dir = norm(sub(B, A))
+    const place = d.at && n >= 1e-9 ? proj(d.at) : add(B, dir, DIM.overshoot + 36)
+    // the line reaches the label when the label is not between the curves
+    const t = dot(sub(place, A), dir)
+    const L = dot(sub(B, A), dir)
+    out.segs.push([t < 0 ? place : A, t > L ? place : B])
+    out.arrows.push({ tip: A, dir: { x: -dir.x, y: -dir.y } }, { tip: B, dir })
+    out.label = labelBox(place, d.text)
+    return out
+  }
   // angle: an arc between the two lines about the corner, the label past its middle
   const corner = proj(d.corner ?? d.a)
   const dirs = (d.dirs ?? [[1, 0], [0, 1]]).map((u) => norm(sub(proj([(d.corner ?? d.a)[0] + u[0], (d.corner ?? d.a)[1] + u[1]]), corner)))

@@ -95,7 +95,10 @@ test('keys typed in a widget’s field in a shadow root stay there, and the pad 
       host.style.cssText = `position:fixed;right:8px;bottom:${mode === 'open' ? 8 : 80}px;z-index:99999`
       document.body.append(host)
       const box = document.createElement('textarea')
-      host.attachShadow({ mode }).append(box)
+      const launcher = document.createElement('button')
+      launcher.textContent = 'Feedback'
+      launcher.addEventListener('click', () => (launcher.dataset.clicks = String(Number(launcher.dataset.clicks ?? 0) + 1)))
+      host.attachShadow({ mode }).append(box, launcher)
       boxes[mode] = box
     }
     Object.assign(window, { widgetBoxes: boxes })
@@ -120,10 +123,18 @@ test('keys typed in a widget’s field in a shadow root stay there, and the pad 
   expect(await value('closed')).toBe('9 mm\n')
   expect(await fieldText(page)).toBe('25 mm')
   await expect(page.getByTestId('pad')).toBeVisible()
-  // the focus back on the page: the pad has the keyboard again
-  await focus(null)
+  // the focus left on the widget's button (a desktop browser leaves it there after a click): typing is the pad's, Space the button's
+  const launcher = page.locator('#widget-open button')
+  await launcher.focus()
+  await page.keyboard.type('7')
+  await expect.poll(() => fieldText(page)).toBe('7')
+  await page.keyboard.press('Space')
+  await expect(launcher).toHaveAttribute('data-clicks', '1')
+  expect(await fieldText(page)).toBe('7')
+  // the focus back on the page: the pad has the keyboard still
+  await launcher.blur()
   await page.keyboard.type('8')
-  await expect.poll(() => fieldText(page)).toBe('8')
+  await expect.poll(() => fieldText(page)).toBe('78')
 })
 
 test('a tap on the pad moves no camera and changes no selection', async ({ page }) => {

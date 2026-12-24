@@ -215,3 +215,88 @@ describe('Escape in a field that is not the app’s', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 })
+
+/** The widget's launcher: a button in an open shadow root that keeps the focus after a click (desktop Chrome and Firefox). */
+function launcher(): HTMLButtonElement {
+  const { host } = widget('open')
+  const button = document.createElement('button')
+  host.shadowRoot!.append(button)
+  button.focus()
+  return button
+}
+
+describe('the focus left on a button of the widget', () => {
+  it('does not take the keyboard from the pad: digits and Escape reach it, from the button or sent to the window', () => {
+    const { onCancel, text } = pad()
+    const button = launcher()
+    expect(press(button, '7').defaultPrevented).toBe(true)
+    press(window, '8')
+    expect(text()).toBe('78')
+    press(button, 'Escape')
+    expect(onCancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves Enter and Space to the button: they press it', () => {
+    const { onCommit, text } = pad()
+    const button = launcher()
+    press(button, '7')
+    expect(press(button, ' ').defaultPrevented).toBe(false)
+    expect(press(button, 'Enter').defaultPrevented).toBe(false)
+    expect(text()).toBe('7')
+    expect(onCommit).not.toHaveBeenCalled()
+  })
+
+  it('does not take the shortcuts or Escape for a modal, but the widget’s text box still does', () => {
+    const extrude = vi.fn()
+    const confirm = vi.fn()
+    off = attachKeys({ extrude, confirm }, { 'Shift+E': 'extrude', Enter: 'confirm', Space: 'confirm' })
+    const onClose = vi.fn()
+    render(<Modal title="Rename" onClose={onClose}>text</Modal>, { container: root })
+    const button = launcher()
+    expect(press(button, 'E', { shiftKey: true, code: 'KeyE' }).defaultPrevented).toBe(true)
+    expect(extrude).toHaveBeenCalledTimes(1)
+    press(button, 'Enter')
+    press(button, ' ')
+    expect(confirm).not.toHaveBeenCalled()
+    press(button, 'Escape')
+    expect(onClose).toHaveBeenCalledTimes(1)
+    const box = document.createElement('textarea')
+    button.getRootNode().appendChild(box)
+    box.focus()
+    press(box, 'Escape')
+    press(box, 'E', { shiftKey: true, code: 'KeyE' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(extrude).toHaveBeenCalledTimes(1)
+  })
+
+  it('a button, a link or a focusable panel beside the root is no text entry either; a checkbox keeps Space', () => {
+    const { text } = pad()
+    const button = document.createElement('button')
+    const panel = document.createElement('div')
+    panel.tabIndex = -1
+    const check = document.createElement('input')
+    check.type = 'checkbox'
+    document.body.append(button, panel, check)
+    extra.push(button, panel, check)
+    button.focus()
+    press(button, '1')
+    panel.focus()
+    press(panel, '2')
+    check.focus()
+    press(check, '3')
+    expect(press(check, ' ').defaultPrevented).toBe(false)
+    expect(text()).toBe('123')
+  })
+
+  it('an editable element in the widget is a text entry', () => {
+    const { text } = pad()
+    const { host } = widget('open')
+    const note = document.createElement('div')
+    note.setAttribute('contenteditable', 'true')
+    note.tabIndex = 0
+    host.shadowRoot!.append(note)
+    note.focus()
+    expect(press(note, '7').defaultPrevented).toBe(false)
+    expect(text()).toBe('25 mm')
+  })
+})

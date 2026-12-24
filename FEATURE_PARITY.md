@@ -486,7 +486,7 @@ Each is built once and used by every feature listed under it. A tool marked *to 
   - ✅ Mirror: New / Add / Remove / Intersect
   - ✅ Thicken: New / Add / Remove / Intersect
   - ✅ Enclose: New / Add / Remove / Intersect
-- **Merge scope** — Choose which parts Add / Remove / Intersect act on. `freeshape.ui.dialogs:_scope_field`
+- **Merge scope** — Choose which parts Add / Remove / Intersect act on. `freeshape.dialog_schema:_scope_field`
   - ✅ Extrude: Merge scope
   - ✅ Revolve: Merge scope
   - ✅ Sweep: Merge scope

@@ -28,7 +28,7 @@ SHARED = {
                        "freeshape.body_options:apply"),
     "merge": ("Merge with the model", "New / Add / Remove / Intersect", "freeshape.features:apply_body"),
     "merge_scope": ("Merge scope", "Choose which parts Add / Remove / Intersect act on",
-                    "freeshape.ui.dialogs:_scope_field"),
+                    "freeshape.dialog_schema:_scope_field"),
     "end_blind": ("Blind / symmetric ends", "A set distance, one way or both ways equally",
                   "freeshape.kernel:extrude"),
     "end_through": ("Through all", "Far enough to go through every part", "freeshape.features:run_extrude"),

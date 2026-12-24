@@ -277,7 +277,7 @@ def check_blob_view(factory):
 
 # Checks that hold for some stores only: name -> the store kinds they run for. Every other check runs for all.
 # The other differences in DIFFERENCES are pinned by their own tests; the contract checks avoid them.
-STORE_SPECIFIC: dict = {"check_place_tab_accepts_a_nested_relative_name": ("memory",)}
+STORE_SPECIFIC: dict = {"check_place_tab_accepts_a_nested_relative_name": ("memory", "postgres")}
 
 CHECKS = [v for k, v in sorted(globals().items()) if k.startswith("check_") and callable(v)]
 

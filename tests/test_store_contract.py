@@ -1,5 +1,12 @@
 """I1.4: the DocumentStore contract suite (tests/store_contract.py) over MemoryStore and FolderStore, plus a test
-for each place the two stores differ today (`store_contract.DIFFERENCES`). No store behaviour is changed here."""
+for each place the two stores differ today (`store_contract.DIFFERENCES`). No store behaviour is changed here.
+
+I1.5 adds PostgresStore (one Workspace head of a Document). Its factory makes a new Document per store, in one
+database and bucket per test; the checks never commit, since a store reads back its own staged writes
+(committed reads are tested in tests/test_hosted_store_pg.py). `test_postgres_on_each_difference` pins which
+side of each difference it takes."""
+import functools
+
 import pytest
 
 import store_contract as C
@@ -9,12 +16,25 @@ from freeshape.docstore import FolderStore, MemoryStore
 
 
 class Factory:
-    def __init__(self, kind, root):
+    def __init__(self, kind, root, request=None):
         self.kind, self.root, self.n = kind, root, 0
+        self.made = []
+        if kind == "postgres":            # a database and a bucket per test; a Document per store
+            from test_hosted_store_pg import object_blobs
+            self.dsn = request.getfixturevalue("pg_dsn")
+            self.blobs = object_blobs(request.getfixturevalue("s3_endpoint"))
 
     def __call__(self):
         if self.kind == "memory":
             return MemoryStore()
+        if self.kind == "postgres":
+            from freeshape.hosted import db
+            from freeshape.hosted.store_pg import PostgresStore
+            from test_hosted_store_pg import new_document
+            document, _ = new_document(self.dsn)
+            store = PostgresStore(functools.partial(db.connect, self.dsn), self.blobs, document)
+            self.made.append(store)
+            return store
         self.n += 1
         return FolderStore(str(self.root / f"doc{self.n}"))
 
@@ -22,9 +42,12 @@ class Factory:
         return str(self.root / "side") if self.kind == "folder" else None
 
 
-@pytest.fixture(params=["memory", "folder"])
+@pytest.fixture(params=["memory", "folder", "postgres"])
 def factory(request, tmp_path):
-    return Factory(request.param, tmp_path)
+    f = Factory(request.param, tmp_path, request)
+    yield f
+    for store in f.made:
+        store.close()
 
 
 @pytest.mark.parametrize("check", C.CHECKS, ids=lambda c: c.__name__)
@@ -111,3 +134,37 @@ def test_folder_does_not_create_a_tab_subfolder(tmp_path):
 
 def test_every_difference_has_a_test():
     assert len(C.DIFFERENCES) == 8
+
+
+# -- PostgresStore on each difference above ----------------------------------------------------------------
+def test_postgres_on_each_difference(request, tmp_path):
+    """Per DIFFERENCES entry: PostgresStore keys tab data and blobs by tab id (as MemoryStore), refuses non-UTF-8
+    tab data (as FolderStore), and keeps side data per Workspace, shared by every store on it and needing no
+    `where`."""
+    from freeshape.hosted import db
+    from freeshape.hosted.store_pg import PostgresStore
+
+    f = Factory("postgres", tmp_path, request)
+    try:
+        s = f()
+        s.write_tab("t1", C.TAB)                                    # tab data before place_tab: kept
+        assert s.read_tab("t1") == C.TAB
+        assert s.list_tabs() == ["t1"] and s.has_tab("t1")          # unplaced ids are listed
+        with pytest.raises(K.KernelError):                          # missing manifest: KernelError
+            f().read_manifest()
+        with pytest.raises(UnicodeDecodeError):                     # tab data must be UTF-8
+            s.write_tab("t2", b"\xff\xfe")
+        key = s.write_blob(b"x", "a")                               # blobs: a set per tab id
+        assert s.has_blob(key, "a") and s.has_blob(key, "b") is False
+        with pytest.raises(blobstore.BlobError):
+            s.read_blob(key, "b")
+        s.place_tab("t3", "sub/t3.fspart")                          # nested file name: kept
+        s.write_tab("t3", C.TAB)
+        assert s.read_tab("t3") == C.TAB
+        s.write_side("k", C.TAB)                                    # side data needs no `where` ...
+        other = PostgresStore(functools.partial(db.connect, f.dsn), f.blobs, s.document_id)
+        f.made.append(other)
+        assert other.read_side("k") == C.TAB                        # ... and is shared by the Workspace
+    finally:
+        for store in f.made:
+            store.close()

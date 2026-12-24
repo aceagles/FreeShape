@@ -149,6 +149,11 @@ def test_with_no_kind_every_pair_of_items_takes_what_it_took_before():
         for pos in spots:
             want = _dim_spec_before(sk, a, b, pos)
             got = OPS.dim_spec(sk, a, b, pos)
+            if "e12" in (a, b) and {a, b} & {"e5", "e10"}:
+                # FS-78: two circles or arcs about one centre used to take the distance of their centres, always 0;
+                # they take the gap between them now
+                assert want[0] == "distance" and want[2] == 0 and got == ("offset", [a if b == "e12" else b, "e12"], 6.0)
+                continue
             if want is None:
                 assert got is None, (a, b, pos)
                 continue
@@ -250,6 +255,71 @@ def test_with_no_kind_the_step_still_makes_the_angle():
     la, lb, b1, b2 = _two_lines(s)
     made = s.dimension({"picks": [la, lb], "pos": [50, 40]})
     assert made["type"] == "angle" and made["value"] == pytest.approx(math.degrees(math.atan2(5.2, 80)))
+
+
+# ---------------------------------------------------------------------- FS-78: the gap between two concentric circles
+
+
+def _three_circles(s):
+    """The sketch of the report: a circle of diameter 5, a free one of radius 15 and a construction one of radius 20,
+    all about one fixed centre."""
+    small = s.add({"shape": "circle", "picks": [[0, 0]], "radius": 2.5})["entities"][0]
+    c = s.sk.entities[small]["c"]
+    mid = s.sk.add_circle(c, 15.0)
+    big = s.sk.add_circle(c, 20.0, True)
+    s.sk.add_constraint("fix", c, value=[0.0, 0.0])
+    s.sk.add_constraint("diameter", small, value=5.0)
+    s.sk.add_constraint("radius", big, value=20.0)
+    s.sk.solve()
+    return small, mid, big
+
+
+def test_two_circles_about_one_centre_take_the_gap_between_them_and_it_drives_the_free_one():
+    s = _new()
+    small, mid, big = _three_circles(s)
+    assert OPS.dim_kinds(s.sk, mid, big) == ["offset"] and OPS.dim_kinds(s.sk, big, mid) == ["offset"]
+    made = s.dimension({"picks": [mid, big], "pos": [12, 12]})
+    assert made["type"] == "offset" and made["value"] == pytest.approx(5.0)
+    c = s.sk.constraints[-1]
+    assert c["id"] == made["constraint"] and c["type"] == "offset" and c["refs"] == [big, mid]
+    assert "signs" not in c                                    # the larger is first: the solver's sign is +1 without them
+    assert s.sk.status["ok"] and s.sk.status["dof"] == 0
+    got = s.dimension_set({"constraint": c["id"], "value": 8})
+    assert got["value"] == pytest.approx(8.0)
+    assert s.sk.radius(mid) == pytest.approx(12.0, abs=1e-6) and s.sk.radius(big) == pytest.approx(20.0, abs=1e-6)
+    # it is stored as the Offset tool's dimension is, so a sketch saved with it opens and solves the same
+    back = Sketch.from_dict(json.loads(json.dumps(s.sk.to_dict())))
+    back.entities[mid]["r"] = 3.0
+    back.solve()
+    assert back.status["ok"] and back.radius(mid) == pytest.approx(12.0, abs=1e-6)
+    s.undo()
+    s.undo()
+    assert [k["type"] for k in s.sk.constraints] == ["fix", "diameter", "radius"]
+
+
+def test_the_gap_takes_a_value_when_made_and_the_smaller_circle_can_be_the_one_that_moves():
+    s = _new()
+    small, mid, big = _three_circles(s)
+    made = s.dimension({"picks": [small, mid], "kind": "offset", "value": "2*3"})
+    assert made["type"] == "offset" and made["value"] == pytest.approx(6.0)
+    assert s.sk.constraints[-1]["refs"] == [mid, small]
+    assert s.sk.radius(mid) == pytest.approx(8.5, abs=1e-6) and s.sk.radius(small) == pytest.approx(2.5, abs=1e-6)
+
+
+def test_a_gap_that_the_other_dimensions_already_fix_is_refused_and_an_offset_of_other_items_is_not_made_here():
+    s = _new()
+    small, mid, big = _three_circles(s)
+    state = (s.sk.to_dict(), list(s.undo_stack))
+    with pytest.raises(SketchError, match="over-define"):
+        s.dimension({"picks": [small, big]})                   # both radii are set already
+    assert (s.sk.to_dict(), list(s.undo_stack)) == state
+    la = s.add({"shape": "line", "picks": [[30, 0], [60, 0]]})["entities"][0]
+    lb = s.add({"shape": "line", "picks": [[30, 10], [60, 10]]})["entities"][0]
+    with pytest.raises(SketchError, match="dimension.kind: an offset dimension is the gap between two circles or arcs"):
+        s.dimension({"picks": [la, lb], "kind": "offset"})
+    # circles that do not share a centre still measure centre to centre
+    other = s.add({"shape": "circle", "picks": [[40, 30]], "radius": 5})["entities"][0]
+    assert OPS.dim_kinds(s.sk, mid, other) == ["distance", "hdistance", "vdistance"]
 
 
 # ---------------------------------------------------------------------- over the socket

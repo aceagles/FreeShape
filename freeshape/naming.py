@@ -649,7 +649,9 @@ def name_sketch(regions, history, edges, tag) -> NamedShape:
 # An op-less modification fragment: what `name_sketch` (the only caller of `name_result` with op=None) writes on
 # an edge the sketch split rebuilt or cut in pieces, `;:M` / `;:M2` / ... under the sketch's tag (§ 4 "An edge is
 # split"). Nothing else names without an op code, so dropping these fragments gives the name of the whole curve.
-_SPLIT_FRAGMENT = re.compile(r";:M(\d*);:H([^;:,]+):([0-9a-f]+),([A-Z])")
+# The first piece of a cut curve keeps the fragment as it is; each later piece built the same name, so `_store`
+# put a duplicate marker in it and the tag postfix then counts the marker: `;:M;D1;:HF1:3,E` beside `;:M;:HF1:3,E`.
+_SPLIT_FRAGMENT = re.compile(r";:M(\d*)(;D[0-9a-f]+)?;:H([^;:,]+):([0-9a-f]+),([A-Z])")
 
 
 def unsplit(name: str) -> str:
@@ -658,7 +660,8 @@ def unsplit(name: str) -> str:
     the same text. The tag postfix length of each later fragment counts only that fragment's own text, so the
     rest of the name stays well formed."""
     def drop(m):
-        return "" if int(m.group(3), 16) == len(f";:M{m.group(1)}") else m.group(0)
+        own = m.group(2) or f";:M{m.group(1)}"          # what the postfix length counts (see _SPLIT_FRAGMENT)
+        return "" if int(m.group(4), 16) == len(own) else m.group(0)
     prev = None
     while prev != name:
         prev, name = name, _SPLIT_FRAGMENT.sub(drop, name)
@@ -673,6 +676,15 @@ def split_pieces(named: "NamedShape", name: str, letter=None) -> list:
     element is gone; the caller still decides whether to accept the pieces (same line or circle) and marks the
     feature recovered. Never a nearest guess: every piece returned descends from the same sketch curve."""
     if named is None or not name or named.shape_of(name) is not None:
+        return []
+    return split_siblings(named, name, letter)
+
+
+def split_siblings(named: "NamedShape", name: str, letter=None) -> list:
+    """The other elements of `named` that come from the sketch curve `name` comes from, [(sub-shape, its name)]:
+    the rest of a curve cut in pieces when `name` is one piece of it (the first piece keeps the name the whole
+    curve had). Unlike `split_pieces`, this answers whether or not `name` itself is still there."""
+    if named is None or not name:
         return []
     letter = letter or (name.rsplit(",", 1)[-1] if "," in name else None)
     want = unsplit(name)

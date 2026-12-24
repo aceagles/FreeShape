@@ -477,10 +477,12 @@ def _split_edge_pieces(state, ref, fid):
 
 
 def resolve_pieces(state, ref, kind, fid=None):
-    """Like resolve, but an edge split in two since it was picked gives every piece (upstream #111). A split by a
-    later boolean: the element map names the pieces `<name>` and `<name>;D<n>` (naming.DUP), and the pieces kept
-    are those on the same part running along the same line or circle. A split by a sketch edit (the exact name is
-    gone): naming.split_pieces, the feature marked recovered. [(part id, edge)]."""
+    """Like resolve, but an edge split in two since it was picked gives every piece (upstream #111): the other
+    edges of the part that are pieces of the picked one by name, run along the same line or circle, and lie
+    within the stretch the picked edge covered (so one piece picked from an edge already split stays one piece).
+    Pieces by name: a split by a later boolean names them `<name>` and `<name>;D<n>` (naming.DUP); a notch drawn
+    across the sketch curve leaves the first piece the name and marks the rest (naming.split_siblings). When the
+    exact name is gone: naming.split_pieces, the feature marked recovered. [(part id, edge)]."""
     if (kind == "edge" and isinstance(ref, dict) and ref.get("name") and ref.get("kind") != "sketch_curve"
             and _named_lookup(state, ref, N.EDGE) is None):
         got = _split_edge_pieces(state, ref, fid)
@@ -493,12 +495,22 @@ def resolve_pieces(state, ref, kind, fid=None):
     if nm is None:
         return [best]
     prefix = str(ref["name"]) + N.DUP
-    same = [(best[0], K._as_edge(s)) for s, name in nm.named(N.EDGE) if str(name).startswith(prefix)]
+    same = [K._as_edge(s) for s, name in nm.named(N.EDGE) if str(name).startswith(prefix)]
+    same += [K._as_edge(s) for s, _n in N.split_siblings(nm, str(ref["name"]), N.EDGE)]
     if not same:
         return [best]
     a = K.edge_info(best[1])
     tol = 1e-6 * (1.0 + float(np.linalg.norm(np.subtract(*K.bbox(state.parts[best[0]].shape)))))
-    return [best] + [(pid, e) for pid, e in same if not e.IsSame(best[1]) and _same_curve(a, K.edge_info(e), tol)]
+    out = [best]
+    for e in same:
+        b = K.edge_info(e)
+        if any(e.IsSame(x) for _p, x in out) or not _same_curve(a, b, tol):
+            continue
+        if "c" in ref and "len" in ref:       # where the picked edge was: a piece outside it was never picked
+            if np.linalg.norm(np.subtract(b["c"], ref["c"])) > 0.5 * float(ref["len"]) + tol:
+                continue
+        out.append((best[0], e))
+    return out
 
 
 # how much each unit of (1 - cos) between a stored edge's face normals and a candidate's adds to its score: faces
@@ -608,9 +620,9 @@ def resolve(state: ModelState, ref, kind, fid=None):
     Policy (ADR 0003, docs/reference/element-naming.md, section 6): a reference that carries a name
     resolves to the element of that name and to nothing else; a name missing from the rebuilt maps is
     an error naming the lost element, never a nearest match. One exception, from upstream: an edge whose
-    sketch curve was cut in pieces resolves to a piece of it (naming.split_pieces), the feature flagged recovered. Only a legacy reference with no name uses
-    the geometric `_score` matcher, and then feature `fid` (default: the feature running) is flagged
-    recovered."""
+    sketch curve was cut in pieces resolves to a piece of it (naming.split_pieces), the feature flagged
+    recovered. Only a legacy reference with no name uses the geometric `_score` matcher, and then feature
+    `fid` (default: the feature running) is flagged recovered."""
     if kind == "edge" and ref.get("kind") == "sketch_curve":
         # a sketch curve picked where an edge is wanted (a plane's line, #89): no part, the curve itself
         k2, shp = resolve_sketch_curve(state, ref)

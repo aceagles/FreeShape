@@ -945,6 +945,23 @@ class DocumentSession:
             self._refresh_state(t)
         return rebuilt
 
+    def consumers(self, tabs):
+        """The ids of the tabs that consume one of `tabs`, directly or through other tabs (the engine's link edges),
+        without `tabs` themselves. An edit of a tab can change what these answer with (`outputs`) though the edit
+        did not rebuild them and their revision did not move: an Assembly lists the Mate connectors its instances'
+        Part Studio publishes, and a link that reads parts takes no digest of them."""
+        up = {}
+        for consumer, upstream in self._eng.link_edges():
+            up.setdefault(upstream, []).append(consumer)
+        start = set(tabs)
+        seen, todo = set(start), list(start)
+        while todo:
+            for c in up.get(todo.pop(), ()):
+                if c not in seen:
+                    seen.add(c)
+                    todo.append(c)
+        return seen - start
+
     def save(self):
         """Write every open tab through the store (with its blobs); returns the tab ids written. A tab that did
         not open is left as it is in the store."""

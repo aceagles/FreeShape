@@ -17,9 +17,11 @@ and a tab's outputs are sent gzipped to a request that accepts gzip.
 
 Reads during a rebuild (I3.2). GET .../tabs/<tab>/outputs and .../mesh.json do not wait for the session lock: while
 another call holds it they answer from the tab's outputs as last published (`_Published`), so during an edit they give
-the previous revision (the reply carries it). Every change publishes the tabs it rebuilt before it is answered, so a
-read made after the answer is never older. With the lock free they ask the engine. Only a tab nothing has been
-published for yet waits. The other routes still queue on the lock.
+the previous revision (the reply carries it). Every change publishes the tabs it rebuilt before it is answered, and
+drops what was published for the tabs that consume them without having been rebuilt (their outputs can change with no
+new revision: an Assembly lists its Part Studio's Mate connectors), so a read made after the answer is never older.
+With the lock free they ask the engine. Only a tab nothing is published for (never read, or dropped by a change)
+waits. The other routes still queue on the lock.
 
 The server binds 127.0.0.1 and nothing else; there is no option for another address and no authentication
 (ADR 0010). `--host` exists only to refuse: `127.0.0.1` and `localhost` are accepted (both bind 127.0.0.1).
@@ -2734,8 +2736,18 @@ class _Server:
 
     def _tab_view(self, d, rebuilt=()):
         """Document's session lock held. session.tabs() with each tab's "revision" (None when unknown); the
-        `rebuilt` tabs are read and published again, the others' revisions come from the cache."""
+        `rebuilt` tabs are read and published again, the others' revisions come from the cache. The tabs that consume
+        a rebuilt one and were not rebuilt themselves are no longer published."""
         tabs = d.session.tabs()
+        if rebuilt:
+            # a tab that consumes a rebuilt one can answer differently without having been rebuilt (session.consumers):
+            # what was published for it is dropped, so its next read asks the engine and never gives the older outputs
+            try:
+                stale = d.session.consumers(rebuilt)
+            except Exception:                                    # noqa: BLE001  (not knowing them: any tab may be one)
+                stale = set(d.published)
+            for tid in stale.difference(rebuilt):
+                d.published.pop(tid, None)
         for t in tabs:
             tid = t["id"]
             down = t["state"] in ("failed", "crashed")

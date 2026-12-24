@@ -376,6 +376,8 @@ class _Worker:
             return self.engine.project_edge(self.tab, arg["plane"], arg["pick"])
         if op == "mate_dialog":                   # an Assembly's mate dialog session (I10.5): a query, kept in this worker
             return self.engine._get(self.tab).mate_dialog(arg["verb"], arg["dialog"], arg.get("arg"))
+        if op == "relation_dialog":               # an Assembly's relation dialog session (I2.4): a query, kept in this worker
+            return self.engine._get(self.tab).relation_dialog(arg["verb"], arg["dialog"], arg.get("arg"))
         if op == "plan_standard":                 # a query: what insert_standard would do with these picks (I2.6)
             return self.engine.plan_standard(self.tab, arg["type"], arg["picks"], arg.get("params"))
         if op == "export":                        # a query: the tab as it is now, written to a temporary file (I11.3)

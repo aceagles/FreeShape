@@ -38,6 +38,7 @@ from .. import sketch_ops as OPS
 from ..sketch import Sketch
 from .. import links
 from .. import mate_session as MS
+from .. import relation_session as RS
 from .. import tabkinds as TK
 
 KINDS = TK.KINDS            # the registered tab kinds (freeshape/tabkinds.py), a live view
@@ -220,6 +221,9 @@ class _Tab:
 
     def mate_dialog(self, verb, dialog, arg=None):
         raise EngineError(f"only an Assembly has mates (this tab is a {self.kind})")
+
+    def relation_dialog(self, verb, dialog, arg=None):
+        raise EngineError(f"only an Assembly has relations (this tab is a {self.kind})")
 
     def plan_standard(self, type_id, picks, params=None):
         raise EngineError(f"only an Assembly holds Standard parts (this tab is a {self.kind})")
@@ -1476,6 +1480,41 @@ class AssemblyTab(_ConsumerTab):
             return {"op": "add_mate" if s.is_new else "replace_mate", "mate": plain(m)}
         raise EngineError(f"unknown mate dialog request {verb!r}")
 
+    # -- relation dialog sessions (I2.4): {dialog id: RelationSession}, kept here, never in the saved data
+    def relation_dialog(self, verb, dialog, arg=None):
+        sessions = self.__dict__.setdefault("relation_sessions", {})
+        if verb == "close":
+            sessions.pop(dialog, None)
+            return None
+        self.sync()
+        if verb == "open":
+            if dialog in sessions:
+                raise EngineError(f"relation dialog {dialog!r} is already open")
+            try:
+                s = RS.RelationSession.start(self.doc, arg.get("type"), arg.get("relation"))
+            except RS.RelationSessionError as e:
+                raise EngineError(str(e)) from e
+            sessions[dialog] = s
+            return {**s.view(), **s.preview_detached()}
+        s = sessions.get(dialog)
+        if s is None:
+            raise EngineError(f"no relation dialog {dialog!r} on this tab")
+        if verb == "update":
+            try:
+                s.apply(arg)
+            except RS.RelationSessionError as e:
+                raise EngineError(str(e)) from e
+            return {**s.view(), **s.preview_detached()}
+        if verb == "result":
+            if not s.is_new and self.doc.relation(s.rel["id"]) is None:
+                raise EngineError(f"the relation {s.rel.get('name')!r} was deleted")
+            try:
+                r = s.result()
+            except RS.RelationSessionError as e:
+                raise EngineError(str(e)) from e
+            return {"op": "add_relation" if s.is_new else "replace_relation", "relation": plain(r)}
+        raise EngineError(f"unknown relation dialog request {verb!r}")
+
 
 class DrawingTab(_ConsumerTab):
     kind = "drawing"
@@ -1737,6 +1776,18 @@ class InProcessEngine(Engine):
 
     def mate_dialog_close(self, tab, dialog):
         return self._get(tab).mate_dialog("close", dialog)
+
+    def relation_dialog_open(self, tab, dialog, spec):
+        return self._get(tab).relation_dialog("open", dialog, spec)
+
+    def relation_dialog_update(self, tab, dialog, changes):
+        return self._get(tab).relation_dialog("update", dialog, changes)
+
+    def relation_dialog_result(self, tab, dialog):
+        return self._get(tab).relation_dialog("result", dialog)
+
+    def relation_dialog_close(self, tab, dialog):
+        return self._get(tab).relation_dialog("close", dialog)
 
     def plan_standard(self, tab, type, picks, params=None):
         return self._get(tab).plan_standard(type, picks, params)

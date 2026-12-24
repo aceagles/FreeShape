@@ -655,6 +655,35 @@ class Engine(abc.ABC):
     def mate_dialog_close(self, tab, dialog) -> None:
         """Forget the mate dialog (nothing changes; a dialog that is not open is no error)."""
 
+    # ------------------------------------------------------------------ relation dialogs (I2.4, freeshape/relation_session.py)
+    @abc.abstractmethod
+    def relation_dialog_open(self, tab, dialog, spec) -> dict:
+        """Open a relation dialog `dialog` (an id the caller picks) on an Assembly tab: a RelationSession kept in the
+        tab (in its worker for the process executor) until `relation_dialog_close`. `spec` is {"type": a relation
+        type} for a new relation, or {"relation": id} for a stored one. A QUERY for the tab: no edit, no revision, no
+        undo step; the session previews and puts the Assembly back (RelationSession.preview_detached). Returns
+        `relation_dialog_update`'s answer. EngineError for an Assembly with no mate, an unknown type or relation, an
+        id already open, or a tab that is not an Assembly."""
+
+    @abc.abstractmethod
+    def relation_dialog_update(self, tab, dialog, changes) -> dict:
+        """Apply `changes` (relation_session.parse_changes's output) to the open relation dialog and preview it. A
+        QUERY. Returns {**RelationSession.view(), "placements": {instance id: 4x4} as previewed, "error": why the
+        relation can't be stored or the solver's message for it, else None, "dof": the previewed degrees of
+        freedom}. EngineError naming the key for a mate that does not fit its side (nothing is applied), or for a
+        dialog that is not open."""
+
+    @abc.abstractmethod
+    def relation_dialog_result(self, tab, dialog) -> dict:
+        """The edit that accepts the open relation dialog: {"op": "add_relation" | "replace_relation", "relation":
+        the relation}. A QUERY: the dialog stays open (the caller submits the edit, then closes it). EngineError
+        while a side is empty or the relation is one `_check_relation` refuses, or for a dialog that is not open, or
+        an edited relation that is gone."""
+
+    @abc.abstractmethod
+    def relation_dialog_close(self, tab, dialog) -> None:
+        """Forget the relation dialog (nothing changes; a dialog that is not open is no error)."""
+
     # ------------------------------------------------------------------ Standard parts (I2.6, freeshape/standard_insert.py)
     @abc.abstractmethod
     def plan_standard(self, tab, type, picks, params=None) -> dict:

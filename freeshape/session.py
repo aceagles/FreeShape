@@ -73,6 +73,7 @@ from . import dialog_schema as DSC
 from . import features as F
 from . import picking as PK
 from . import mate_session as MS
+from . import relation_session as RS
 from .expr import ExprError, fmt, has_vars, parse_number
 from . import tabkinds as TK
 from .docstore import ChainedBlobs, HeldBlobs
@@ -1383,6 +1384,43 @@ class DocumentSession:
         rebuilt = self.submit_edit(tab, self.mate_dialog_edit(tab, dialog))
         self.close_mate_dialog(tab, dialog)
         return rebuilt
+
+    # ------------------------------------------------------------------ relation dialogs (I2.4)
+    def open_relation_dialog(self, tab, rtype=None, relation=None):
+        """Open a relation dialog on an Assembly tab, for a new relation of `rtype` or for the stored relation of id
+        `relation`. A query: nothing changes. Returns (dialog id, the engine's answer, see
+        contract.Engine.relation_dialog_update). SessionError for a malformed request, an unknown type or relation,
+        an Assembly with no mate, or a tab that is not an Assembly."""
+        import secrets
+        if relation is not None:
+            if not isinstance(relation, str) or not 1 <= len(relation) <= 64:
+                raise SessionError("relation: must be a relation id")
+            spec = {"relation": relation}
+        else:
+            if rtype not in RS.A.RELATION_TYPES:
+                raise SessionError(f"type: not a relation type ({', '.join(RS.A.RELATION_TYPES)})")
+            spec = {"type": rtype}
+        did = secrets.token_hex(8)
+        return did, self._mate_call(tab, lambda: self._eng.relation_dialog_open(tab, did, spec))
+
+    def update_relation_dialog(self, tab, dialog, changes):
+        """Apply an update body (see relation_session.parse_changes) to an open relation dialog and preview it. A
+        query. SessionError for a malformed body (naming the field), a mate that does not fit its side, or a dialog
+        that is not open; nothing is applied then."""
+        try:
+            parsed = RS.parse_changes(changes)
+        except ValueError as e:
+            raise SessionError(str(e)) from e
+        return self._mate_call(tab, lambda: self._eng.relation_dialog_update(tab, dialog, parsed))
+
+    def relation_dialog_edit(self, tab, dialog):
+        """The edit that accepts an open relation dialog ({"op": "add_relation" | "replace_relation", "relation"});
+        the dialog stays open."""
+        return self._mate_call(tab, lambda: self._eng.relation_dialog_result(tab, dialog))
+
+    def close_relation_dialog(self, tab, dialog):
+        """Forget a relation dialog (cancel, or after its accept). Nothing changes."""
+        self._mate_call(tab, lambda: self._eng.relation_dialog_close(tab, dialog))
 
     # ------------------------------------------------------------------ sketch sessions (I7.3)
     def sketch_feature(self, tab, fid):

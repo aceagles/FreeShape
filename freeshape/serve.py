@@ -78,6 +78,9 @@ Routes (an exact table; no part of a request is ever joined to a file path):
     POST /documents/<id>/tabs/<tab>/mates/dialog                 open a mate dialog on an Assembly (I10.5; see
                                 "Mate dialogs" below)
     POST /documents/<id>/tabs/<tab>/mates/dialog/<did>/update|accept|cancel
+    POST /documents/<id>/tabs/<tab>/relations/dialog             open a relation dialog on an Assembly (I2.4; see
+                                "Relation dialogs" below)
+    POST /documents/<id>/tabs/<tab>/relations/dialog/<did>/update|accept|cancel
     POST /documents/<id>/save                  body: {} ; reply {"saved": [ids]}. Every sketch open on the Document
                                 is committed into its tab first and stays open (FS-78); an autosave that still holds a
                                 gone client's sketch is rewritten, not removed
@@ -349,6 +352,40 @@ revision, undo step or dirty flag; a read-only Document may open and update one)
           open; 423 on a read-only Document. The mate is stored with the limits the dialog holds (those of freedoms
           its type has). Rename, suppress and delete of mates are the edit route's rename, set_suppressed, delete_mates.
   cancel  POST .../mates/dialog/<did>/cancel  body {}; closes it, changes nothing, 200 {"cancelled": true}.
+
+Relation dialogs (I2.4, freeshape/relation_session.py, the desktop's RelationDialog). A relation dialog adds a relation
+(assembly.RELATION_TYPES: "gear", "rack_pinion", "screw", "linear") to an Assembly tab or edits one. X-Client-Id,
+ownership, expiry and the limits (counted together with the feature and mate dialogs) are as for "Mate dialogs", and so
+is where the session lives (contract.Engine.relation_dialog_open / _update / _result / _close). Every reply but cancel's
+is a preview: the session adds the relation as accept would (phase captured at the current Mate values, so nothing
+moves) on the committed Assembly, solves, reads and puts it back. Bodies take no unknown field.
+  open    POST .../tabs/<tab>/relations/dialog  body {"type": a relation type} for a new relation, or {"relation":
+          relation id} to edit a stored one. 201 {"dialog": did, "document", "tab", "revision", ...the view below}.
+          An Assembly with no mate that has a freedom is a 400 "Add a mate before adding a relation"; so is an unknown
+          type or relation, or a tab that is not an Assembly.
+  view    {"relation": id (a new relation's is taken at open), "new": bool, "type", "name", "ratio": number in the
+           type's unit, "ratio_unit": "turns/turn" | "mm/mm" | "mm/rev", "reverse": bool, "same_mate": bool (a screw:
+           one mate field, mate_a, fills both sides), "mate_a", "mate_b": mate id or null, "dof_a", "dof_b": the
+           freedom used on that side ("rz", "tz", ...; the first of the kind the type needs unless chosen) or null,
+           "freedoms": {"a", "b": [{"dof", "label", "unit"}]} the chosen mate's freedoms of the kind that side
+           needs, "offered": {"a", "b": [{"mate", "name", "type"}]} the mates each side can take (a gear side: a
+           mate with a rotation; a rack and pinion's a: a rotation, b: a translation; a screw: a mate with both,
+           i.e. a cylindrical one),
+           "placements": {instance id: 4x4 nested lists}, "error": null, or why the relation cannot be stored yet
+           (the Assembly's `_check_relation` message) or the solver's message for it, "dof": the previewed degrees
+           of freedom}
+  update  POST .../relations/dialog/<did>/update  body any of {"type", "name": text, "mate_a": mate id or null
+          (clears it), "mate_b": the same, "dof_a", "dof_b": a freedom of the chosen mate (for a mate with several
+          of the kind), "ratio": a non-zero number in the type's unit, "reverse": bool}, applied in that order. 200
+          {"dialog", "document", "tab", "revision", ...the view}. A mate with no freedom of the kind its side needs
+          is a 400 naming the key ("mate_a: Slider 1 (slider) lacks a rotation freedom, which a Gear relation needs here") and
+          nothing is applied; so is an unknown key or a value of the wrong type. Changing the type clears a side
+          whose mate no longer fits; a new relation whose name is still a default one is renamed with its type.
+  accept  POST .../relations/dialog/<did>/accept  body {}; sends add_relation (new) or replace_relation (edited; it
+          keeps its id), one undo step, closes the dialog, 200 {"rebuilt", "revision", "relation": its id}, and the
+          `changed` push. A side still empty, or a relation the Assembly refuses, is a 400 and the dialog stays open;
+          423 on a read-only Document.
+  cancel  POST .../relations/dialog/<did>/cancel  body {}; closes it, changes nothing, 200 {"cancelled": true}.
 
 The live channel (I1.5). `GET /ws?client=<id>` (the id is 8..64 of letters, digits, `_`, `-`; the server makes one
 when it is missing) upgrades after the same Host and Origin checks as every route. `&document=<id>` subscribes to
@@ -645,9 +682,12 @@ _DIALOG_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/tabs/([A-Za-z0-9_-
                           r"|/dialog/([0-9a-f]{16})/(update|accept|cancel|preview|base|calibrate))$")
 _MATE_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/tabs/([A-Za-z0-9_-]{1,64})/mates/dialog"
                         r"(?:/([0-9a-f]{16})/(update|accept|cancel))?$")
+_RELATION_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/tabs/([A-Za-z0-9_-]{1,64})/relations/dialog"
+                            r"(?:/([0-9a-f]{16})/(update|accept|cancel))?$")
 MAX_PICKS_QUERY = 8000          # longest query string of GET .../features/types
 MAX_DIALOGS = 8                 # open dialogs one client may hold (feature and mate dialogs together)
 MATE_UPDATE_KEYS = ("type", "name", "a", "b", "flip", "offset", "angle", "turn90")
+RELATION_UPDATE_KEYS = ("type", "name", "mate_a", "mate_b", "dof_a", "dof_b", "ratio", "reverse")
 MAX_DIALOGS_TOTAL = 256         # and all clients together
 _FIXED = {"/health": ("GET",), "/tabs": ("GET",), "/save": ("POST",)}
 _EDGE_METHODS = {"outputs": "GET", "mesh.json": "GET", "edit": "POST", "rename": "POST", "refs": "POST",
@@ -1644,6 +1684,9 @@ class _Server:
         m = _MATE_PATH.match(path)
         if m is not None:
             return "mates." + (m.group(4) or "open"), m.group(1), m.group(2), "POST"
+        m = _RELATION_PATH.match(path)
+        if m is not None:
+            return "relations." + (m.group(4) or "open"), m.group(1), m.group(2), "POST"
         m = _IMPORT_PATH.match(path)
         if m is not None:
             return "import", m.group(1), m.group(2), "POST"  # the body is the file's bytes, not JSON
@@ -1854,6 +1897,8 @@ class _Server:
             return await self._dialog(d, tab, route[7:], body, request)
         if route.startswith("mates."):
             return await self._mate_dialog(d, tab, route[6:], body, request)
+        if route.startswith("relations."):
+            return await self._relation_dialog(d, tab, route[10:], body, request)
         if route == "tab":
             return await self._delete_tab(d, tab)
         if route == "outputs":
@@ -2758,6 +2803,9 @@ class _Server:
             mates = (self.clients.get(client).data or {}).get("mate_dialogs") or {}
             for did in [k for k, (doc, _) in mates.items() if doc == doc_id]:
                 del mates[did]
+            rels = (self.clients.get(client).data or {}).get("relation_dialogs") or {}
+            for did in [k for k, (doc, _) in rels.items() if doc == doc_id]:
+                del rels[did]
             images = (self.clients.get(client).data or {}).get("images") or {}
             for k in [k for k in images if k[0] == doc_id]:        # I12.2: the uploads' record goes with the Document
                 del images[k]
@@ -2776,7 +2824,8 @@ class _Server:
         """Feature and mate dialogs open for `client`, or for every client when None."""
         def of(c):
             data = self.clients.get(c).data or {}
-            return len(data.get("dialogs") or {}) + len(data.get("mate_dialogs") or {})
+            return (len(data.get("dialogs") or {}) + len(data.get("mate_dialogs") or {})
+                    + len(data.get("relation_dialogs") or {}))
         return of(client) if client is not None else sum(of(c) for c in self.clients.ids())
 
     async def _close_mates(self, items):
@@ -2789,6 +2838,68 @@ class _Server:
                 await self._in_session(d, lambda: d.session.close_mate_dialog(tab, did))
             except Exception:                                    # noqa: BLE001  (the tab or its worker went away)
                 pass
+
+    # ------------------------------------------------------------------ relation dialogs (I2.4)
+    def _client_relation_dialogs(self, client, make=False):
+        """The client's {dialog id: (Document id, tab id)} table of relation dialogs (the dialogs live in the Assembly
+        tab's engine worker, freeshape/relation_session.py), or None. `make` as in `_client_dialogs`."""
+        entry = self.clients.get(client)
+        if entry is None and make:
+            self._client_dialogs(client, make=True)
+            entry = self.clients.get(client)
+        return None if entry is None else entry.data.setdefault("relation_dialogs", {})
+
+    async def _close_relations(self, items):
+        """Tell the workers to forget relation dialogs [(Document id, tab, dialog id)]."""
+        for doc_id, tab, did in items:
+            d = self.docs.get(doc_id)
+            if d is None:
+                continue
+            try:
+                await self._in_session(d, lambda: d.session.close_relation_dialog(tab, did))
+            except Exception:                                    # noqa: BLE001  (the tab or its worker went away)
+                pass
+
+    async def _relation_dialog(self, d, tab, verb, body, request):
+        """The relation dialog routes; see "Relation dialogs" in the module docstring."""
+        client = self._dialog_client(request)
+        allowed = {"open": ("type", "relation"), "update": RELATION_UPDATE_KEYS}.get(verb, ())
+        extra = sorted(str(k) for k in body if k not in allowed)
+        if extra:
+            return self._fail(400, f"{extra[0][:40]}: unknown field")
+        if verb == "open":
+            if "relation" in body and "type" in body:
+                return self._fail(400, "relation: give either a relation to edit or a type, not both")
+            table = self._client_relation_dialogs(client, make=True)
+            if self._open_dialog_count(client) >= MAX_DIALOGS:
+                return self._fail(409, f"a client may hold at most {MAX_DIALOGS} open dialogs")
+            if self._open_dialog_count() >= MAX_DIALOGS_TOTAL:
+                return self._fail(409, "too many open dialogs")
+
+            def work():
+                did, got = d.session.open_relation_dialog(tab, body.get("type"), body.get("relation"))
+                return did, got, d.revisions.get(tab)
+            did, got, revision = await self._in_session(d, work)
+            table[did] = (d.id, tab)
+            return self._json(201, {"dialog": did, "document": d.id, "tab": tab, "revision": revision, **got})
+        did = _RELATION_PATH.match(request.raw_path.split("?", 1)[0]).group(3)
+        table = self._client_relation_dialogs(client)
+        if table is None or table.get(did) != (d.id, tab):
+            return self._fail(404, "not found")                  # another client's dialog is not found either
+        if verb == "update":
+            got = await self._in_session(d, lambda: (d.session.update_relation_dialog(tab, did, body),
+                                                     d.revisions.get(tab)))
+            return self._json(200, {"dialog": did, "document": d.id, "tab": tab, "revision": got[1], **got[0]})
+        if verb == "cancel":
+            table.pop(did, None)
+            await self._close_relations([(d.id, tab, did)])
+            return self._json(200, {"cancelled": True})
+        edit = await self._in_session(d, lambda: d.session.relation_dialog_edit(tab, did))       # accept
+        rebuilt = await self._edit(d, tab, edit, client, None)
+        table.pop(did, None)
+        await self._close_relations([(d.id, tab, did)])
+        return self._json(200, {"rebuilt": rebuilt, "revision": d.revisions.get(tab),
+                                "relation": edit["relation"]["id"]})
 
     async def _mate_dialog(self, d, tab, verb, body, request):
         """The mate dialog routes; see "Mate dialogs" in the module docstring."""
@@ -3220,6 +3331,9 @@ class _Server:
             mates = (entry.data or {}).pop("mate_dialogs", None) or {}
             if mates:
                 self._spawn(self._close_mates([(doc, tab, did) for did, (doc, tab) in mates.items()]))
+            rels = (entry.data or {}).pop("relation_dialogs", None) or {}
+            if rels:
+                self._spawn(self._close_relations([(doc, tab, did) for did, (doc, tab) in rels.items()]))
             sk = (entry.data or {}).pop("sketch", None)
             if sk is not None:
                 self._spawn(self._keep_expired(sk))

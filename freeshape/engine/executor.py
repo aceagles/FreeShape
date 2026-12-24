@@ -1368,6 +1368,72 @@ class DrawingTab(_ConsumerTab):
         sheet.update(new)
         self.doc.changed()
 
+    @staticmethod
+    def _nums(edit, key, n, op):
+        v = _need(edit, key)
+        if (not isinstance(v, (list, tuple)) or len(v) != n
+                or any(isinstance(x, bool) or not isinstance(x, (int, float)) or x != x or abs(x) == float("inf")
+                       for x in v)):
+            raise EngineError(f"{op}: {key} is {n} finite numbers")
+        return [float(x) for x in v]
+
+    @staticmethod
+    def _positive(edit, key, op, default=None):
+        v = edit.get(key, default)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < float("inf"):
+            raise EngineError(f"{op}: {key} is a number above 0")
+        return float(v)
+
+    def _parent_view(self, edit, op):
+        parent = self.doc.view(_need(edit, "parent"))
+        if parent is None:
+            raise EngineError(f"{op}: no view {edit['parent']!r} on this drawing")
+        return parent
+
+    def _add_base_view(self, edit):
+        d = self._nums(edit, "direction", 3, "add_base_view")
+        up = self._nums(edit, "up", 3, "add_base_view")
+        centre = self._nums(edit, "centre", 2, "add_base_view")
+        scale = None if edit.get("scale") is None else self._positive(edit, "scale", "add_base_view")
+        if self.doc.shape is None:
+            raise EngineError("add_base_view: the drawing has no part to show")
+        if not any(d) or not any(up) or abs(sum(a * b for a, b in zip(d, up))) > 0.999 * (
+                sum(a * a for a in d) * sum(a * a for a in up)) ** 0.5:
+            raise EngineError("add_base_view: direction and up are different, non-zero directions")
+        self.doc.checkpoint()
+        v = self.doc.add_view(d, up, centre, checkpoint=False)
+        v["scale"] = scale
+        lo, hi = self.doc.model_extent(v["d"], v["up"])
+        v["o"] = (np.asarray(centre, float) - self.doc.view_scale(v) * (lo + hi) / 2).tolist()
+        self.doc.changed()
+
+    def _add_projected_view(self, edit):
+        parent = self._parent_view(edit, "add_projected_view")
+        pt = self._nums(edit, "point", 2, "add_projected_view")
+        if self.doc.add_projected(parent, pt) is None:
+            raise EngineError("add_projected_view: point is on the parent's centre; put it to one side")
+
+    def _add_section_view(self, edit):
+        parent = self._parent_view(edit, "add_section_view")
+        a = self._nums(edit, "a", 2, "add_section_view")
+        b = self._nums(edit, "b", 2, "add_section_view")
+        place = self._nums(edit, "place", 2, "add_section_view")
+        try:
+            self.doc.add_section(parent, a, b, place)
+        except ValueError as ex:
+            raise EngineError(f"add_section_view: {ex}") from ex
+
+    def _add_detail_view(self, edit):
+        parent = self._parent_view(edit, "add_detail_view")
+        c = self._nums(edit, "centre", 2, "add_detail_view")
+        place = self._nums(edit, "place", 2, "add_detail_view")
+        radius = self._positive(edit, "radius", "add_detail_view")
+        factor = self._positive(edit, "factor", "add_detail_view", 2.0)
+        try:
+            self.doc.add_detail(parent, c, radius, place, factor)
+        except ValueError as ex:
+            raise EngineError(f"add_detail_view: {ex}") from ex
+
     def _auto_layout(self, edit):
         self.doc.auto_layout()
 

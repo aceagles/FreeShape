@@ -130,6 +130,12 @@ DRAWING_OPS = {
     "set_source": "source (a drawing source dict: kind, uid, path, part ...; of this Document, never another)",
     "set_sheet": "size (A4 .. A0), orientation (landscape | portrait), scale (> 0), projection (first | third); "
                  "any of them, one undo step",
+    "add_base_view": "direction (3 numbers), up (3 numbers), centre (paper point), scale (optional, > 0); one undo step",
+    "add_projected_view": "parent (view id), point (paper point beside the parent; off a corner it gives an isometric); "
+                          "one undo step",
+    "add_section_view": "parent (view id), a, b (the cut line's ends, paper points), place (paper point); one undo step",
+    "add_detail_view": "parent (view id), centre (paper point), radius (> 0, paper mm), place (paper point), "
+                       "factor (optional, > 0; default 2); one undo step",
     "auto_layout": "",
     "refresh": "",
     "undo": "", "redo": "",

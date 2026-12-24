@@ -90,6 +90,10 @@ Routes (an exact table; no part of a request is ever joined to a file path):
   &workspace=<name> beside &document=<id>; an open session is one (Document, Workspace). Workspaces of one Document
   open as separate sessions and count as one open Document. No route makes a Workspace yet. In folder mode the
   Workspace is always main and any other name is a 404.
+  Under --hosted (I7.1, freeshape/hosted/lease.py) opening a (Document, Workspace) takes its placement lease in the
+  database; another host holding it answers the open 409 {"error", "holder": <that host's --host-id>}. The host renews
+  the lease every 10 s (it lasts 30 s) and deletes it on close; a renewal that finds it gone closes the session and
+  sends `closed` with reason "lease lost".
   Under --hosted (I2.3, freeshape/hosted/access.py) every route with a Document id, and every socket subscribe, edit
   and sketch.* message, runs access.check first: an action (`_DOC_ACTIONS`: view, edit or delete) against the
   person's role. The owner and admins (the config's `admins`) may do everything, an edit grant gives view and edit, a
@@ -1036,7 +1040,7 @@ class _HostedBackend:
     """The store factory of `serve --hosted` (I1.8): a Document is a row of the hosted database, opened by id as a
     HostedSession on a PostgresStore. `freeshape.hosted` is imported here, when one is made, never at module load."""
 
-    def __init__(self, dsn, blobs, admins=(), metrics_token=None):
+    def __init__(self, dsn, blobs, admins=(), metrics_token=None, host_id=None, clock=None):
         import functools
         from .hosted import db
         from .hosted.blobs import ObjectBlobStore
@@ -1049,6 +1053,9 @@ class _HostedBackend:
         self._people = PeopleCache(self._connect)
         from .hosted.access import Access
         self._access = Access(self._connect, self.admins)
+        from .hosted.lease import Lease
+        self.host_id = host_id or socket.gethostname()           # I7.1: names this host in the placement lease
+        self.lease = Lease(self._connect, self.host_id, clock)
 
     def person(self, identity):
         """The people.Person of a request's identity: a row made on first sight, its name kept current (I2.2)."""
@@ -1156,6 +1163,8 @@ class _Open:
         self.revisions = {}                  # tab id -> last known revision (under `lock`)
         self.tabs_sig = None                 # last pushed tab states, to push `tabs` on change
         self.refresher = None                # the asyncio task that refreshes the lock file
+        self.leased = False                  # hosted: this host holds the placement lease of (id, workspace) (I7.1)
+        self.lease_task = None               # the asyncio task that renews it
         self.autosaver = None                # the asyncio task that autosaves every interval
         self.burst = None                    # the timer handle that autosaves after a burst of edits
         self.idle = None                     # the timer handle that closes the Document when nobody is connected
@@ -1388,6 +1397,8 @@ class _Server:
             for d in list(self.docs.values()):
                 self._stop_refresh(d)
                 self._disarm_idle(d)
+                if d.lease_task is not None:
+                    d.lease_task.cancel()
             for task in list(self._bg):
                 task.cancel()
             await asyncio.gather(*(ws.close(code=1001, message=b"server stopping") for ws in list(self._sockets)),
@@ -1432,6 +1443,8 @@ class _Server:
                 d.session.close()
                 if getattr(d.session, "hosted", False):
                     d.session.store.close()
+                if d.leased:
+                    self._release_lease(d.key)
             finally:
                 if got:
                     d.lock.release()
@@ -2333,11 +2346,23 @@ class _Server:
                     found = folder is not None
                 if not found:
                     return self._fail(404, "not found")
-                d = await self._off_loop(self._start_document, doc_id, folder)
+                if self.hosted is not None:                      # I7.1: one host at a time has a (Document, Workspace) open
+                    holder = await self._off_loop(self.hosted.lease.take, *split_key(doc_id))
+                    if holder is not None:
+                        return self._fail(409, f"the Document is open on another host: {holder}", holder=holder)
+                try:
+                    d = await self._off_loop(self._start_document, doc_id, folder)
+                except BaseException:
+                    if self.hosted is not None:
+                        await self._off_loop(self._release_lease, doc_id)
+                    raise
                 stages = d.opened
                 self.docs[doc_id] = d
                 self.closed_reasons.pop(doc_id, None)
                 self._start_refresh(d)
+                if self.hosted is not None:
+                    d.leased = True
+                    d.lease_task = asyncio.get_running_loop().create_task(self._lease_loop(d))
             self._arm_idle(d)                                    # nobody is connected to it yet
         t1 = time.perf_counter()
         tabs, offer = await self._in_session(d, lambda: (self._tab_view(d), self._offer(d)))
@@ -2392,6 +2417,9 @@ class _Server:
         the lock file and close the session. The autosave is written before the lock goes."""
         self._stop_refresh(d)
         self._disarm_idle(d)
+        task, d.lease_task = d.lease_task, None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
         self.docs.pop(d.key, None)
         self.drop_dialogs(d.key)
         await self._keep_sketches(d)                             # I7.3: unfinished sketches go to the autosave
@@ -2415,10 +2443,51 @@ class _Server:
                         d.file_lock.release()
                 finally:
                     self._close_session(d.session)
+                    if d.leased:
+                        self._release_lease(d.key)           # last: the Document is free to open elsewhere now
         try:
             await self._off_loop(shut)
         finally:
             self._closing.discard(d.key)
+
+    def _release_lease(self, key):
+        """Pool thread. Delete this host's placement lease of session `key` (I7.1); trouble is logged, never raised: the
+        lease expires by itself."""
+        try:
+            self.hosted.lease.release(*split_key(key))
+        except Exception as e:                                   # noqa: BLE001
+            _log(f"lease release for {_clean(key, 80)}: {type(e).__name__}: {_clean(str(e), 200)}")
+
+    async def _lease_loop(self, d):
+        """Renew `d`'s placement lease every heartbeat until the session closes (I7.1)."""
+        while True:
+            await asyncio.sleep(self.hosted.lease.heartbeat)
+            if not await self._lease_beat(d):
+                return
+
+    async def _lease_beat(self, d):
+        """One renewal of `d`'s lease. True while it is ours. When it is gone (it expired and another host took it) the
+        session closes: the clients get `closed` with reason "lease lost". A database error is logged and retried."""
+        try:
+            ok = await self._off_loop(self.hosted.lease.renew, *split_key(d.key))
+        except Exception as e:                                   # noqa: BLE001
+            _log(f"lease renew for {_clean(d.key, 80)}: {type(e).__name__}: {_clean(str(e), 200)}")
+            return True
+        if ok:
+            return True
+        async with self._open_lock:
+            if self.docs.get(d.key) is d:
+                d.leased = False                                 # not ours: release must not delete the new holder's
+                self.closed_reasons[d.key] = "lease lost"
+                await self._release_document(d, reason="lease lost")
+        return False
+
+    def beat_leases_now(self, timeout=60.0):
+        """Renew the placement lease of every open hosted Document now, as the heartbeat would; {key: still ours}. From
+        any thread, for tests."""
+        async def go():
+            return {d.key: await self._lease_beat(d) for d in list(self.docs.values()) if d.leased}
+        return asyncio.run_coroutine_threadsafe(go(), self._loop).result(timeout)
 
     async def _take_over(self, d):
         """POST /documents/<id>/take-over: take the lock whoever holds it, then reload the session from the folder
@@ -4191,6 +4260,8 @@ def main(argv=None):
                     help="also accept this public https://host[:port] origin (repeatable; none by default)")
     ap.add_argument("--client-expiry", type=float, default=CLIENT_TTL, metavar="SECONDS",
                     help="seconds a client's state is kept after its last socket closes (default 600)")
+    ap.add_argument("--host-id", default=None, metavar="NAME",
+                    help="with --hosted: this host's name in the placement lease (default: the machine's host name)")
     ap.add_argument("--max-open", type=int, default=None, metavar="N",
                     help="the most Documents open at once (default 32 with --hosted, 1 otherwise)")
     ap.add_argument("--autosave-interval", type=float, default=AUTOSAVE_INTERVAL, metavar="SECONDS",
@@ -4247,6 +4318,12 @@ def main(argv=None):
         return 2
     hosted_origins = []
     hosted_cfg = None
+    if args.host_id is not None and not args.hosted:
+        print("freeshape serve: --host-id needs --hosted.", file=sys.stderr)
+        return 2
+    if args.host_id is not None and not args.host_id.strip():
+        print("freeshape serve: --host-id must not be empty.", file=sys.stderr)
+        return 2
     if args.hosted_config is not None and not args.hosted:
         print("freeshape serve: --hosted-config needs --hosted.", file=sys.stderr)
         return 2
@@ -4369,7 +4446,8 @@ def _main_hosted(args, origins, file_roots, export_roots, hosted_cfg):
     resolver = ID.Resolver.from_config(hosted_cfg.identity)
     global _JSON_LOG
     _JSON_LOG = True                                             # I7.3: hosted log lines are JSON objects
-    backend = _HostedBackend(args.db, blobs, hosted_cfg.admins, os.environ.get(hosted_cfg.metrics_token_env))
+    backend = _HostedBackend(args.db, blobs, hosted_cfg.admins, os.environ.get(hosted_cfg.metrics_token_env),
+                              args.host_id)
     try:
         backend.migrate()
     except db.SchemaTooNew as e:

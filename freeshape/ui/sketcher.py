@@ -4205,6 +4205,7 @@ class Sketcher:
 
     def draw_gl(self, vp):
         pl = self.plane
+        sk = self.sk
         GL.glDisable(GL.GL_DEPTH_TEST)
         GL.glDisable(GL.GL_LIGHTING)
         # faint sketch plane grid, over all of the plane that's on screen (#108)

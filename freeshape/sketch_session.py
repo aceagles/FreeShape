@@ -797,7 +797,7 @@ class SketchSession:
             else OPS.pattern_spacing(self.sk, ids, d, floor)
         self._copy_room(ids, n - 1)
         direction = [float(d[0]), float(d[1])]
-        return self._copy_run(body, lambda sk: {"entities": OPS.linear_pattern(sk, ids, d, n, spacing),
+        return self._copy_run(body, lambda sk: {"entities": OPS.linear_pattern_plain(sk, ids, d, n, spacing),
                                                 "count": n, "spacing": float(spacing), "direction": direction})
 
     def circular_pattern(self, body):
@@ -813,7 +813,7 @@ class SketchSession:
         n = self._copy_count(body, 6)
         angle = self._number(body.get("angle", 360.0), "angle", angle=True, positive=False)
         self._copy_room(ids, n - 1)
-        return self._copy_run(body, lambda sk: {"entities": OPS.circular_pattern(sk, ids, centre, n, angle),
+        return self._copy_run(body, lambda sk: {"entities": OPS.circular_pattern_plain(sk, ids, centre, n, angle),
                                                 "count": n, "angle": float(angle), "centre": centre})
 
     # ------------------------------------------------------------------ undo

@@ -1085,6 +1085,40 @@ class Sketch:
         variables (e.g. the point being dragged). Returns True if every constraint is met.
         `ignore`: ids of constraints to leave out of the solve (ones that already can't be met, so a drag elsewhere
         isn't spoiled by them); they are still checked afterwards and reported in status["bad"] if not met."""
+        start = self._snapshot()
+        if self._solve_patterns(weights, iters, tol, ignore):
+            return True
+        # It didn't meet everything. An arc's tangent to a line it ends on (a slot's or an offset's cap, a fillet) has
+        # an equation of its own (normal_at), and after a big edit that can pull the arc shut before the lines have
+        # found their places. Solve again from where it started with those set aside, then the lot from there.
+        ends = self._arc_end_tangents() - (set(ignore or ()) - {None})
+        if not ends:
+            return False
+        first = (self._snapshot(), self.status)
+        self._restore(start)
+        self._solve_patterns(weights, iters, tol, set(ignore or ()) | ends)
+        if self._solve_patterns(weights, iters, tol, ignore):
+            return True
+        if len(self.status.get("bad", ())) >= len(first[1].get("bad", ())):
+            self._restore(first[0])                      # (no better: keep the first try)
+            self.status = first[1]
+        return False
+
+    def _arc_end_tangents(self) -> set:
+        """Ids of the tangent constraints between a line and an arc that ends on it."""
+        out = set()
+        for c in self.constraints:
+            if c["type"] != "tangent" or c.get("driven") or len(c.get("refs", ())) != 2:
+                continue
+            a, b = (self.entities.get(r) for r in c["refs"])
+            if a is None or b is None or {a["type"], b["type"]} != {"line", "arc"}:
+                continue
+            if {a.get("p1"), a.get("p2")} & {b.get("p1"), b.get("p2")}:
+                out.add(c["id"])
+        return out
+
+    def _solve_patterns(self, weights: dict | None = None, iters=60, tol=1e-9, ignore=None) -> bool:
+        """_solve, with a second way round for sketch patterns when the plain solve doesn't meet everything."""
         pats = [c for c in self.constraints if c["type"] in ("pattern", "cpattern") and len(c["refs"]) >= 3]
         if not pats:
             return self._solve(weights, iters, tol, ignore)

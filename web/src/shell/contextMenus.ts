@@ -271,6 +271,23 @@ export function mateMenu(m: { type: string; suppressed: boolean }, error: string
   return b.done()
 }
 
+/**
+ * An Assembly relation (card I2.5): Edit, Rename, Suppress or Unsuppress, Delete, and the relation's error. The desktop lists a relation under
+ * its mate with the same four commands.
+ */
+export function relationMenu(error: string | undefined, c?: { busy: boolean; suppressed: boolean; actions: MateActions }): ContextMenuData {
+  const b = new Builder()
+  const a = c?.actions
+  const on = { enabled: () => c !== undefined && !c.busy }
+  b.item('relation.edit', 'Edit…', a?.edit, on)
+  b.item('relation.rename', 'Rename…', a?.rename, on)
+  b.item('relation.suppress', c?.suppressed ? 'Unsuppress' : 'Suppress', a && (() => a.setSuppressed(!c!.suppressed)), on)
+  b.sep()
+  b.item('relation.delete', 'Delete', a?.remove, on)
+  if (error !== undefined) b.sep().note('relation.error', `⚠ ${error}`)
+  return b.done()
+}
+
 /** The Assembly's empty view (`viewport_menu`): Insert parts, Mass properties, Zoom to fit, Views, Show all. */
 export function assemblyViewMenu(c: { anyHidden: boolean; readOnly: boolean; insert?: () => void; fit: () => void; view: (name: (typeof STANDARD_VIEW_ITEMS)[number][0]) => void; showAll: () => void }): ContextMenuData {
   const b = new Builder()

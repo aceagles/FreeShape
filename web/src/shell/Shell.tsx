@@ -30,6 +30,10 @@ import { StudioTable } from '../variables/StudioTable'
 import { useVariablesOutputs } from '../variables/useVariables'
 import { InsertPanel } from '../assembly/InsertPanel'
 import { MateDialog, mateDialogKeys } from '../assembly/MateDialog'
+import { RelationDialog, relationDialogKeys } from '../assembly/RelationDialog'
+import type { RelationDone, RelationStart } from '../assembly/RelationDialog'
+import { deleteRelationEdit, NEED_A_MATE, relationOutputs, renameRelation, suppressRelationEdit } from '../assembly/relationApi'
+import type { RelationView } from '../assembly/relationApi'
 import type { MateDone, MateStart } from '../assembly/MateDialog'
 import { NEED_TWO_PARTS, preselection, previewOutputs } from '../assembly/mates'
 import type { MateView } from '../assembly/mates'
@@ -74,7 +78,7 @@ import { DESKTOP_SKETCH_TOOLBAR, runSketchTool, SKETCH_STRIP, sketchRowCommands,
 import { StudioViewport } from '../viewport/StudioViewport'
 import { planDrop, useFileDrop } from '../viewport/fileDrop'
 import type { PreviewLook } from '../viewport/controller'
-import type { InstanceEntry, MateEntry, StudioOutputs } from '../wire'
+import type { InstanceEntry, MateEntry, RelationEntry, StudioOutputs } from '../wire'
 import { DialogArea, DialogHost } from './DialogArea'
 import { explainError, explainLoadError } from './errors'
 import { DebugPopover, useDebugPanel } from './LinkStatus'
@@ -96,7 +100,7 @@ import { clampLeftWidth, columnWidth, COMPACT_BELOW, desktopColumnWidth, drawerS
 import { Splitter } from './Splitter'
 import { isRunnable, MENU_BAR, STANDARD_VIEW_ITEMS } from './menus'
 import { useContextMenu } from './Menu'
-import { assemblyViewMenu, instanceMenu, mateMenu, sketchViewMenu, studioViewMenu } from './contextMenus'
+import { assemblyViewMenu, instanceMenu, mateMenu, relationMenu, sketchViewMenu, studioViewMenu } from './contextMenus'
 import type { Commands, MenuItem, MenuState } from './menus'
 import { fitToInserted, runViewCommand, viewOnScreen } from '../viewport/viewCommands'
 import { ViewVisibility } from '../viewport/visibility'
@@ -125,12 +129,15 @@ interface DialogState {
 
 /** Counts the mate dialogs opened, so each is a new component. */
 let mateStarts = 0
+/** Counts the relation dialogs opened, so each is a new component. */
+let relationStarts = 0
 
 /** The small dialog over the page, if one is open. */
 type Modal =
   | { kind: 'rename'; tab: TabInfo }
   | { kind: 'renameInstance'; id: string; name: string }
   | { kind: 'renameMate'; id: string; name: string }
+  | { kind: 'renameRelation'; id: string; name: string }
   | { kind: 'delete'; tab: TabInfo }
   | { kind: 'leave'; next?: { id: string; name: string } }
   | { kind: 'takeover' }
@@ -206,6 +213,10 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const [mateStart, setMateStart] = useState<MateStart | null>(null)
   const [mateView, setMateView] = useState<MateView | null>(null)
   const [mateHold, setMateHold] = useState<{ view: MateView; until: number } | null>(null)
+  // the relation dialog (card I2.5): the same three
+  const [relStart, setRelStart] = useState<RelationStart | null>(null)
+  const [relView, setRelView] = useState<RelationView | null>(null)
+  const [relHold, setRelHold] = useState<{ view: RelationView; until: number } | null>(null)
   // the file explorer (I11.7): the Component library and the two imports; the mode says which button of an entry leads
   const [exploring, setExploring] = useState<ExplorerMode | null>(null)
   // what the last STEP inserted from the explorer said, for the Insert panel that shows again when the explorer closes (I11.11)
@@ -320,19 +331,21 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     setInsertNote(null)
     setMateStart(null)
     setMateHold(null)
+    setRelStart(null)
+    setRelHold(null)
   }, [currentTab, selection])
 
   const api = useMemo<ShellApi>(
     () => ({
       openDialog: (title, content, actions) => {
-        if (editing !== null || mateStart !== null) return
+        if (editing !== null || mateStart !== null || relStart !== null) return
         // Tablet mode: the dialog area is the column's own box, so the column opens for it. Desktop mode: it floats over
         // the viewport, so a column collapsed in a sketch stays collapsed under the Dimension box.
         if (mode !== 'desktop') setCollapsed(false)
         setDialog({ title, content, actions })
       },
       closeDialog: () => setDialog(null),
-      dialogOpen: dialog !== null || editing !== null || exporting !== null || exploring !== null || mateStart !== null,
+      dialogOpen: dialog !== null || editing !== null || exporting !== null || exploring !== null || mateStart !== null || relStart !== null,
       panelCollapsed: collapsed,
       setPanelCollapsed: setCollapsed,
       selectedFeature,
@@ -347,7 +360,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
       },
       selection,
     }),
-    [mode, dialog, editing, exporting, exploring, mateStart, collapsed, selectedFeature, selectedPart, currentTab, selection],
+    [mode, dialog, editing, exporting, exploring, mateStart, relStart, collapsed, selectedFeature, selectedPart, currentTab, selection],
   )
   // the dialog area closed under the Dimension pad (its close button): the dimension is given up
   useEffect(() => {
@@ -517,7 +530,10 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const assemblyTypes = useAssemblyTypes(documentId, tabKind === 'assembly' ? currentTab : null)
   // The mate dialog (card I10.6): the strip's and toolbar's mate tools, Shift+F, Shift+R and Shift+L, and Edit on a mate open it in the dialog area.
   // It takes the area from the Insert panel, the explorer and Export (they close, as every tool closes them) and refuses to start while another dialog has it.
-  const mating = mateStart !== null && mateStart.tab === currentTab && tabKind === 'assembly'
+  const mateOpen = mateStart !== null && mateStart.tab === currentTab && tabKind === 'assembly'
+  // the relation dialog (card I2.5) takes the area the same way; `mating` is true while either is open (every busy check below holds for both)
+  const relating = relStart !== null && relStart.tab === currentTab && tabKind === 'assembly'
+  const mating = mateOpen || relating
   const partCount = assembly.outputs?.instances.filter((i) => i.part !== null).length ?? 0
   const mateOff = readOnly ? 'This Document is open read-only here' : assembly.outputs === null || partCount < 2 ? NEED_TWO_PARTS : dialog !== null ? 'Finish or cancel the open dialog first' : null
   const beginMate = (what: MateStart['what']) => {
@@ -528,18 +544,20 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     setInserting(null)
     setInsertNote(null)
     setMateHold(null)
+    setRelHold(null)
     setMateStart({ seq: ++mateStarts, tab: currentTab, what })
   }
   const startMate = (type: string) => {
     if (tabKind !== 'assembly' || readOnly) return
     // a mate tool pressed while the dialog is open changes its type
-    if (mating) return mateDialogKeys()?.setType(type)
+    if (mateOpen) return mateDialogKeys()?.setType(type)
+    if (relating) return failText('Mate', 'Finish or cancel the open relation first.')
     if (mateOff !== null) return failText('Mate', mateOff)
     beginMate({ type, ...preselection(picked.items) })
   }
   const editMate = (id: string) => {
     if (readOnly || tabKind !== 'assembly') return
-    if (mating) return failText('Mate', 'Finish or cancel the open mate first.')
+    if (mating) return failText('Mate', mateOpen ? 'Finish or cancel the open mate first.' : 'Finish or cancel the open relation first.')
     if (dialog !== null) return failText('Mate', mateOff ?? 'Finish or cancel the open dialog first')
     beginMate({ mate: id })
   }
@@ -548,6 +566,38 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     // an accepted mate keeps drawing as previewed until the revision it made has arrived
     if (done.accepted && done.view !== null && done.revision !== null) setMateHold({ view: done.view, until: done.revision })
   }
+  // The relation dialog (card I2.5): the strip's and toolbar's relation tools, and Edit on a relation, open it as the mate dialog opens
+  const relationOff = readOnly ? 'This Document is open read-only here' : (assembly.outputs?.mates.length ?? 0) === 0 ? NEED_A_MATE : dialog !== null ? 'Finish or cancel the open dialog first' : mateOpen ? 'Finish or cancel the open mate first' : null
+  const beginRelation = (what: RelationStart['what']) => {
+    if (currentTab === null || tabKind !== 'assembly') return
+    setCollapsed(false)
+    setExporting(null)
+    setExploring(null)
+    setInserting(null)
+    setInsertNote(null)
+    setMateHold(null)
+    setRelHold(null)
+    setRelStart({ seq: ++relationStarts, tab: currentTab, what })
+  }
+  const startRelation = (type: string) => {
+    if (tabKind !== 'assembly' || readOnly) return
+    // a relation tool pressed while the dialog is open changes its type
+    if (relating) return relationDialogKeys()?.setType(type)
+    if (relationOff !== null) return failText('Relation', relationOff)
+    beginRelation({ type })
+  }
+  const editRelation = (id: string) => {
+    if (readOnly || tabKind !== 'assembly') return
+    if (mating) return failText('Relation', relating ? 'Finish or cancel the open relation first.' : 'Finish or cancel the open mate first.')
+    if (dialog !== null) return failText('Relation', 'Finish or cancel the open dialog first')
+    beginRelation({ relation: id })
+  }
+  const endRelation = (done: RelationDone) => {
+    setRelStart(null)
+    // an accepted relation keeps drawing as previewed until the revision it made has arrived
+    if (done.accepted && done.view !== null && done.revision !== null) setRelHold({ view: done.view, until: done.revision })
+  }
+  const heldRelation = relHold !== null && (assembly.outputs?.revision ?? 0) < relHold.until ? relHold.view : null
   const held = mateHold !== null && (assembly.outputs?.revision ?? 0) < mateHold.until ? mateHold.view : null
   // the measurement of the selection (card F38), as the desktop shows it while nothing else owns picking: no feature, mate or
   // other dialog, no sketch open or opening. Asked of the tab on screen at the revision it draws.
@@ -557,8 +607,16 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const measureLine = measured.pending ? null : (measured.measure?.line ?? null)
   const drawnAssembly = useMemo(() => {
     const view = mateView ?? held
-    return assembly.outputs !== null && view !== null && tabKind === 'assembly' ? previewOutputs(assembly.outputs, view) : assembly.outputs
-  }, [assembly.outputs, mateView, held, tabKind])
+    const rel = relView ?? heldRelation
+    if (assembly.outputs === null || tabKind !== 'assembly') return assembly.outputs
+    return view !== null ? previewOutputs(assembly.outputs, view) : rel !== null ? relationOutputs(assembly.outputs, rel) : assembly.outputs
+  }, [assembly.outputs, mateView, held, relView, heldRelation, tabKind])
+  const relationActions = {
+    edit: (r: { id: string }) => editRelation(r.id),
+    rename: (r: { id: string; name: string }) => setModal({ kind: 'renameRelation', id: r.id, name: r.name }),
+    setSuppressed: (r: { id: string }, value: boolean) => void sendEach([suppressRelationEdit(r.id, value)], value ? 'Could not suppress the relation' : 'Could not unsuppress the relation'),
+    remove: (r: { id: string }) => void sendEach([deleteRelationEdit(r.id)], 'Could not delete the relation'),
+  }
   const mateActions = {
     edit: (m: { id: string }) => editMate(m.id),
     rename: (m: { id: string; name: string }) => setModal({ kind: 'renameMate', id: m.id, name: m.name }),
@@ -817,9 +875,12 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     setFixedAll: assembly.edits.setFixedAll,
     view: (c) => void runViewCommand(c),
     say: failText,
-    mateType: mating ? (mateView?.type ?? ('type' in mateStart.what ? mateStart.what.type : null)) : null,
-    mateOff: mating ? null : mateOff,
+    mateType: mateOpen ? (mateView?.type ?? ('type' in mateStart.what ? mateStart.what.type : null)) : null,
+    mateOff: mateOpen ? null : relating ? 'Finish or cancel the open relation first' : mateOff,
     startMate,
+    relationType: relating ? (relView?.type ?? ('type' in relStart.what ? relStart.what.type : null)) : null,
+    relationOff: relating ? null : relationOff,
+    startRelation,
   })
   // Desktop mode's right-click menus (card I9.10): the desktop opens none while a dialog, a sketch's start or a tool has the window
   const sendEach = async (edits: readonly Record<string, unknown>[], title: string): Promise<void> => {
@@ -925,10 +986,14 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
       }),
     })
   }
-  const onAssemblyRowContext = (t: { kind: 'instance'; instance: InstanceEntry } | { kind: 'mate'; mate: MateEntry }, x: number, y: number) => {
+  const onAssemblyRowContext = (t: { kind: 'instance'; instance: InstanceEntry } | { kind: 'mate'; mate: MateEntry } | { kind: 'relation'; relation: RelationEntry }, x: number, y: number) => {
     if (dialog !== null || mating) return
     if (t.kind === 'instance') return openInstanceMenu(t.instance, x, y)
     const e = assembly.edits
+    if (t.kind === 'relation') {
+      const r = t.relation
+      return context.open({ x, y, label: 'Relation menu', ...relationMenu(assembly.outputs?.errors[r.id] ?? r.error ?? undefined, { busy: e.busy || e.disabled, suppressed: r.suppressed, actions: { edit: () => relationActions.edit(r), rename: () => relationActions.rename(r), setSuppressed: (v) => relationActions.setSuppressed(r, v), remove: () => relationActions.remove(r) } }) })
+    }
     context.open({ x, y, label: 'Mate menu', ...mateMenu(t.mate, assembly.outputs?.errors[t.mate.id], { busy: e.busy || e.disabled, actions: { edit: () => mateActions.edit(t.mate), rename: () => mateActions.rename(t.mate), setSuppressed: (v) => mateActions.setSuppressed(t.mate, v), remove: () => mateActions.remove(t.mate) } }) })
   }
   const commands: Commands = {
@@ -997,8 +1062,8 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
         tabKind,
         sketch: sketchHere ? sketchStore : null,
         constraints,
-        dialog: () => (editingHere !== null ? featureDialogKeys() : mating ? mateDialogKeys() : null),
-        closeArea: dialog !== null ? () => setDialog(null) : mating ? () => setMateStart(null) : exporting !== null ? () => setExporting(null) : exploring !== null ? () => setExploring(null) : insertOpen ? () => setInserting(null) : null,
+        dialog: () => (editingHere !== null ? featureDialogKeys() : mateOpen ? mateDialogKeys() : relating ? relationDialogKeys() : null),
+        closeArea: dialog !== null ? () => setDialog(null) : mating ? () => (mateOpen ? setMateStart(null) : setRelStart(null)) : exporting !== null ? () => setExporting(null) : exploring !== null ? () => setExploring(null) : insertOpen ? () => setInserting(null) : null,
         modalOpen: modal !== null,
         selection,
         selectedFeature: featureNow && { id: featureNow.id, name: featureNow.name },
@@ -1144,9 +1209,11 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
                 selected={selectedInstance(picked.items)}
                 edits={assembly.edits}
                 mates={mateActions}
+                relations={relationActions}
+                onMate={relating ? (m) => relationDialogKeys()?.pickMate(m.id) : undefined}
                 onSelect={(i) => selection.set([instanceItem(i.id, i.part)])}
                 // a connector row (FS-78): one end of the mate being made, else its instance, as the desktop's list does
-                onConnector={(i, c) => (mating ? selection.commit(connectorItem(i.id, c.id)) : selection.set([instanceItem(i.id, i.part)]))}
+                onConnector={(i, c) => (mateOpen ? selection.commit(connectorItem(i.id, c.id)) : selection.set([instanceItem(i.id, i.part)]))}
                 onContext={onAssemblyRowContext}
                 onCollapsedChange={setPanelCollapsed}
               />
@@ -1237,6 +1304,21 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
                 selection={selection}
                 onView={setMateView}
                 onDone={endMate}
+              />
+            )}
+            {relating && relStart !== null && doc && (
+              <RelationDialog
+                key={relStart.seq}
+                store={store}
+                documentId={doc.id}
+                documentName={name}
+                tab={relStart.tab}
+                start={relStart}
+                types={assemblyTypes}
+                outputs={assembly.outputs}
+                selection={selection}
+                onView={setRelView}
+                onDone={endRelation}
               />
             )}
             {insertOpen && exploring === null && doc && (
@@ -1359,6 +1441,23 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
             onSubmit={async (value) => {
               const problem = await assembly.edits.rename(modal.id, value)
               if (typeof problem === 'string') return problem
+              setModal(null)
+            }}
+            onCancel={closeModal}
+          />
+        )}
+        {modal?.kind === 'renameRelation' && (
+          <TextPrompt
+            title="Rename relation"
+            label="Name"
+            initial={modal.name}
+            confirmLabel="Rename"
+            onSubmit={async (value) => {
+              try {
+                await renameRelation(doc!.id, currentTab!, store.getState().client, modal.id, value)
+              } catch (e) {
+                return explainError(e, name)
+              }
               setModal(null)
             }}
             onCancel={closeModal}

@@ -1,0 +1,98 @@
+/* The relation dialog (card I2.5): the mate fields with the choices under the active one, and the relations in the Mates list. */
+.relation-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+}
+.relation-dofs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-6);
+}
+.relation-dof,
+.relation-offer {
+  min-height: var(--touch);
+  padding: 0 var(--sp-12);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: var(--c-white);
+  color: var(--c-ink);
+  font: inherit;
+  cursor: pointer;
+}
+.relation-dof[aria-checked='true'],
+.relation-offer[aria-pressed='true'] {
+  border-color: var(--c-accentLine);
+  background: var(--c-accentPinned);
+  color: var(--c-accentDark);
+}
+.relation-offers {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-6);
+}
+.shell[data-mode='desktop'] .relation-dof,
+.shell[data-mode='desktop'] .relation-offer {
+  min-height: var(--d-row-mate);
+  padding: 0 var(--sp-8);
+  font-size: var(--d-font);
+}
+
+/* A relation row sits under its first mate, indented, as the desktop lists it. */
+.relation-row {
+  box-sizing: border-box;
+  min-height: var(--feature-row);
+  display: flex;
+  align-items: center;
+  padding: var(--sp-8) var(--sp-14) var(--sp-8) 28px;
+  color: var(--c-ink);
+}
+.relation-row[data-state='suppressed'] .row-name {
+  color: var(--c-muted);
+  text-decoration: line-through;
+}
+.relation-row[data-state='failed'] {
+  background: var(--c-dangerSoft);
+}
+.relation-row[data-state='failed'] .row-name,
+.relation-row .mate-error {
+  color: var(--c-danger);
+}
+.shell[data-mode='desktop'] .relation-row {
+  min-height: var(--d-row-mate);
+  padding: var(--d-row-pad-y) var(--d-row-pad-x) var(--d-row-pad-y) 28px;
+  border-radius: var(--d-row-radius);
+  font-size: var(--d-font);
+  line-height: var(--d-line);
+}
+.shell[data-mode='desktop'] .relation-row:hover {
+  background: var(--d-hover);
+}
+.shell[data-mode='desktop'] .relation-row .row-text {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 8px;
+}
+.shell[data-mode='desktop'] .relation-row .row-name {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.shell[data-mode='desktop'] .relation-row .mate-detail {
+  display: none;
+}
+.shell[data-mode='desktop'] .relation-row .mate-error {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mate-row[data-pickable] {
+  cursor: pointer;
+}
+
+/* the ratio's unit ("turns/turn", "mm/rev") is longer than the 24 px of a mm or a degree sign */
+.shell[data-mode='desktop'] .relation-form .inline-number-unit {
+  width: auto;
+}

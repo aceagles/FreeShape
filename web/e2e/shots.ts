@@ -3861,3 +3861,91 @@ shots.push({
   steps: splitTwoTools,
   after: (page) => closeAll(page.request),
 })
+
+
+// I2.5: the relation dialog and the relations in the Mates list, on a new Assembly tab of the hinge's three parts with two Revolute mates
+shots.push(
+  {
+    // Tablet mode, a Gear dialog over the left column, nothing picked yet: the First field is active and offers both mates
+    name: 'relation-dialog-empty',
+    mock: 'dialog',
+    steps: async (page) => {
+      const r = await import('./support/relations.ts')
+      await r.twoRevolutes(page)
+      await page.locator('[data-group="relation"]').click({ position: { x: 20, y: 20 } })
+      await page.getByRole('menuitem', { name: /Gear/ }).click()
+      await r.relationDialog(page).waitFor()
+      await page.locator('[data-testid="sel-a"][data-active]').waitFor()
+      await settledAssembly(page)
+    },
+    after: closeAllDiscard,
+  },
+  {
+    // Tablet mode, both mates chosen: the ratio on the pad's field, Reverse on
+    name: 'relation-dialog',
+    mock: 'dialog',
+    steps: async (page) => {
+      const r = await import('./support/relations.ts')
+      const twin = await r.twoRevolutes(page)
+      await page.locator('[data-group="relation"]').click({ position: { x: 20, y: 20 } })
+      await page.getByRole('menuitem', { name: /Gear/ }).click()
+      await r.relationDialog(page).locator(`[data-offered-mate="${twin.mates[0]}"]`).click()
+      await r.relationDialog(page).locator(`[data-offered-mate="${twin.mates[1]}"]`).click()
+      await r.relationDialog(page).getByRole('button', { name: /Reverse/ }).click()
+      await r.relationDialog(page).getByRole('button', { name: /^Ratio/ }).click()
+      await page.getByTestId('pad').waitFor()
+      await settledAssembly(page)
+    },
+    after: closeAllDiscard,
+  },
+  {
+    // Tablet mode, the Mates list with a Gear listed under its first mate, one suppressed Gear under the second
+    name: 'relation-list',
+    mock: 'browsing',
+    steps: async (page) => {
+      const r = await import('./support/relations.ts')
+      const twin = await r.twoRevolutes(page)
+      for (const [id, name, a, b, ratio, suppressed] of [['R_1', 'Gear 1', twin.mates[0], twin.mates[1], 2, false], ['R_2', 'Gear 2', twin.mates[1], twin.mates[0], 0.5, true]] as const) {
+        const edit = { op: 'add_relation', relation: { id, type: 'gear', name, a: { mate: a, dof: 'rz' }, b: { mate: b, dof: 'rz' }, ratio, reverse: false, suppressed } }
+        await page.request.post(`/documents/${twin.doc}/tabs/${twin.tab}/edit`, { data: edit })
+      }
+      await page.locator('[data-relation-row]').nth(1).waitFor()
+      await settledAssembly(page)
+    },
+    after: closeAllDiscard,
+  },
+  {
+    // Desktop mode, the Gear dialog floating at (12, 12) with both mates and a ratio of 2, beside the desktop program's feature dialog (it has no relation dialog shot)
+    name: 'desktop-relation-dialog',
+    mode: 'desktop',
+    desktop: 'desktop-dialog',
+    steps: async (page) => {
+      const r = await import('./support/relations.ts')
+      const twin = await r.twoRevolutes(page)
+      await page.locator('.desktop-toolbar [data-tool="r_gear"]').click()
+      await r.relationDialog(page).locator(`[data-offered-mate="${twin.mates[0]}"]`).click()
+      await r.relationDialog(page).locator(`[data-offered-mate="${twin.mates[1]}"]`).click()
+      const ratio = r.relationDialog(page).getByRole('textbox', { name: 'Ratio' })
+      await ratio.fill('2')
+      await ratio.press('Tab')
+      await settledAssembly(page)
+    },
+    after: closeAllDiscard,
+  },
+  {
+    // Desktop mode, the Mates list with a Gear under its first mate and a right-click menu on it
+    name: 'desktop-relation-list',
+    mode: 'desktop',
+    desktop: 'desktop-assembly',
+    steps: async (page) => {
+      const r = await import('./support/relations.ts')
+      const twin = await r.twoRevolutes(page)
+      const edit = { op: 'add_relation', relation: { id: 'R_gear', type: 'gear', name: 'Gear 1', a: { mate: twin.mates[0], dof: 'rz' }, b: { mate: twin.mates[1], dof: 'rz' }, ratio: 2, reverse: false, suppressed: false } }
+      await page.request.post(`/documents/${twin.doc}/tabs/${twin.tab}/edit`, { data: edit })
+      await page.locator('[data-relation-row]').first().click({ button: 'right' })
+      await page.getByRole('menuitem', { name: 'Rename…' }).waitFor()
+      await settledAssembly(page)
+    },
+    after: closeAllDiscard,
+  },
+)

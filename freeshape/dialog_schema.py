@@ -2204,8 +2204,10 @@ def apply_preselection(ftype, fields, picks, state, params=None):
         if k not in out or (only is not None and k not in only):
             continue
         shown = spec.get("visible")
-        if callable(shown) and not shown(params or {}):
-            continue                      # a box the dialog is not showing (Merge scope of a New feature) takes none
+        if callable(shown) and not shown(params or {}) and (ftype, k) != ("measure_value", "entities"):
+            # a box the dialog is not showing (Merge scope of a New feature) takes none. (Measure value's Entities
+            # does: a new one starts as a fixed Length, and a selection is what turns it into a measurement.)
+            continue
         for i, pk in enumerate(picks):
             if i in used or (not spec.get("multi", True) and out[k]) or spec.get("number"):
                 continue

@@ -3734,3 +3734,26 @@ shots.push(
     after: (page) => dropConfigTableFixture(page.request),
   },
 )
+
+/** Opens a new Assembly tab in the Hinge Document, its Insert panel and the Standard parts pane (card I2.7). */
+async function standardPane(page: Page, desktop: boolean, listOpen: boolean): Promise<void> {
+  await openApp(page, { document: 'Hinge', model: false })
+  await page.getByRole('button', { name: 'Add tab' }).click()
+  await page.getByRole('menuitem', { name: desktop ? /^Create Assembly/ : /^Assembly$/ }).click()
+  await page.getByTestId('instance-list').waitFor({ state: 'attached' })
+  if (desktop) await page.keyboard.press('i')
+  else await page.locator('[data-strip="assembly"] [data-tool="insert"]').click()
+  await page.locator('[data-insert-source="Standard parts"]').click()
+  await page.getByTestId('standard-pane').waitFor()
+  await page.locator('[data-std-type="sp:fasteners/iso4762"]').click()
+  await page.locator('[data-std-field="size"]').click()
+  await page.locator('[data-std-option="M5"]').click()
+  if (listOpen) await page.locator('[data-std-field="size"]').click()
+}
+
+shots.push(
+  { name: 'standard-pane-tablet', mock: null, steps: (page) => standardPane(page, false, false), after: (page) => closeAll(page.request) },
+  { name: 'standard-sizes-tablet', mock: null, steps: (page) => standardPane(page, false, true), after: (page) => closeAll(page.request) },
+  { name: 'standard-pane', mock: null, mode: 'desktop', steps: (page) => standardPane(page, true, false), after: (page) => closeAll(page.request) },
+  { name: 'standard-sizes', mock: null, mode: 'desktop', steps: (page) => standardPane(page, true, true), after: (page) => closeAll(page.request) },
+)

@@ -5985,6 +5985,10 @@ def run_split(state, f):
     tools = split_tools(p)
     if not tools:
         raise K.KernelError("Pick planes, faces, surfaces or sketch curves to split with")
+    # the dialog saves any part pick as the fork's "surface" tool; one that names a solid is upstream's whole-part
+    # tool (#102): it cuts with its faces and is never removed
+    tools = [dict(t, kind="part") if t["kind"] == "surface" and t["ref"] in state.parts
+             and K.solids(state.parts[t["ref"]].shape) else t for t in tools]
     tool_parts = {t["ref"] for t in tools if t["kind"] == "surface"}
     ids = [i for i in _selected_parts(state, p) if i not in tool_parts]
     if not ids:

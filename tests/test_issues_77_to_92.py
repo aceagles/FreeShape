@@ -221,11 +221,12 @@ def test_subtract_with_an_offset():
 def test_mate_connector_axes_realign():
     doc = Document()
     mc = doc.make_feature("mate_connector")
-    mc["params"].update(align_z={"kind": "std", "name": "X"},
+    # on=None: upstream's form, on the studio origin (the fork's own form, `ref`, is the default: card 8)
+    mc["params"].update(on=None, align_z={"kind": "std", "name": "X"},
                         align_x={"kind": "plane_normal", "plane": {"kind": "std", "name": "Front"}})
     doc.add_feature(mc)
     assert not doc.errors, doc.errors
-    fr = doc.state.connectors[mc["id"]]
+    fr = doc.state.connectors[mc["id"]]["frame"]
     assert np.allclose(fr["z"], [1, 0, 0])
     assert np.allclose(np.abs(fr["x"]), [0, 1, 0])
 
@@ -421,6 +422,24 @@ def test_split_with_a_surface_part_inside_the_solid():
         assert (surf in doc.state.parts) == keep       # Keep tools off: the surface is used up
 
 
+def test_a_solid_saved_as_the_forks_surface_tool_cuts_and_stays():
+    doc = Document()
+    sk, _ = _sketch(doc, {"kind": "std", "name": "Top"}, lambda s: _square(s, 0, 0, 40))
+    _extrude(doc, sk, op="new", depth=20.0)
+    box = next(iter(doc.state.parts))
+    sk, _ = _sketch(doc, {"kind": "std", "name": "Top"}, lambda s: _square(s, 30, 0, 40))
+    _extrude(doc, sk, op="new", depth=20.0)
+    tool = next(i for i in doc.state.parts if i != box)
+    sp = doc.make_feature("split")
+    sp["params"].update(type="part", parts=[box], tools=[{"kind": "surface", "ref": tool, "both": True}])
+    doc.add_feature(sp)
+    assert not doc.errors, doc.errors
+    assert tool in doc.state.parts and K.solids(doc.state.parts[tool].shape)
+    vols = sorted(round(K.volume(s)) for p in doc.state.parts.values() if not p.id.startswith(tool)
+                  for s in K.solids(p.shape))
+    assert vols == [8000, 24000]
+
+
 def test_split_dialog_takes_a_part_from_the_parts_list():
     sys.path.insert(0, os.path.dirname(__file__))
     from test_nav import _window
@@ -433,5 +452,7 @@ def test_split_dialog_takes_a_part_from_the_parts_list():
     d.activate(d.fields["tools"])
     w._part_clicked(pid, None)
     app.processEvents()
-    assert d.feature["params"]["tools"][0]["kind"] == "part" and d.feature["params"]["tools"][0]["ref"] == pid
+    # the fork's dialog saves a part pick as its "surface" tool (dialog_schema.fields_to_params); run_split
+    # takes one that names a solid as upstream's whole-part tool
+    assert d.feature["params"]["tools"][0]["kind"] == "surface" and d.feature["params"]["tools"][0]["ref"] == pid
     w.cancel_dialog()

@@ -130,9 +130,9 @@ test.describe('Tablet mode: pen and finger', () => {
     await sendPointer(page, [{ phase: 'up', kind: 'pen', id: 10, ...on, pressure: 0 }])
     await expect.poll(() => mirrors(w, false).length).toBe(1)
     await expect.poll(() => w.circles().length).toBe(2)
-    await expect.poll(() => tool(page)).toBe('select')
+    await expect.poll(() => tool(page)).toBe('sk_mirror')
     await expect(ghost(page)).toHaveCount(0)
-    await expect(page.getByTestId('copy-hint')).toHaveCount(0)
+    await expect(page.getByTestId('copy-hint')).toHaveText('Mirror: tap each entity to mirror. Tap Select to finish.')
     expectMirrored(w)
 
     // one Undo takes the copy and both constraints away
@@ -148,7 +148,7 @@ test.describe('Tablet mode: pen and finger', () => {
     await openApp(page)
     await openNewSketch(page, 'Top')
     await chooseDraw(page, 'sk_mirror')
-    await expect(page.getByTestId('copy-hint')).toHaveText('Mirror: tap the geometry to mirror, then the mirror line.')
+    await expect(page.getByTestId('copy-hint')).toHaveText('Mirror: tap the line to mirror about.')
     await chooseDraw(page, 'sk_mirror')
     await expect.poll(() => tool(page)).toBe('select')
     expect(mirrors(w, true).length + mirrors(w, false).length).toBe(0)
@@ -205,8 +205,8 @@ test.describe('Desktop mode: the mouse', () => {
     await click(page, on)
     await expect.poll(() => mirrors(w, false).length).toBe(1)
     await expect.poll(() => w.circles().length).toBe(2)
-    await expect.poll(() => tool(page)).toBe('select')
-    await expect(button(page, 'Mirror')).toHaveAttribute('aria-pressed', 'false')
+    await expect.poll(() => tool(page)).toBe('sk_mirror')
+    await expect(button(page, 'Mirror')).toHaveAttribute('aria-pressed', 'true')
     expectMirrored(w)
 
     await button(page, 'Undo').click()

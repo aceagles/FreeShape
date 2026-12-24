@@ -14,10 +14,13 @@ import { setManipulatorSink } from './manipulator'
 import { visibleRows } from './schema'
 import { itemLabel, readableError } from './selectionFields'
 import { isReadOnlyField, useSelectionFields } from './useSelectionFields'
-import { useFeatureDialog } from './useFeatureDialog'
+import { WAIT_NOTE_MS, WAIT_SLOW_MS, useFeatureDialog, useLate } from './useFeatureDialog'
 import type { PreviewState } from './useFeatureDialog'
 import './dialog.css'
 
+export const BUILDING_TEXT = 'Building the preview…'
+export const STILL_BUILDING_TEXT = 'Still building the preview. The server has not answered for this size yet. If it does not, Cancel and try another value.'
+export const ACCEPTING_TEXT = 'Accepting. The tick is off until the server has built the model.'
 export const DESKTOP_ONLY_TEXT = 'This feature has settings that can only be edited on the desktop. Cancel to close it.'
 
 export interface FeatureDialogProps {
@@ -113,6 +116,12 @@ export function FeatureDialog({ store, documentId, documentName, tab, feature, c
   const title = dlg.opened?.name ?? feature.name
   // Enter and Esc of Desktop mode reach this dialog through `featureDialogKeys` (the shell's one key listener)
   const canAccept = !desktopOnly && dlg.phase === 'open' && !dlg.accepting
+  // FS-78: a preview or an Accept the server is slow to answer says so; without it the dialog shows old values' model, a
+  // disabled tick and no reason (a fillet whose build never came back looked like nothing had happened)
+  const building = useLate(dlg.previewPending, WAIT_NOTE_MS)
+  const stillBuilding = useLate(dlg.previewPending, WAIT_SLOW_MS)
+  const acceptWaits = useLate(dlg.accepting, WAIT_NOTE_MS)
+  const waitText = acceptWaits ? ACCEPTING_TEXT : stillBuilding ? STILL_BUILDING_TEXT : building ? BUILDING_TEXT : null
   // a layout effect (card F46): a passive one runs a task after the form is drawn, and an Enter in between reached the keys
   // of the render before, which still said the dialog was opening and did nothing
   useLayoutEffect(() => {
@@ -130,7 +139,7 @@ export function FeatureDialog({ store, documentId, documentName, tab, feature, c
         <Icon d={paths.close} />
       </button>
       {!desktopOnly && (
-        <button type="button" className="dlg-action dlg-accept" aria-label="Accept" disabled={dlg.phase !== 'open' || dlg.accepting} onClick={() => void dlg.accept()}>
+        <button type="button" className="dlg-action dlg-accept" aria-label="Accept" aria-busy={dlg.accepting} disabled={dlg.phase !== 'open' || dlg.accepting} onClick={() => void dlg.accept()}>
           <Icon d={paths.check} sw={2.2} />
         </button>
       )}
@@ -174,6 +183,11 @@ export function FeatureDialog({ store, documentId, documentName, tab, feature, c
         {dlg.phase === 'failed' && (
           <div className="dlg-banner" role="alert">
             {dlg.failure}
+          </div>
+        )}
+        {waitText !== null && (
+          <div className="dlg-status" role="status" data-testid="dialog-wait">
+            {waitText}
           </div>
         )}
         {dlg.previewError && (

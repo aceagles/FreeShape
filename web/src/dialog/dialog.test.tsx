@@ -1,10 +1,12 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Shell } from '../shell/Shell'
 import { bracketWithPart, fixture } from '../test/fixtures'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
 import type { Call } from '../test/fakes'
 import type { Description, FieldSpec, OpenReply } from './dialogApi'
+import { ACCEPTING_TEXT, BUILDING_TEXT } from './FeatureDialog'
+import { WAIT_SLOW_MS, useLate } from './useFeatureDialog'
 
 // The feature dialog (card I5.6) in the whole Shell, against a scripted server. WebGL is not in jsdom: a stand-in
 // renderer lets the real viewport controller run, so window.__freeshapeViewport is the real test hook.
@@ -170,6 +172,56 @@ it('a preview that failed shows the message, and an older preview arriving late 
   sock.say({ type: 'preview', document: 'd', tab: 'T1', dialog: 'did1', feature: 'F2', preview: 1, revision: 1, ok: true, outputs: true, error: null })
   await act(async () => {})
   expect(window.__freeshapeViewport?.preview).toBe(2)
+})
+
+// FS-78 ("This fillet isn't resolving"): the server took an update, said it would build preview 2 and never answered (the
+// kernel did not come back). The dialog showed no preview, no message and, after a tap on Accept, a disabled tick.
+it('says a preview is still building until the server answers it, then shows the answer', async () => {
+  const { sock, calling } = await setup({ update: () => ({ ...reply(standard), errors: {}, preview: 2 }) })
+  await openDialog()
+  expect(screen.queryByTestId('dialog-wait')).toBeNull()
+  fireEvent.click(screen.getByRole('switch', { name: 'Draft' }))
+  await waitFor(() => expect(calling('/update').length).toBe(1))
+  expect(screen.queryByTestId('dialog-wait')).toBeNull() // not yet: a quick answer shows no note
+  expect((await screen.findByTestId('dialog-wait', {}, { timeout: 3000 })).textContent).toBe(BUILDING_TEXT)
+  // the first preview of a burst answers: the newest asked for is still to come
+  sock.say({ type: 'preview', document: 'd', tab: 'T1', dialog: 'did1', feature: 'F2', preview: 1, revision: 1, ok: true, outputs: false, error: null })
+  await act(async () => {})
+  expect(screen.getByTestId('dialog-wait')).toBeTruthy()
+  const error = 'Fillet 3: Fillet radius too large for these edges (the rounds would overlap or not fit) — the largest that works here is about 0.49 mm'
+  sock.say({ type: 'preview', document: 'd', tab: 'T1', dialog: 'did1', feature: 'F2', preview: 2, revision: 1, ok: false, outputs: false, error })
+  expect((await screen.findByTestId('preview-error')).textContent).toBe(error)
+  expect(screen.queryByTestId('dialog-wait')).toBeNull()
+})
+
+it('says why the tick is off while Accept waits for the server', async () => {
+  await setup({})
+  await openDialog()
+  const answer = globalThis.fetch
+  vi.stubGlobal('fetch', (url: string, init?: RequestInit) => (url.endsWith('/accept') ? new Promise<Response>(() => {}) : answer(url, init)))
+  fireEvent.click(header('Accept'))
+  await waitFor(() => expect((header('Accept') as HTMLButtonElement).disabled).toBe(true))
+  expect(header('Accept').getAttribute('aria-busy')).toBe('true')
+  expect((await screen.findByTestId('dialog-wait', {}, { timeout: 3000 })).textContent).toBe(ACCEPTING_TEXT)
+})
+
+it('useLate turns true only after its delay, and false again at once', () => {
+  vi.useFakeTimers()
+  try {
+    const { result, rerender } = renderHook(({ on }: { on: boolean }) => useLate(on, WAIT_SLOW_MS), { initialProps: { on: false } })
+    expect(result.current).toBe(false)
+    rerender({ on: true })
+    act(() => void vi.advanceTimersByTime(WAIT_SLOW_MS - 1))
+    expect(result.current).toBe(false)
+    act(() => void vi.advanceTimersByTime(1))
+    expect(result.current).toBe(true)
+    rerender({ on: false })
+    expect(result.current).toBe(false)
+    rerender({ on: true })
+    expect(result.current).toBe(false) // the wait starts again
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('Accept sends accept and closes; a read-only Document refuses it and the dialog keeps its values', async () => {

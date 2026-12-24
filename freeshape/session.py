@@ -60,6 +60,7 @@ import os
 import re
 import time
 from concurrent.futures import TimeoutError as FutureTimeout
+from types import SimpleNamespace
 
 from . import doc_folder as DF
 from . import docstore as DS
@@ -145,12 +146,15 @@ class FeatureDialog:
     rejected input, else absent) and {key: {"value"}} for the other single-value rows. `fields()` is {key: [item]}
     for the selection rows; an item is {"ok": true, "kind", "ref", "name"}, as the refs route answers."""
 
-    def __init__(self, tab, feature, variables, defaults, fields=None, extra=None, context=None, owners=None):
+    def __init__(self, tab, feature, variables, defaults, fields=None, extra=None, context=None, owners=None,
+                 connectors=None):
         """`feature` without an "id" is a NEW feature (I6.1, create mode): `fid` is None, the engine gives it its id
         when it is added, and a preview asks for a new feature. `fields` ({key: [(kind, ref)]}) and `extra` (params)
         are what the picks it was started with chose (apply_preselection). `context` (a Derived, I10.2) is a
         callable params -> dialog_schema.DerivedContext: what the Document offers the dialog's rows. `owners` (a Mate
-        connector, I10.4) is [(part id, name)], [(sketch id, name)]: what its Owner part row lists."""
+        connector, I10.4) is [(part id, name)], [(sketch id, name)]: what its Owner part row lists. `connectors` is
+        [(feature id, name)], the Mate connectors made before the feature: what a choice made from the model lists
+        (the axis of a Revolve, Circular pattern or Transform; `dialog_schema._axis_options`)."""
         self.tab = tab
         self.fid = feature.get("id")
         self.is_new = self.fid is None
@@ -172,9 +176,19 @@ class FeatureDialog:
                 if key in self.fields_:
                     self.fields_[key] = [(k, r) for k, r in items]
             DSC.fields_to_params(self.type, self._field_dict(), p)
+            if self.type in ("extrude", "revolve", "sweep") and p.get("creation", "solid") == "solid" \
+                    and self.fields_.get("curves") and not self.fields_.get("profiles"):
+                # only edges or sketch curves were picked (apply_preselection put them in `curves`): they make a
+                # surface, as the desktop dialog decides after its own preselection
+                got = DSC.on_field_set(self.type, "creation", "surface", self._field_dict(), p)
+                p.clear()
+                p.update(got.params)
+                self.fields_ = got.fields
         self.texts = {}                                    # key -> text of a number field, as typed
         self.errors = {}                                   # key -> why the last input to it was refused
-        self.specs = {s["key"]: s for s in DSC._schema_for(self.type, p) if s.get("key")}
+        self.specs = {s["key"]: s for s in DSC._schema_for(self.type, p) if s.get("key") and not DSC._desktop_row(s)}
+        # what a choice made from the model reads (dialog_schema.describe's `state`): the connectors, by feature id
+        self.state = SimpleNamespace(connectors={str(fid): {"name": name} for fid, name in connectors or ()})
         self.preview = None      # the newest preview answered (I5.4): {"n", "data": wire bytes or None, "error"}
         self.owners = owners if self.type == "mate_connector" else None      # I10.4: (parts, sketches) of the model
         self.context = context if self.type == "derived" else None
@@ -190,7 +204,7 @@ class FeatureDialog:
             return DSC.derived_describe(self.params, self.derived, self.note)
         if self.owners is not None:
             return DSC.mate_describe(self.params, DSC.mate_owner_options(self.params, *self.owners))
-        return DSC.describe(self.type, self.params)
+        return DSC.describe(self.type, self.params, self.state)
 
     def values(self):
         if self.derived is not None:
@@ -200,7 +214,7 @@ class FeatureDialog:
             return out
         out = {}
         for key, spec in self.specs.items():
-            kind = spec["t"]
+            kind = DSC._row_kind(spec)
             if kind == "owner_part" and self.owners is not None:           # I10.4: a choice in the server's dialog
                 out[key] = {"value": DSC.mate_owner_value(self.params, DSC.mate_owner_options(self.params, *self.owners))}
                 continue
@@ -220,8 +234,8 @@ class FeatureDialog:
                 if key in self.errors:
                     entry["error"] = self.errors[key]
             elif kind == "choice":
-                entry = {"value": DSC._plain(self._choice_value(spec, raw))}
-            elif kind == "ops":
+                entry = {"value": DSC._plain(self._choice_value(self._options(key, spec), raw))}
+            elif kind == "ops" or (kind == "check" and "default" in spec):
                 entry = {"value": DSC._plain(raw if raw is not None else spec.get("default"))}
             else:
                 entry = {"value": DSC._plain(raw)}
@@ -229,10 +243,9 @@ class FeatureDialog:
         return out
 
     @staticmethod
-    def _choice_value(spec, raw):
-        """What a choice row shows: the stored value if it is an option, else the first option (the desktop combo's
-        rule: a missing or unknown value picks index 0), so the row is never blank."""
-        options = spec.get("options") or []
+    def _choice_value(options, raw):
+        """What a choice row with `options` shows: the stored value if it is an option, else the first option (the
+        desktop combo's rule: a missing or unknown value picks index 0), so the row is never blank."""
         if any(raw == v for v, _label in options):
             return raw
         return options[0][0] if options else raw
@@ -265,7 +278,7 @@ class FeatureDialog:
             spec = self.specs.get(key)
             if spec is None:
                 raise SessionError(f"{at}: no such field")
-            kind = spec["t"]
+            kind = DSC._row_kind(spec)
             if kind == "num":
                 if isinstance(value, bool) or not isinstance(value, (str, int, float)):
                     raise SessionError(f"{at}: a number field takes text or a number")
@@ -296,11 +309,13 @@ class FeatureDialog:
 
     def _options(self, key, spec):
         """The options of the row for `key` that shows now. A type can list one key twice with a `visible` rule each
-        (Extrude's Result: all four for a solid, New and Add for a surface), and self.specs holds only the last."""
+        (Extrude's Result: all four for a solid, New and Add for a surface), and self.specs holds only the last.
+        Options made from the model (a function of the dialog on the desktop) are read from `self.state`, as
+        `description` lists them."""
         for row in DSC._schema_for(self.type, self.params):
             if row.get("key") == key and row.get("t") == spec["t"] and (row.get("visible") is None or DSC._call(row["visible"], self.params, True)):
-                return row.get("options") or []
-        return spec.get("options") or []
+                return DSC.row_options(row, self.state)
+        return DSC.row_options(spec, self.state)
 
     def _check_derived(self, changes):
         """check() for a Derived: a choice takes one of its options, a tick list a list of the ids it lists."""
@@ -735,7 +750,8 @@ class DocumentSession:
             raise SessionError(f"tab {tab!r}: {e}") from e
         return FeatureDialog(tab, got["feature"], got["variables"], got.get("defaults"),
                              context=self._derived_context(tab, fid, got["feature"]["type"]),
-                             owners=self._mate_owners(tab, fid, got["feature"]["type"]))
+                             owners=self._mate_owners(tab, fid, got["feature"]["type"]),
+                             connectors=self._connectors_before(tab, fid, got["feature"]))
 
     def start_dialog(self, tab, ftype, picks=(), image=None):
         """A FeatureDialog in create mode for a new feature of `ftype` at the rollback position, its selection
@@ -753,7 +769,8 @@ class DocumentSession:
         dialog = FeatureDialog(tab, got["feature"], got["variables"], got.get("defaults"),
                                {k: [tuple(i) for i in v] for k, v in got["fields"].items()}, got["params"],
                                context=self._derived_context(tab, None, got["feature"]["type"]),
-                               owners=self._mate_owners(tab, None, got["feature"]["type"]))
+                               owners=self._mate_owners(tab, None, got["feature"]["type"]),
+                               connectors=self._connectors_before(tab, None, got["feature"]))
         if image is not None:
             dialog.set_image(image["blob"], image["filename"], image["width"], image["height"])
         return dialog
@@ -776,6 +793,20 @@ class DocumentSession:
             return self._retry(tab, lambda: self._eng.get_blob(tab, key))
         except EngineError as e:
             raise SessionError(f"tab {tab!r}: {e}") from e
+
+    def _connectors_before(self, tab, fid, feature):
+        """[(feature id, name)] of the Mate connectors made before the feature a dialog is on (`fid`, None for a new
+        one), for a type with a choice made from the model (the axis of a Revolve, Circular pattern or Transform);
+        None for a type with no such row, so its dialog opens without reading the model. A model that cannot be
+        read lists none."""
+        rows = DSC._schema_for(feature["type"], feature.get("params") or {})
+        if not any(callable(r.get("options")) for r in rows):
+            return None
+        try:
+            base = self._retry(tab, lambda: self._eng.base_outputs(tab, fid))
+        except (EngineError, SessionError):
+            return []
+        return [(str(c.id), str(c.name or c.id)) for c in base.connectors]
 
     def _mate_owners(self, tab, fid, ftype):
         """For a Mate connector dialog (I10.4), ([(part id, name)], [(sketch id, name)]) of the model it picks against

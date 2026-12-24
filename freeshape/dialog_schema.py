@@ -1737,6 +1737,19 @@ def _row_kind(spec):
     return "check" if spec["t"] == "flip" else spec["t"]
 
 
+def _options_of(spec, ctx):
+    """The options of a choice or ops row. A function makes them from the model (mate connectors): `ctx` stands in
+    for the desktop dialog it is called with (`_connector_options`)."""
+    opts = spec.get("options") or []
+    return list(_call(opts, ctx, []) if callable(opts) else opts)
+
+
+def row_options(spec, state=None):
+    """[(value, label), ...] of the choice or ops row `spec`, for a client with no desktop dialog. `state` is what
+    `describe` takes: the model the feature is built on, or a stand-in with its `connectors`."""
+    return _options_of(spec, SimpleNamespace(base_state=state))
+
+
 def _describe_field(spec, p, ctx=None):
     kind = _row_kind(spec)
     vis = spec.get("visible")
@@ -1749,10 +1762,7 @@ def _describe_field(spec, p, ctx=None):
         if "max" in spec:
             out["max"] = spec["max"]
     elif kind in ("choice", "ops"):
-        opts = spec.get("options") or []
-        if callable(opts):                    # made from the model (mate connectors): `ctx` stands in for the dialog
-            opts = _call(opts, ctx, [])
-        out["options"] = _plain(opts)
+        out["options"] = _plain(_options_of(spec, ctx))
         if "default" in spec:
             out["default"] = spec["default"]
     elif kind == "check":
@@ -1796,7 +1806,7 @@ def custom_feature_types():
     """The feature types in SCHEMAS with at least one hand-built row (a row the schema cannot describe fully), less
     the SERVED_TYPES: their server dialog describes every row with the standard kinds (derived_describe)."""
     return sorted(t for t, rows in SCHEMAS.items()
-                  if t not in SERVED_TYPES and any(_row_kind(r) not in STANDARD_KINDS
+                  if t not in SERVED_TYPES and t not in FRAME_TYPES and any(_row_kind(r) not in STANDARD_KINDS
                                                    and _row_kind(r) not in SIMPLE_KINDS
                                                    for r in rows if not _desktop_row(r)))
 
@@ -1805,10 +1815,13 @@ def startable_feature_types():
     """The feature types a client can start a dialog for (I6.1): those with a schema that also make default
     parameters and have a label (SCHEMAS holds a stub or two that are not features yet), sorted. Python-feature and
     plugin types are never listed: the desktop adds them to SCHEMAS and FEATURE_LABELS when it loads them, so the
-    answer would depend on what the process has imported. They are told apart by their type string."""
+    answer would depend on what the process has imported. They are told apart by their type string. The Frame tools
+    (FRAME_TYPES) are desktop only for the same reason: their rows are Qt's (ui/frames_ui.py), in SCHEMAS only in a
+    process that has loaded PySide6, so a server and its engine worker would disagree."""
     from .plugins import is_plugin_type
     from .pyfeature.registry import is_python_type
-    return sorted(t for t in SCHEMAS if t in F.FEATURE_LABELS and not is_python_type(t) and not is_plugin_type(t))
+    return sorted(t for t in SCHEMAS if t in F.FEATURE_LABELS and t not in FRAME_TYPES
+                  and not is_python_type(t) and not is_plugin_type(t))
 
 
 # ---------------------------------------------------------------------- Derived in the Browser client (I10.2)
@@ -2204,8 +2217,9 @@ def apply_preselection(ftype, fields, picks, state, params=None):
         if k not in out or (only is not None and k not in only):
             continue
         shown = spec.get("visible")
-        if callable(shown) and not shown(params or {}):
+        if only is None and callable(shown) and not shown(params or {}):
             continue                      # a box the dialog is not showing (Merge scope of a New feature) takes none
+        # (the curves box of a solid is not shown yet: the dialog shows it when these picks turn it to Surface)
         for i, pk in enumerate(picks):
             if i in used or (not spec.get("multi", True) and out[k]) or spec.get("number"):
                 continue

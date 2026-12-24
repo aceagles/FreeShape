@@ -15,6 +15,12 @@ stages, and every response carries them, or at least `total`, in a Server-Timing
 (`assets/<name>-<hash>.<ext>`) may be cached by the browser; everything else is `no-store`. Text files of the client
 and a tab's outputs are sent gzipped to a request that accepts gzip.
 
+Reads during a rebuild (I3.2). GET .../tabs/<tab>/outputs and .../mesh.json do not wait for the session lock: while
+another call holds it they answer from the tab's outputs as last published (`_Published`), so during an edit they give
+the previous revision (the reply carries it). Every change publishes the tabs it rebuilt before it is answered, so a
+read made after the answer is never older. With the lock free they ask the engine. Only a tab nothing has been
+published for yet waits. The other routes still queue on the lock.
+
 The server binds 127.0.0.1 and nothing else; there is no option for another address and no authentication
 (ADR 0010). `--host` exists only to refuse: `127.0.0.1` and `localhost` are accepted (both bind 127.0.0.1).
 
@@ -1180,6 +1186,33 @@ class _HostedBackend:
             raise
 
 
+class _Published:
+    """One tab's outputs as last read from the engine, for the reads made while the session lock is held. `out` is
+    not changed afterwards, and the wire bytes and the mesh JSON are made from it, so each carries its revision. They
+    are made when first asked for: a rebuild nobody reads costs no encoding."""
+
+    def __init__(self, out):
+        self.out = out
+        self._lock = threading.Lock()        # many readers of a new revision encode it once
+        self._wire = self._mesh = None
+
+    def wire(self):
+        """`out` as engine wire bytes."""
+        from .engine import wire
+        with self._lock:
+            if self._wire is None:
+                self._wire = bytes(wire.to_wire(self.out))
+            return self._wire
+
+    def mesh(self):
+        """The mesh JSON bytes (`mesh_document`), or None for a kind of tab that has no mesh."""
+        with self._lock:
+            if self._mesh is None:
+                doc = mesh_document(self.out)
+                self._mesh = b"" if doc is None else json.dumps(doc).encode("utf-8")
+            return self._mesh or None
+
+
 class _Open:
     """One open Document: its session, the lock that serialises calls into the session (`lock`, held on the thread
     pool, never on the event loop), the Document-lock file this server holds (`file_lock`, a doc_lock.Lock, or None
@@ -1202,6 +1235,7 @@ class _Open:
         self.single = single                 # the one Document of a single-Document server (old routes alias it)
         self.tab_ids = frozenset(t["id"] for t in session.tabs())     # changes only through `refresh_tab_ids`
         self.revisions = {}                  # tab id -> last known revision (under `lock`)
+        self.published = {}                  # tab id -> _Published; written under `lock`, read without it
         self.tabs_sig = None                 # last pushed tab states, to push `tabs` on change
         self.refresher = None                # the asyncio task that refreshes the lock file
         self.leased = False                  # hosted: this host holds the placement lease of (id, workspace) (I7.1)
@@ -1221,7 +1255,13 @@ class _Open:
         """Session lock held. Tab ids and revisions as the session now has them (after an add or a delete)."""
         ids = frozenset(t["id"] for t in self.session.tabs())
         self.revisions = {k: v for k, v in self.revisions.items() if k in ids}
+        self.published = {k: v for k, v in self.published.items() if k in ids}
         self.tab_ids = ids
+
+    def publish(self, tab):
+        """Session lock held. Read `tab`'s outputs and make them what a read answers with while the lock is held."""
+        made = self.published[tab] = _Published(self.session.outputs(tab))
+        return made
 
     def lock_state(self):
         """{"read_only", "holder"} for messages. Reads the lock file when the Document is read-only (blocking I/O:
@@ -1678,6 +1718,13 @@ class _Server:
             infos = self._recoverable(d)
             if not infos:
                 raise NoAutosave("there is no autosave to recover")
+            try:
+                return restore(infos)
+            except BaseException:
+                self._republish(d)
+                raise
+
+        def restore(infos):
             moved, list_moved, applied, skipped, recovered, unreadable = set(), False, [], [], [], 0
             for info in infos:
                 m, lm = d.session.autosave_moved_on(info.bases(), info.manifest_base, info.list_changed)
@@ -1699,7 +1746,7 @@ class _Server:
             for info in applied:
                 AS.remove(self.data_dir, info.instance)
             return {"recovered": recovered, "moved_on": sorted(moved), "list_moved_on": list_moved, "skipped": skipped,
-                    "unreadable": unreadable}, self._tab_view(d, recovered)
+                    "unreadable": unreadable}, self._tab_view(d, d.tab_ids)      # their consumers rebuilt as well
         try:
             out, tabs = await self._in_session(d, work)
         except DocumentLocked:
@@ -1805,13 +1852,14 @@ class _Server:
         if not accepts_gzip(request.headers.get("Accept-Encoding")) or not isinstance(body, (bytes, bytearray)) \
                 or len(body) < GZIP_MIN:
             return
-        data = await self._off_loop(self._gzipped, resp[_GZIP_KEY], bytes(body))
+        # not the session pool: its threads may all be waiting for the lock, and a read must not wait behind them
+        data = await asyncio.get_running_loop().run_in_executor(None, self._gzipped, resp[_GZIP_KEY], bytes(body))
         if len(data) < len(body):
             resp.body = data
             resp.headers["Content-Encoding"] = "gzip"
 
     def _gzipped(self, key, body):
-        """Pool thread. `body` gzipped; for a `key` (a client file), from the cache while its bytes are the same."""
+        """Executor thread. `body` gzipped; for a `key` (a client file), from the cache while its bytes are the same."""
         if key is None:
             return gzip.compress(body, 6, mtime=0)
         mark = (len(body), zlib.crc32(body))
@@ -2245,17 +2293,20 @@ class _Server:
         if route == "tab":
             return await self._delete_tab(d, tab)
         if route == "outputs":
-            data, took = await self._in_session(d, lambda: d.session.outputs_wire_timed(tab))
-            resp = self._send(200, bytes(data), "application/octet-stream",
+            pub, engine_s = await self._read(d, tab)
+            t0 = time.perf_counter()
+            data = await asyncio.get_running_loop().run_in_executor(None, pub.wire)
+            took = {"engine": engine_s, "encode": time.perf_counter() - t0}
+            resp = self._send(200, data, "application/octet-stream",
                               [("Server-Timing", _server_timing(took.items()))])
             resp[_GZIP_KEY] = None                               # meshes are raw floats: about a quarter the size gzipped
             return resp
         if route == "mesh.json":
-            out = await self._in_session(d, lambda: d.session.outputs(tab))
-            doc = await asyncio.get_running_loop().run_in_executor(self.pool, mesh_document, out)
-            if doc is None:
-                return self._fail(404, f"tab {tab!r} ({out.kind}) has no mesh")
-            return self._json(200, doc)
+            pub, _ = await self._read(d, tab)
+            data = await asyncio.get_running_loop().run_in_executor(None, pub.mesh)
+            if data is None:
+                return self._fail(404, f"tab {tab!r} ({pub.out.kind}) has no mesh")
+            return self._send(200, data, "application/json; charset=utf-8")
         if route == "edit":
             client, base = self._edit_meta(request.headers.get("X-Client-Id"), request.headers.get("X-Base-Revision"))
             reply = {}
@@ -2266,6 +2317,28 @@ class _Server:
             saved = await self._save(d, client)
             return self._json(200, {"saved": saved})
         return self._fail(404, "not found")
+
+    async def _read(self, d, tab):
+        """(`tab`'s _Published, seconds in the engine call). While another call holds the session lock this is what
+        was last published, at once. With the lock free the engine is asked and its answer published. A tab nothing
+        has been published for waits for the lock."""
+        hit = d.published.get(tab)
+        if hit is not None and d.lock.locked():          # on the loop: the pool's threads may all be waiting
+            return hit, 0.0
+
+        def work():
+            if not d.lock.acquire(blocking=False):       # taken since
+                held = d.published.get(tab)
+                if held is not None:
+                    return held, 0.0
+                d.lock.acquire()
+            try:
+                t0 = time.perf_counter()
+                made = d.publish(tab)
+                return made, time.perf_counter() - t0
+            finally:
+                d.lock.release()
+        return await self._off_loop(work)
 
     # ------------------------------------------------------------------ Documents: list, create, open, close
     def _list_documents(self):
@@ -2556,6 +2629,7 @@ class _Server:
                     if d.file_lock is not None:
                         d.file_lock.release()
                 finally:
+                    d.published = {}
                     self._close_session(d.session)
                     if d.leased:
                         self._release_lease(d.key)           # last: the Document is free to open elsewhere now
@@ -2619,12 +2693,12 @@ class _Server:
                 old = d.session
                 d.session = self.session_factory(d.id, d.folder)
                 self._close_session(old)
-                d.tab_ids = frozenset(t["id"] for t in d.session.tabs())
                 d.revisions = {}
                 d.tabs_sig = None
                 d.read_only = d.lost = False
                 d.holder = None
                 d.seq = d.written = 0
+                self._republish(d)                  # reads get the old session's outputs until the new ones are in
                 return True
         changed = await self._off_loop(work)
         if changed:
@@ -2652,17 +2726,31 @@ class _Server:
 
     def _tab_view(self, d, rebuilt=()):
         """Document's session lock held. session.tabs() with each tab's "revision" (None when unknown); the
-        revisions of the `rebuilt` tabs are read again, the others come from the cache."""
+        `rebuilt` tabs are read and published again, the others' revisions come from the cache."""
         tabs = d.session.tabs()
         for t in tabs:
             tid = t["id"]
+            down = t["state"] in ("failed", "crashed")
+            if down:                        # the next read asks the engine, which restarts a dead worker or refuses
+                d.published.pop(tid, None)
             if tid in rebuilt or tid not in d.revisions:
                 try:
-                    d.revisions[tid] = None if t["state"] in ("failed", "crashed") else d.session.outputs(tid).revision
+                    d.revisions[tid] = None if down else d.publish(tid).out.revision
                 except Exception:                                # noqa: BLE001  (a tab that cannot answer has none)
                     d.revisions[tid] = None
+                    d.published.pop(tid, None)
             t["revision"] = d.revisions.get(tid)
         return tabs
+
+    def _republish(self, d):
+        """Document's session lock held. Read and publish every tab again: for a change that does not say all it
+        rebuilt, or that failed and may have applied in part."""
+        try:
+            d.refresh_tab_ids()
+            self._tab_view(d, d.tab_ids)
+        except Exception as e:                                   # noqa: BLE001  (never hides the change's own error)
+            d.published = {}                                     # the next read of each tab waits and asks again
+            _log(f"could not publish {_clean(d.id, 16)}: {type(e).__name__}: {_clean(str(e), 200)}")
 
     async def _edit(self, d, tab, edit, client, base, reply=None):
         """Apply one edit, record who made it, push `changed` (and `tabs` when states moved); the rebuilt ids.
@@ -2675,16 +2763,21 @@ class _Server:
 
         def work():
             d.check_writable()
-            before = _placements(d.session.outputs(tab)) if moving else None
-            extra = () if me is None else (me.id,)            # I2.2: the person; I3.3: a list is one batch
-            rebuilt = (d.session.submit_edits(tab, edit, *extra) if isinstance(edit, list)
-                       else d.session.submit_edit(tab, edit, *extra))
-            d.seq += 1
-            if moving:
-                after = _placements(d.session.outputs(tab))
-                reply["placements"] = {k: T for k, T in after.items()
-                                       if k not in before or not _same_placement(before[k], T)}
-            return rebuilt, self._tab_view(d, rebuilt)
+            try:
+                before = _placements(d.session.outputs(tab)) if moving else None
+                extra = () if me is None else (me.id,)        # I2.2: the person; I3.3: a list is one batch
+                rebuilt = (d.session.submit_edits(tab, edit, *extra) if isinstance(edit, list)
+                           else d.session.submit_edit(tab, edit, *extra))
+                d.seq += 1
+                if moving:
+                    after = _placements(d.session.outputs(tab))
+                    reply["placements"] = {k: T for k, T in after.items()
+                                           if k not in before or not _same_placement(before[k], T)}
+                # a circular link leaves `rebuilt` short of the tabs that now report it: read them all
+                return rebuilt, self._tab_view(d, d.tab_ids if d.session.cycle else rebuilt)
+            except BaseException:
+                self._republish(d)
+                raise
         t0 = time.perf_counter()
         try:
             rebuilt, tabs = await self._in_session(d, work)

@@ -134,7 +134,9 @@ def test_the_dialog_brings_in_a_part_and_a_sketch(win):
     assert f["params"]["source"]["tab"] == w.src_tab.id
     assert not w.use.errors.get(f["id"])
     assert list(w.use.state.parts) == [f"{f['id']}/1"] and f"{f['id']}:{w.sid}" in _sketches(w)
-    assert w.left.parts.count() == 2                    # the part list shows it (under its Parts header)
+    # the part list shows it; one kind of part has no heading row since the v3.4 merge (dialogs.md LOST, c41a57a)
+    rows = [w.left.parts.item(i) for i in range(w.left.parts.count())]
+    assert [(r.data(Qt.UserRole), r.data(Qt.UserRole + 1)) for r in rows] == [("part", f"{f['id']}/1")]
     _undo_all(w)
 
 
@@ -428,7 +430,11 @@ def test_location_and_base_are_written_to_placement_and_preview_equals_committed
         assert d.feature["params"]["placement"] == {"location": loc, "base": cid}
         d._do_preview()
         assert not d.err.isVisible()
-        shown = {pid: _bbox(s) for pid, s in w.viewport.part_shapes.items() if pid.startswith(d.feature["id"] + "/")}
+        # upstream #109 (kept by the v3.4 merge): while a dialog is open the scene holds the parts before the feature
+        # and what the feature makes is the see-through preview layer, drawn from the preview state
+        drawn = {pid for pid, _mesh, _colour in w.viewport.preview}
+        assert not any(pid.startswith(d.feature["id"] + "/") for pid in w.viewport.part_shapes)
+        shown = {pid: _bbox(w.preview_state.parts[pid].shape) for pid in drawn if pid.startswith(d.feature["id"] + "/")}
         assert shown
         _commit(w)
         assert w.studio_engine.settle(120)

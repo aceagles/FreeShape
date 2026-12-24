@@ -230,6 +230,9 @@ At most MAX_DIALOGS (8) per client and MAX_DIALOGS_TOTAL (256) in all (409). Bod
           "revision", "description", "values", "fields", "active"}. Open is a query, so a read-only Document may open
           one; accept is refused there (423, the dialog stays open).
           description  freeshape.dialog_schema.describe(type, params): fields (key, kind, standard, visible, ...).
+                       A choice made from the model (the axis of a Revolve, Circular pattern or Transform) lists
+                       the Mate connectors made before the feature. A direction arrow of the desktop is a check
+                       (`arrow`, `inline`); the rows only the desktop dialog runs are left out.
                        A Derived's is dialog_schema.derived_describe (I10.2), filled from this Document: choices
                        (document, source, location, base; `disabled` {value: why} marks an option only the desktop
                        takes) and "ticks" lists (parts, sketches, connectors: `options` [[id, label]], `group`).
@@ -243,7 +246,8 @@ At most MAX_DIALOGS (8) per client and MAX_DIALOGS_TOTAL (256) in all (409). Bod
           (optional)}. A pick is the refs route's (1-based indices) with `want` optional. The type's default
           parameters are made as the desktop makes them, the picks seed its selection fields with
           dialog_schema.apply_preselection (run in the engine worker, where the shapes are), and a dialog in create
-          mode opens at the rollback position. 201, the same reply as above with "feature": null (the engine gives
+          mode opens at the rollback position (only edges or sketch curves picked for an Extrude, Revolve or
+          Sweep start it as a Surface, as on the desktop). 201, the same reply as above with "feature": null (the engine gives
           the id at accept) and "type"; the fields hold what the picks chose, a pick no field takes is dropped.
           Updates, previews (the engine is asked for a NEW feature) and cancel are the same routes. Accept sends
           add_feature with no index (the rollback bar, else the end), 200 {"rebuilt", "revision"}, the usual
@@ -252,6 +256,7 @@ At most MAX_DIALOGS (8) per client and MAX_DIALOGS_TOTAL (256) in all (409). Bod
           "revision", "types": [{"type", "label", "standard", "can_start"}]}, sorted by type. `standard` is false
           for the types with a hand-built row (dialog_schema.custom_feature_types()); `can_start` is true when no
           picks are given, else when a pick would fill one of the type's selection fields. No X-Client-Id.
+          The Frame tools (dialog_schema.FRAME_TYPES) are desktop only and never listed.
   update  POST .../dialog/<did>/update  body {"values": {key: value}} (1..64 keys). A number takes text or a number
           and is evaluated by freeshape.expr (units, #variables, 1/2 in), the desktop's rule: an expression that names
           a #variable is stored as text, else as the number; below `min`, or zero where `signed`, is refused. A choice

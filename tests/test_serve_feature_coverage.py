@@ -483,6 +483,96 @@ def case_variable(s):
     assert s.outputs().variables["width"] == pytest.approx(12)
 
 
+def _cube(s, x=100, y=0, size=5, fid="S2"):
+    """A second part: a small cube away from the box. Returns its part id."""
+    s.rect(fid, x, y, size, size)
+    s.drive("extrude", [region(fid)], {"depth": size, "op": "new"})
+    return s.outputs().parts[-1].id
+
+
+def _top_vertices(s, pid, z=20):
+    """1-based indices of the vertices of `pid` at height z."""
+    return [i for i, v in enumerate(K.vertex_points(s.shape(pid)), 1) if abs(float(v[2]) - z) < 1e-6]
+
+
+# -- upstream v3.4's types
+
+
+def case_bounding_box(s):
+    pid = s.box()
+    s.drive("bounding_box", [{"part": pid, "kind": "part"}], {"clearance": 1})
+    a, b = s.outputs().parts
+    assert near(s.volume(a), BOX) and near(s.volume(b), 62 * 42 * 22)          # 1 mm all round the box
+
+
+def case_compound(s):
+    s.box()
+    _cube(s)
+    s.drive("compound", None, {"glue": False})                                  # no part picked: all of them
+    (p,) = s.outputs().parts
+    assert len(K.solids(s.shape(p))) == 2 and near(s.volume(p), BOX + 125)
+
+
+def case_explode_part(s):
+    pid = s.box()
+    s.drive("explode_part", [{"part": pid, "kind": "part"}], {"what": "face"})
+    parts = s.outputs().parts
+    assert len(parts) == 6 and all(s.n_faces(p) == 1 for p in parts)            # the box's six faces, each a surface
+
+
+def case_helix(s):
+    s.drive("helix", None, {"radius": 10, "turns": 2, "pitch": 5})              # about the world Z axis
+    (p,) = s.outputs().parts
+    box = s.bbox(p)
+    assert not K.faces(s.shape(p)) and box[2] == pytest.approx(0, abs=1e-6) and box[5] == pytest.approx(10)
+    assert 10 <= box[3] < 11 and -11 < box[0] <= -10                            # two turns of radius 10 (a spline's box)
+
+
+def case_constrained_surface(s):
+    pid = s.box()
+    top = _top_vertices(s, pid)
+    assert len(top) == 4
+    s.drive("constrained_surface", [pick(pid, "vertex", i) for i in top])
+    a, b = s.outputs().parts
+    assert near(s.volume(a), BOX) and s.n_faces(b) == 1
+    x0, y0, z0, x1, y1, z1 = s.bbox(b)                       # a flat sheet at the top face's height, past its corners
+    assert z0 == pytest.approx(20, abs=0.05) and z1 == pytest.approx(20, abs=0.05)
+    assert -36 < x0 <= -30 and 30 <= x1 < 36 and -24 < y0 <= -20 and 20 <= y1 < 24
+
+
+def case_curve_pattern(s):
+    pid = s.box()
+    cube = _cube(s, x=-30, y=30, size=4)
+    edge = s.edges_where(pid, (1, 0, 0), lambda c: abs(c[1] - 20) < 1e-6 and abs(c[2] - 20) < 1e-6)[0]
+    s.drive("curve_pattern", None, {"count": 3}, {"parts": [part_item(cube)],
+                                                   "path": [s.item(pick(pid, "edge", edge), ["path"])]})
+    out = s.outputs()
+    assert near(s.total(out), BOX + 3 * 64)                                     # the seed and two copies along the edge
+    xs = sorted(s.bbox(p)[0] for p in out.parts if p.id != pid)
+    assert xs == pytest.approx([-30, 0, 30])
+
+
+def case_point_pattern(s):
+    pid = s.box()
+    cube = _cube(s, x=100, y=0, size=4)
+    top = _top_vertices(s, pid)
+    s.drive("point_pattern", None, None, {"parts": [part_item(cube)],
+                                          "locations": [s.item(pick(pid, "vertex", i), ["vertex"]) for i in top]})
+    out = s.outputs()
+    copies = [p for p in out.parts if p.id not in (pid, cube)]
+    assert len(copies) == 4 and all(near(s.volume(p), 64) for p in copies)      # one at each top corner of the box
+    assert sorted((round(s.bbox(p)[0] + 2), round(s.bbox(p)[1] + 2)) for p in copies) == \
+        [(-30, -20), (-30, 20), (30, -20), (30, 20)]
+
+
+def case_measure_value(s):
+    pid = s.box()
+    s.drive("measure_value", None, {"name": "tall", "mtype": "distance"},
+            {"entities": [s.item(pick(pid, "face", s.face(pid, Z)), ["face"]),
+                          s.item(pick(pid, "face", s.face(pid, (0, 0, -1))), ["face"])]})
+    assert s.outputs().variables["tall"] == pytest.approx(20)                   # top face to bottom face
+
+
 def case_sm_base(s):
     s.rect("S1", -30, -20, 60, 40)
     s.drive("sm_base", [region("S1")], {"thickness": 2})
@@ -535,7 +625,7 @@ def case_sm_tab(s):
 CASES = {name[len("case_"):]: fn for name, fn in sorted(globals().items()) if name.startswith("case_")}
 
 # A type whose case cannot pass because the server cannot drive it: {type: why}. Its case still runs, as a strict
-# xfail with this reason, so the suite says so the day it works. Empty: all 30 types are driven.
+# xfail with this reason, so the suite says so the day it works. Empty: every standard type is driven.
 UNDRIVEN = {}
 
 
@@ -564,3 +654,69 @@ def test_the_table_covers_exactly_the_types_the_types_route_calls_standard(studi
     for t in sorted(CASES)])
 def test_every_standard_type_can_be_created_over_http(studio, ftype):
     CASES[ftype](studio)
+
+
+# ---------------------------------------------------------------------- upstream v3.4's dialog rows on the server
+
+
+def _field(got, key):
+    return next(f for f in got["description"]["fields"] if f["key"] == key)
+
+
+def test_a_revolve_offers_the_mate_connectors_above_it_as_its_axis(studio):
+    """Upstream's axis choice is made from the model (dialog_schema._axis_options): the server lists the connectors
+    made before the feature, takes one as the axis, and refuses anything it does not list."""
+    s = studio
+    pid = s.box()
+    s.drive("mate_connector", [pick(pid, "face", s.face(pid, Z))], {"name": "Top pin"})
+    (c,) = s.outputs().connectors
+    s.rect("S2", 10, 0, 10, 30, FRONT)
+    got = s.start("revolve", [region("S2")])
+    options = _field(got, "axis_std")["options"]
+    assert [o[0] for o in options] == ["", "X", "Y", "Z", c.id] and "Top pin" in options[-1][1]
+    assert not any(f["kind"] == "button" for f in got["description"]["fields"])         # desktop-only rows are left out
+    upd = s.tab(f"dialog/{got['dialog']}/update")
+    assert "values.axis_std" in s.call("POST", upd, {"values": {"axis_std": "new"}}, expect=400)["error"]
+    assert "values.axis_std" in s.call("POST", upd, {"values": {"axis_std": "F99"}}, expect=400)["error"]
+    assert s.call("POST", upd, {"values": {"axis_std": c.id, "op": "new"}})["values"]["axis_std"] == {"value": c.id}
+    s.call("POST", s.tab(f"dialog/{got['dialog']}/accept"))
+    new = s.outputs().features[-1]
+    assert new.type == "revolve" and new.error is None
+    ring = s.outputs().parts[-1]                              # about the connector's Z (the world Z through the origin)
+    assert near(s.volume(ring), math.pi * (20 ** 2 - 10 ** 2) * 30)
+
+
+def test_only_curves_picked_start_an_extrude_as_a_surface(studio):
+    """schema.md NEEDS: apply_preselection puts edges and sketch curves alone in `curves`; the session then chooses
+    Surface, as the desktop dialog does. A region still starts a solid."""
+    s = studio
+    pid = s.box()
+    edge = s.edges_where(pid, (1, 0, 0))[0]
+    got = s.start("extrude", [pick(pid, "edge", edge)])
+    assert got["values"]["creation"] == {"value": "surface"} and len(got["fields"]["curves"]) == 1
+    s.call("POST", s.tab(f"dialog/{got['dialog']}/cancel"))
+    s.sketch("S3", lambda sk: sk.add_line(sk.add_point(100, 50), sk.add_point(130, 50)))     # one open line
+    got = s.start("extrude", [{"part": "S3", "kind": "sketch_line", "entity": s.made}])
+    assert got["values"]["creation"] == {"value": "surface"}
+    assert len(got["fields"]["curves"]) == 1 and not got["fields"].get("profiles")
+    assert _field(got, "curves")["visible"] is True and _field(got, "profiles")["visible"] is False
+    s.call("POST", s.tab(f"dialog/{got['dialog']}/update"), {"values": {"depth": 10}})
+    s.call("POST", s.tab(f"dialog/{got['dialog']}/accept"))
+    new = s.outputs().features[-1]
+    assert new.type == "extrude" and new.error is None
+    sheet = s.outputs().parts[-1]
+    assert sheet.id != pid and s.n_faces(sheet) == 1                              # the line swept 10 mm: one face
+    s.rect("S2", 100, 0, 10, 10)
+    got = s.start("extrude", [region("S2")])
+    assert got["values"]["creation"] == {"value": "solid"} and len(got["fields"]["profiles"]) == 1
+    s.call("POST", s.tab(f"dialog/{got['dialog']}/cancel"))
+
+
+def test_the_frame_tools_are_never_listed_whatever_the_process_has_loaded(studio):
+    """Their rows are Qt's (ui/frames_ui.py), in SCHEMAS only once PySide6 is imported: desktop only (schema.md)."""
+    from freeshape import dialog_schema as DSC
+    listed = {t["type"] for t in studio.types()}
+    assert not listed & set(DSC.FRAME_TYPES) and not set(DSC.custom_feature_types()) & set(DSC.FRAME_TYPES)
+    assert listed == set(DSC.startable_feature_types())
+    status, body = studio.request("POST", studio.tab("features/dialog"), {"type": "frame"})
+    assert status == 400 and "frame" in body["error"]

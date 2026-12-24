@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QInputDialog, QLabel, QLineE
 
 from ..i18n import N_, tr
 from .icons import icon
+from .menus import submenu
 
 BUTTON_CSS = ("QToolButton { color: #3b4250; border: none; border-right: 1px solid #d5d9de; border-radius: 0;"
               " border-bottom: 3px solid transparent; background: #eef0f3; padding: 4px 10px 2px 8px; }"
@@ -104,7 +105,7 @@ class GroupPopup(QFrame):
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(1)
         self.rows, self.heads = [], {}
-        others = [k for k in self.groups.tab_keys() if k not in group.keys]
+        others = [k for k in self.groups.tab_keys() if k not in group.keys and self.groups.can_group(k)]
         for member, keys, text in ((True, list(group.keys), N_("In this group")), (False, others, N_("Add a tab"))):
             head = QLabel(tr(text))
             head.setStyleSheet("color: #6a737d; font-size: 11px; padding: 4px 2px 0 2px;")
@@ -225,6 +226,12 @@ class TabGroups(QObject):
     def by_name(self, name):
         return next((g for g in self.groups if g.name == name), None)
 
+    def can_group(self, key):
+        """Whether the tab may go in a group: a loose tab may, a Document's own tab may not (the Document already
+        keeps its tabs together, and its tabs are saved with it; groups last for the session only)."""
+        folder_tab = getattr(self.main, "_folder_tab", None)
+        return key in self.main.docs and (folder_tab is None or folder_tab(self.main.docs.get(key)) is None)
+
     # ---------------------------------------------------------------------------------------- groups
     def new_group(self, name=None, keys=()):
         """A new group. If no name is given it is asked for (returns None if cancelled); keys: the tabs to put in
@@ -272,15 +279,21 @@ class TabGroups(QObject):
 
     # ---------------------------------------------------------------------------------------- membership
     def add(self, group, key, sync=True):
-        """Puts the tab in the group (taking it out of another group if it is in one)."""
+        """Puts the tab in the group (taking it out of another group if it is in one). A Document's own tab is
+        refused: False, and the status bar says why."""
         if key not in self.main.docs or group not in self.groups:
-            return
+            return False
+        if not self.can_group(key):
+            self.main.status.showMessage(tr("“{name}” belongs to the open Document, so it stays in the tab strip.")
+                                         .format(name=self.main.docs[key].name), 6000)
+            return False
         for g in self.groups:
             if key in g.keys:
                 g.keys.remove(key)
         group.keys.append(key)
         if sync:
             self.sync()
+        return True
 
     def take_out(self, key):
         for g in self.groups:
@@ -313,7 +326,7 @@ class TabGroups(QObject):
         main, tabs = self.main, self.main.tabs
         alive = set(self.tab_keys())
         for g in self.groups:
-            g.keys = [k for k in g.keys if k in alive]
+            g.keys = [k for k in g.keys if k in alive and self.can_group(k)]    # not a tab a Document took in
         current = tabs.tabData(tabs.currentIndex()) if tabs.currentIndex() >= 0 else None
         for i in range(tabs.count()):
             key = tabs.tabData(i)
@@ -382,9 +395,12 @@ class TabGroups(QObject):
         m.exec(button.mapToGlobal(pos))
 
     def fill_tab_menu(self, menu, key):
-        """Adds the group rows to a tab's right-click menu."""
+        """Adds the group rows to a tab's right-click menu (none for a Document's own tab)."""
+        if not self.can_group(key):
+            return
         here = self.group_of(key)
-        sub = menu.addMenu(icon("folder", 16), tr("Move to group"))
+        sub = submenu(menu, "Move to group")
+        sub.setIcon(icon("folder", 16))
         for g in self.groups:
             a = sub.addAction(g.name, lambda g=g: self.add(g, key))
             a.setEnabled(g is not here)

@@ -15,6 +15,8 @@ from freeshape import docstore as DS
 from freeshape.hosted import db
 from freeshape.hosted.store_pg import PostgresStore
 from test_hosted_store_pg import new_document, object_blobs
+from test_serve_hosted import hosted  # noqa: F401  (the fixture)
+from test_serve_hosted_workspaces import add_workspace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BRACKET = os.path.join(ROOT, "examples", "documents", "bracket")
@@ -74,3 +76,28 @@ def test_a_hosted_document_made_from_the_bracket_downloads_with_the_brackets_tab
     # the only entry a hosted Document lacks is the folder's .gitattributes
     assert set(folder) - set(hosted) == {".gitattributes"}
     assert set(hosted) - set(folder) == set()
+
+
+def test_get_archive_of_a_hosted_document_has_the_brackets_tab_files(hosted):  # noqa: F811
+    hosted.start()
+    status, data = hosted.request("GET", f"/documents/{hosted.document}/archive")
+    assert status == 200
+    got, folder = _files(data), _files(A.pack(BRACKET))
+    for t in json.loads(_read(os.path.join(BRACKET, "document.json")))["tabs"]:
+        assert got[t["file"]] == folder[t["file"]] == _read(os.path.join(BRACKET, t["file"]))
+    assert A.MARKER_NAME in got
+
+
+def test_hosted_archive_needs_view_honours_workspace_and_has_no_save(hosted):  # noqa: F811
+    hosted.start()
+    path = f"/documents/{hosted.document}/archive"
+    stranger = {"X-Dev-Person": "nobody@freeshape.invalid"}
+    assert hosted.request("GET", path, stranger)[0] == 404
+    hosted.grant("viewer@freeshape.invalid", "view")
+    status, data = hosted.request("GET", path, {"X-Dev-Person": "viewer@freeshape.invalid"})
+    assert status == 200 and A.MARKER_NAME in _files(data)
+    assert hosted.request("GET", path + "?save=1", {"X-Dev-Person": "viewer@freeshape.invalid"})[0] == 403
+    assert hosted.request("GET", path + "?save=1")[0] == 404          # the owner: there is no save in hosted mode
+    assert hosted.request("GET", path + "?workspace=nope")[0] == 404
+    add_workspace(hosted, "draft")
+    assert hosted.request("GET", path + "?workspace=draft")[1] == hosted.request("GET", path)[1]

@@ -150,6 +150,9 @@ Archive (I11.5; freeshape/doc_archive.py, ADR 0017). A Document travels as one `
                          the Document's session lock, so a save cannot change the folder while it is read. 404 for an id
                          nothing knows or whose folder is gone; 422 {"error": reason} when `doc_archive.pack` refuses the
                          folder (a tab file name with a colon or a leading dot, a blob that is not its key, ...).
+                         Under --hosted (I6.6) it packs the head of ?workspace= (default main) through a PostgresStore of
+                         its own: needs view, never 409 (an edit is committed as it is made), 404 for a Document or
+                         Workspace nothing knows, and ?save=1 is 404 "not available in hosted mode" (there is no save).
   POST /documents/archive?name=<name>  a Documents-root server only (404 on a single-Document server, before the body is
                          read). Body application/octet-stream, Content-Length required (411), over MAX_ARCHIVE (256 MiB) is
                          413 from the header, before any of it is read; the whole body must arrive within ARCHIVE_DEADLINE
@@ -1088,6 +1091,28 @@ class _HostedBackend:
     def delete(self, doc_id):
         from .hosted import documents
         return documents.delete_document(self._connect, doc_id)
+
+    def pack(self, doc_id, workspace):
+        """Pool thread. `(archive bytes, Document name)` of the head of one (Document, Workspace), read through a store
+        of its own, or None when the Document or Workspace is gone (I6.6). Raises doc_archive.ArchiveError."""
+        from . import doc_archive as DA
+        from . import kernel as K
+        from .hosted.store_pg import PostgresStore
+        with self._connect() as conn:
+            row = conn.execute("SELECT d.name FROM document d JOIN workspace w ON w.document = d.id "
+                               "WHERE d.id = %s AND w.name = %s AND d.deleted IS NULL",
+                               (doc_id, workspace)).fetchone()
+        if row is None:
+            return None
+        store = PostgresStore(self._connect, self._blobs, doc_id, workspace)
+        try:
+            return DA.pack_store(store), row[0]
+        except DA.ArchiveError:
+            raise
+        except K.KernelError as e:
+            raise DA.ArchiveError(str(e)) from None
+        finally:
+            store.close()
 
     def workspace_exists(self, doc_id, workspace):
         """True when the Document has a Workspace called `workspace` (I1.10)."""
@@ -2814,9 +2839,7 @@ class _Server:
 
     async def _archive(self, doc_id, request):
         """GET /documents/<id>/archive[?save=1] (see "Archive" in the module docstring)."""
-        from urllib.parse import quote
         from . import doc_archive as DA
-        from . import export_options as EO
         from . import kernel as K
 
         def pack(folder):                       # the store's own refusals are KernelErrors, not ArchiveErrors
@@ -2828,11 +2851,22 @@ class _Server:
                 raise DA.ArchiveError(str(e)) from None
         q = request.query
         for k in q:
-            if k != "save" or len(q.getall(k)) != 1:
+            if k != "save" and not (k == "workspace" and self.hosted is not None) or len(q.getall(k)) != 1:
                 return self._fail(400, f"query {k!r}: only save=1 or save=0, once")
         save = q.get("save", "0")
         if save not in ("0", "1"):
             return self._fail(400, "save must be 1 or 0")
+        if self.hosted is not None:                              # I6.6: the Workspace head, no folder, nothing unsaved
+            if save == "1":
+                return self._fail(404, "not available in hosted mode")   # an edit is a Microversion; there is no save
+            try:
+                found = await self._off_loop(self.hosted.pack, *split_key(doc_id))
+            except DA.ArchiveError as e:
+                return self._fail(422, str(e))
+            if found is None:
+                return self._fail(404, "not found")
+            data, name = found
+            return self._archive_response(data, name)
         client, _ = self._edit_meta(request.headers.get("X-Client-Id"), None)
         d = self.docs.get(doc_id)
         found = await self._off_loop(self._archive_source, doc_id, d)
@@ -2867,6 +2901,13 @@ class _Server:
                     return self._fail(409, "unsaved", document=doc_id)
         except DA.ArchiveError as e:
             return self._fail(422, str(e))
+        return self._archive_response(data, name)
+
+    def _archive_response(self, data, name):
+        """The 200 download of the archive `data` of the Document called `name`."""
+        from urllib.parse import quote
+        from . import doc_archive as DA
+        from . import export_options as EO
         fname = EO.export_file_name(name, "step")[:-len(".step")] + DA.EXTENSION
         ascii_name = "".join(c if c.isascii() and (c.isalnum() or c in " ._-") else "_" for c in fname)
         return self._send(200, data, "application/octet-stream", [

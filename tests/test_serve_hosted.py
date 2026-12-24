@@ -25,11 +25,13 @@ BRACKET = os.path.join(ROOT, "examples", "documents", "bracket")
 EDIT = {"op": "set_param", "feature": "F2", "key": "depth", "value": 13}
 CLIENT = "client-aaaa1111"
 ORIGIN = "https://freeshape.example.test"
+DEV_IDENTITY = '[identity]\nmode = "dev"\n'                   # I2.1: serve --hosted refuses to run with no identity
 
 
 def _env(s3, **extra):
     env = dict(os.environ, PYTHONPATH=ROOT + os.pathsep + os.environ.get("PYTHONPATH", ""),
-               QT_QPA_PLATFORM="offscreen", FS_S3_KEY=s3.access_key, FS_S3_SECRET=s3.secret_key)
+               QT_QPA_PLATFORM="offscreen", FS_S3_KEY=s3.access_key, FS_S3_SECRET=s3.secret_key,
+               FREESHAPE_TEST="1")                               # dev identity mode is allowed only in tests
     env.update(extra)
     return env
 
@@ -43,7 +45,7 @@ class Hosted:
         self.data = self.work / "data"
         self.work.mkdir()
         self.config = tmp_path / "hosted.toml"
-        self.config.write_text(f'allow_origins = ["{ORIGIN}"]\n')
+        self.config.write_text(f'allow_origins = ["{ORIGIN}"]\n' + DEV_IDENTITY)
         self.procs = []
         with db.connect(pg_dsn) as conn:
             db.migrate(conn)
@@ -190,8 +192,15 @@ def test_a_newer_database_schema_stops_serve_and_names_both_versions(hosted):
 def test_the_config_and_the_environment_are_checked(hosted):
     done = hosted.run(FS_S3_SECRET="")
     assert done.returncode == 2 and "FS_S3_KEY and FS_S3_SECRET" in done.stderr
-    hosted.config.write_text('allow_origins = ["https://x.example.test"]\npassword = "no"\n')
+    hosted.config.write_text('allow_origins = ["https://x.example.test"]\npassword = "no"\n' + DEV_IDENTITY)
     done = hosted.run()
     assert done.returncode == 2 and "unknown key" in done.stderr
-    hosted.config.write_text('allow_origins = ["http://not-https.example.test"]\n')
+    hosted.config.write_text('allow_origins = ["http://not-https.example.test"]\n' + DEV_IDENTITY)
     assert hosted.run().returncode == 2
+
+
+def test_no_identity_table_stops_serve_before_listening(hosted):
+    hosted.config.write_text(f'allow_origins = ["{ORIGIN}"]\n')
+    done = hosted.run()
+    assert done.returncode == 2 and done.stdout == ""            # no ready line: it never listened
+    assert "[identity]" in done.stderr, done.stderr

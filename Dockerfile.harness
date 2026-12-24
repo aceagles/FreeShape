@@ -57,7 +57,8 @@ COPY --from=ghcr.io/astral-sh/uv:0.8.17 /uv /usr/local/bin/uv
 # the two differ only in cadquery-ocp and its proxy. aiohttp (and its eight
 # dependencies) was added on 2026-11-15 for `freeshape serve` (ADR 0014). psycopg[binary] and boto3 (with
 # botocore, s3transfer, jmespath, urllib3) were added on 2026-12-24 for Hosted Mode (the `hosted` extra in
-# pyproject.toml). vtk and matplotlib are
+# pyproject.toml). PyJWT with its crypto extra (cryptography, cffi, pycparser) was added on 2026-12-24 for the
+# hosted identity check (freeshape/hosted/identity.py). vtk and matplotlib are
 # not imported by FreeShape but cadquery-ocp requires vtk, which requires
 # matplotlib, so they cannot be left out.
 #
@@ -77,7 +78,9 @@ RUN set -eu; \
       'attrs==26.1.0' \
       'boto3==1.45.8' \
       'botocore==1.45.8' \
+      'cffi==2.1.1' \
       'contourpy==1.4.0' \
+      'cryptography==51.0.1' \
       'cycler==0.12.1' \
       'ezdxf==1.4.5' \
       'fonttools==4.68.0' \
@@ -95,7 +98,9 @@ RUN set -eu; \
       'propcache==0.5.4' \
       'psycopg==3.3.11' \
       'psycopg-binary==3.3.11' \
+      'pycparser==3.12' \
       'pygments==2.21.0' \
+      'pyjwt==2.15.1' \
       'pyopengl==3.1.10' \
       'pyparsing==3.3.3' \
       'pyside6==6.12.0' \

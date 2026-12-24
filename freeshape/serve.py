@@ -358,7 +358,8 @@ State of one person lives in `ClientRegistry`, keyed by client id, kept `client_
 
 Every call into the session holds one lock (the session has none) and runs on a thread pool, never on the event
 loop; /health and the other routes that need no session never wait for it. Errors are JSON {"error": message}: 400 a bad edit or body, 403/421 a wrong Host
-or Origin, 404 an unknown route or tab, 405 a wrong method, 411 no Content-Length on a POST, 413 a body over
+or Origin, 401 no identity under serve --hosted (any route but /health, and the WebSocket upgrade; I2.1,
+freeshape/hosted/identity.py), 404 an unknown route or tab, 405 a wrong method, 411 no Content-Length on a POST, 413 a body over
 1 MB, 415 a POST that is not application/json, 500 anything unexpected (generic body; detail on stderr).
 
 Sketch sessions (I7.3, freeshape/sketch_session.py, ADR 0015). A sketch is edited on the server, over the live channel,
@@ -1091,7 +1092,7 @@ class _Server:
                  registry=None, root=None, folder=None, lock_program=None, data_dir=None,
                  autosave_interval=AUTOSAVE_INTERVAL, autosave_burst=AUTOSAVE_BURST,
                  lock_timeout=doc_lock.DEFAULT_TIMEOUT, file_roots=(), export_roots=(), warm_worker=False,
-                 hosted=None):
+                 hosted=None, identity=None):
         from .session import SessionError
         self.session_error = SessionError
         # F42: on a Documents root, keep one engine worker started (OCP imported) while no Document is open, so
@@ -1108,6 +1109,10 @@ class _Server:
         self.registry = registry
         self.hosted = hosted                                     # a _HostedBackend: Documents are database rows
         self.session_factory = hosted.session if hosted is not None else _folder_session    # (doc id, folder) -> session
+        self.identity = identity                                 # I2.1: a hosted identity.Resolver; None: no check
+        if identity is not None:
+            from .hosted.identity import authenticate
+            self._authenticate = authenticate
         self.root = os.path.realpath(root) if root is not None else None
         self.lock_program = lock_program
         self.data_dir = os.fspath(data_dir) if data_dir is not None else None    # None: no autosave
@@ -1670,6 +1675,10 @@ class _Server:
         refused = check_host_origin(request.headers.get("Host"), request.headers.get("Origin"), self.hosts, self.origins)
         if refused is not None:
             return self._fail(*refused)
+        if self.identity is not None:                            # I2.1: the person, before any route or WS upgrade
+            refused = await self._authenticate(self.identity, request, request.raw_path.split("?", 1)[0])
+            if refused is not None:
+                return refused
         if method not in ("GET", "POST", "DELETE"):               # PUT, HEAD, OPTIONS, ... are refused
             return self._fail(405, "method not allowed", [("Allow", "GET, POST")])
         # the route comes from the raw request target, never from a decoded or normalised path
@@ -3693,7 +3702,7 @@ class _Server:
 def make_server(session=None, port=0, allow_origins=(), client_ttl=CLIENT_TTL, client_expired=None, *,
                 registry=None, root=None, folder=None, lock_program=None, data_dir=None,
                 autosave_interval=AUTOSAVE_INTERVAL, autosave_burst=AUTOSAVE_BURST, lock_timeout=doc_lock.DEFAULT_TIMEOUT, file_roots=(),
-                export_roots=(), warm_worker=False, hosted=None):
+                export_roots=(), warm_worker=False, hosted=None, identity=None):
     """A server on 127.0.0.1:`port` (bound, not yet serving). `file_roots` is a list of (name, folder) pairs, the
     read-only roots of GET /files (I11.2); `export_roots` the writable ones an export is saved into (I11.13;
     `export_roots.OverlapError` for one that overlaps a Document, the data folder or a file root). Over `session`: a single Document (the old routes
@@ -3707,10 +3716,12 @@ def make_server(session=None, port=0, allow_origins=(), client_ttl=CLIENT_TTL, c
     only; the command turns it on) keeps one engine worker started while no Document is open, so an open does not
     wait for a process to start and import OCP: it costs that worker's memory while the server idles (F42).
     `hosted` (a `_HostedBackend`, made by `serve --hosted`) opens Documents by id from the hosted database instead of
-    a registry: no lock file, no autosave, no registry (I1.8)."""
+    a registry: no lock file, no autosave, no registry (I1.8). `identity` (a `freeshape.hosted.identity.Resolver`)
+    puts the person on every request but /health, and answers 401 {"error": "no identity"} when there is none (I2.1).
+    """
     return _Server(session, port, allow_origins, client_ttl, client_expired, registry, root, folder, lock_program,
                    data_dir, autosave_interval, autosave_burst, lock_timeout, file_roots, export_roots, warm_worker,
-                   hosted)
+                   hosted, identity)
 
 
 def close_all(server, session=None, wait=10.0):
@@ -3776,7 +3787,8 @@ def main(argv=None):
                     help="with --hosted: the S3 URL with the bucket, https://host[:port]/<bucket> "
                          "(credentials in FS_S3_KEY and FS_S3_SECRET)")
     ap.add_argument("--hosted-config", default=None, metavar="FILE",
-                    help="with --hosted: a TOML file with allow_origins (the public origins; as --allow-origin)")
+                    help="with --hosted: a TOML file with allow_origins (the public origins; as --allow-origin) "
+                         "and the [identity] table (how the proxy in front names the person)")
     args = ap.parse_args(argv)
     export_roots = []
     for value in args.export_root:
@@ -3802,6 +3814,7 @@ def main(argv=None):
         print("freeshape serve: --client-expiry must be 0 or more.", file=sys.stderr)
         return 2
     hosted_origins = []
+    hosted_cfg = None
     if args.hosted_config is not None and not args.hosted:
         print("freeshape serve: --hosted-config needs --hosted.", file=sys.stderr)
         return 2
@@ -3811,9 +3824,15 @@ def main(argv=None):
     if args.hosted_config is not None:
         from .hosted import config as HC                         # imported only once --hosted is seen
         try:
-            hosted_origins = list(HC.load(args.hosted_config).allow_origins)
+            hosted_cfg = HC.load(args.hosted_config)
         except HC.ConfigError as e:
             print(f"freeshape serve: {_clean(str(e), 300)}.", file=sys.stderr)
+            return 2
+        hosted_origins = list(hosted_cfg.allow_origins)
+        if hosted_cfg.identity is not None and hosted_cfg.identity.mode == "dev" \
+                and os.environ.get("FREESHAPE_TEST") != "1":
+            print("freeshape serve: refusing identity mode \"dev\": it lets anyone name themselves; it is for tests "
+                  "only and needs FREESHAPE_TEST=1 in the environment.", file=sys.stderr)
             return 2
     for value in [*args.allow_origin, *hosted_origins]:
         try:
@@ -3828,7 +3847,13 @@ def main(argv=None):
         print("freeshape serve: --port must be 0..65535.", file=sys.stderr)
         return 2
     if args.hosted:
-        return _main_hosted(args, [*args.allow_origin, *hosted_origins], file_roots, export_roots)
+        if hosted_cfg is None or hosted_cfg.identity is None:   # I2.1: fail closed, never serve with no identity
+            print("freeshape serve: refusing to start: --hosted needs an [identity] table in the --hosted-config "
+                  "file (mode = \"jwt\", \"header\" or \"dev\"); without one nobody's identity is checked.",
+                  file=sys.stderr)
+            return 2
+        return _main_hosted(args, [*args.allow_origin, *hosted_origins], file_roots, export_roots,
+                            hosted_cfg.identity)
     if args.document is None:
         print("freeshape serve: a Document folder is needed (or --hosted).", file=sys.stderr)
         return 2
@@ -3891,7 +3916,7 @@ def _run(server, session=None):
     return 0
 
 
-def _main_hosted(args, origins, file_roots, export_roots):
+def _main_hosted(args, origins, file_roots, export_roots, identity_cfg):
     """`serve --hosted` (I1.8), after the shared checks: build the store factory from --db and --blobs, run the
     migrations (refusing a database newer than this code), and serve Documents by id. Returns the exit status."""
     if args.document is not None:
@@ -3907,6 +3932,8 @@ def _main_hosted(args, origins, file_roots, export_roots):
     except HC.ConfigError as e:
         print(f"freeshape serve: {_clean(str(e), 300)}.", file=sys.stderr)
         return 2
+    from .hosted import identity as ID
+    resolver = ID.Resolver.from_config(identity_cfg)
     backend = _HostedBackend(args.db, blobs)
     try:
         backend.migrate()
@@ -3920,7 +3947,8 @@ def _main_hosted(args, origins, file_roots, export_roots):
         return 1
     try:
         server = make_server(None, args.port, origins, args.client_expiry, file_roots=file_roots,
-                             export_roots=export_roots, warm_worker=not args.no_warm_worker, hosted=backend)
+                             export_roots=export_roots, warm_worker=not args.no_warm_worker, hosted=backend,
+                             identity=resolver)
     except ER.OverlapError as e:
         print(f"freeshape serve: refusing --export-root: {e}.", file=sys.stderr)
         return 2

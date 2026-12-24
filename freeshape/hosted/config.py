@@ -1,11 +1,23 @@
 """Hosted-mode settings for `serve --hosted` (I1.8): the TOML config file and the environment secrets.
 
 The file holds what is safe to keep in a repo: the public origins the server accepts (as `--allow-origin` does,
-ADR 0020) and, later, identity settings and admins. Secrets come from the environment, never from the file:
-`FS_S3_KEY`, `FS_S3_SECRET`, and a DSN without a password plus `PGPASSWORD` (libpq reads that itself).
+ADR 0020), how a request's person is found (I2.1, freeshape/hosted/identity.py) and, later, admins. Secrets come
+from the environment, never from the file: `FS_S3_KEY`, `FS_S3_SECRET`, and a DSN without a password plus
+`PGPASSWORD` (libpq reads that itself).
 
     # hosted.toml
     allow_origins = ["https://freeshape.example.com"]
+
+    [identity]
+    mode = "jwt"                     # "jwt", "header" or "dev"
+    jwks_url = "https://<team>.example.com/cdn-cgi/access/certs"   # jwt: the proxy's public keys
+    aud = "<application audience tag>"                              # jwt: the token's aud must hold this
+    iss = "https://<team>.example.com"                              # jwt: the token's iss must be this
+
+`mode = "jwt"` verifies the Cf-Access-Jwt-Assertion header against `jwks_url`, `aud` and `iss`. `mode = "header"`
+trusts oauth2-proxy's X-Forwarded-Email and X-Forwarded-User from a loopback peer. `mode = "dev"` gives everyone
+`dev_email` (and `dev_name`), or the X-Dev-Person header; serve refuses it unless FREESHAPE_TEST=1 is set.
+`serve --hosted` refuses to start with no `[identity]` table, so it never serves without an identity check.
 
 An unknown key is refused, so a typo (or a secret put in the file) is not silently ignored.
 """
@@ -16,7 +28,11 @@ import tomllib
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-KNOWN_KEYS = {"allow_origins"}
+KNOWN_KEYS = {"allow_origins", "identity"}
+IDENTITY_MODES = ("jwt", "header", "dev")
+IDENTITY_KEYS = {"jwt": {"mode", "jwks_url", "aud", "iss"}, "header": {"mode"},
+                 "dev": {"mode", "dev_email", "dev_name"}}
+DEV_EMAIL = "dev@freeshape.invalid"                              # dev mode's person when the file names none
 
 
 class ConfigError(Exception):
@@ -24,8 +40,20 @@ class ConfigError(Exception):
 
 
 @dataclass(frozen=True)
+class IdentityConfig:
+    """How serve finds a request's person (freeshape/hosted/identity.py). Only the fields of `mode` are set."""
+    mode: str
+    jwks_url: str = ""
+    aud: str = ""
+    iss: str = ""
+    dev_email: str = DEV_EMAIL
+    dev_name: str = "Dev"
+
+
+@dataclass(frozen=True)
 class HostedConfig:
     allow_origins: tuple = ()
+    identity: IdentityConfig | None = None                       # None: no [identity] table; serve --hosted refuses
 
 
 @dataclass(frozen=True)
@@ -54,7 +82,36 @@ def load(path) -> HostedConfig:
     origins = raw.get("allow_origins", [])
     if not isinstance(origins, list) or not all(isinstance(o, str) for o in origins):
         raise ConfigError(f"{os.fspath(path)!r}: allow_origins must be a list of strings")
-    return HostedConfig(allow_origins=tuple(origins))
+    identity = None
+    if "identity" in raw:
+        identity = _identity(os.fspath(path), raw["identity"])
+    return HostedConfig(allow_origins=tuple(origins), identity=identity)
+
+
+def _identity(where, table) -> IdentityConfig:
+    """The [identity] table checked: a known mode, only that mode's keys, each a non-empty string."""
+    if not isinstance(table, dict):
+        raise ConfigError(f"{where!r}: identity must be a table ([identity])")
+    mode = table.get("mode")
+    if mode not in IDENTITY_MODES:
+        raise ConfigError(f"{where!r}: identity.mode must be one of {', '.join(IDENTITY_MODES)}")
+    unknown = sorted(set(table) - IDENTITY_KEYS[mode])
+    if unknown:
+        raise ConfigError(f"{where!r}: unknown key(s) {', '.join('identity.' + k for k in unknown)} for "
+                          f"mode {mode!r}; known: {', '.join(sorted(IDENTITY_KEYS[mode]))}")
+    for key, value in table.items():
+        if not isinstance(value, str) or not value.strip():
+            raise ConfigError(f"{where!r}: identity.{key} must be a non-empty string")
+    if mode == "jwt":
+        missing = [k for k in ("jwks_url", "aud", "iss") if k not in table]
+        if missing:
+            raise ConfigError(f"{where!r}: identity mode \"jwt\" needs {', '.join('identity.' + k for k in missing)}")
+        url = urlsplit(table["jwks_url"])
+        if url.scheme not in ("http", "https") or not url.netloc or url.username or url.password:
+            raise ConfigError(f"{where!r}: identity.jwks_url must be an http(s) URL with no credentials in it")
+    if mode == "dev" and "@" not in table.get("dev_email", DEV_EMAIL):
+        raise ConfigError(f"{where!r}: identity.dev_email must be an email address")
+    return IdentityConfig(**{k: v for k, v in table.items()})
 
 
 def blob_target(url, environ=None) -> BlobTarget:

@@ -1,6 +1,7 @@
 import { Fragment, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { Icon, paths } from '../shell/icons'
+import { readableError } from '../dialog/selectionFields'
 import { ConfirmDialog } from '../shell/Modal'
 import { useContextMenu } from '../shell/Menu'
 import { featureMenu } from '../shell/contextMenus'
@@ -23,7 +24,8 @@ interface Props {
   onEdit?: (feature: FeatureEntry) => void
   onSelect: (id: string) => void
   /**
-   * Desktop mode: the Origin rows (Top, Front, Right) with their eyes, as the desktop's list has them; absent in Tablet mode.
+   * The Origin rows (Top, Front, Right) with their eyes, as the desktop's list has them, in both modes: the eyes are the
+   * only way to hide a default plane by touch.
    * `pick` is a click on a row (it selects the plane as a click in the view does); `selected` names the planes selected now.
    */
   origin?: { hidden: ReadonlySet<string>; toggle: (name: string) => void; pick?: (name: string) => void; selected?: ReadonlySet<string> }
@@ -40,6 +42,12 @@ function stateOf(f: FeatureEntry, rolledBack: boolean): 'failed' | 'suppressed' 
 
 /** The row's title: a failed feature reads "<name> failed", as in the layout. */
 export const rowTitle = (f: FeatureEntry): string => (f.error !== null ? `${f.name} failed` : f.name)
+
+/**
+ * Why a failed feature failed, as the row says it: the engine's message without its "Element: ..." line (the encoded name
+ * of a lost face, edge or sketch region, kept for bug reports; a person cannot read it). Null when the feature built.
+ */
+export const rowMessage = (f: FeatureEntry): string | null => readableError(f.error)
 
 /** Two taps on a row this close together (ms) are a double tap. */
 const DOUBLE_TAP_MS = 400
@@ -94,7 +102,7 @@ function FeatureButton({ feature, index, indent, selected, rolledBack, slot, can
         <Icon d={featureIcon(feature.type)} px={size.iconSmall} stroke={state === 'failed' ? 'var(--c-danger)' : 'var(--c-inkSoft)'} />
         <span className="row-text">
           <span className="row-name">{rowTitle(feature)}</span>
-          {feature.error !== null && <span className="row-message">{feature.error}</span>}
+          {feature.error !== null && <span className="row-message">{rowMessage(feature)}</span>}
         </span>
       </button>
       {hasEye(feature) && (
@@ -117,12 +125,17 @@ function FeatureButton({ feature, index, indent, selected, rolledBack, slot, can
 
 const ORIGIN_PLANES = ['Top', 'Front', 'Right'] as const
 
-/** One of the default planes: a row with an eye. Their state is the tab's view state (viewport/visibility.ts), not the server's. */
+/**
+ * One of the default planes: a row with an eye. Their state is the tab's view state (viewport/visibility.ts), not the server's.
+ * The row has no menu in either mode (a plane of the Origin is not renamed, suppressed, deleted or rolled to): a long press
+ * ends as a tap and selects the plane, and the eye, always drawn in Tablet mode, hides and shows it.
+ */
 function OriginRow({ name, hidden, selected, onEye, onPick }: { name: string; hidden: boolean; selected: boolean; onEye: () => void; onPick?: () => void }) {
   const { eye, bind } = useRowEye(hidden)
   return (
     <li {...bind} className="feature-eyed" data-origin-row={name} data-hidden={hidden ? '' : undefined}>
-      <button type="button" className="panel-row" data-origin={name} aria-current={selected ? 'true' : undefined} onClick={onPick}>
+      {/* named "Front plane", not "Front": the Sketch tool's plane prompt has buttons named Top, Front and Right */}
+      <button type="button" className="panel-row" data-origin={name} aria-label={`${name} plane`} aria-current={selected ? 'true' : undefined} onClick={onPick}>
         <Icon d={featureIcon('plane')} px={size.iconSmall} stroke="var(--c-inkSoft)" />
         <span className="row-text">
           <span className="row-name">{name}</span>

@@ -87,7 +87,17 @@ def test_a_stuck_blend_is_stopped_remembered_and_the_next_one_works(monkeypatch)
     assert K.volume(K.fillet(s, es, 1.5)) > K.volume(s)
 
 
+def _no_fork(monkeypatch):
+    """As on a platform that cannot fork: the search for a size that works runs in this process (kernel._search_apart)."""
+    def fork():
+        raise OSError("no fork here")
+    monkeypatch.setattr(os, "fork", fork, raising=False)
+
+
 def test_the_search_for_a_size_that_works_is_limited_too(monkeypatch):
+    # (where the kernel can fork, the search runs in a child with a limit of its own: the next test, and
+    # tests/test_fillet_failures.py. This is the limit it has where it cannot.)
+    _no_fork(monkeypatch)
     s, es = _crossed()
     limits = []
 
@@ -100,6 +110,31 @@ def test_the_search_for_a_size_that_works_is_limited_too(monkeypatch):
     with pytest.raises(K.KernelError, match="took too long"):
         K.fillet(s, es, 500.0)
     assert len(limits) == 2 and 0 < limits[1] <= W.LIMIT and not K._stuck
+
+
+@pytest.mark.skipif(not (sys.platform.startswith("linux") and hasattr(os, "fork")),
+                    reason="the search runs in a child where the kernel can fork")
+def test_the_search_in_a_child_leaves_the_helper_alone(monkeypatch, tmp_path):
+    """The search's child builds its trial blends itself. It must not ask the helper: the helper's connection is
+    this process's and is closed in the child, so the first trial would fail for no reason of its own and the
+    child would start a second helper. (Calls are noted in a file: a list would not show what the child did.)"""
+    s, es = _crossed()
+    K.fillet(s, es, 2.0)
+    helper = W._proc
+    assert helper is not None and helper.poll() is None             # (started by that fillet)
+    real, asked = W.ask, tmp_path / "asked"
+
+    def ask(*a, **k):
+        with open(asked, "a") as fh:
+            fh.write(f"{os.getpid()}\n")
+        return real(*a, **k)
+    monkeypatch.setattr(W, "ask", ask)
+    best, finished = K._largest_blend(K.BRepFilletAPI_MakeFillet, s, es, 500.0)
+    assert best and best < 500.0
+    assert not asked.exists(), asked.read_text()
+    assert W._proc is helper and helper.poll() is None and not W.in_worker      # (in_worker: in the child only)
+    assert K.volume(K.fillet(s, es, 1.0)) > K.volume(s) and W._proc is helper
+    assert asked.read_text().split() == [str(os.getpid())]          # this process still asks the helper it had
 
 
 def test_a_crash_in_the_helper_is_just_a_fillet_that_failed():

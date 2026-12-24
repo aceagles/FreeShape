@@ -393,7 +393,7 @@ Each refusal is one line in the server log, "sketch refused: tab <tab> sketch <f
                            freeshape.sketch format (an existing sketch exactly as its params store it);
                   status   {"ok", "dof", "entities": {id: "free" | "defined" | "conflicting"}, "points": {id: same},
                            "constraints": {id: "ok" | "conflicting"}} (sketch_session.status_of);
-                  frame    {"origin", "xdir", "ydir", "normal"} and edges [{"pick", "points", "height"}]: the engine's
+                  frame    {"origin", "xdir", "ydir", "normal"} and edges [{"pick", "points", "heights", "height"}]: the engine's
                            sketch_frame (contract.Engine.sketch_frame, I7.1);
                   revision the tab's revision the frame and the edges were read at; name "Sketch <n>" for a new
                            sketch.

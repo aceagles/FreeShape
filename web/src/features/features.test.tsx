@@ -5,6 +5,8 @@ import { LONG_PRESS_MS } from '../shell/longPress'
 import { fixture } from '../test/fixtures'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
 import type { Call } from '../test/fakes'
+import type { FeatureEntry } from '../wire'
+import { rowMessage } from './FeatureList'
 
 afterEach(() => {
   cleanup()
@@ -156,17 +158,23 @@ it('a refusal from the server is said in plain words', async () => {
   expect(dialog.textContent).toContain('no feature F3 in the Part Studio')
 })
 
-/** Rows and the bar are 44 px boxes stacked in document order in a tall scrolling body (jsdom has no layout). */
+/**
+ * Rows and the bar are 44 px boxes stacked in document order in a tall scrolling body (jsdom has no layout). The three
+ * Origin rows are boxes too: they take room above the features, and are no place the bar can sit.
+ */
 function layOut() {
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-    const boxes = [...document.querySelectorAll('[data-row], [data-rollback-bar]')]
+    const boxes = [...document.querySelectorAll('[data-origin-row], [data-row], [data-rollback-bar]')]
     const at = boxes.indexOf(this)
     const top = at < 0 ? 0 : at * 44
     const height = at < 0 ? (this.classList.contains('panel-body') ? 2000 : 0) : 44
     return { x: 0, y: top, left: 0, right: 280, top, bottom: top + height, width: 280, height, toJSON: () => ({}) }
   })
 }
-const touch = (clientY: number) => ({ pointerId: 7, pointerType: 'touch', button: 0, clientX: 250, clientY })
+/** The Origin rows (Top, Front, Right) above the first feature, px. */
+const ORIGIN = 3 * 44
+/** A touch at `y` px below the top of the first feature row. */
+const touch = (y: number) => ({ pointerId: 7, pointerType: 'touch', button: 0, clientX: 250, clientY: ORIGIN + y })
 
 it('dragging the handle past two features sends ONE set_rollback on release with the new position', async () => {
   layOut()
@@ -185,7 +193,26 @@ it('dragging the handle past two features sends ONE set_rollback on release with
   await waitFor(() => expect(edits().length).toBe(1))
   expect(edits()[0]?.body).toEqual({ op: 'set_rollback', index: 6 })
   // the bar is drawn where it was dropped at once, before the outputs of the edit are back
-  expect(screen.getByRole('list', { name: 'Features' }).children[6]).toBe(screen.getByTestId('rollback-bar'))
+  const dropped = screen.getByTestId('rollback-bar')
+  expect(dropped.previousElementSibling?.querySelector('[data-feature]')?.getAttribute('data-feature')).toBe('F6')
+  expect(dropped.nextElementSibling?.querySelector('[data-feature]')?.getAttribute('data-feature')).toBe('F7')
+})
+
+it('the Origin rows are no place for the bar: only features and folders are slots, and a drag up to them stops at the top', async () => {
+  layOut()
+  const { edits } = await open('bracket')
+  expect(document.querySelectorAll('[data-origin-row]').length).toBe(3)
+  expect(document.querySelectorAll('[data-origin-row][data-slot], [data-origin-row][data-row]').length).toBe(0)
+  expect([...document.querySelectorAll<HTMLElement>('[data-slot]')].map((el) => el.dataset.slot)).toEqual(['0', '1', '2', '3', '4', '5', '6', '7'])
+  const handle = screen.getByTestId('rollback-handle')
+  fireEvent.pointerDown(handle, touch(374))
+  fireEvent.pointerMove(handle, touch(-100)) // over the Top and Front rows
+  fireEvent.pointerUp(handle, touch(-100))
+  await waitFor(() => expect(edits().length).toBe(1))
+  expect(edits()[0]?.body).toEqual({ op: 'set_rollback', index: 0 })
+  const bar = screen.getByTestId('rollback-bar')
+  expect(bar.previousElementSibling?.getAttribute('data-origin-row')).toBe('Right')
+  expect(bar.nextElementSibling?.querySelector('[data-feature]')?.getAttribute('data-feature')).toBe('F1')
 })
 
 it('a drag that ends where it started sends nothing, and a cancelled drag sends nothing', async () => {
@@ -267,4 +294,12 @@ it('the collapsed rail has one icon button per feature, and a tap selects', asyn
   fireEvent.click(buttons[1]!)
   expect(buttons[1]!.getAttribute('aria-current')).toBe('true')
   expect(window.__freeshape?.shell.selectedFeature).toBe('F2')
+})
+
+it('a failed row says why without the Element name line the engine adds for bug reports', () => {
+  const entry = (error: string | null) => ({ id: 'F7', type: 'extrude', label: 'Extrude', name: 'Extrude 2', suppressed: false, error }) as unknown as FeatureEntry
+  const lost = 'The sketch region this feature uses is gone: the sketch changed and its outline is no longer there. Edit this feature and pick the region again.'
+  expect(rowMessage(entry(`${lost}\nElement: c8;SKT;:HF4:4,E;:M;:L(c8;SKT;:HF4:4,E;:M;D1;:HF4:3,E|l12;SKT;:HF4:4,E;:M;D1;:HF4:3,E);:HF4:75,F`))).toBe(lost)
+  expect(rowMessage(entry('Select edges to fillet'))).toBe('Select edges to fillet')
+  expect(rowMessage(entry(null))).toBeNull()
 })

@@ -6,6 +6,7 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import { color, sceneColor } from '../theme/tokens'
 import type { Part } from '../wire'
 import { rgb } from './colors'
+import type { SketchStroke } from './sketchCurves'
 import type { DrawnRegion } from './sketchRegions'
 import { regionKey } from './sketchRegions'
 import { setLook, shadedMaterial } from './shading'
@@ -25,13 +26,16 @@ import type { Look } from './shading'
 
 /** What the overlay needs to know about an item (the selection store's items have these fields). */
 export interface LookItem {
-  readonly kind: 'face' | 'edge' | 'vertex' | 'part' | 'plane' | 'axis' | 'region' | 'connector' | 'canvas'
+  readonly kind: 'face' | 'edge' | 'vertex' | 'part' | 'plane' | 'axis' | 'region' | 'connector' | 'canvas' | 'sketch_line' | 'sketch_point'
   readonly part: string | null
   /** 0-based index of a face, edge or vertex; -1 otherwise. */
   readonly index: number
-  /** Feature id of a plane or axis (Top, Front, Right for the default planes). */
+  /** Feature id of a plane or axis (Top, Front, Right for the default planes); the entity id of sketch geometry. */
   readonly key?: string | null
 }
+
+/** The key of a sketch entity in `LookSources.sketchStrokes`. */
+export const strokeKey = (sketch: string, entity: string): string => `${sketch}|${entity}`
 
 export const lookKey = (i: LookItem): string => `${i.kind}|${i.part ?? ''}|${i.index}|${i.key ?? ''}`
 
@@ -44,6 +48,8 @@ export interface LookSources {
   regions?: ReadonlyMap<string, DrawnRegion>
   /** The corners of the canvases drawn, by feature id (card I12.5). */
   canvases?: ReadonlyMap<string, readonly Vector3[]>
+  /** The entities of the sketches on show, by `strokeKey` (FS-78). */
+  sketchStrokes?: ReadonlyMap<string, SketchStroke>
 }
 
 /** Line widths and dot sizes, in CSS pixels. Chosen to read on a tablet from arm's length with a pen tip in the way. */
@@ -153,6 +159,9 @@ export class LookOverlay {
         return this.region(item, look)
       case 'canvas':
         return this.quad(item.key == null ? undefined : this.sources.canvases?.get(item.key), look, 0.4)
+      case 'sketch_line':
+      case 'sketch_point':
+        return this.sketch(item, look)
     }
   }
 
@@ -242,6 +251,25 @@ export class LookOverlay {
       this.dots(at, rgb(CASING), LOOK_SIZE.vertexCasing, 5)
       this.dots(at, this.colour(look), LOOK_SIZE.vertexCore, 6)
     } else this.dots(at, this.colour(look), LOOK_SIZE.vertexHover, 6)
+  }
+
+  /** A sketch entity (FS-78): a curve as an edge is drawn, with a dot on its centre when it has one; a point entity as a vertex. */
+  private sketch(item: LookItem, look: Exclude<Look, null>): void {
+    const s = item.part === null || item.key == null ? undefined : this.sources.sketchStrokes?.get(strokeKey(item.part, item.key))
+    if (!s) return
+    const dot = s.point ? [s.pts[0] as number, s.pts[1] as number, s.pts[2] as number] : s.centre ? [...s.centre] : null
+    if (!s.point) {
+      const pts = polylinePairs(s.pts)
+      if (look === 'select') {
+        this.wide(pts, rgb(CASING), LOOK_SIZE.edgeCasing, 5)
+        this.wide(pts, this.colour(look), LOOK_SIZE.edgeCore, 6)
+      } else this.wide(pts, this.colour(look), LOOK_SIZE.edgeHover, 6)
+    }
+    if (dot === null) return
+    if (look === 'select') {
+      this.dots(dot, rgb(CASING), LOOK_SIZE.vertexCasing, 5)
+      this.dots(dot, this.colour(look), LOOK_SIZE.vertexCore, 6)
+    } else this.dots(dot, this.colour(look), LOOK_SIZE.vertexHover, 6)
   }
 
   private plane(item: LookItem, look: Exclude<Look, null>): void {

@@ -1424,15 +1424,96 @@ def _outer_match(r, refs, pairs, bb, guess):
     return whole, pairs
 
 
-def resolve_regions(state: ModelState, refs, fid=None):
+# the sketch entity ids a region name is built from: each edge of its outer loop is seeded `<entity id>;SKT;...`
+_REGION_NAME_CURVE = re.compile(r"(?:^|[(|])([^;()|]+);" + N.OP_SKETCH + ";")
+
+
+def _lost_region(name):
+    """The error for a named region reference that the sketch no longer has, worded as `_lost_element` words a
+    lost face or edge: the first line is for a person, the region name (long and internal) goes on a second
+    line for bug reports and on the exception as `element_name`."""
+    err = K.KernelError("The sketch region this feature uses is gone: the sketch changed and its outline is no "
+                        "longer there. Edit this feature and pick the region again.\nElement: " + str(name))
+    err.element_name = str(name)
+    return err
+
+
+def _outline_curves(name):
+    """The ids of the sketch entities a region name is built from: the curves round its outside."""
+    return frozenset(_REGION_NAME_CURVE.findall(name or ""))
+
+
+def _split_region_pieces(sk, ref, refs=()):
+    """The regions of sketch result `sk` that tile the region a named reference `ref` was picked as, when no
+    region has that name any more; None when the picked region cannot be found exactly.
+
+    A region is named from the pieces of the sketch curves its outer loop runs along (naming.name_sketch), so
+    a curve drawn later that crosses the region, or only meets one of those curves, renames it or cuts it into
+    several. The curves of the old outline are read back from the name. While every one of them is still in
+    the sketch, the regions of those curves alone are built: no other curve cut the picked region's outline
+    there, so it is one of them, the one whose outside runs along the same curves. Every region of the whole
+    sketch lies inside it or outside it, and the ones inside are the picked region, cut up.
+
+    The stored name itself is not looked up among them: the suffix of a curve's piece depends on the other
+    curves of the sketch. Regions the same curves bound (the two sides of a chord) can therefore not be told
+    apart, and are used only when `refs`, the feature's references, pick every one of them. Nothing is matched
+    by position or size (ADR 0003): a curve of the outline deleted, an outline that no longer closes, or one
+    twin of several gives None.
+
+    A region picked with a hole in it is not looked for. Its name covers the outer loop only, so once the
+    hole's curve is joined to the outline nothing in the reference says which pieces were the hole."""
+    if ref.get("loops", 1) != 1:
+        return None
+    ids = _outline_curves(ref["name"])
+    every = sk.sketch.curves()
+    curves = [c for c in every if c.get("id") in ids]
+    if not ids or {c["id"] for c in curves} != ids or len(curves) == len(every):
+        return None                      # a curve of the outline is gone, or no other curve could have cut it
+    try:
+        regions, history, edges = K.sketch_regions(sk.plane, curves, with_history=True)
+        named = N.name_sketch(regions, history, edges, ref["sketch"])
+        whole = [r for r in regions if _outline_curves(named.name_of(r)) == ids]
+        picked = {q["name"] for q in refs if q.get("name") and q["sketch"] == ref["sketch"]
+                  and q.get("loops", 1) == 1 and _outline_curves(q["name"]) == ids} | {ref["name"]}
+        if not whole or (len(whole) > 1 and len(picked) != len(whole)):
+            return None                  # no such outline now, or twins of which only some were picked
+        pieces = [r for r in sk.regions if any(K.point_inside_face(w, K.interior_point(r)) for w in whole)]
+        area = sum(K.face_info(r)["area"] for r in pieces)
+        want = sum(K.face_info(w)["area"] for w in whole)
+    except (N.NamingError, K.KernelError):
+        return None
+    if not pieces or abs(area - want) > 1e-6 * max(want, 1.0):
+        return None                      # the pieces do not cover it exactly: not the same region
+    return pieces
+
+
+def _same_area(face, pieces):
+    """Does `face` cover what `pieces` (region faces that do not overlap) cover? Both lie inside one old region,
+    so equal area is equal extent."""
+    a, b = K.face_info(face)["area"], sum(K.face_info(f)["area"] for f in pieces)
+    return abs(a - b) <= 1e-6 * max(a, b, 1.0)
+
+
+def resolve_regions(state: ModelState, refs, fid=None, split=False):
     """The region faces a list of region references point at.
 
-    A reference that carries a name resolves to the region of that name first (ADR 0003). When no region has that
-    name any more, the region whose outline still runs along the same sketch curves is looked for (a containing
-    outline, or the pieces of a split region joined back: card 2 of the upstream merge); a hit flags feature `fid`
-    recovered, and without one the reference is an error naming the lost region, never a nearest match. A legacy
-    reference with no name falls back to the curve matching and then to the geometric `_region_score` matcher,
-    and feature `fid` is flagged recovered."""
+    A reference that carries a name resolves to the region of that name first (ADR 0003,
+    docs/reference/element-naming.md § 6), never to a nearest match. When no region has that name any more:
+    1. a caller that asks with `split` gets the regions that tile it, when curves drawn since have cut the region
+       up or cut the curves of its outline (`_split_region_pieces`). One reference can then give several faces,
+       and no face is returned twice. That suits a feature that merges its profiles (extrude, revolve, sweep:
+       `_profiles`), not one that treats each region on its own (a thin wall round each outline, a loft profile,
+       a sheet per region). It is an exact tiling, so the feature is not flagged recovered.
+    2. for a reference that carries `outer`, the region whose outline still runs along the same sketch curves is
+       looked for (a containing outline, or the pieces of a split region joined back: card 2 of the upstream
+       merge); a hit flags feature `fid` recovered.
+    3. without either the reference is an error (`_lost_region`).
+    Where both 1 and 2 answer, they cover the same area unless a curve drawn since cut a piece out of the region
+    while its outline still runs along every old curve (a notch): the tiling then still holds the notch, the
+    containing outline does not. The tiling is used where they agree, the containing outline where they differ
+    (card 2 names the notch; tests/test_face_edge_names.py pins it).
+    A legacy reference with no name falls back to the curve matching and then to the geometric `_region_score`
+    matcher, and feature `fid` is flagged recovered."""
     out = []
     for r in refs:
         sk = state.sketches.get(r["sketch"])
@@ -1444,10 +1525,13 @@ def resolve_regions(state: ModelState, refs, fid=None):
             if name in sk.region_names:
                 out.append(sk.regions[sk.region_names.index(name)])
                 continue
+            pieces = _split_region_pieces(sk, r, refs) if split else None
             face = _outer_match(r, refs, pairs, sk.bb, guess=False)[0] if r.get("outer") else None
+            if pieces is not None and (face is None or _same_area(face, pieces)):
+                out += pieces
+                continue
             if face is None:
-                raise K.KernelError(f"Sketch region {name} is gone: the sketch no longer has a region "
-                                    "bounded by those curves")
+                raise _lost_region(name)
             if fid is not None:
                 state.recovered.add(fid)
             out.append(face)
@@ -1467,6 +1551,8 @@ def resolve_regions(state: ModelState, refs, fid=None):
         if best is None or best_s > 1.5:
             raise K.KernelError("Missing sketch region")
         out.append(best)
+    if split:                            # a piece may also be picked by its own name, or lie in two references
+        out = [f for i, f in enumerate(out) if not any(f.IsSame(g) for g in out[:i])]
     return out
 
 
@@ -2603,7 +2689,7 @@ def sketch_result(fid, plane, sk) -> SketchResult:
 def _profiles(state, p, fid=None, labels=None):
     if p.get("creation", "solid") == "surface":      # a surface extrude takes sketch curves: one wire per chain
         return _curve_wires(state, p.get("curves", []), labels)
-    profs = resolve_regions(state, p.get("regions", []), fid)
+    profs = resolve_regions(state, p.get("regions", []), fid, split=True)
     for fr in p.get("faces", []):
         _, face = resolve(state, fr, "face")
         profs.append(face)
@@ -3630,6 +3716,35 @@ def _attach_failure_refs(err, state, pid, part):
         pass
 
 
+def _name_full_round(state, fid, pid, res, full_round):
+    """The names of a full round (`kernel._fillet_full_round`), or None to name it from its own history.
+
+    A full round is named as the ordinary fillet names its result at a radius just below, so a reference a later
+    feature holds survives the radius crossing half the face's width in either direction. `full_round` is what
+    `kernel._full_round_twin` returns: the ordinary fillet a hair smaller (the twin) and, for each element of
+    `res`, the twin's element at the same place. The twin is named like any fillet and each name is copied
+    across. Where the strip between the rounds closed up, two twin elements answer for one element of `res`
+    and the name that sorts first is used; the strip itself and its two end edges have no element in `res`.
+    None when there is no twin, or when the copy would leave an element unnamed or give two the same name."""
+    if not full_round:
+        return None
+    twin_shape, twin_hist = full_round["twin"]
+    twin = name_feature(state, fid, [pid], twin_shape, twin_hist, "fillet")
+    named = N.NamedShape(res, {})
+    used = set()
+    for sub, candidates in full_round["match"]:
+        key = named.el.key(sub)
+        names = sorted(n for n in (twin.name_of(c) for c in candidates) if n)
+        if key is None or not names or names[0] in used:
+            return None
+        used.add(names[0])
+        named.names[key] = names[0]
+    if named.unnamed():
+        return None
+    named.stamped_from = (fid, None)
+    return named
+
+
 def run_fillet(state, f):
     p = f["params"]
     lost = _Lost()
@@ -3665,6 +3780,7 @@ def run_fillet(state, f):
         r = float(p.get("radius", 1))
         r2 = float(p.get("radius2", 1)) if p.get("variable") else None      # upstream: radius r -> r2 along the edge
         propagate = p.get("tangent", True) is not False
+        info = {}
         try:
             es, warns = K.fillet_prechecks(part.shape, es)      # a seam or smooth edge is left out, with a warning
             for w in warns:
@@ -3674,11 +3790,11 @@ def run_fillet(state, f):
                 res, hist = K.fillet_variable(part.shape, es, r, vradii, with_history=True)
                 state.blends.pop(pid, None)
             elif not propagate:
-                res, hist = K.fillet(part.shape, es, r, r2, propagate=False, with_history=True)
+                res, hist = K.fillet(part.shape, es, r, r2, propagate=False, with_history=True, info=info)
                 state.blends.pop(pid, None)
             else:
                 try:
-                    res, hist = K.fillet(part.shape, es, r, r2, with_history=True)
+                    res, hist = K.fillet(part.shape, es, r, r2, with_history=True, info=info)
                     state.blends[pid] = {"base": part.shape, "specs": [(e, r, r2) for e in es], "result": res}
                 except K.BlendStuck:
                     raise
@@ -3694,7 +3810,9 @@ def run_fillet(state, f):
         if math.isclose(K.volume(res), K.volume(part.shape), rel_tol=1e-9, abs_tol=1e-9) and math.isclose(
                 K.mass_props(res)["area"], K.mass_props(part.shape)["area"], rel_tol=1e-9, abs_tol=1e-9):
             raise K.KernelError("The fillet didn't change the part — pick sharp edges to round")   # (#150)
-        named = name_feature(state, f["id"], [pid], res, hist, "fillet")
+        named = _name_full_round(state, f["id"], pid, res, info.get("full_round"))
+        if named is None:
+            named = name_feature(state, f["id"], [pid], res, hist, "fillet")
         state.parts[pid] = Part(pid, part.name, res, part.color)
         state.set_named(pid, named)
 

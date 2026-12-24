@@ -24,14 +24,24 @@ export interface SketchTransport {
 /** What to open: an existing sketch feature, or a new sketch on a plane reference (as a sketch's `plane` param stores it). */
 export type SketchTarget = { document: string; tab: string } & ({ feature: string } | { plane: Record<string, unknown> })
 
+/**
+ * Where the pointer is in the view (CSS pixels from its top left), and where the view draws a sketch point lifted `height` mm
+ * off the plane along its normal. A tool that works on what is drawn rather than on the plane (Use edge) measures with it.
+ */
+export interface ViewAim {
+  x: number
+  y: number
+  toView(uv: Uv, height?: number): { x: number; y: number }
+}
+
 /** A tool that takes the pointer's Commit before the selection does (the Dimension tool, I7.11). */
 export interface SketchPointerTool {
   /** A Commit on `hit` (or on nothing) at sketch point `uv`; true when the tool took it, so nothing is selected. */
-  commit(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number): boolean
+  commit(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number, at?: ViewAim): boolean
   /** The pen or the mouse Aims at `hit` or at `uv` (I7.12): the tool shows what a Commit there would do (`SketchStore.setPreview`). */
-  aim?(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number): void
+  aim?(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number, at?: ViewAim): void
   /** The mouse's left button went down on `hit` (or on nothing) at `uv`, Desktop mode and Tablet mode alike; its Commit follows on release (F22). */
-  press?(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number): void
+  press?(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number, at?: ViewAim): void
   /** A double tap or double click on `hit`; true when the tool took it (the view then does not fit). */
   doubleTap(hit: SketchHit): boolean
   /** Esc (Desktop mode, I9.7): give up what the tool has half done (an open value box, the picks made); true when there was something. */
@@ -170,17 +180,17 @@ export class SketchStore {
     return [...(this.pointerTool ? [this.pointerTool] : []), ...this.extraTools]
   }
   /** The pointer's Commit goes to the tools in turn; true when one took it, so nothing is selected. */
-  commitTools(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number): boolean {
-    return this.tools.some((t) => t.commit(hit, uv, pointer, mmPerPx))
+  commitTools(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number, at?: ViewAim): boolean {
+    return this.tools.some((t) => t.commit(hit, uv, pointer, mmPerPx, at))
   }
-  pressTools(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number): void {
-    for (const t of this.tools) t.press?.(hit, uv, pointer, mmPerPx)
+  pressTools(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number, at?: ViewAim): void {
+    for (const t of this.tools) t.press?.(hit, uv, pointer, mmPerPx, at)
   }
   doubleTapTools(hit: SketchHit): boolean {
     return this.tools.some((t) => t.doubleTap(hit))
   }
-  aimTools(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number): void {
-    for (const t of this.tools) t.aim?.(hit, uv, pointer, mmPerPx)
+  aimTools(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number, at?: ViewAim): void {
+    for (const t of this.tools) t.aim?.(hit, uv, pointer, mmPerPx, at)
   }
   setPreview(preview: SketchPreview | null): void {
     const now = this.state.preview

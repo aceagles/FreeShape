@@ -27,7 +27,7 @@ test('Mate connector, a click on a flat face looking up, Accept: a triad is draw
   await expect(dialog(page)).toBeVisible()
   // the rows: Name, the element, Owner part and Flip
   await expect(dialog(page).getByRole('textbox', { name: 'Name' })).toBeVisible()
-  await expect(dialog(page).getByText('Face or edge (click it in the view)')).toBeVisible()
+  await expect(dialog(page).getByText('Face, edge or sketch geometry (click it in the view)')).toBeVisible()
   await expect(dialog(page).getByText('Owner part')).toBeVisible()
   await expect(dialog(page).getByRole('checkbox', { name: /Flip/ })).toBeVisible()
   // the dialog's base arrives before a pick can be resolved
@@ -38,7 +38,7 @@ test('Mate connector, a click on a flat face looking up, Accept: a triad is draw
   const centre0 = project(cam, CENTRE)
   const grid: Spot[] = []
   for (let y = Math.round(centre0.y) - 24; y <= centre0.y + 24; y += 2) for (let x = Math.round(centre0.x) - 24; x <= centre0.x + 24; x += 2) grid.push({ x, y })
-  const hits = await pickAll(page, grid, 'mouse', ['face', 'edge']) // what the dialog's field lets a click take
+  const hits = await pickAll(page, grid, 'mouse', ['face', 'edge', 'sketch_line', 'sketch_point']) // what the dialog's field lets a click take (FS-78: sketch geometry too)
   const i = hits.findIndex((h) => h?.kind === 'face' && Math.abs(h.point[2] - BASE) < 1e-3)
   expect(i).toBeGreaterThanOrEqual(0)
   await page.mouse.click(canvas.x + grid[i]!.x, canvas.y + grid[i]!.y)

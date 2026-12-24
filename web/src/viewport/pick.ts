@@ -11,6 +11,7 @@ import type { BuiltScene } from './scene'
 import { pickTriad } from './connectors'
 import type { TriadSpec } from './connectors'
 import type { CanvasSpec } from './canvases'
+import type { SketchCurves } from './sketchCurves'
 
 /**
  * Picking: what is under a view position. A port of `Viewport.pick` in freeshape/ui/viewport.py (the desktop's order
@@ -30,7 +31,12 @@ import type { CanvasSpec } from './canvases'
  *                                    behind a part face that is in front of it, ahead of the face it lies on and of the plane it is on
  *                                    (a sketch region on it comes first). `DEFAULT_KINDS` has it; the Select menu has no item for it
  *                                    (the desktop picks a canvas as a feature, whatever the menu says), so `filterKinds` adds it.
- *   sketch_line, sketch_point ....... not here: the scene has nothing to hit for them; their kinds are not in `PickKind` yet.
+ *   sketch_line, sketch_point ....... here (FS-78): a curve or a point entity of a sketch the eye shows, found on screen among
+ *                                    the strokes the view draws (sketchCurves.ts). A circle, arc or ellipse is also hit at its
+ *                                    centre, which is where a Mate connector on it sits. Only when the filter names them
+ *                                    (`DEFAULT_KINDS` leaves them out: they fill a dialog's field and are never selected).
+ *                                    Tried after a triad and ahead of the parts; a part's edge or vertex nearer the pointer
+ *                                    wins, and sketch geometry behind a face is not hit (it is not seen either).
  *
  * INDEX BASE. `index` is 0-based, as everywhere in the client (see wire/types.ts). Add 1 when it goes back to the
  * server. `name` is the Element name the outputs carry for it (null when the element has none), which needs no index.
@@ -38,9 +44,20 @@ import type { CanvasSpec } from './canvases'
  * Order of precedence, as on the desktop: vertex, edge, axis, plane (when level with or in front of the nearest
  * face), then face. Vertices and edges count inside the pointer's tolerance; those behind the nearest face under
  * the pointer are skipped.
+ *
+ * ROOM. A tolerance wider than the thing beside it would leave that thing no place to be hit: a face 20 px wide between
+ * two edges is all within a finger's 22 px of one of them. So an edge that would win gives way to the face under the
+ * pointer when another edge (or another stretch of the same one, as around a small round face) lies on the far side of
+ * the pointer and the winner is not within `ROOM_SHARE` of the room between them: the edge at d1 wins only while
+ * d1 < ROOM_SHARE * (d1 + d2). The middle third of a narrow face is the face's, however narrow. A vertex gives way the
+ * same way between two vertices, to the edge between them (or to the face). With the far one beyond twice the
+ * tolerance the rule changes nothing. It applies only when something can take the place: an edge gives way only to a
+ * face the filter allows and the pointer is over, so a pick for edges alone reaches as far as it always did.
+ * The mesh has no table of which edges bound a face, so "the far side" is found on screen (`crowdedOut`), among the
+ * edges and vertices a pick could return (the hidden ones do not count); that also measures the room that is seen.
  */
 
-export type PickKind = 'face' | 'edge' | 'vertex' | 'part' | 'plane' | 'axis' | 'region' | 'connector' | 'canvas'
+export type PickKind = 'face' | 'edge' | 'vertex' | 'part' | 'plane' | 'axis' | 'region' | 'connector' | 'canvas' | 'sketch_line' | 'sketch_point'
 
 /** `touch` is a finger (the Pointer Events name); the pointer module's pen and mouse use the same words. */
 export type PickPointer = 'pen' | 'touch' | 'mouse'
@@ -139,7 +156,21 @@ export interface CanvasPick extends PickBase {
   readonly distancePx: null
 }
 
-export type PickHit = ElementPick | PartPick | DatumPick | RegionPick | ConnectorPick | CanvasPick
+/**
+ * A curve (`sketch_line`: a line, circle, arc, ellipse or spline) or a point entity (`sketch_point`) of a shown sketch (FS-78).
+ * `part` is the sketch feature's id and `key` the sketch entity's id, which is what a reference to sketch geometry stores
+ * (ADR 0011). `point` is the nearest point of the curve, or the centre when a circle or arc was hit at its centre.
+ */
+export interface SketchPick extends PickBase {
+  readonly kind: 'sketch_line' | 'sketch_point'
+  readonly part: string
+  readonly index: -1
+  readonly name: null
+  readonly key: string
+  readonly distancePx: number
+}
+
+export type PickHit = ElementPick | PartPick | DatumPick | RegionPick | ConnectorPick | CanvasPick | SketchPick
 
 /** The pick a triad stands for. */
 export function connectorHit(t: TriadSpec, distancePx: number): ConnectorPick {
@@ -184,6 +215,23 @@ const TIE_MM = 1e-7
 const LEVEL_PX = 12
 /** The desktop's edge tolerance, which its 12 px of depth slack goes with. A larger tolerance gets proportionally more slack. */
 const DESKTOP_EDGE_PX = 7
+
+/** The share of the room between two opposite neighbours inside which the nearer one wins: the middle (1 - 2 * share) is left to what lies between. */
+export const ROOM_SHARE = 1 / 3
+/** Two neighbours are on opposite sides of the pointer when the directions to them are more than 120 degrees apart (a square corner is not opposite). */
+const OPPOSITE_COS = -0.5
+
+/** How far a rival can be and still crowd out a winner `d1` away: where d1 = ROOM_SHARE * (d1 + d2). */
+export const crowdReach = (d1: number): number => (d1 * (1 - ROOM_SHARE)) / ROOM_SHARE
+
+/**
+ * Whether a winner `d1` px from the pointer, in the direction (ux, uy) (its nearest point less the pointer), has no claim
+ * because a rival `d2` px away in the direction (vx, vy) is on the far side and the winner is outside its share of the
+ * room between them. Shared with the Assembly's picker.
+ */
+export function crowdedOut(d1: number, ux: number, uy: number, d2: number, vx: number, vy: number): boolean {
+  return d1 >= ROOM_SHARE * (d1 + d2) && ux * vx + uy * vy < OPPOSITE_COS * d1 * d2
+}
 
 interface PartEntry {
   readonly id: string
@@ -257,8 +305,12 @@ export class PickIndex {
   /** The canvases a pick can take (card I12.5): drawn, not hidden, not a dialog's preview. */
   private readonly canvases: readonly CanvasSpec[]
 
-  constructor(outputs: StudioOutputs, built: Pick<BuiltScene, 'root' | 'stats'> & Partial<Pick<BuiltScene, 'triads' | 'canvases'>>) {
+  /** The entities of the shown sketches (FS-78), as the view draws them. */
+  private readonly sketches: readonly SketchCurves[]
+
+  constructor(outputs: StudioOutputs, built: Pick<BuiltScene, 'root' | 'stats'> & Partial<Pick<BuiltScene, 'triads' | 'canvases' | 'sketchCurves'>>) {
     this.triads = built.triads ?? []
+    this.sketches = built.sketchCurves ?? []
     this.canvases = (built.canvases ?? []).filter((c) => c.selectable)
     const byId = new Map<string, Part>()
     const contextIds = new Set<string>()
@@ -360,11 +412,84 @@ export class PickIndex {
       if (t) return connectorHit(t.spec, t.distancePx)
     }
     this.project(view)
+    const sketch = allowed.has('sketch_line') || allowed.has('sketch_point') ? this.sketchHit(view, x, y, pointer, allowed) : null
+    const other = this.model(view, x, y, pointer, allowed)
+    if (sketch === null) return other
+    // a part's edge or vertex that is nearer the pointer than the sketch geometry keeps its place
+    if (other && (other.kind === 'edge' || other.kind === 'vertex') && other.distancePx !== null && other.distancePx < sketch.distancePx - TIE_PX) return other
+    return sketch
+  }
+
+  private model(view: ViewCamera, x: number, y: number, pointer: PickPointer, allowed: ReadonlySet<PickKind>): PickHit | null {
     if (this.parts.some((p) => p.context)) {
       const hit = this.pass(view, x, y, pointer, allowed, true)
       if (hit && (hit.kind === 'face' || hit.kind === 'edge' || hit.kind === 'vertex' || hit.kind === 'part')) return hit
     }
     return this.pass(view, x, y, pointer, allowed, false)
+  }
+
+  /**
+   * The sketch geometry at (x, y): a point entity within the vertex tolerance first, then the nearest of the curves within
+   * the edge tolerance and the centres of circles, arcs and ellipses within the vertex tolerance. Whatever lies behind a
+   * drawn face is passed over. There are few of these, so nothing is cached.
+   */
+  private sketchHit(view: ViewCamera, x: number, y: number, pointer: PickPointer, allowed: ReadonlySet<PickKind>): SketchPick | null {
+    const tol = TOLERANCE[pointer]
+    const found: { kind: 'sketch_line' | 'sketch_point'; sketch: string; id: string; point: Vec3; d: number }[] = []
+    const screen = (p: ArrayLike<number>, i: number) => view.project([p[i] as number, p[i + 1] as number, p[i + 2] as number])
+    for (const sk of this.sketches) {
+      for (const s of sk.strokes) {
+        if (s.point) {
+          if (!allowed.has('sketch_point')) continue
+          const q = screen(s.pts, 0)
+          const d = Math.hypot(q.x - x, q.y - y)
+          if (d <= tol.vertex) found.push({ kind: 'sketch_point', sketch: sk.sketch, id: s.id, point: [s.pts[0] as number, s.pts[1] as number, s.pts[2] as number], d })
+          continue
+        }
+        if (!allowed.has('sketch_line')) continue
+        let best: { d: number; point: Vec3 } | null = null
+        let a = screen(s.pts, 0)
+        for (let i = 3; i + 2 < s.pts.length; i += 3) {
+          const b = screen(s.pts, i)
+          const vx = b.x - a.x
+          const vy = b.y - a.y
+          const len = vx * vx + vy * vy
+          const t = len > 0 ? Math.min(1, Math.max(0, ((x - a.x) * vx + (y - a.y) * vy) / len)) : 0
+          const d = Math.hypot(a.x + t * vx - x, a.y + t * vy - y)
+          if (best === null || d < best.d) {
+            const at = (k: number): number => (s.pts[i - 3 + k] as number) + t * ((s.pts[i + k] as number) - (s.pts[i - 3 + k] as number))
+            best = { d, point: [at(0), at(1), at(2)] }
+          }
+          a = b
+        }
+        if (best !== null && best.d > tol.edge) best = null
+        if (s.centre) {
+          const q = view.project(s.centre)
+          const d = Math.hypot(q.x - x, q.y - y)
+          if (d <= tol.vertex && (best === null || d < best.d)) best = { d, point: s.centre }
+        }
+        if (best !== null) found.push({ kind: 'sketch_line', sketch: sk.sketch, id: s.id, point: best.point, d: best.d })
+      }
+    }
+    // points before curves, then the nearest; equal distances keep the order drawn
+    found.sort((p, q) => Number(q.kind === 'sketch_point') - Number(p.kind === 'sketch_point') || p.d - q.d)
+    for (const f of found) {
+      if (this.behindFace(view, f.point)) continue
+      return { kind: f.kind, part: f.sketch, index: -1, name: null, key: f.id, point: f.point, distancePx: f.d }
+    }
+    return null
+  }
+
+  /** Whether a drawn face lies in front of the model point `p` by more than the depth the picker calls level. */
+  private behindFace(view: ViewCamera, p: Vec3): boolean {
+    const at = view.project(p)
+    const ray = viewRay(view, at.x, at.y)
+    const depth = new Vector3(p[0], p[1], p[2]).sub(ray.origin).dot(ray.direction)
+    for (const part of this.parts) {
+      const hit = part.bvh.raycastFirst(ray, DoubleSide)
+      if (hit && hit.distance < depth - view.scale * LEVEL_PX) return true
+    }
+    return false
   }
 
   /** The screen position of every edge point and vertex for this camera, cached until the camera changes. */
@@ -456,6 +581,10 @@ export class PickIndex {
     // an edge, vertex or axis this far behind the nearest face is hidden by it; a larger tolerance allows more slack
     const hiddenSlack = view.scale * Math.max(LEVEL_PX, (LEVEL_PX / DESKTOP_EDGE_PX) * tol.edge)
     const visible = (z: number): boolean => z >= faceZ - hiddenSlack
+    // a face that would be returned if nothing nearer took the pick: what an edge or vertex short of room gives way to
+    const facePickable = face !== null && (allowed.has('part') || (allowed.has('face') && face.index >= 0))
+    // a vertex that is short of room (see ROOM): returned only if no edge and no face takes its place
+    let squeezedVertex: ElementPick | null = null
 
     if (allowed.has('vertex')) {
       let best: { d: number; z: number; v: number } | null = null
@@ -474,7 +603,7 @@ export class PickIndex {
         const part = this.parts[this.vertexPart[best.v] as number] as PartEntry
         const index = this.vertexOfPart[best.v] as number
         const p = this.vertexPoints
-        return {
+        const hit: ElementPick = {
           kind: 'vertex',
           part: part.id,
           index,
@@ -482,6 +611,21 @@ export class PickIndex {
           point: [p[best.v * 3] as number, p[best.v * 3 + 1] as number, p[best.v * 3 + 2] as number],
           distancePx: best.d,
         }
+        let crowded = false
+        if (best.d > TIE_PX && (allowed.has('edge') || facePickable)) {
+          const ux = (this.vertexScreen[best.v * 3] as number) - x
+          const uy = (this.vertexScreen[best.v * 3 + 1] as number) - y
+          const reach = crowdReach(best.d)
+          for (let v = 0; v < n && !crowded; v++) {
+            if (v === best.v || !live(this.parts[this.vertexPart[v] as number] as PartEntry)) continue
+            const vx = (this.vertexScreen[v * 3] as number) - x
+            const vy = (this.vertexScreen[v * 3 + 1] as number) - y
+            if (Math.abs(vx) > reach || Math.abs(vy) > reach || !visible(this.vertexScreen[v * 3 + 2] as number)) continue
+            crowded = crowdedOut(best.d, ux, uy, Math.hypot(vx, vy), vx, vy)
+          }
+        }
+        if (!crowded) return hit
+        squeezedVertex = hit
       }
     }
 
@@ -524,9 +668,44 @@ export class PickIndex {
           (p[a + 1] as number) + best.t * ((p[a + 4] as number) - (p[a + 1] as number)),
           (p[a + 2] as number) + best.t * ((p[a + 5] as number) - (p[a + 2] as number)),
         ]
-        return { kind: 'edge', part: part.id, index, name: elementName(part.part, 'edge', index) ?? null, point, distancePx: best.d }
+        // short of room over a face that can be picked, the edge gives way to it (see ROOM); the second pass runs only then
+        let crowded = false
+        if (facePickable && best.d > TIE_PX) {
+          const s = this.edgeScreen
+          const b = best.at * 3
+          const ux = (s[b] as number) + best.t * ((s[b + 3] as number) - (s[b] as number)) - x
+          const uy = (s[b + 1] as number) + best.t * ((s[b + 4] as number) - (s[b + 1] as number)) - y
+          const far = crowdReach(best.d)
+          for (let e = 0; e < n && !crowded; e++) {
+            if (!live(this.parts[this.edgePart[e] as number] as PartEntry)) continue
+            if (x < (this.edgeBox[e * 4] as number) - far || x > (this.edgeBox[e * 4 + 1] as number) + far) continue
+            if (y < (this.edgeBox[e * 4 + 2] as number) - far || y > (this.edgeBox[e * 4 + 3] as number) + far) continue
+            const first = this.edgeFirstPoint[e] as number
+            const count = this.edgePointCount[e] as number
+            for (let k = 0; k + 1 < count && !crowded; k++) {
+              const i = (first + k) * 3
+              const ax = s[i] as number
+              const ay = s[i + 1] as number
+              const abx = (s[i + 3] as number) - ax
+              const aby = (s[i + 4] as number) - ay
+              const l2 = abx * abx + aby * aby || 1e-12
+              let t = ((x - ax) * abx + (y - ay) * aby) / l2
+              t = t < 0 ? 0 : t > 1 ? 1 : t
+              const vx = ax + t * abx - x
+              const vy = ay + t * aby - y
+              const d = Math.hypot(vx, vy)
+              if (d > far) continue
+              const za = s[i + 2] as number
+              if (!visible(za + t * ((s[i + 5] as number) - za))) continue
+              crowded = crowdedOut(best.d, ux, uy, d, vx, vy)
+            }
+          }
+        }
+        if (!crowded) return { kind: 'edge', part: part.id, index, name: elementName(part.part, 'edge', index) ?? null, point, distancePx: best.d }
       }
     }
+    // no edge took the squeezed vertex's place and no face can: it keeps the pick
+    if (squeezedVertex && !facePickable) return squeezedVertex
 
     if (allowed.has('axis')) {
       let best: { d: number; key: string; point: Vec3 } | null = null

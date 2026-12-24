@@ -3,8 +3,9 @@ import { expect, test } from '@playwright/test'
 import { openApp } from './support/app.ts'
 import { dropFixture, FIXTURE, makeFixture } from './support/create.ts'
 import { idOf } from './support/docs.ts'
-import { edgeSpot, faceSpots } from './support/pick.ts'
-import { sendPointer } from './support/pointer.ts'
+import { edgeSpot, faceSpots, pickAll } from './support/pick.ts'
+import type { Spot } from './support/pick.ts'
+import { fingerTap, sendPointer } from './support/pointer.ts'
 import type { Point } from './support/pointer.ts'
 import { readViewport } from './support/viewport.ts'
 
@@ -140,6 +141,53 @@ test('pick an edge, tap Fillet, enter 2 mm, Accept: the face count rises', async
   await page.waitForFunction((r) => (window.__freeshapeViewport?.revision ?? 0) > r && window.__freeshapeViewport?.preview === null, rev)
   await page.waitForFunction((n) => (window.__freeshapeViewport?.faces ?? 0) > n, faces)
   await expect(features(page)).toHaveCount(3)
+})
+
+// FS-78: "this doesn't let me choose planes only faces". The Mirror plane field took a face and no datum plane.
+test('Mirror: a finger tap on the Front plane in the view fills Mirror plane, and Accept mirrors the part across it', async ({ page, request }) => {
+  await open(page, true)
+  const rev = (await readViewport(page)).revision!
+  const faces = (await readViewport(page)).faces
+  const face = (await faceSpots(page, request, 'pen'))[0]!
+  await startTool(page, 'Copy', /^Mirror/)
+  const field = (name: string) => page.getByRole('group', { name })
+  const activate = async (name: string) => {
+    if ((await field(name).getAttribute('data-active')) === null) await field(name).getByRole('button', { name: /Tap, then pick/ }).click()
+    await expect(field(name)).toHaveAttribute('data-active', '')
+  }
+  // the part to mirror: a pen pick on one of its faces
+  await activate('Parts to mirror')
+  await penPick(page, face)
+  await expect(field('Parts to mirror').getByTestId('sel-chip')).toHaveCount(1)
+  // the plane: where a finger takes the Front plane, in the middle of a patch of such places
+  await activate('Mirror plane')
+  const cam = (await readViewport(page)).camera
+  const step = 12
+  const grid: Spot[] = []
+  for (let y = step; y < cam.height - step; y += step) for (let x = step; x < cam.width - step; x += step) grid.push({ x, y })
+  const hits = await pickAll(page, grid, 'touch', ['face', 'plane'])
+  const front = new Set(grid.filter((_, i) => hits[i]?.kind === 'plane' && (hits[i] as { key: string }).key === 'Front').map((s) => `${s.x},${s.y}`))
+  const spot = grid.find((s) => [-step, 0, step].every((dx) => [-step, 0, step].every((dy) => front.has(`${s.x + dx},${s.y + dy}`))))
+  expect(spot, 'a place in the view where the Front plane is the pick').toBeDefined()
+  await fingerTap(page, spot!)
+  await expect(field('Mirror plane').getByTestId('sel-chip')).toHaveText(/^Front/)
+  await page.waitForFunction(() => (window.__freeshapeViewport?.preview ?? 0) >= 1)
+  await header(page, 'Accept').click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.waitForFunction((r) => (window.__freeshapeViewport?.revision ?? 0) > r && window.__freeshapeViewport?.preview === null, rev)
+  // the mirror built: a third feature, not failed, and a model with more faces than the box had (the copy joins it across y = 0)
+  await expect(features(page)).toHaveCount(3)
+  await expect(page.locator('.panel-row[data-feature][data-state="failed"]')).toHaveCount(0)
+  expect((await readViewport(page)).faces).toBeGreaterThanOrEqual(faces)
+  // what the server stored for the plane: Front by name, as the desktop stores a picked default plane
+  const fid = await features(page).last().getAttribute('data-feature')
+  const tab = `/documents/${await idOf(page.request, FIXTURE)}/tabs/T1`
+  const headers = { 'X-Client-Id': 'client-s6-mirror-check' }
+  const res = await page.request.post(`${tab}/features/${fid}/dialog`, { data: {}, headers })
+  expect(res.ok()).toBe(true)
+  const stored = (await res.json()) as { dialog: string; fields: Record<string, Array<{ kind: string; ref: unknown }>> }
+  expect(stored.fields['plane_sel']).toMatchObject([{ kind: 'plane', ref: { kind: 'std', name: 'Front' } }])
+  expect((await page.request.post(`${tab}/dialog/${stored.dialog}/cancel`, { data: {}, headers })).ok()).toBe(true)
 })
 
 test('a tool the client cannot draw is disabled and shows its note', async ({ page }) => {

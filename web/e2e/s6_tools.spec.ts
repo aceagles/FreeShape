@@ -68,7 +68,7 @@ test('a tool with a dialog the client cannot draw is disabled with the desktop-o
   const types = ((await (await page.request.get(`/documents/${id}/tabs/${tabs[0]!.id}/features/types`)).json()).types as Array<{ type: string; standard: boolean }>)
   const custom = new Set(types.filter((t) => !t.standard).map((t) => t.type))
   const known = types.map((t) => t.type)
-  for (const name of ['Create', 'Modify', 'Copy']) {
+  for (const name of ['Create', 'Modify', 'Plane', 'Copy']) {
     await group(page, name).click()
     const list = page.getByRole('menu', { name })
     await expect(list).toBeVisible()

@@ -8,16 +8,20 @@ import { Icon, paths } from '../shell/icons'
 import { useMode } from '../shell/mode'
 import { StudioChoiceRow, TickTabs } from './derivedRows'
 import type { TickList } from './derivedRows'
+import { chosenFeatures, FEATURE_WORDS, FeatureCandidates, labelWithoutListNote, useFeatureField, wantsFeatures, wantsOnlyFeatures } from './featureField'
 import { CheckRow, ChoiceRow, DesktopCheckRow, DesktopChoiceRow, DesktopNumberRow, DesktopTextRow, FlipButton, InfoRow, NumberRow, SelectionRow, TextRow } from './fields'
 import type { RowKeys } from './fields'
 import { setManipulatorSink } from './manipulator'
 import { visibleRows } from './schema'
 import { itemLabel, readableError } from './selectionFields'
 import { isReadOnlyField, useSelectionFields } from './useSelectionFields'
-import { useFeatureDialog } from './useFeatureDialog'
+import { WAIT_NOTE_MS, WAIT_SLOW_MS, useFeatureDialog, useLate } from './useFeatureDialog'
 import type { PreviewState } from './useFeatureDialog'
 import './dialog.css'
 
+export const BUILDING_TEXT = 'Building the preview…'
+export const STILL_BUILDING_TEXT = 'Still building the preview. The server has not answered for this size yet. If it does not, Cancel and try another value.'
+export const ACCEPTING_TEXT = 'Accepting. The tick is off until the server has built the model.'
 export const DESKTOP_ONLY_TEXT = 'This feature has settings that can only be edited on the desktop. Cancel to close it.'
 
 export interface FeatureDialogProps {
@@ -81,6 +85,8 @@ export function FeatureDialog({ store, documentId, documentName, tab, feature, c
     serverActive: dlg.view?.active ?? null,
     set: dlg.set,
   })
+  // a field that wants features (FS-78) lists them itself; in Desktop mode a row of the feature list fills it too
+  const feat = useFeatureField({ sel, specs: dlg.view?.description.fields ?? null, model: outputs ?? base, edited: dlg.opened?.feature ?? null })
   // Desktop mode (card I9.16): numbers are typed in the row; the pad opens only for a pen or a finger on a field
   const desktop = useMode() === 'desktop'
   // the number on the pad: the first number of the dialog opens with it, as in the layout; a tap on another moves it
@@ -113,6 +119,12 @@ export function FeatureDialog({ store, documentId, documentName, tab, feature, c
   const title = dlg.opened?.name ?? feature.name
   // Enter and Esc of Desktop mode reach this dialog through `featureDialogKeys` (the shell's one key listener)
   const canAccept = !desktopOnly && dlg.phase === 'open' && !dlg.accepting
+  // FS-78: a preview or an Accept the server is slow to answer says so; without it the dialog shows old values' model, a
+  // disabled tick and no reason (a fillet whose build never came back looked like nothing had happened)
+  const building = useLate(dlg.previewPending, WAIT_NOTE_MS)
+  const stillBuilding = useLate(dlg.previewPending, WAIT_SLOW_MS)
+  const acceptWaits = useLate(dlg.accepting, WAIT_NOTE_MS)
+  const waitText = acceptWaits ? ACCEPTING_TEXT : stillBuilding ? STILL_BUILDING_TEXT : building ? BUILDING_TEXT : null
   // a layout effect (card F46): a passive one runs a task after the form is drawn, and an Enter in between reached the keys
   // of the render before, which still said the dialog was opening and did nothing
   useLayoutEffect(() => {
@@ -130,7 +142,7 @@ export function FeatureDialog({ store, documentId, documentName, tab, feature, c
         <Icon d={paths.close} />
       </button>
       {!desktopOnly && (
-        <button type="button" className="dlg-action dlg-accept" aria-label="Accept" disabled={dlg.phase !== 'open' || dlg.accepting} onClick={() => void dlg.accept()}>
+        <button type="button" className="dlg-action dlg-accept" aria-label="Accept" aria-busy={dlg.accepting} disabled={dlg.phase !== 'open' || dlg.accepting} onClick={() => void dlg.accept()}>
           <Icon d={paths.check} sw={2.2} />
         </button>
       )}
@@ -174,6 +186,11 @@ export function FeatureDialog({ store, documentId, documentName, tab, feature, c
         {dlg.phase === 'failed' && (
           <div className="dlg-banner" role="alert">
             {dlg.failure}
+          </div>
+        )}
+        {waitText !== null && (
+          <div className="dlg-status" role="status" data-testid="dialog-wait">
+            {waitText}
           </div>
         )}
         {dlg.previewError && (
@@ -257,7 +274,12 @@ export function FeatureDialog({ store, documentId, documentName, tab, feature, c
                     message={sel.refusal?.key === key ? sel.refusal.text : null}
                     onActivate={() => sel.activate(key)}
                     onRemove={(n) => sel.remove(key, n)}
-                  />
+                    // the feature list is under the dialog in Tablet mode: the label's note about it is dropped there
+                    title={!desktop && wantsFeatures(spec) ? labelWithoutListNote(spec.label ?? '') || undefined : undefined}
+                    words={wantsOnlyFeatures(spec) ? FEATURE_WORDS : undefined}
+                  >
+                    {sel.activeKey === key && wantsFeatures(spec) && <FeatureCandidates candidates={feat.candidates} chosen={chosenFeatures(sel.items(key))} onToggle={(id) => feat.toggle(key, id)} />}
+                  </SelectionRow>
                 )
               case 'info':
                 return <InfoRow key={`${key}:${i}`} text={spec.text ?? ''} />

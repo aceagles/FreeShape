@@ -75,6 +75,7 @@ import { StudioViewport } from '../viewport/StudioViewport'
 import { planDrop, useFileDrop } from '../viewport/fileDrop'
 import type { PreviewLook } from '../viewport/controller'
 import type { InstanceEntry, MateEntry, StudioOutputs } from '../wire'
+import { featureListPick } from '../dialog/featureField'
 import { DialogArea, DialogHost } from './DialogArea'
 import { explainError, explainLoadError } from './errors'
 import { DebugPopover, useDebugPanel } from './LinkStatus'
@@ -339,6 +340,10 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
       setPanelCollapsed: setCollapsed,
       selectedFeature,
       selectFeature: (id) => {
+        // a dialog's active field wants features (FS-78): the row is the field's, as on the desktop, and is not selected
+        if (id !== null && featureListPick(id)) return
+        // a dialog's active field takes planes (FS-78): the row of a plane feature acts as a tap on that plane in the view, as an Origin row does
+        if (id !== null && selection.dialogOpen && new Set(selection.pickFilter ?? []).has('plane') && studio?.features.some((f) => f.id === id && f.type === 'plane')) return selection.listPick(planeItem(id))
         if (id !== null) selection.clear()
         setPickedFeature(id === null || currentTab === null ? null : { tab: currentTab, id, revision: selection.getState().revision })
       },
@@ -349,7 +354,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
       },
       selection,
     }),
-    [mode, dialog, editing, exporting, exploring, mateStart, collapsed, selectedFeature, selectedPart, currentTab, selection],
+    [mode, dialog, editing, exporting, exploring, mateStart, collapsed, selectedFeature, selectedPart, currentTab, selection, studio],
   )
   // the dialog area closed under the Dimension pad (its close button): the dimension is given up
   useEffect(() => {
@@ -1175,17 +1180,14 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
               onSelect={api.selectFeature}
               onSelectPart={api.selectPart}
               onCollapsedChange={setPanelCollapsed}
-              origin={
-                desktop
-                  ? {
-                      hidden: new Set(viewState.hiddenPlanes),
-                      toggle: tabView.toggleDefaultPlane,
-                      // a click on Top, Front or Right acts as a click on the plane in the view (FS-78)
-                      pick: (n) => selection.listPick(planeItem(n)),
-                      selected: new Set(picked.items.flatMap((i) => (i.kind === 'plane' && i.key !== null ? [i.key] : []))),
-                    }
-                  : undefined
-              }
+              // both modes: a touch user had no way to hide the default planes without these rows' eyes (FS-78)
+              origin={{
+                hidden: new Set(viewState.hiddenPlanes),
+                toggle: tabView.toggleDefaultPlane,
+                // a click on Top, Front or Right acts as a click on the plane in the view (FS-78)
+                pick: (n) => selection.listPick(planeItem(n)),
+                selected: new Set(picked.items.flatMap((i) => (i.kind === 'plane' && i.key !== null ? [i.key] : []))),
+              }}
               partActions={desktop ? { isolate: (id) => void tabView.toggleIsolate([id]), remove: (id) => startTool('delete_part', [{ part: id, kind: 'part' }]) } : undefined}
             />
             )}

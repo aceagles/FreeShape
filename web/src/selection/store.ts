@@ -21,7 +21,7 @@ export interface SelectionItem {
   readonly index: number
   /** The Element name, or null for a part, a plane, an axis, or an element the outputs gave no name. */
   readonly name: string | null
-  /** Feature id of a plane or axis (Top, Front, Right for the default planes); null otherwise. */
+  /** Feature id of a plane or axis (Top, Front, Right for the default planes); the entity id of sketch geometry (`part` is then the sketch's id); null otherwise. */
   readonly key: string | null
   /** Id of the Assembly instance the item is on (card I8.1); absent in a Part Studio. `part` is then the part's hash. */
   readonly instance?: string
@@ -33,6 +33,8 @@ export const idOfItem = (kind: PickKind, part: string | null, name: string | nul
   // in an Assembly two instances of one part have the same Element names: the instance tells them apart
   if (kind === 'connector') return `connector|${instance ?? ''}|${key}`
   if (kind === 'canvas') return `canvas|${key}`
+  // sketch geometry (FS-78): the sketch feature's id and the entity's id
+  if (kind === 'sketch_line' || kind === 'sketch_point') return `${kind}|${part}|${key}`
   if (instance !== undefined) return `${kind}|${instance}|${name ?? `#${index}`}`
   if (kind === 'part') return `part|${part}`
   if (kind === 'plane' || kind === 'axis') return `${kind}|${key}`
@@ -64,8 +66,8 @@ export interface SelectionState {
   readonly field: boolean
 }
 
-const SINGULAR: Record<PickKind, string> = { face: 'face', edge: 'edge', vertex: 'vertex', part: 'part', plane: 'plane', axis: 'axis', region: 'region', connector: 'mate connector', canvas: 'canvas' }
-const PLURAL: Record<PickKind, string> = { face: 'faces', edge: 'edges', vertex: 'vertices', part: 'parts', plane: 'planes', axis: 'axes', region: 'regions', connector: 'mate connectors', canvas: 'canvases' }
+const SINGULAR: Record<PickKind, string> = { face: 'face', edge: 'edge', vertex: 'vertex', part: 'part', plane: 'plane', axis: 'axis', region: 'region', connector: 'mate connector', canvas: 'canvas', sketch_line: 'sketch curve', sketch_point: 'sketch point' }
+const PLURAL: Record<PickKind, string> = { face: 'faces', edge: 'edges', vertex: 'vertices', part: 'parts', plane: 'planes', axis: 'axes', region: 'regions', connector: 'mate connectors', canvas: 'canvases', sketch_line: 'sketch curves', sketch_point: 'sketch points' }
 
 /** The chip's text: "Nothing selected", "1 face", "3 edges", "2 faces, 1 edge" (two kinds), "5 items" (three or more kinds). */
 export function countText(items: readonly { kind: PickKind }[]): string {
@@ -317,6 +319,12 @@ export class SelectionStore {
       if (it.kind === 'canvas') {
         // a canvas is the studio's own (`key` is its feature id); one the eye hides or that stopped being selectable is not selected
         if (it.key !== null && outputs.canvases.some((c) => c.id === it.key && !c.hidden && c.selectable)) keep.push(it)
+        continue
+      }
+      if (it.kind === 'sketch_line' || it.kind === 'sketch_point') {
+        // sketch geometry stays while its sketch still has the entity
+        const ents = outputs.sketches.find((x) => x.id === it.part)?.sketch['entities']
+        if (it.key !== null && typeof ents === 'object' && ents !== null && it.key in ents) keep.push(it)
         continue
       }
       if (it.kind === 'region') {

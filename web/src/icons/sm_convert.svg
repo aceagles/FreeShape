@@ -7,28 +7,56 @@
 </defs>
 <g fill="none" stroke="black" stroke-width="1" fill-rule="evenodd" stroke-linecap="square" stroke-linejoin="bevel" >
 
-<g fill="#c9d6e6" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+<g fill="#a9c9f1" fill-opacity="1" stroke="#1f6fd1" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
 font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
 >
-<rect x="4" y="12" width="22" height="6"/>
+<polygon fill-rule="evenodd" vector-effect="none" points="3,21.0037 16,28.5093 16,18.5019 3,10.9963 " />
 </g>
 
-<g fill="#c9d6e6" fill-opacity="1" stroke="#1f6fd1" stroke-opacity="1" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+<g fill="#82ade4" fill-opacity="1" stroke="#1f6fd1" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
 font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
 >
-<polyline fill="none" vector-effect="none" points="15,26 15,21 " />
+<polygon fill-rule="evenodd" vector-effect="none" points="29,21.0037 16,28.5093 16,18.5019 29,10.9963 " />
 </g>
 
-<g fill="#1f6fd1" fill-opacity="1" stroke="none" transform="matrix(1,0,0,1,0,0)"
+<g fill="#d6e7fc" fill-opacity="1" stroke="#1f6fd1" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
 font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
 >
-<polygon fill-rule="evenodd" vector-effect="none" points="15,21 17.1574,24.9491 12.8426,24.9491 " />
+<polygon fill-rule="evenodd" vector-effect="none" points="16,3.49074 29,10.9963 16,18.5019 3,10.9963 " />
 </g>
 
-<g fill="#1f6fd1" fill-opacity="1" stroke="#1f6fd1" stroke-opacity="1" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+<g fill="#d6e7fc" fill-opacity="1" stroke="#1f6fd1" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
 font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
 >
-<polyline fill="none" vector-effect="none" points="26,12 30,5 " />
+</g>
+
+<g fill="#adb7c5" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
+>
+<polygon fill-rule="evenodd" vector-effect="none" points="16,5.09193 5.77333,10.9963 5.77333,19.4025 16,13.4981 " />
+</g>
+
+<g fill="#d0d6df" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
+>
+<polygon fill-rule="evenodd" vector-effect="none" points="16,5.09193 26.2267,10.9963 26.2267,19.4025 16,13.4981 " />
+</g>
+
+<g fill="#f1f3f6" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
+>
+<polygon fill-rule="evenodd" vector-effect="none" points="16,13.4981 26.2267,19.4025 16,25.3069 5.77333,19.4025 " />
+</g>
+
+<g fill="#d6e7fc" fill-opacity="1" stroke="#1f6fd1" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
+>
+</g>
+
+<g fill="none" stroke="#1f6fd1" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
+>
+<polygon fill-rule="evenodd" vector-effect="none" points="16,5.09193 26.2267,10.9963 16,16.9007 5.77333,10.9963 " />
 </g>
 </g>
 </svg>

@@ -112,6 +112,26 @@
         <translation>Vertice</translation>
     </message>
     <message>
+        <source>point</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>centre</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>end 1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>end 2</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>middle</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>{name} plane</source>
         <translation>Piano {name}</translation>
     </message>
@@ -152,8 +172,40 @@
         <translation>Linea di schizzo</translation>
     </message>
     <message>
-        <source>Axis of round face</source>
-        <translation>Asse della faccia tonda</translation>
+        <source>Sketch circle</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Cylinder axis</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Face axis</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Radius at this vertex. Expressions and variables work: &apos;#r * 2&apos;. Empty means the default radius. The radius changes smoothly between vertices.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Each pick is one entry. Use the arrows to reorder and ✕ to remove.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>{n} pieces</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Click to select</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Move up</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Move down</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
         <source>Normal of flat face</source>
@@ -206,6 +258,18 @@
     <message>
         <source>Type: {name}</source>
         <translation>Tipo: {name}</translation>
+    </message>
+    <message>
+        <source>Select an edge, a round or flat face, two points or two planes. The axis type is picked from what you select.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>That selection doesn&apos;t fit an axis type. Try an edge, a round or flat face, two points, two planes, or a point and a face.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>No image: upload one first</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
         <source>Each hole is the size of the circle you drew</source>
@@ -358,6 +422,46 @@
         <translation>Annulla (Esc)</translation>
     </message>
     <message>
+        <source>Calibrate</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Click the two ends of a distance you know on the image, then type its real length</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Centre on midpoint</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Move the image so the middle of the line stays where it is</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Snap rotation to line</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Turn the image so the line lies along an axis</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The canvas is not shown yet: fix what the dialog reports first</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Calibrate cancelled</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Click one end of a distance you know on the image</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Calibrated</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Value in {unit}. Expressions, units and variables work: &apos;25/2&apos;, &apos;1 in&apos;, &apos;25 mm&apos;, &apos;#wall * 2&apos;.</source>
         <translation>Valore in {unit}. Sono ammesse espressioni, unità e variabili: &apos;25/2&apos;, &apos;1 in&apos;, &apos;25 mm&apos;, &apos;#wall * 2&apos;.</translation>
     </message>
@@ -368,6 +472,86 @@
     <message>
         <source>Holes go at this sketch&apos;s points and circle centres. You can also just click the sketch.</source>
         <translation>I fori vanno nei punti e nei centri dei cerchi di questo schizzo. Si può anche fare clic sullo schizzo.</translation>
+    </message>
+    <message>
+        <source>{name} (sketch)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The part or sketch the connector belongs to: Assemblies mate it as that part&apos;s or sketch&apos;s own connector. A connector on a face or edge belongs to that element&apos;s part unless you choose another; the origin connector always needs an owner.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Choose a Version of the Document first</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>— choose a Part Studio —</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>{name} (not in this Document)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>This Document has no other Part Studio to derive from.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>{name}  (no longer published)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Tick part {part} first: a connector comes in with its part.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>⚠ Connectors on a part you unticked were unticked too.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>— not placed —</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>{name}  (not defined above this feature)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Put everything this Derived brings in so that its Placement base lands on this Mate connector.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Pick from the list, or click a connector&apos;s axes in the viewport.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Base origin</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>— no Variable Studio in this Document —</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>— choose a Version first —</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>— no Variable Studio in this Version —</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>All variables</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>{name}  (not in the Studio)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Split only as far as the face reaches. Off: the face is extended to cut right through.</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
         <source>Keep both sides</source>
@@ -382,12 +566,60 @@
         <translation>Mantieni l’altro lato (o trascina la freccia)</translation>
     </message>
     <message>
+        <source>Tangency</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Aim the fill along the face beside this edge. Off: Position, the fill meets the edge only.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Position</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>A sketch curve has no face beside it, so the fill meets it at Position only</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>+  Create #{name} = {shown}   (Enter)</source>
         <translation>+  Crea #{name} = {shown}   (Enter)</translation>
     </message>
     <message>
         <source>Add a Variable #{name} just before this feature, set to {shown} (what this box had) — change its value later in the feature list</source>
         <translation>Aggiunge una variabile #{name} subito prima di questa funzione, con valore {shown} (quello di questa casella) — modificabile in seguito nell’elenco delle funzioni</translation>
+    </message>
+    <message>
+        <source>That vertex is not at the end of a selected edge (or an edge tangent to it), so it cannot take a radius. Pick a vertex where a selected edge ends.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>That sketch isn&apos;t a closed shape, so it has no area to use. Close its outline (the inside turns blue) and pick it again.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>That face has no axis: pick a round face, an edge or a sketch line.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Face locked — click the place you want (let go of Shift to unlock)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>must be at most {mx}</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>can&apos;t be zero (a negative value goes the other way)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The boundary has a gap: close it before accepting</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Pick the part or sketch that owns the origin connector</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
         <source>Finish sketch</source>
@@ -408,6 +640,14 @@
     <message>
         <source>Show sketch regions</source>
         <translation>Mostra regioni di schizzo</translation>
+    </message>
+    <message>
+        <source>See through solids while sketching</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Select a plane or a planar face in the graphics area.</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
         <source>Group {i} — trimmed by the groups before it</source>
@@ -546,6 +786,30 @@
         <translation>File BREP</translation>
     </message>
     <message>
+        <source>STL file</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>FreeShape documents, STEP, BREP and STL files</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>STEP files</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>BREP files</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>STL meshes</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>All files</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>{k} day ago</source>
         <translation>{k} giorno fa</translation>
     </message>
@@ -578,6 +842,10 @@
         <translation>File</translation>
     </message>
     <message>
+        <source>Document</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>file not found</source>
         <translation>file non trovato</translation>
     </message>
@@ -594,8 +862,16 @@
         <translation>Creare qualcosa di nuovo, aprire un file FreeShape o importare un modello STEP. Si possono anche trascinare file in qualsiasi punto di questa finestra.</translation>
     </message>
     <message>
-        <source>Drop a .fshape, .fasm, .fdwg or STEP file here</source>
-        <translation>Trascinare qui un file .fshape, .fasm, .fdwg o STEP</translation>
+        <source>Drop a {exts} or STEP file here</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>New Document</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Open Document…</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
         <source>New Part Studio</source>
@@ -718,16 +994,8 @@
         <translation>L’unità in cui le lunghezze di questo documento sono mostrate e digitate. Un numero da solo è in questa unità; &apos;25 mm&apos; o &apos;1 in&apos; funzionano sempre.</translation>
     </message>
     <message>
-        <source>⌂  Home</source>
-        <translation>⌂  Home</translation>
-    </message>
-    <message>
         <source>Home — new projects and recent files</source>
         <translation>Home — nuovi progetti e file recenti</translation>
-    </message>
-    <message>
-        <source>☰  Document</source>
-        <translation>☰  Documento</translation>
     </message>
     <message>
         <source>View</source>
@@ -822,6 +1090,42 @@
         <translation>Trascina destro: ruota · Trascina centrale: sposta · Rotella: zoom</translation>
     </message>
     <message>
+        <source>Variables</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Clicks and hover go through Context bodies to the part you are editing; a Context body is still picked where nothing of the part lies under the cursor. Select other lists everything.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Axes</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Search tools</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Help: all mouse and keyboard shortcuts, updates, About</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Bring parts and sketches from another Part Studio of this Document into this one; they follow the source when it changes.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Feature</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Compare Versions</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>What changed between two Versions of this Document, or since one: the features added, removed and changed in each Part Studio.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>{name} view</source>
         <translation>Vista: {name}</translation>
     </message>
@@ -838,6 +1142,10 @@
         <translation>Visualizzazione delle parti: {mode}.</translation>
     </message>
     <message>
+        <source>{name} — sketch tool.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Sketch</source>
         <translation>Schizzo</translation>
     </message>
@@ -848,6 +1156,18 @@
     <message>
         <source>{name} mate</source>
         <translation>Accoppiamento {name}</translation>
+    </message>
+    <message>
+        <source>{label} relation — {help}</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Both sides</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Offset to both sides of the line, arc or chain at once</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
         <source>✓  Finish sketch</source>
@@ -888,6 +1208,10 @@
     <message>
         <source>Parts ({n})</source>
         <translation>Parti ({n})</translation>
+    </message>
+    <message>
+        <source> · Surfaces ({n})</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
         <source>Features ({n})</source>
@@ -982,8 +1306,96 @@
         <translation>Home</translation>
     </message>
     <message>
+        <source>FreeShape opens {exts} documents, and STEP, BREP and STL files.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>No recent documents</source>
         <translation>Nessun documento recente</translation>
+    </message>
+    <message>
+        <source>Take over</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Edit this Document here instead. The other program stops being able to save.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Editing, saving and Versions are off.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>New Workspace from a version…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Workspaces are unavailable: {problem}</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Workspaces</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Merge another Workspace into “{name}”…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Merge another Workspace…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Workspace: a line of work in this Document</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Unavailable: {why}</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>{n} Document warnings:</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>1 Document warning:</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Merge “{theirs}” into “{ours}”</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Merge Workspace “{theirs}” into “{ours}”.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>from “{name}”</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>from both</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Taken without asking:</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Changed in both Workspaces — choose which to keep:</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Merge</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Can&apos;t merge yet:</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Ready to merge.</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
         <source>Collapse</source>
@@ -1046,6 +1458,10 @@
         <translation>Incolla dopo questa</translation>
     </message>
     <message>
+        <source>Update context</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Hide {n} items</source>
         <translation>Nascondi {n} elementi</translation>
     </message>
@@ -1056,6 +1472,14 @@
     <message>
         <source>New sketch on plane</source>
         <translation>Nuovo schizzo sul piano</translation>
+    </message>
+    <message>
+        <source>Export {n} sketches as DXF…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Export DXF…</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
         <source>Unsuppress</source>
@@ -1094,6 +1518,10 @@
         <translation>Elimina</translation>
     </message>
     <message>
+        <source>Mate connector at origin</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Isolate {n} parts</source>
         <translation>Isola {n} parti</translation>
     </message>
@@ -1120,6 +1548,10 @@
     <message>
         <source>Change colour…</source>
         <translation>Cambia colore…</translation>
+    </message>
+    <message>
+        <source>Material…</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
         <source>Isolate</source>
@@ -1166,6 +1598,10 @@
         <translation>Esporta BREP…</translation>
     </message>
     <message>
+        <source>Delete part…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Hide {n} parts</source>
         <translation>Nascondi {n} parti</translation>
     </message>
@@ -1184,6 +1620,30 @@
     <message>
         <source>Select all</source>
         <translation>Seleziona tutto</translation>
+    </message>
+    <message>
+        <source>Hide context</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Show context</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Hide context instances</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Hide context instance</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Shape info</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Other material…</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
         <source>Make driving</source>
@@ -1230,6 +1690,10 @@
         <translation>Nascondi piano</translation>
     </message>
     <message>
+        <source>Hide axis</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Show all parts</source>
         <translation>Mostra tutte le parti</translation>
     </message>
@@ -1250,6 +1714,26 @@
         <translation>Predefinito: {unit}</translation>
     </message>
     <message>
+        <source>Document “{name}”</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The tabs up to the first “{badge}” one are this Document&apos;s</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Part Studio “{name}” isn&apos;t open</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>A Part Studio can&apos;t derive from itself (directly or round a loop)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Open (or make) the other Part Studio first — derived parts come from another Part Studio tab or file.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Derived parts</source>
         <translation>Parti derivate</translation>
     </message>
@@ -1266,24 +1750,36 @@
         <translation>Parti (nessuna scelta = tutte):</translation>
     </message>
     <message>
+        <source>Derived from </source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Duplicate</source>
         <translation>Duplica</translation>
     </message>
     <message>
-        <source>STL resolution</source>
-        <translation>Risoluzione STL</translation>
+        <source>STEP, BREP or STL files</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>Resolution</source>
-        <translation>Risoluzione</translation>
+        <source>Couldn&apos;t import {name}:</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>Deviation (distance from the true surface)</source>
-        <translation>Deviazione (distanza dalla superficie reale)</translation>
+        <source>Import cancelled</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>Angle (between neighbouring facets)</source>
-        <translation>Angolo (tra faccette vicine)</translation>
+        <source>Exported {path}</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>left out 1 surface body: meshes need a solid</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>left out {n} surface bodies: meshes need a solid</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
         <source>Copied {n} sketch item(s) — Ctrl+V pastes them, following the mouse</source>
@@ -1329,6 +1825,18 @@
     <message>
         <source>Rollback bar — drag to roll the model back</source>
         <translation>Barra di ripristino — trascinarla per tornare indietro nel modello</translation>
+    </message>
+    <message>
+        <source>Recovered: a reference in this feature has no element name, so it was matched by its shape and may point at the wrong element. Re-select it to store its name.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Context {status}: use Update context to recapture it from the Assembly</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The Assembly or instance this Context came from is missing</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
         <source>Default geometry</source>
@@ -1387,6 +1895,22 @@
         <translation>Creata dalla funzione in modifica</translation>
     </message>
     <message>
+        <source>Context body of {name}</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>its Context</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>hidden</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>the whole Context is hidden</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
         <source>Features</source>
         <translation>Funzioni</translation>
     </message>
@@ -1405,6 +1929,22 @@
     <message>
         <source>Hide all parts</source>
         <translation>Nascondi tutte le parti</translation>
+    </message>
+    <message>
+        <source>Loose file</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Dependencies</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Uses</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Used by</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
         <source>Section view</source>
@@ -1963,28 +2503,12 @@
         <translation>Configurazioni — dimensioni / versioni di questa parte da una tabella di valori delle variabili</translation>
     </message>
     <message>
-        <source>Derived — bring parts from another Part Studio, kept linked</source>
-        <translation>Derivata — portare parti da un altro Part Studio, collegate</translation>
-    </message>
-    <message>
-        <source>Version history — versions of this Part Studio and what changed between them</source>
-        <translation>Cronologia versioni — le versioni di questo Part Studio e cosa è cambiato tra loro</translation>
-    </message>
-    <message>
         <source>Plugins — features and commands added by Python plugins</source>
         <translation>Plugin — funzioni e comandi aggiunti da plugin Python</translation>
     </message>
     <message>
         <source>Import STEP / STL (opens in a new tab)</source>
         <translation>Importa STEP / STL (si apre in una nuova scheda)</translation>
-    </message>
-    <message>
-        <source>Export STEP / STL / BREP</source>
-        <translation>Esporta STEP / STL / BREP</translation>
-    </message>
-    <message>
-        <source>Section view (Ctrl+Shift+X) — select a face or plane first to cut there</source>
-        <translation>Vista in sezione (Ctrl+Shift+X) — selezionare prima una faccia o un piano per tagliare lì</translation>
     </message>
     <message>
         <source>Zoom to fit (F)</source>
@@ -2007,14 +2531,6 @@
         <translation>Fissa / sblocca le parti selezionate</translation>
     </message>
     <message>
-        <source>Interference check — show where parts overlap</source>
-        <translation>Controllo interferenze — mostra dove le parti si sovrappongono</translation>
-    </message>
-    <message>
-        <source>Relation — gear, rack and pinion, or screw: link mates&apos; motions</source>
-        <translation>Relazione — ingranaggio, pignone e cremagliera o vite: collegare i movimenti degli accoppiamenti</translation>
-    </message>
-    <message>
         <source>Linear pattern of the selected parts</source>
         <translation>Serie lineare delle parti selezionate</translation>
     </message>
@@ -2033,10 +2549,6 @@
     <message>
         <source>Export the assembly (STEP keeps the parts, names and colours)</source>
         <translation>Esporta l’assieme (STEP mantiene parti, nomi e colori)</translation>
-    </message>
-    <message>
-        <source>Section view (Ctrl+Shift+X)</source>
-        <translation>Vista in sezione (Ctrl+Shift+X)</translation>
     </message>
     <message>
         <source>Insert view — front, top, side, isometric …</source>
@@ -2099,20 +2611,8 @@
         <translation>Linea dal punto medio — fare clic sul centro, poi su un’estremità</translation>
     </message>
     <message>
-        <source>Corner rectangle (R)</source>
-        <translation>Rettangolo da angoli (R)</translation>
-    </message>
-    <message>
-        <source>Center rectangle</source>
-        <translation>Rettangolo dal centro</translation>
-    </message>
-    <message>
         <source>Aligned rectangle — two corners for one side, then the width</source>
         <translation>Rettangolo allineato — due angoli per un lato, poi la larghezza</translation>
-    </message>
-    <message>
-        <source>Inscribed polygon (Shift+X) — corners on a circle; type the number of sides (6 to start: a hexagon)</source>
-        <translation>Poligono inscritto (Shift+X) — vertici su un cerchio; digitare il numero di lati (6 all’inizio: un esagono)</translation>
     </message>
     <message>
         <source>Circumscribed polygon — sides touch a circle (size across flats); type the number of sides</source>
@@ -2155,10 +2655,6 @@
         <translation>Spline a punti di controllo — i punti attirano la curva (stile Bézier)</translation>
     </message>
     <message>
-        <source>Point (P or Shift+S)</source>
-        <translation>Punto (P / Shift+S)</translation>
-    </message>
-    <message>
         <source>Text</source>
         <translation>Testo</translation>
     </message>
@@ -2185,10 +2681,6 @@
     <message>
         <source>Slot — two end centres, then the width</source>
         <translation>Asola — i due centri delle estremità, poi la larghezza</translation>
-    </message>
-    <message>
-        <source>Mirror — select geometry, then the mirror line</source>
-        <translation>Specchio — selezionare la geometria, poi la linea di simmetria</translation>
     </message>
     <message>
         <source>Transform — select geometry, then move and turn it</source>
@@ -2607,10 +3099,6 @@
         <translation>Connettore di accoppiamento</translation>
     </message>
     <message>
-        <source>A frame (origin and X / Y / Z) on a face, edge or vertex; Shift moves it between the points of the face.</source>
-        <translation>Un sistema di assi (origine e X / Y / Z) su una faccia, uno spigolo o un vertice; Shift lo sposta tra i punti della faccia.</translation>
-    </message>
-    <message>
         <source>Variable</source>
         <translation>Variabile</translation>
     </message>
@@ -2621,10 +3109,6 @@
     <message>
         <source>Derived</source>
         <translation>Derivata</translation>
-    </message>
-    <message>
-        <source>Bring parts from another Part Studio, kept linked.</source>
-        <translation>Portare parti da un altro Part Studio, collegate.</translation>
     </message>
     <message>
         <source>Configurations</source>
@@ -2645,10 +3129,6 @@
     <message>
         <source>Export</source>
         <translation>Esporta</translation>
-    </message>
-    <message>
-        <source>Export the model as STEP or STL.</source>
-        <translation>Esportare il modello come STEP o STL.</translation>
     </message>
     <message>
         <source>Save image</source>
@@ -2677,10 +3157,6 @@
     <message>
         <source>Redo what was undone (Ctrl+Y).</source>
         <translation>Ripetere ciò che è stato annullato (Ctrl+Y).</translation>
-    </message>
-    <message>
-        <source>Cut the model open with a plane to see inside (Ctrl+Shift+X).</source>
-        <translation>Tagliare il modello con un piano per vedere l’interno (Ctrl+Shift+X).</translation>
     </message>
     <message>
         <source>Fit the whole model in the view (F).</source>
@@ -2775,52 +3251,12 @@
         <translation>ad es. Material</translation>
     </message>
     <message>
-        <source>Removes fillets, chamfers, bosses and holes from an imported part.</source>
-        <translation>Rimuove raccordi, smussi, sporgenze e fori da una parte importata.</translation>
-    </message>
-    <message>
-        <source>Covers the opening with a flat face.</source>
-        <translation>Copre l’apertura con una faccia piana.</translation>
-    </message>
-    <message>
-        <source>The part becomes an open shell.</source>
-        <translation>La parte diventa un guscio aperto.</translation>
-    </message>
-    <message>
         <source>Pick one or more: each divides the faces where it crosses them; the part stays one part.</source>
         <translation>Sceglierne uno o più: ciascuno divide le facce che attraversa; la parte resta una sola.</translation>
     </message>
     <message>
         <source>Pick one or more: each cuts right through. Untick “Keep both sides” to keep only the side its arrow points to.</source>
         <translation>Sceglierne uno o più: ciascuno taglia da parte a parte. Deselezionare «Mantieni entrambi i lati» per tenere solo il lato indicato dalla freccia.</translation>
-    </message>
-    <message>
-        <source>A solid part gives the spaces inside it.</source>
-        <translation>Una parte piena fornisce gli spazi al suo interno.</translation>
-    </message>
-    <message>
-        <source>Tangent: edges of a surface body are met smoothly; sketch curves and edges between two faces are just met.</source>
-        <translation>Tangente: con gli spigoli di un corpo di superficie l’unione è liscia; con curve di schizzo e spigoli tra due facce c’è solo contatto.</translation>
-    </message>
-    <message>
-        <source>One part whose solids share the faces where they touch (a conformal mesh across them). Right-click the part ▸ Shape info to see the counts. Export as BREP to keep the shared faces (FreeShape&apos;s STEP export doesn&apos;t keep them yet).</source>
-        <translation>Una parte i cui solidi condividono le facce a contatto (una mesh conforme attraverso di esse). Clic destro sulla parte ▸ Info forma per vedere i conteggi. Esportare come BREP per mantenere le facce condivise (l’esportazione STEP di FreeShape non le mantiene ancora).</translation>
-    </message>
-    <message>
-        <source>One part holding the solids as they are; touching faces are not shared.</source>
-        <translation>Una parte che contiene i solidi così come sono; le facce a contatto non sono condivise.</translation>
-    </message>
-    <message>
-        <source>Each solid becomes a part of its own — e.g. a compound back into its solids.</source>
-        <translation>Ogni solido diventa una parte a sé — ad es. un composto di nuovo nei suoi solidi.</translation>
-    </message>
-    <message>
-        <source>Each face becomes a surface part.</source>
-        <translation>Ogni faccia diventa una parte di superficie.</translation>
-    </message>
-    <message>
-        <source>Each edge becomes a curve part.</source>
-        <translation>Ogni spigolo diventa una parte curva.</translation>
     </message>
     <message>
         <source>centimetre</source>
@@ -2869,10 +3305,6 @@
     <message>
         <source>Mid plane</source>
         <translation>Piano medio</translation>
-    </message>
-    <message>
-        <source>Curve + point</source>
-        <translation>Curva + punto</translation>
     </message>
     <message>
         <source>Tangent</source>
@@ -3061,10 +3493,6 @@
     <message>
         <source>Select two lines (or a line and a curve: at right angles to it)</source>
         <translation>Selezionare due linee (o una linea e una curva: ad angolo retto con essa)</translation>
-    </message>
-    <message>
-        <source>Select a line and a circle, arc or ellipse: the line meets it at right angles</source>
-        <translation>Selezionare una linea e un cerchio, un arco o un’ellisse: la linea li incontra ad angolo retto</translation>
     </message>
     <message>
         <source>Select a line and an arc/circle, or two arcs/circles</source>
@@ -3319,10 +3747,6 @@
         <translation>Colora ogni parte in modo diverso</translation>
     </message>
     <message>
-        <source>Sketch curves and edges</source>
-        <translation>Curve di schizzo e spigoli</translation>
-    </message>
-    <message>
         <source>Wall goes</source>
         <translation>Posizione della parete</translation>
     </message>
@@ -3483,10 +3907,6 @@
         <translation>Facce e regioni di schizzo da rivoluzionare</translation>
     </message>
     <message>
-        <source>Revolve axis (sketch line, edge or round face)</source>
-        <translation>Asse di rivoluzione (linea di schizzo, spigolo o faccia tonda)</translation>
-    </message>
-    <message>
         <source>…or world axis / mate connector</source>
         <translation>…o asse globale / connettore di accoppiamento</translation>
     </message>
@@ -3571,10 +3991,6 @@
         <translation>Seconda distanza</translation>
     </message>
     <message>
-        <source>Flip sides</source>
-        <translation>Scambia i lati</translation>
-    </message>
-    <message>
         <source>Faces to remove</source>
         <translation>Facce da rimuovere</translation>
     </message>
@@ -3623,10 +4039,6 @@
         <translation>Tipo di piano</translation>
     </message>
     <message>
-        <source>Planes, faces, edges and vertices</source>
-        <translation>Piani, facce, spigoli e vertici</translation>
-    </message>
-    <message>
         <source>Offset distance</source>
         <translation>Distanza di offset</translation>
     </message>
@@ -3671,20 +4083,12 @@
         <translation>Seconda direzione</translation>
     </message>
     <message>
-        <source>Second direction (edge, sketch line, face or plane)</source>
-        <translation>Seconda direzione (spigolo, linea di schizzo, faccia o piano)</translation>
-    </message>
-    <message>
         <source>Second instance count</source>
         <translation>Secondo numero di istanze</translation>
     </message>
     <message>
         <source>Opposite second direction</source>
         <translation>Seconda direzione opposta</translation>
-    </message>
-    <message>
-        <source>Axis of pattern (edge, sketch line or round face)</source>
-        <translation>Asse della serie (spigolo, linea di schizzo o faccia tonda)</translation>
     </message>
     <message>
         <source>Path to pattern along (sketch curves or edges)</source>
@@ -3771,10 +4175,6 @@
         <translation>Mantieni l’orientamento del profilo</translation>
     </message>
     <message>
-        <source>Lock to a direction</source>
-        <translation>Blocca su una direzione</translation>
-    </message>
-    <message>
         <source>Lock to faces</source>
         <translation>Blocca su facce</translation>
     </message>
@@ -3795,36 +4195,12 @@
         <translation>Curva guida</translation>
     </message>
     <message>
-        <source>Profiles — pick them in order (regions, faces, curves; a point first or last)</source>
-        <translation>Profili — sceglierli in ordine (regioni, facce, curve; un punto per primo o per ultimo)</translation>
-    </message>
-    <message>
         <source>Straight sides (ruled)</source>
         <translation>Lati rettilinei (rigata)</translation>
     </message>
     <message>
-        <source>Start condition</source>
-        <translation>Condizione iniziale</translation>
-    </message>
-    <message>
-        <source>Default</source>
-        <translation>Predefinito</translation>
-    </message>
-    <message>
         <source>Normal to profile</source>
         <translation>Normale al profilo</translation>
-    </message>
-    <message>
-        <source>Start magnitude</source>
-        <translation>Intensità iniziale</translation>
-    </message>
-    <message>
-        <source>End condition</source>
-        <translation>Condizione finale</translation>
-    </message>
-    <message>
-        <source>End magnitude</source>
-        <translation>Intensità finale</translation>
     </message>
     <message>
         <source>Path to loft along (optional)</source>
@@ -3849,10 +4225,6 @@
     <message>
         <source>Faces to split</source>
         <translation>Facce da dividere</translation>
-    </message>
-    <message>
-        <source>Split with: planes, faces, surfaces or sketch curves</source>
-        <translation>Dividi con: piani, facce, superfici o curve di schizzo</translation>
     </message>
     <message>
         <source>Trim to face boundaries</source>
@@ -3911,10 +4283,6 @@
         <translation>Sposta Z</translation>
     </message>
     <message>
-        <source>Line, direction or axis (edge, sketch line or round face)</source>
-        <translation>Linea, direzione o asse (spigolo, linea di schizzo o faccia tonda)</translation>
-    </message>
-    <message>
         <source>Line, or point to move from (edge, sketch line or vertex)</source>
         <translation>Linea, o punto di partenza (spigolo, linea di schizzo o vertice)</translation>
     </message>
@@ -3941,38 +4309,6 @@
     <message>
         <source>Keep the original (make a copy)</source>
         <translation>Mantieni l’originale (crea una copia)</translation>
-    </message>
-    <message>
-        <source>On a face, edge or vertex (none: the origin)</source>
-        <translation>Su una faccia, uno spigolo o un vertice (nessuno: l’origine)</translation>
-    </message>
-    <message>
-        <source>Flip the Z axis</source>
-        <translation>Inverti l’asse Z</translation>
-    </message>
-    <message>
-        <source>Turn about Z</source>
-        <translation>Ruota attorno a Z</translation>
-    </message>
-    <message>
-        <source>Move along X</source>
-        <translation>Sposta lungo X</translation>
-    </message>
-    <message>
-        <source>Move along Y</source>
-        <translation>Sposta lungo Y</translation>
-    </message>
-    <message>
-        <source>Move along Z</source>
-        <translation>Sposta lungo Z</translation>
-    </message>
-    <message>
-        <source>Align Z (main axis) with — edge, axis, face or plane</source>
-        <translation>Allinea Z (asse principale) a — spigolo, asse, faccia o piano</translation>
-    </message>
-    <message>
-        <source>Align X (secondary axis) with — edge, axis, face or plane</source>
-        <translation>Allinea X (asse secondario) a — spigolo, asse, faccia o piano</translation>
     </message>
     <message>
         <source>Round faces to thread (holes or shafts)</source>
@@ -4067,38 +4403,6 @@
         <translation>Smusso d’imbocco alle estremità aperte</translation>
     </message>
     <message>
-        <source>Surfaces and faces to thicken</source>
-        <translation>Superfici e facce da ispessire</translation>
-    </message>
-    <message>
-        <source>Thickness goes</source>
-        <translation>Verso dello spessore</translation>
-    </message>
-    <message>
-        <source>Parts, surfaces, faces and planes that close off a space</source>
-        <translation>Parti, superfici, facce e piani che chiudono uno spazio</translation>
-    </message>
-    <message>
-        <source>Edges and sketch curves around the area (a closed loop)</source>
-        <translation>Spigoli e curve di schizzo attorno all’area (contorno chiuso)</translation>
-    </message>
-    <message>
-        <source>Meets the surfaces around it</source>
-        <translation>Unione con le superfici circostanti</translation>
-    </message>
-    <message>
-        <source>Position (just meets them)</source>
-        <translation>Posizione (solo contatto)</translation>
-    </message>
-    <message>
-        <source>Tangent (smoothly)</source>
-        <translation>Tangente (liscia)</translation>
-    </message>
-    <message>
-        <source>Points it must pass through (optional)</source>
-        <translation>Punti per cui deve passare (facoltativo)</translation>
-    </message>
-    <message>
         <source>Points it goes through</source>
         <translation>Punti per cui passa</translation>
     </message>
@@ -4109,26 +4413,6 @@
     <message>
         <source>Tolerance (furthest a point may be)</source>
         <translation>Tolleranza (distanza massima di un punto)</translation>
-    </message>
-    <message>
-        <source>Sketch lines for the rib</source>
-        <translation>Linee di schizzo per la nervatura</translation>
-    </message>
-    <message>
-        <source>Parts to grow out to (none: all)</source>
-        <translation>Parti da raggiungere (nessuna: tutte)</translation>
-    </message>
-    <message>
-        <source>Rib grows</source>
-        <translation>Verso della nervatura</translation>
-    </message>
-    <message>
-        <source>Parallel to the sketch plane</source>
-        <translation>Parallela al piano dello schizzo</translation>
-    </message>
-    <message>
-        <source>Normal to the sketch plane</source>
-        <translation>Normale al piano dello schizzo</translation>
     </message>
     <message>
         <source>Parts to delete</source>
@@ -4505,6 +4789,674 @@
     <message>
         <source>None</source>
         <translation>Nessuno</translation>
+    </message>
+    <message>
+        <source>New Document folder…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Open Document folder…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Open Document archive…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Add files to Document…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Save Document archive…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Insert canvas…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Component library…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Export DXF (selected sketches / flat faces)…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Add relation (Assembly)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Select through context</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Boundary surface — a surface through U and V curves</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Variable Studio reference — use the variables of a Variable Studio tab</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Derived — parts and sketches from another Part Studio of this Document</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Compare Versions — what changed between two Versions of this Document</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Canvas — place a PNG or JPEG image on a plane or flat face, to sketch over</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Export STEP / STL / 3MF / OBJ / BREP</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Section view (Shift+X) — select a face or plane first to cut there</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Interference detection — show where parts overlap</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Group the selected parts so they move as one body</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Section view (Shift+X)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Corner rectangle (G)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Center rectangle (R)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Inscribed polygon — corners on a circle; type the number of sides (6 to start: a hexagon)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Point (Shift+S)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Mirror — select the mirror line, then the entities to mirror</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Insert DXF or SVG — put a drawing or logo file into this sketch, with its size and layers</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Boundary surface</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>A surface through curves in a U direction and, optionally, a V direction. V curves need OpenCascade 8.0.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Variable fillet</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Round off edges with a radius that changes from vertex to vertex.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Turn surfaces or faces into a solid of a set thickness, on one or both sides or about the middle. Picking a solid&apos;s face adds to it; picking a surface makes a new part.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Make a solid from surfaces, faces and planes that surround a volume. The surfaces are used up unless you keep them.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Make a surface across a closed ring of edges or sketch curves, to patch or cap a hole. Each edge can take Tangency; guide points pull the surface through them.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Remove the selected parts from the model from this point on.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Make a construction axis: through an edge, a cylinder, two points or two planes, or perpendicular to a face.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>A frame (origin and X / Y / Z) on a face, edge or vertex; Shift moves it between the points of the face. Assemblies and Derived can mate to it.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Recapture the selected Context feature from its Assembly, so the neighbouring parts match the Assembly again.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Variable Studio reference</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Use the variables of a Variable Studio tab of this Document: all of them or the ones you tick.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>New folder</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Put the features selected in the feature list into a folder.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Nest for cutting</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Lay several flat patterns out on stock sheets and export one DXF.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Insert canvas</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Place a PNG or JPEG image on a plane or flat face, to sketch over.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Component library</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Search a folder of STEP parts, see their previews and insert one.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Export the model as STEP, STL, 3MF, OBJ or BREP.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Export DXF</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Export the selected sketches and flat faces as a DXF for laser cutting, with the layers and colours of the profile you choose (e.g. K40 Whisperer).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Hide planes and sketches</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Hide every plane and sketch, or show them all again if they&apos;re all hidden. (Shift+P hides planes, axes and mate connectors.)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Give each part a different colour; again for a different set.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Cut the model open with a plane to see inside (Shift+X).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Show or hide planes</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Show or hide the default planes and the planes you made (P).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Show or hide construction geometry</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Show or hide planes, axes and mate connectors together (Shift+P).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Show or hide mate connectors</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Show or hide the mate connectors (K).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Show or hide sketches</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Hide every sketch, or show them all when none is showing (Shift+H).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Hide the selected parts, sketches, planes and axes (Y).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Hide every part but the selected ones (Shift+I).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Show every hidden part (Shift+Y).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Make transparent</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Make the selected parts see-through, or solid again (Shift+T).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Hide every body of a Context (the selected one, or all of them); again to show it.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Clicks go through Context bodies to the part you are editing (on by default); tick or untick it.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Undo the last sketch change (Ctrl+Z).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Construction</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Turn the selected geometry into construction geometry, or back (Q).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Delete selected</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Delete the selected sketch geometry (Del).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Turn the view to look straight at the sketch plane (N).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Save the sketch and leave sketch mode.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Create a Part Studio tab (Ctrl+N).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Create an Assembly tab (Ctrl+Shift+N).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>New Drawing</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Create a Drawing tab.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Import STEP</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Open a STEP file in a new tab.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Save this tab (Ctrl+S).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Save as</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Save this tab under a new name (Ctrl+Shift+S).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>List the keyboard shortcuts.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Go to assembly</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Switch to the Assembly this Part Studio&apos;s Context was captured from.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Constraint</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Context</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Canvas</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Curve point</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Pin slot</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>A pin in a slot: slides along the first connector&apos;s X axis and rotates about Z</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Keeps the two Z axes parallel; the part moves and turns freely otherwise</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Select a line and an arc/circle: the line passes through the curve&apos;s centre</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Sketch curves to extrude</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Thickness 1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Thickness 2</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Flip wall</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Draft the other way</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Merge scope (empty = every part it touches)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Sketch curves to revolve</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Revolve axis (axis, sketch line, edge or round face)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Constant radius</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Variable radius</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Vertices (a radius at each)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Distance 2</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Flip (swap the faces)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Surface parts and faces to thicken</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Surface parts, faces and planes that surround a volume</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Edges and sketch curves around the hole</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Guide points the fill passes through (optional)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Plane or face</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Width</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Rotation</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Opacity</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Keep aspect ratio</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Flip horizontally</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Flip vertically</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Selectable</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Axis type</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Through edge</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Through cylinder / cone / torus</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Through two points</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Two planes</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Perpendicular to face through point</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Perpendicular to face at centre</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Perpendicular to face at click</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Parallel to line through point</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Mate connector axis</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Edges, faces, points, planes, axes and connectors</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Connector axis</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Planes, faces, edges, axes, sketch curves and points</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Direction (axis, edge, sketch line, face or plane)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Second direction (axis, edge, sketch line, face or plane)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Axis of pattern (axis, edge, sketch line or round face)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Sketch curves to sweep (open or closed)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Lock to a picked direction</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Lock to a world axis</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Direction (axis, edge or sketch line)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Sketch curves for the rib (an open chain of lines and arcs)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Part for the rib</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Profiles — pick them in order (regions, faces, curves; a vertex or a sketch point may be the first or the last)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Sketch curves or edges to loft through — pick them in order</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Start profile condition</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Tangent to profile</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Match tangent</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Magnitude</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Adjacent faces</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>End profile condition</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Guides and continuity</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Closed (the last profile joins the first)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Guides — one pick is one guide (sketch curves or an edge)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>U direction profiles — pick sketch curves or edges in order</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>V direction profiles (optional; two or more, each touching every U curve)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Split with — planes, faces, sketch curves or surfaces</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Line, direction or axis (axis, edge, sketch line or round face)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Scale about (vertex, default the origin)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Name</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>e.g. Hinge pin</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Face, edge or sketch geometry (hover for snap points)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Owner part</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Flip (reverse the Z axis)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Variable Studio</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Location</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Placement base</source>
+        <translation type="unfinished"></translation>
     </message>
     <message>
         <source>Hex nut</source>

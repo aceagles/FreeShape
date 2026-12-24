@@ -7,10 +7,58 @@
 </defs>
 <g fill="none" stroke="black" stroke-width="1" fill-rule="evenodd" stroke-linecap="square" stroke-linejoin="bevel" >
 
-<g fill="#c9d6e6" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+<g fill="#d0d6df" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
 font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
 >
-<polygon fill-rule="evenodd" vector-effect="none" points="2,24 12,24 18,12 30,12 30,15 20,15 14,27 2,27 " />
+<polygon fill-rule="evenodd" vector-effect="none" points="3,18.2075 9.11765,21.7395 9.11765,19.532 3,16 " />
+</g>
+
+<g fill="#adb7c5" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
+>
+<polygon fill-rule="evenodd" vector-effect="none" points="19.8235,15.5585 9.11765,21.7395 9.11765,19.532 19.8235,13.351 " />
+</g>
+
+<g fill="#f1f3f6" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
+>
+<polygon fill-rule="evenodd" vector-effect="none" points="13.7059,9.81896 19.8235,13.351 9.11765,19.532 3,16 " />
+</g>
+
+<g fill="#a9c9f1" fill-opacity="1" stroke="#1f6fd1" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
+>
+<polygon fill-rule="evenodd" vector-effect="none" points="9.11765,21.7395 11.0294,22.8433 11.0294,15.7792 9.11765,14.6755 " />
+</g>
+
+<g fill="#82ade4" fill-opacity="1" stroke="#1f6fd1" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
+>
+<polygon fill-rule="evenodd" vector-effect="none" points="21.7353,16.6623 11.0294,22.8433 11.0294,15.7792 21.7353,9.5982 " />
+</g>
+
+<g fill="#d6e7fc" fill-opacity="1" stroke="#1f6fd1" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
+>
+<polygon fill-rule="evenodd" vector-effect="none" points="19.8235,8.49445 21.7353,9.5982 11.0294,15.7792 9.11765,14.6755 " />
+</g>
+
+<g fill="#d0d6df" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
+>
+<polygon fill-rule="evenodd" vector-effect="none" points="11.0294,17.9868 18.2941,22.181 18.2941,19.9735 11.0294,15.7792 " />
+</g>
+
+<g fill="#adb7c5" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
+>
+<polygon fill-rule="evenodd" vector-effect="none" points="29,16 18.2941,22.181 18.2941,19.9735 29,13.7925 " />
+</g>
+
+<g fill="#f1f3f6" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
+>
+<polygon fill-rule="evenodd" vector-effect="none" points="21.7353,9.5982 29,13.7925 18.2941,19.9735 11.0294,15.7792 " />
 </g>
 </g>
 </svg>

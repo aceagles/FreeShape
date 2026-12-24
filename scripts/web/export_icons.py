@@ -30,6 +30,9 @@ TOOLS = (
     "undo", "redo", "variable", "variable_studio_ref", "configs", "derived", "history", "plugin",
     "flat", "flat_dxf", "nest", "mate_connector", "import", "canvas", "export", "section", "interference", "fit",
     "iso",
+    # feature types upstream 3.4 made startable (dialog_schema startable_feature_types); no strip lists them yet
+    "curve_pattern", "point_pattern", "helix", "compound", "explode_part", "bounding_box", "measure_value",
+    "constrained_surface",
     # the Assembly toolbar (web/src/assembly/strip.ts)
     "insert", "m_fastened", "m_revolute", "m_slider", "m_cylindrical", "m_planar", "m_pin_slot", "m_parallel", "m_ball",
     "r_linear", "r_gear", "r_rack_pinion", "r_screw", "group", "bom", "explode",

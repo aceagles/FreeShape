@@ -126,11 +126,12 @@ def test_the_window_in_japanese(app):
     from PySide6.QtWidgets import QLabel
     from freeshape.ui import dialogs as D, shortcut_menu as S
     from freeshape.ui.palette import search_commands
+    from freeshape.features import FRONT_DOORS
     from test_nav import _window
     i18n.install(app, "ja")
     _app, w, _vp = _window()
     try:
-        assert w.act_planes.text() == "平面を表示"
+        assert w.act_planes.text().split("\t")[0] == "平面を表示"    # (the fork adds its key after a tab: "\tP")
         studio = {c["id"]: c for c in S.commands(w, "studio")}
         assert studio["fillet"]["label"] == "フィレット" and studio["fillet"]["key"] == "Shift+F"
         assert "line_mid" in {c["id"] for c in S.commands(w, "sketch")}
@@ -139,7 +140,8 @@ def test_the_window_in_japanese(app):
         for ftype in D.SCHEMAS:
             w.start_feature(ftype)
             app.processEvents()
-            assert w.dialog is not None and w.dialog.ftype == ftype
+            made = FRONT_DOORS.get(ftype, (ftype,))[0]              # (the fork's Boundary surface opens a loft)
+            assert w.dialog is not None and w.dialog.ftype == made
             w.dialog.reject()
             app.processEvents()
         w.start_feature("extrude")

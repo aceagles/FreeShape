@@ -1,5 +1,6 @@
 # Builds a Debian / Ubuntu package (.deb) of any released FreeShape version and attaches it to that release.
-#   Actions tab → "Debian package" → Run workflow → type the release tag (e.g. v3.0.0).
+#   Actions tab → "Debian package" → Run workflow → type the release tag (e.g. v3.4.0-fork.1).
+# A fork tag v<version>-fork.<n> gives the package version <version>+fork.<n>, the same as mac.yml does.
 # The packaging script comes from this branch, the FreeShape code from the tag — so a release made before the
 # .deb existed can still get one. (New releases also get a .deb from the Linux job in mac.yml.)
 name: Debian package
@@ -8,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to package (e.g. v3.0.0)"
+        description: "Release tag to package (e.g. v3.4.0-fork.1)"
         required: true
-        default: "v3.4.0"
+        default: "v3.4.0-fork.1"
 
 permissions:
   contents: write
@@ -44,7 +45,12 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r src/requirements.txt pyinstaller
       - name: Build the .deb
-        run: PYTHON=python bash ci/packaging/linux/build_deb.sh src
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          # v3.4.0-fork.1 -> 3.4.0+fork.1: a Debian version sorts "-" as a packaging revision, "+" as part of the version
+          export FREESHAPE_DEB_VERSION="$(echo "${TAG#v}" | sed 's/-fork\./+fork./')"
+          PYTHON=python bash ci/packaging/linux/build_deb.sh src
       - name: Install it and check FreeShape starts
         run: |
           sudo apt-get install -y ./src/dist/freeshape_*_amd64.deb

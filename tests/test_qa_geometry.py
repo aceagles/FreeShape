@@ -193,9 +193,7 @@ def test_variable_that_breaks_the_sketch_is_an_error():
 def _two_bodies_doc(legacy):
     """The QA-04 model (a block, then two squares, a fillet on the left square), with part ids made the old way
     (numbered across the whole model, as files before format 2) when legacy is set."""
-    doc = Document()
-    if legacy:
-        doc._legacy_map = {}
+    doc = Document()          # (`legacy`: upstream built old ids with a hook this fork has not; see _old_file)
     _extrude(doc, _sketch(doc, _rect(0, 0, 10, 10)), depth=5.0, op="new")
     s = Sketch()
     for x0 in (100.0, 200.0):
@@ -218,25 +216,40 @@ def _rounded_at(doc):
     return [round(float(K.bbox(p.shape)[0][0])) for p in doc.state.parts.values() if _round_centres(p.shape, 3.0)]
 
 
+def _old_file(doc) -> dict:
+    """`doc` as a format-1 file dict: every part id the old replay-wide `<feature id>:<counter>` (this fork's
+    model keeps each part's old id, ModelState.old_ids, for exactly this conversion)."""
+    import json
+    from freeshape import document as D
+    old = dict(doc.state.old_ids)                            # new id -> old id
+    d = json.loads(doc.to_json())
+    for key in ("features", "overrides", "hidden"):
+        d[key] = D._rewrite_part_ids(d.get(key, [] if key != "overrides" else {}), old)
+    d["version"] = 1
+    d.pop("part_aliases", None)
+    return d
+
+
+# Part ids here are this fork's `<feature id>/<n>` (upstream's are `<feature id>:p<n>`): RULINGS, file format.
 def test_new_part_ids_are_per_feature():
     doc, left = _two_bodies_doc(legacy=False)
-    assert sorted(doc.state.parts) == ["F2:p1", "F4:p1", "F4:p2"] and left == "F4:p1"
+    assert sorted(doc.state.parts) == ["F2/1", "F4/1", "F4/2"] and left == "F4/1"
 
 
 def test_old_file_part_ids_are_converted_on_open(tmp_path):
     import json
-    old, left_old = _two_bodies_doc(legacy=True)
-    assert left_old == "F4:2"                               # the old numbering
-    d = json.loads(old.to_json())
-    d["version"] = 1
-    d.pop("part_aliases", None)
+    old, left = _two_bodies_doc(legacy=True)
+    assert old.state.old_ids[left] == "F4:2"                # the old numbering
+    d = _old_file(old)
+    assert d["features"][-1]["params"]["edges"][0]["part"] == "F4:2" and "F4:2" in d["overrides"]
     path = tmp_path / "old.fshape"
     path.write_text(json.dumps(d))
     doc = Document.load(str(path))
     assert not doc.errors and _rounded_at(doc) == [100]
-    assert doc.part_aliases == {"F2:1": "F2:p1", "F4:2": "F4:p1", "F4:3": "F4:p2"}
-    assert doc.state.parts["F4:p1"].name == "Left square"   # the name override followed the part
-    assert doc.part_id("F4:2") == "F4:p1" and doc.part_id("F4:2.1") == "F4:p1.1"   # assemblies / drawings
+    assert doc.part_aliases == {"F2:1": "F2/1", "F4:2": "F4/1", "F4:3": "F4/2"}
+    assert doc.state.parts["F4/1"].name == "Left square"    # the name override followed the part
+    assert doc.part_id("F4:2") == "F4/1" and doc.part_id("F4:2.1") == "F4/1.1"   # assemblies / drawings
+    assert doc.part_id("F4:p1") == "F4/1"                   # and an id as upstream FreeShape writes it
     doc.set_suppressed(doc.features[1]["id"], True)
     assert not doc.errors and _rounded_at(doc) == [100]     # QA-04 is fixed for converted files too
     doc.save(str(path), version=False)                      # saved in the new format: not converted again
@@ -249,7 +262,7 @@ def test_example_assembly_finds_its_parts_through_the_aliases():
     from freeshape.assembly import AssemblyDoc
     ex = os.path.join(os.path.dirname(__file__), "..", "examples")
     studio = Document.load(os.path.join(ex, "hinge_parts.fshape"))   # a format-1 file
-    assert studio.part_aliases and all(":p" in pid for pid in studio.state.parts)
+    assert studio.part_aliases and all("/" in pid for pid in studio.state.parts)
     asm = AssemblyDoc.load(os.path.join(ex, "hinge.fasm"),
                            resolver=lambda src: studio.state.parts[studio.part_id(src["part"])])
     assert len(asm.parts) == 3 and not asm.errors
@@ -265,24 +278,27 @@ def test_old_script_converts_its_part_ids(tmp_path):
     assert not doc.errors and _rounded_at(doc) == [100] and "F4:p1" in doc.state.parts
 
 
-def test_old_version_in_the_history_restores_with_new_ids(tmp_path):
+def test_a_version_in_the_history_restores_with_this_forks_ids():
+    """In-file versions live for the session only here (ADR 0001), so no file holds one from before part ids were
+    per feature and nothing needs upstream's migrate_part_ids. A version whose features carry upstream's ids or
+    names (history._adopted) still builds with this fork's ids."""
     import json
     from freeshape import history as H
-    old, _ = _two_bodies_doc(legacy=True)
-    H.create(old, name="before")
-    d = json.loads(old.to_json())
-    d["version"] = 1
-    for v in d["versions"]:
-        v["snapshot"].pop("part_ids", None)                 # as a version saved before format 2
-    path = tmp_path / "old.fshape"
-    path.write_text(json.dumps(d))
-    doc = Document.load(str(path))
+    doc, left = _two_bodies_doc(legacy=False)
+    v = H.create(doc, name="before")
+    assert "part_ids" not in v["snapshot"] and "versions" not in json.loads(doc.to_json())
     doc.delete_features({doc.features[-1]["id"]})           # drop the fillet, then bring it back from the version
     assert _rounded_at(doc) == []
-    st, errors = H.state_of(doc, H.expanded(doc, doc.versions[0]))
-    assert not errors and sorted(st.parts) == ["F2:p1", "F4:p1", "F4:p2"]
+    snap = H.expanded(doc, doc.versions[0])
+    st, errors = H.state_of(doc, snap)
+    assert not errors and sorted(st.parts) == ["F2/1", "F4/1", "F4/2"]
+    theirs = json.loads(json.dumps(snap).replace('"F4/1"', '"F4:p1"'))
+    theirs["features"][-1]["params"]["edges"][0]["name"] = "F4|F3.l5&F4|end"      # upstream's name grammar
+    st, errors = H.state_of(doc, theirs)
+    assert not errors and sorted(st.parts) == ["F2/1", "F4/1", "F4/2"]
+    assert [round(float(K.bbox(p.shape)[0][0])) for p in st.parts.values() if _round_centres(p.shape, 3.0)] == [100]
     H.restore(doc, doc.versions[0]["id"])
-    assert not doc.errors and _rounded_at(doc) == [100] and "F4:p1" in doc.part_overrides
+    assert not doc.errors and _rounded_at(doc) == [100] and left in doc.part_overrides
 
 
 # ------------------------------------------------------------------------------------------ QA-03: lost references

@@ -108,13 +108,15 @@ def test_line_end_near_midpoint_point_snaps_onto_it_without_a_new_point():
 
 
 def test_existing_point_wins_over_vertical_alignment_inference():
-    # cursor 12 px to the side: its alignment with the line start puts the end on the point, which wins
+    # cursor 6 px to the side (inside upstream's 7 px guide tolerance, merge card 9; it was 12 px under the fork's
+    # angular one) and outside the point's own snap radius: its alignment with the line start puts the end on the
+    # point, which wins
     s, sk, m = _drawing()
     n = len(sk.points)
-    s.mouse_move(VP, 412, 203, _Ev())
+    s.mouse_move(VP, 406, 207, _Ev())
     assert s.snap_info == ("point", m)
     assert np.allclose(s.cursor_uv, sk.P(m))
-    s.mouse_press(VP, 412, 203, _Ev())
+    s.mouse_press(VP, 406, 207, _Ev())
     assert len(sk.points) == n
     assert not any(c["type"] in ("vertical", "horizontal") and len(c["refs"]) == 2 for c in sk.constraints)
 

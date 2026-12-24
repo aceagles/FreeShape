@@ -1,5 +1,9 @@
-"""I2.5: the Parts list groups surface bodies under a Surfaces (n) header, and mass properties of a surface show an
+"""I2.5: the Parts list groups surface bodies under a Surfaces (n) heading, and mass properties of a surface show an
 area and no volume or mass.
+
+Since the upstream v3.4 merge the list is upstream's (#56, tests/test_parts_list_groups.py): the solids' heading
+reads Solids (n), a list of one kind has no heading, and a heading is a "group" row with an eye for the whole group.
+The label above the list still reads Parts (n) · Surfaces (n).
 
 No feature makes a surface yet, so a surface part is put into the built state by hand (as tests/test_surface_bodies.py
 does). The engine-window test sends it through the wire the way the app does (to_wire / from_wire, then the
@@ -66,11 +70,11 @@ def add_surface(w):
 
 # ------------------------------------------------------------------------------------ grouping
 def test_surfaces_group_follows_parts_group(win):
-    assert texts(win) == ["Parts (1)", "Part 1"]            # no surface: no Surfaces header
+    assert texts(win) == ["Part 1"]                         # no surface: one kind, so no heading
     sid, surf = add_surface(win)
-    assert texts(win) == ["Parts (1)", "Part 1", "Surfaces (1)", "Surface 1"]
+    assert texts(win) == ["Solids (1)", "Part 1", "Surfaces (1)", "Surface 1"]
     lst = win.left.parts
-    assert [lst.item(i).data(P.ROLE_ID) for i in range(lst.count())] == [None, sid, None, surf]
+    assert [lst.item(i).data(P.ROLE_ID) for i in range(lst.count())] == ["solid", sid, "surface", surf]
     win.studio.notify()
     assert win.left.parts_header.text() == "Parts (1) · Surfaces (1)"
 
@@ -79,15 +83,18 @@ def test_only_surfaces_leaves_no_empty_parts_header(win):
     sid, surf = add_surface(win)
     win.studio.state.parts.pop(sid)
     win._populate_lists()
-    assert texts(win) == ["Surfaces (1)", "Surface 1"]
+    assert texts(win) == ["Surface 1"]
+    assert win.left.parts_header.text() == "Parts (0) · Surfaces (1)"
 
 
 def test_header_rows_are_not_selectable_and_have_no_eye(win):
+    """(A heading now has an eye, for its whole group; it is still no part and cannot be selected.)"""
     sid, surf = add_surface(win)
     lst = win.left.parts
+    assert [r[0] for r in rows(win)] == ["group", "part", "group", "part"]
     for kind, text, selectable, eye in rows(win):
-        if kind == "header":
-            assert not selectable and eye is None
+        if kind == "group":
+            assert not selectable and eye == "shown"
     lst.selectAll()
     assert sorted(lst.selected_part_ids()) == sorted([sid, surf])
     lst.clearSelection()
@@ -121,7 +128,7 @@ def test_rename_the_surface_row(win, monkeypatch):
     monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("Skin", True))
     win._rename_part(surf)
     assert win.studio.state.parts[surf].name == "Skin"
-    assert texts(win) == ["Parts (1)", "Part 1", "Surfaces (1)", "Skin"]
+    assert texts(win) == ["Solids (1)", "Part 1", "Surfaces (1)", "Skin"]
 
 
 def test_delete_part_works_on_the_surface_row(win):
@@ -137,7 +144,7 @@ def test_delete_part_works_on_the_surface_row(win):
     F.RUNNERS["delete_part"](st, F.prepare(f, st))
     assert list(st.parts) == [sid]
     win._populate_lists()
-    assert texts(win) == ["Parts (1)", "Part 1"]
+    assert texts(win) == ["Part 1"]
 
 
 def test_context_menu_of_a_surface_row_has_the_part_actions(win, monkeypatch):
@@ -163,14 +170,15 @@ def test_a_context_body_keeps_its_marking_and_sits_under_parts(win):
     (sid,) = doc.state.parts
     doc.state.parts["C1/x"] = F.Part("C1/x", "Plate", doc.state.parts[sid].shape, (0.5, 0.5, 0.5), None, True)
     win._populate_lists()
-    assert texts(win) == ["Parts (2)", "Part 1", "Plate"]
-    it = win.left.parts.item(2)
+    assert texts(win) == ["Part 1", "Plate"]
+    it = win.left.parts.item(1)
     assert it.font().italic() and it.toolTip().startswith("Context body of ")
     surf_ctx = doc.state.parts["C1/x"]
-    surf_ctx.shape = sheet()                     # a Context body that is a surface still lists under Parts
+    surf_ctx.shape = sheet()                     # a Context body that is a surface still lists with the solids
     win._populate_lists()
-    assert texts(win)[0] == "Parts (2)" and "Surfaces (1)" not in texts(win)
-    assert win.left.parts.item(2).font().italic()
+    assert texts(win) == ["Part 1", "Plate"] and win.left.parts.kind_of(surf_ctx) == "solid"
+    assert win.left.parts.item(1).font().italic()
+    assert win.left.parts_header.text() == "Parts (2)"
 
 
 # ------------------------------------------------------------------------------------ mass properties
@@ -229,7 +237,7 @@ def test_engine_window_lists_a_surface_under_surfaces_with_area_and_no_volume(tm
         se = w.studio_engine
         assert se.settle(180)
         doc = w.doc
-        assert texts(w) == ["Parts (1)", "Part 1"]
+        assert texts(w) == ["Part 1"]
         with InProcessEngine() as e:
             tab = e.open_tab(path)
             wdoc = e._get(tab).doc
@@ -241,10 +249,10 @@ def test_engine_window_lists_a_surface_under_surfaces_with_area_and_no_volume(tm
         se._apply(rec, res)
         app.processEvents()
         assert doc.state.surface_counter == 0                   # the window replays light features only
-        assert texts(w) == ["Parts (1)", "Part 1", "Surfaces (1)", "Surface 1"]
+        assert texts(w) == ["Solids (1)", "Part 1", "Surfaces (1)", "Surface 1"]
         surf = next(p for p in doc.state.parts.values() if p.name == "Surface 1")
         assert K.is_surface(surf.shape)
-        assert rows(w)[2][0] == "header" and not rows(w)[2][2]
+        assert rows(w)[2][0] == "group" and not rows(w)[2][2]
         shown = []
         monkeypatch.setattr(QMessageBox, "exec", lambda self: shown.append(self.text()) or 0)
         w._mass_props(surf.id)

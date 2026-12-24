@@ -4,7 +4,7 @@
 
 A Document folder (it holds document.json) is served as the one Document. Any other folder is a Documents root:
 the Documents come from the registry in the data directory (`documents.json`, the desktop's own), new ones are
-made inside the root, and at most MAX_OPEN_DOCUMENTS are open at once (opened by id, with the lock below).
+made inside the root, and at most `--max-open` (default 1; 32 under --hosted) are open at once (opened by id, with the lock below).
 
 Prints one line on stdout when it is listening:  `FREESHAPE_SERVE_READY port=<N> url=http://127.0.0.1:<N>/`
 (`--port 0` picks a free port). SIGINT and SIGTERM stop the server, then close the session, so no worker is left.
@@ -620,7 +620,8 @@ LOCK_PROGRAM = "browser"        # the holder name this server writes in a Docume
 LOCK_REFRESH = doc_lock.REFRESH_INTERVAL     # seconds between lock heartbeats (tests lower it)
 AUTOSAVE_INTERVAL = 30.0        # seconds between autosaves of a Document that changed
 AUTOSAVE_BURST = 3.0            # seconds after an edit, with no further edit, before the burst is autosaved
-MAX_OPEN_DOCUMENTS = 1          # the open-Document limit; see `_Server._open_refusal`
+MAX_OPEN_DOCUMENTS = 1          # the open-Document limit in folder mode; see `_Server._open_refusal`
+HOSTED_MAX_OPEN = 32            # the default `--max-open` under `serve --hosted` (I3.1)
 MAX_NAME = 100                  # longest Document name POST /documents accepts
 MAX_FOLDER = 80                 # longest folder name made from it
 _DOC_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -1212,7 +1213,7 @@ class _Server:
                  registry=None, root=None, folder=None, lock_program=None, data_dir=None,
                  autosave_interval=AUTOSAVE_INTERVAL, autosave_burst=AUTOSAVE_BURST,
                  lock_timeout=doc_lock.DEFAULT_TIMEOUT, file_roots=(), export_roots=(), warm_worker=False,
-                 hosted=None, identity=None):
+                 hosted=None, identity=None, max_open=None):
         from .session import SessionError
         self.session_error = SessionError
         # F42: on a Documents root, keep one engine worker started (OCP imported) while no Document is open, so
@@ -1228,6 +1229,7 @@ class _Server:
         self.export_roots = {name: ER.ExportRoot(name, path) for name, path in export_roots}     # I11.13: writable
         self.registry = registry
         self.hosted = hosted                                     # a _HostedBackend: Documents are database rows
+        self.max_open = max_open if max_open is not None else (HOSTED_MAX_OPEN if hosted is not None else MAX_OPEN_DOCUMENTS)
         self.session_factory = hosted.session if hosted is not None else _folder_session    # (doc id, folder) -> session
         self.identity = identity                                 # I2.1: a hosted identity.Resolver; None: no check
         self.edit_seconds = None                                 # I7.3: the hosted edit histogram (hosted/metrics.py)
@@ -1319,16 +1321,16 @@ class _Server:
 
     # ------------------------------------------------------------------ the open-Document policy
     @staticmethod
-    def _open_refusal(docs, doc_id):
-        """The open Document that stops `doc_id` being opened, or None. THE place for the limit: for now one
-        Document is open at a time. Opening one that is already open is not refused, nor is opening another of its
+    def _open_refusal(docs, doc_id, limit=MAX_OPEN_DOCUMENTS):
+        """The open Document that stops `doc_id` being opened, or None. THE place for the limit (`--max-open`: 1 in
+        folder mode, 32 under --hosted, I3.1). Opening one that is already open is not refused, nor is opening another of its
         Workspaces (`doc_id` is a session key; the limit counts Documents, not sessions, I1.10)."""
         if doc_id in docs:
             return None
         mine = split_key(doc_id)[0]
         if any(d.id == mine for d in docs.values()):
             return None
-        if len({d.id for d in docs.values()}) >= MAX_OPEN_DOCUMENTS:
+        if len({d.id for d in docs.values()}) >= limit:
             return next(iter(docs.values()))
         return None
 
@@ -2291,10 +2293,12 @@ class _Server:
         async with self._open_lock:
             d = self.docs.get(doc_id)
             if d is None:
-                blocker = self._open_refusal(self.docs, doc_id)
+                blocker = self._open_refusal(self.docs, doc_id, self.max_open)
                 if blocker is not None:
-                    return self._fail(409, f"another Document is open: {blocker.name!r} ({blocker.id}); close it first",
-                                      open={"id": blocker.id, "name": blocker.name})
+                    why = (f"another Document is open: {blocker.name!r} ({blocker.id}); close it first"
+                           if self.max_open == 1 else
+                           f"the limit of {self.max_open} open Documents is reached (--max-open); close one first")
+                    return self._fail(409, why, open={"id": blocker.id, "name": blocker.name}, limit=self.max_open)
                 if self.registry is None and self.hosted is None:
                     return self._fail(404, "not found")
                 if self.hosted is not None:                      # a row of the database, no folder
@@ -4084,7 +4088,7 @@ class _Server:
 def make_server(session=None, port=0, allow_origins=(), client_ttl=CLIENT_TTL, client_expired=None, *,
                 registry=None, root=None, folder=None, lock_program=None, data_dir=None,
                 autosave_interval=AUTOSAVE_INTERVAL, autosave_burst=AUTOSAVE_BURST, lock_timeout=doc_lock.DEFAULT_TIMEOUT, file_roots=(),
-                export_roots=(), warm_worker=False, hosted=None, identity=None):
+                export_roots=(), warm_worker=False, hosted=None, identity=None, max_open=None):
     """A server on 127.0.0.1:`port` (bound, not yet serving). `file_roots` is a list of (name, folder) pairs, the
     read-only roots of GET /files (I11.2); `export_roots` the writable ones an export is saved into (I11.13;
     `export_roots.OverlapError` for one that overlaps a Document, the data folder or a file root). Over `session`: a single Document (the old routes
@@ -4103,7 +4107,7 @@ def make_server(session=None, port=0, allow_origins=(), client_ttl=CLIENT_TTL, c
     """
     return _Server(session, port, allow_origins, client_ttl, client_expired, registry, root, folder, lock_program,
                    data_dir, autosave_interval, autosave_burst, lock_timeout, file_roots, export_roots, warm_worker,
-                   hosted, identity)
+                   hosted, identity, max_open)
 
 
 def close_all(server, session=None, wait=10.0):
@@ -4146,6 +4150,8 @@ def main(argv=None):
                     help="also accept this public https://host[:port] origin (repeatable; none by default)")
     ap.add_argument("--client-expiry", type=float, default=CLIENT_TTL, metavar="SECONDS",
                     help="seconds a client's state is kept after its last socket closes (default 600)")
+    ap.add_argument("--max-open", type=int, default=None, metavar="N",
+                    help="the most Documents open at once (default 32 with --hosted, 1 otherwise)")
     ap.add_argument("--autosave-interval", type=float, default=AUTOSAVE_INTERVAL, metavar="SECONDS",
                     help="seconds between autosaves of an open Document that changed (default 30)")
     ap.add_argument("--lock-timeout", type=float, default=doc_lock.DEFAULT_TIMEOUT, metavar="SECONDS",
@@ -4191,6 +4197,9 @@ def main(argv=None):
         return 2
     if not args.autosave_interval > 0 or not args.lock_timeout > 0:
         print("freeshape serve: --autosave-interval and --lock-timeout must be more than 0.", file=sys.stderr)
+        return 2
+    if args.max_open is not None and args.max_open < 1:
+        print("freeshape serve: --max-open must be 1 or more.", file=sys.stderr)
         return 2
     if not args.client_expiry >= 0:
         print("freeshape serve: --client-expiry must be 0 or more.", file=sys.stderr)
@@ -4261,7 +4270,8 @@ def main(argv=None):
             return 1
         extra = {"registry": registry, "root": args.document}
     extra.update(data_dir=data, autosave_interval=args.autosave_interval, lock_timeout=args.lock_timeout,
-                 file_roots=file_roots, export_roots=export_roots, warm_worker=not args.no_warm_worker)
+                 file_roots=file_roots, export_roots=export_roots, warm_worker=not args.no_warm_worker,
+                 max_open=args.max_open)
     try:
         server = make_server(session, args.port, args.allow_origin, args.client_expiry, **extra)
     except ER.OverlapError as e:
@@ -4332,7 +4342,7 @@ def _main_hosted(args, origins, file_roots, export_roots, hosted_cfg):
     try:
         server = make_server(None, args.port, origins, args.client_expiry, file_roots=file_roots,
                              export_roots=export_roots, warm_worker=not args.no_warm_worker, hosted=backend,
-                             identity=resolver)
+                             identity=resolver, max_open=args.max_open)
     except ER.OverlapError as e:
         print(f"freeshape serve: refusing --export-root: {e}.", file=sys.stderr)
         return 2

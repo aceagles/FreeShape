@@ -47,6 +47,12 @@ class SketchDrag:
         sk = self.base
         idx, n = sk._layout()
         x = sk._get_x(idx, n)
+        # Sketch.solve() (upstream v3.4) solves a radius as x with r = r0 * exp(x / r0). A drag works with the radius
+        # itself (its goal, its floor and its answer are radii), so this copy's equations are told to read it plainly
+        sk._r0 = {}
+        for (k, j), i in idx.items():
+            if j == "r":
+                x[i] = float(sk.entities[k]["r"])
         at = {(ORIGIN, 0): 0.0, (ORIGIN, 1): 0.0, **{k: float(x[i]) for k, i in idx.items()}}
         eqs = []
         for _cid, f, keys in sk._equations():

@@ -97,10 +97,13 @@ ASSEMBLY_OPS = {
     "set_fixed": "instance, value",
     "set_suppressed": "mate, value",
     "insert": "tab (a Part Studio tab of this Document), part (a part id; None or absent: every part the tab shows, "
-              "keeping their places relative to each other), T (optional 4x4 placement): one undo step. The first "
+              "keeping their places relative to each other), T (optional 4x4 placement), config (optional: a "
+              "configuration name of the Part Studio, written into each instance's source; absent: the active one): "
+              "one undo step. The first "
               "instance of an empty Assembly is fixed at the origin; others go beside what is there. Refused, "
               "changing nothing, for a tab that is not a Part Studio of this Document, a part it does not have "
-              "(or a reference body or surface), and a Part Studio with no parts to insert",
+              "(or a reference body or surface), a configuration it does not have, and a Part Studio with no parts "
+              "to insert",
     "insert_step": "data (the STEP file's bytes, base64), filename (shown only; a path is cut to its last part): one "
                    "instance per solid of the file in one undo step, placed as a whole Part Studio is (at the origin in "
                    "an empty Assembly, else beside what is there); the file is kept as a blob that the next save writes. "

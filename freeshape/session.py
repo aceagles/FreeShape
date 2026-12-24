@@ -792,9 +792,9 @@ class DocumentSession:
     def _derived_context(self, tab, fid, ftype):
         """For a Derived dialog on `tab` (the feature `fid`, None for a new one), a callable params ->
         dialog_schema.DerivedContext (I10.2): the other Part Studio tabs of this Document, what the source the
-        params name publishes (read again on each call, so a source that changed shows its new contents) and this
-        Part Studio's Mate connectors above the Derived (read once, from the model the dialog picks against). None
-        for any other type. Called under the Document's session lock, as every dialog call is."""
+        params name publishes, in the configuration it names (read again on each call, so a source that changed
+        shows its new contents), the source's configuration names (I1.8) and this Part Studio's Mate connectors
+        above the Derived (read once, from the model the dialog picks against). None for any other type. Called under the Document's session lock, as every dialog call is."""
         if ftype != "derived":
             return None
         studios = [(t["id"], t["name"]) for t in self.tabs() if t["kind"] == "studio" and t["id"] != tab]
@@ -813,13 +813,14 @@ class DocumentSession:
             label = src.get("studio_name") or names.get(sid) or sid
             if sid not in names or sid in self._failed:
                 return DSC.DerivedContext(studios, None, f"Part Studio “{label}” isn't open", locations)
+            config = src.get("config") or None
             try:
-                pkg = self._retry(sid, lambda: self._eng.published(sid))
+                pkg = self._retry(sid, lambda: self._eng.published(sid, config))
             except (EngineError, SessionError) as e:
                 return DSC.DerivedContext(studios, None, f"Part Studio “{label}”: {e}", locations)
             if pkg is None:
                 return DSC.DerivedContext(studios, None, f"Part Studio “{label}” isn't open", locations)
-            return DSC.DerivedContext(studios, pkg, "", locations)
+            return DSC.DerivedContext(studios, pkg, "", locations, tuple(pkg.get("config_names") or ()))
         return context
 
     def startable_types(self, tab, picks=()):

@@ -1090,6 +1090,7 @@ DERIVED_SCOPED = ("⚠ This Derived reads another Document or a Version of this 
                   "Choose a Part Studio here to read this Document instead.")
 DERIVED_TICKS = ("parts", "sketches", "connectors")    # the params the source owns, cleared when it changes
 DERIVED_GROUP = "derived_tabs"                          # the tick lists are the tabs of one row, as on the desktop
+DERIVED_ACTIVE_CONFIG = "Active configuration"          # I1.8: no configuration named: the source's active one
 
 
 class DerivedContext(NamedTuple):
@@ -1098,6 +1099,7 @@ class DerivedContext(NamedTuple):
     #                         aliases, error), or None (no source, another Document, or not open)
     why: str                # why there is no package, "" when there is or no source is chosen
     locations: list         # [(connector id, name)]: this Part Studio's Mate connectors above the Derived
+    configs: tuple = ()     # I1.8: the source's configuration names, in its order (none: no source, or it has none)
 
 
 def _scoped(src):
@@ -1150,6 +1152,8 @@ def derived_describe(params, ctx, note=None):
                     `disabled` {value: "Desktop only for now"}
         source      choice of the other Part Studio tabs ("" none), `picker` "studio": a client may draw it as its
                     Part Studio list
+        config      choice (I1.8): "" (the source's active configuration) or one of the source's configuration
+                    names; shown when the source has configurations (or the stored source names one)
         _note       info: the desktop's note under the chooser (`note` when given, else derived_note)
         parts, sketches, connectors
                     ticks: `options` [[id, label], ...] of what the source publishes, `group` "derived_tabs" (the
@@ -1167,6 +1171,10 @@ def derived_describe(params, ctx, note=None):
     if tab and (_scoped(src) or tab not in dict(ctx.studios)):
         suffix = DESKTOP_ONLY if _scoped(src) else "not in this Document"
         studios.append([tab, f"{src.get('studio_name') or tab} ({suffix})"])
+    cfg = src.get("config") or ""
+    cfgs = [[n, n] for n in ctx.configs]
+    if cfg and cfg not in ctx.configs:
+        cfgs.append([cfg, f"{cfg}  (not in this Part Studio)"])
     locs = [[c, n] for c, n in ctx.locations]
     want = place.get("location")
     if want and want not in dict(ctx.locations):
@@ -1179,6 +1187,8 @@ def derived_describe(params, ctx, note=None):
             disabled={"other": DESKTOP_ONLY, "version": DESKTOP_ONLY}),
         row("source", "choice", "Part Studio", options=[["", "— choose a Part Studio —"], *studios], picker="studio",
             disabled={tab: DESKTOP_ONLY} if tab and _scoped(src) else {}),
+        row("config", "choice", "Configuration", options=[["", DERIVED_ACTIVE_CONFIG], *cfgs],
+            visible=bool(cfgs) and not _scoped(src)),
         {"key": "_note", "kind": "info", "standard": True, "visible": True,
          "text": derived_note(p, ctx) if note is None else note},
         row("parts", "ticks", "Parts", options=_tick_options(ctx, "parts", p.get("parts") or []), group=DERIVED_GROUP),
@@ -1202,6 +1212,7 @@ def derived_values(params, ctx):
     doc = "other" if src.get("document") else "version" if src.get("version") else "this"
     base = place.get("base") or "origin"
     return {"document": {"value": doc}, "source": {"value": src.get("tab") or ""},
+            "config": {"value": src.get("config") or ""},
             **{k: {"value": list(p.get(k) or [])} for k in DERIVED_TICKS},
             "location": {"value": place.get("location") or ""},
             "base": {"value": base if base == "origin" or base in (p.get("connectors") or []) else "origin"}}
@@ -1254,6 +1265,24 @@ def derived_set(key, value, params, ctx):
             p[k] = []
         from . import links as L
         p["source"] = L.studio_source(SimpleNamespace(id=value, name=names[value])) if value else {}
+        _write_placement(p, ctx)
+        return DerivedSet("", None, True)
+    if key == "config":
+        # I1.8: the desktop's way of naming a configuration (ui/assembly_ui.py insert_studio_parts, the drawing
+        # sources): the source dict as studio_source writes it, then "config"; none named: no key. The tick lists
+        # stay (a part keeps its id across configurations); the package is read again in the new configuration.
+        if _scoped(src):
+            return DerivedSet(DESKTOP_ONLY, None, False)
+        if not src.get("tab"):
+            return DerivedSet("Choose a Part Studio first", None, False)
+        if (value or "") == (src.get("config") or ""):
+            return DerivedSet("", None, False)
+        if value and value not in ctx.configs:
+            return DerivedSet("That Part Studio has no such configuration", None, False)
+        new = {k: v for k, v in src.items() if k != "config"}
+        if value:
+            new["config"] = value
+        p["source"] = new
         _write_placement(p, ctx)
         return DerivedSet("", None, True)
     if key in DERIVED_TICKS:

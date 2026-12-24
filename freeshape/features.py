@@ -1018,13 +1018,81 @@ def _region_score(info, r, bb):
     return s
 
 
-def resolve_regions(state: ModelState, refs, fid=None):
+# the sketch entity ids a region name is built from: each edge of its outer loop is seeded `<entity id>;SKT;...`
+_REGION_NAME_CURVE = re.compile(r"(?:^|[(|])([^;()|]+);" + N.OP_SKETCH + ";")
+
+
+def _lost_region(name):
+    """The error for a named region reference that the sketch no longer has, worded as `_lost_element` words a
+    lost face or edge: the first line is for a person, the region name (long and internal) goes on a second
+    line for bug reports and on the exception as `element_name`."""
+    err = K.KernelError("The sketch region this feature uses is gone: the sketch changed and its outline is no "
+                        "longer there. Edit this feature and pick the region again.\nElement: " + str(name))
+    err.element_name = str(name)
+    return err
+
+
+def _outline_curves(name):
+    """The ids of the sketch entities a region name is built from: the curves round its outside."""
+    return frozenset(_REGION_NAME_CURVE.findall(name or ""))
+
+
+def _split_region_pieces(sk, ref, refs=()):
+    """The regions of sketch result `sk` that tile the region a named reference `ref` was picked as, when no
+    region has that name any more; None when the picked region cannot be found exactly.
+
+    A region is named from the pieces of the sketch curves its outer loop runs along (naming.name_sketch), so
+    a curve drawn later that crosses the region, or only meets one of those curves, renames it or cuts it into
+    several. The curves of the old outline are read back from the name. While every one of them is still in
+    the sketch, the regions of those curves alone are built: no other curve cut the picked region's outline
+    there, so it is one of them, the one whose outside runs along the same curves. Every region of the whole
+    sketch lies inside it or outside it, and the ones inside are the picked region, cut up.
+
+    The stored name itself is not looked up among them: the suffix of a curve's piece depends on the other
+    curves of the sketch. Regions the same curves bound (the two sides of a chord) can therefore not be told
+    apart, and are used only when `refs`, the feature's references, pick every one of them. Nothing is matched
+    by position or size (ADR 0003): a curve of the outline deleted, an outline that no longer closes, or one
+    twin of several gives None.
+
+    A region picked with a hole in it is not looked for. Its name covers the outer loop only, so once the
+    hole's curve is joined to the outline nothing in the reference says which pieces were the hole."""
+    if ref.get("loops", 1) != 1:
+        return None
+    ids = _outline_curves(ref["name"])
+    every = sk.sketch.curves()
+    curves = [c for c in every if c.get("id") in ids]
+    if not ids or {c["id"] for c in curves} != ids or len(curves) == len(every):
+        return None                      # a curve of the outline is gone, or no other curve could have cut it
+    try:
+        regions, history, edges = K.sketch_regions(sk.plane, curves, with_history=True)
+        named = N.name_sketch(regions, history, edges, ref["sketch"])
+        whole = [r for r in regions if _outline_curves(named.name_of(r)) == ids]
+        picked = {q["name"] for q in refs if q.get("name") and q["sketch"] == ref["sketch"]
+                  and q.get("loops", 1) == 1 and _outline_curves(q["name"]) == ids} | {ref["name"]}
+        if not whole or (len(whole) > 1 and len(picked) != len(whole)):
+            return None                  # no such outline now, or twins of which only some were picked
+        pieces = [r for r in sk.regions if any(K.point_inside_face(w, K.interior_point(r)) for w in whole)]
+        area = sum(K.face_info(r)["area"] for r in pieces)
+        want = sum(K.face_info(w)["area"] for w in whole)
+    except (N.NamingError, K.KernelError):
+        return None
+    if not pieces or abs(area - want) > 1e-6 * max(want, 1.0):
+        return None                      # the pieces do not cover it exactly: not the same region
+    return pieces
+
+
+def resolve_regions(state: ModelState, refs, fid=None, split=False):
     """The region faces a list of region references point at.
 
-    A reference that carries a name resolves to the region of that name and to nothing else: a name
-    missing from the rebuilt sketch is an error naming the lost region (ADR 0003,
-    docs/reference/element-naming.md § 6), never a nearest match. Only a legacy reference with no name
-    falls back to the geometric `_region_score` matcher, and then feature `fid` is flagged recovered."""
+    A reference that carries a name resolves to the region of that name (ADR 0003,
+    docs/reference/element-naming.md § 6), never to a nearest match. A name missing from the rebuilt sketch
+    is an error (`_lost_region`), with one exception a caller asks for with `split`: when curves drawn since
+    have cut the region up, or cut the curves of its outline, the reference resolves to the regions that tile
+    it (`_split_region_pieces`). One reference can then give several faces, and no face is returned twice.
+    That suits a feature that merges its profiles (extrude, revolve, sweep: `_profiles`), not one that treats
+    each region on its own (a thin wall round each outline, a loft profile, a sheet per region).
+    Only a legacy reference with no name falls back to the geometric `_region_score` matcher, and then
+    feature `fid` is flagged recovered."""
     out = []
     for r in refs:
         sk = state.sketches.get(r["sketch"])
@@ -1032,10 +1100,13 @@ def resolve_regions(state: ModelState, refs, fid=None):
             raise K.KernelError("Missing sketch")
         name = r.get("name")
         if name:
-            if name not in sk.region_names:
-                raise K.KernelError(f"Sketch region {name} is gone: the sketch no longer has a region "
-                                    "bounded by those curves")
-            out.append(sk.regions[sk.region_names.index(name)])
+            if name in sk.region_names:
+                out.append(sk.regions[sk.region_names.index(name)])
+                continue
+            pieces = _split_region_pieces(sk, r, refs) if split else None
+            if pieces is None:
+                raise _lost_region(name)
+            out += pieces
             continue
         if fid is not None:
             state.recovered.add(fid)
@@ -1047,6 +1118,8 @@ def resolve_regions(state: ModelState, refs, fid=None):
         if best is None or best_s > 1.5:
             raise K.KernelError("Missing sketch region")
         out.append(best)
+    if split:                            # a piece may also be picked by its own name, or lie in two references
+        out = [f for i, f in enumerate(out) if not any(f.IsSame(g) for g in out[:i])]
     return out
 
 
@@ -1990,7 +2063,7 @@ def sketch_result(fid, plane, sk) -> SketchResult:
 def _profiles(state, p, fid=None, labels=None):
     if p.get("creation", "solid") == "surface":      # a surface extrude takes sketch curves: one wire per chain
         return _curve_wires(state, p.get("curves", []), labels)
-    profs = resolve_regions(state, p.get("regions", []), fid)
+    profs = resolve_regions(state, p.get("regions", []), fid, split=True)
     for fr in p.get("faces", []):
         _, face = resolve(state, fr, "face")
         profs.append(face)

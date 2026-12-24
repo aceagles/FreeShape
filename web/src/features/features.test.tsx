@@ -5,6 +5,8 @@ import { LONG_PRESS_MS } from '../shell/longPress'
 import { fixture } from '../test/fixtures'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
 import type { Call } from '../test/fakes'
+import type { FeatureEntry } from '../wire'
+import { rowMessage } from './FeatureList'
 
 afterEach(() => {
   cleanup()
@@ -292,4 +294,12 @@ it('the collapsed rail has one icon button per feature, and a tap selects', asyn
   fireEvent.click(buttons[1]!)
   expect(buttons[1]!.getAttribute('aria-current')).toBe('true')
   expect(window.__freeshape?.shell.selectedFeature).toBe('F2')
+})
+
+it('a failed row says why without the Element name line the engine adds for bug reports', () => {
+  const entry = (error: string | null) => ({ id: 'F7', type: 'extrude', label: 'Extrude', name: 'Extrude 2', suppressed: false, error }) as unknown as FeatureEntry
+  const lost = 'The sketch region this feature uses is gone: the sketch changed and its outline is no longer there. Edit this feature and pick the region again.'
+  expect(rowMessage(entry(`${lost}\nElement: c8;SKT;:HF4:4,E;:M;:L(c8;SKT;:HF4:4,E;:M;D1;:HF4:3,E|l12;SKT;:HF4:4,E;:M;D1;:HF4:3,E);:HF4:75,F`))).toBe(lost)
+  expect(rowMessage(entry('Select edges to fillet'))).toBe('Select edges to fillet')
+  expect(rowMessage(entry(null))).toBeNull()
 })

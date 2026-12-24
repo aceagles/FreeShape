@@ -1,6 +1,7 @@
 import { Fragment, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { Icon, paths } from '../shell/icons'
+import { readableError } from '../dialog/selectionFields'
 import { ConfirmDialog } from '../shell/Modal'
 import { useContextMenu } from '../shell/Menu'
 import { featureMenu } from '../shell/contextMenus'
@@ -41,6 +42,12 @@ function stateOf(f: FeatureEntry, rolledBack: boolean): 'failed' | 'suppressed' 
 
 /** The row's title: a failed feature reads "<name> failed", as in the layout. */
 export const rowTitle = (f: FeatureEntry): string => (f.error !== null ? `${f.name} failed` : f.name)
+
+/**
+ * Why a failed feature failed, as the row says it: the engine's message without its "Element: ..." line (the encoded name
+ * of a lost face, edge or sketch region, kept for bug reports; a person cannot read it). Null when the feature built.
+ */
+export const rowMessage = (f: FeatureEntry): string | null => readableError(f.error)
 
 /** Two taps on a row this close together (ms) are a double tap. */
 const DOUBLE_TAP_MS = 400
@@ -95,7 +102,7 @@ function FeatureButton({ feature, index, indent, selected, rolledBack, slot, can
         <Icon d={featureIcon(feature.type)} px={size.iconSmall} stroke={state === 'failed' ? 'var(--c-danger)' : 'var(--c-inkSoft)'} />
         <span className="row-text">
           <span className="row-name">{rowTitle(feature)}</span>
-          {feature.error !== null && <span className="row-message">{feature.error}</span>}
+          {feature.error !== null && <span className="row-message">{rowMessage(feature)}</span>}
         </span>
       </button>
       {hasEye(feature) && (

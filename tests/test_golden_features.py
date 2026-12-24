@@ -12,6 +12,7 @@ import base64
 import functools
 import math
 import os
+import re
 import tempfile
 
 import numpy as np
@@ -882,8 +883,48 @@ def import_step_block():
 
 # =========================================================================== the tests
 
+# Upstream v3.4 runners, characterised by upstream's own tests and not by a golden case here (2026-12-24).
+# They came in with the v3.4 merge after tests/golden/features.json was frozen, and a new case there would change
+# a frozen file against its pinned base (tests/test_golden_rekey.py, scripts/smoke/s0_goldens.py). Each is named
+# with the upstream test file that builds it in a document and checks the result. The fork has not adopted them
+# further yet (no browser dialogs). Only upstream runners belong here: a fork runner needs a golden case, or a
+# line in the set below saying which test characterises it.
+UPSTREAM_V34_RUNNERS = {
+    "bounding_box": "test_more_features.py",
+    "helix": "test_more_features.py",
+    "compound": "test_compound.py",
+    "explode_part": "test_compound.py",
+    "constrained_surface": "test_fill_and_constrained_surface.py",
+    "curve_pattern": "test_curve_point_pattern.py",
+    "point_pattern": "test_curve_point_pattern.py",
+    "measure_value": "test_measure_value.py",
+    "frame": "test_frames.py",
+    "frame_trim": "test_frame_tools.py",
+    "gusset": "test_frame_tools.py",
+    "end_cap": "test_frame_tools.py",
+    "tag_profile": "test_frame_tools.py",
+    "cut_list": "test_frame_tools.py",
+}
+
+
+def _makes_feature(path, ftype):
+    """Does the test file at `path` make a feature of type `ftype` (add / _add / make_feature with its name)?"""
+    with open(path) as fh:
+        return re.search(r"""\b(?:_?add|make_feature)\(\s*(?:doc\s*,\s*)?["']%s["']""" % re.escape(ftype), fh.read()) is not None
+
+
+def test_upstream_runners_are_characterised_where_the_table_says():
+    here = os.path.dirname(os.path.abspath(__file__))
+    for ftype, name in UPSTREAM_V34_RUNNERS.items():
+        assert ftype in F.RUNNERS, f"{ftype} is no longer a runner: take it out of UPSTREAM_V34_RUNNERS"
+        path = os.path.join(here, name)
+        assert os.path.exists(path), f"{ftype}: tests/{name} is gone"
+        assert _makes_feature(path, ftype), f"{ftype}: tests/{name} no longer builds one"
+
+
 def test_every_runner_is_characterised():
     used = {f["type"] for fn, _ in CASES.values() for f in _built(fn.__name__).features}
+    assert not used & set(UPSTREAM_V34_RUNNERS), "a golden case now builds it: take it out of UPSTREAM_V34_RUNNERS"
     # axis is a light feature like plane and has no part result to fingerprint: tests/test_axis_feature.py
     # variable_studio_ref reads another tab, so it is characterised in test_variable_studio_ref.py
     # delete_part only removes parts, so it has no result to fingerprint: tests/test_delete_part.py
@@ -901,7 +942,7 @@ def test_every_runner_is_characterised():
     # tests/golden/canvas.json, written and checked by tests/test_canvas_feature.py (I12.1)
     left = {t for t in F.RUNNERS if not t.startswith(("py:", "plugin:"))} - used - {
         "variable_studio_ref", "delete_part", "mate_connector", "context", "derived",
-        "sm_hem", "sm_jog", "sm_tab", "sm_convert", "axis", "rib", "thicken", "enclose", "fill", "canvas"}
+        "sm_hem", "sm_jog", "sm_tab", "sm_convert", "axis", "rib", "thicken", "enclose", "fill", "canvas"} - set(UPSTREAM_V34_RUNNERS)
     assert left == set(), sorted(left)
 
 

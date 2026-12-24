@@ -250,8 +250,28 @@ def _lcs_ids(a, b):
     return out
 
 
+def changed_keys(old, new):
+    """The key paths (lists of keys into `old` / `new`, e.g. ["depth"] or ["end", "offset"]) whose values differ.
+    Dicts on both sides are walked key by key; anything else (a number, a string, a list) is one leaf, and so is a
+    key that one side lacks."""
+    out = []
+
+    def walk(a, b, path):
+        if isinstance(a, dict) and isinstance(b, dict):
+            for k in list(a) + [k for k in b if k not in a]:
+                if k not in a or k not in b:
+                    out.append(path + [k])
+                else:
+                    walk(a[k], b[k], path + [k])
+        elif not _same(a, b):
+            out.append(path)
+    walk(old or {}, new or {}, [])
+    return out
+
+
 def feature_changes(old_snap, new_snap):
-    """[{"kind": added|removed|changed, "name", "type", "lines": [..]}] in the newer version's order."""
+    """[{"kind": added|removed|changed, "id", "name", "type", "keys", "lines": [..]}] in the newer version's order.
+    `keys` lists the params key paths that changed (`changed_keys`; [] for an added or removed feature)."""
     of = {f["id"]: f for f in old_snap["features"]}
     nf = {f["id"]: f for f in new_snap["features"]}
     kept_order = _lcs_ids([f["id"] for f in old_snap["features"] if f["id"] in nf],
@@ -260,7 +280,8 @@ def feature_changes(old_snap, new_snap):
     for f in new_snap["features"]:
         o = of.get(f["id"])
         if o is None:
-            out.append({"kind": "added", "name": f["name"], "type": f["type"], "lines": []})
+            out.append({"kind": "added", "id": f["id"], "name": f["name"], "type": f["type"], "keys": [],
+                        "lines": []})
             continue
         lines = []
         if o.get("name") != f.get("name"):
@@ -274,10 +295,12 @@ def feature_changes(old_snap, new_snap):
         else:
             lines.append("Changed type")
         if lines:
-            out.append({"kind": "changed", "name": f["name"], "type": f["type"], "lines": lines})
+            out.append({"kind": "changed", "id": f["id"], "name": f["name"], "type": f["type"],
+                        "keys": changed_keys(o.get("params", {}), f.get("params", {})), "lines": lines})
     for f in old_snap["features"]:
         if f["id"] not in nf:
-            out.append({"kind": "removed", "name": f["name"], "type": f["type"], "lines": []})
+            out.append({"kind": "removed", "id": f["id"], "name": f["name"], "type": f["type"], "keys": [],
+                        "lines": []})
     return out
 
 

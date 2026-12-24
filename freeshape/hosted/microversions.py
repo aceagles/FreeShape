@@ -2,8 +2,12 @@
 
 After an edit the engine accepts, the session fetches each changed tab's data from its worker (the path `save()`
 uses), stages it on the store and commits one Microversion: `ops` the edit dicts, `op_format` OP_FORMAT_VERSION,
-a short summary such as "set_param Extrude 1 depth", and the tab hash map of the whole Document (the store builds
-it from its base head plus the staged tabs). One edit, one transaction.
+a short summary such as "set_param Extrude 1 depth", `inverse` the ops that undo it (I5.2, below) and the tab hash
+map of the whole Document (the store builds it from its base head plus the staged tabs). One edit, one transaction.
+
+`inverse` is inverse.inverse_ops of the edited Part Studio tab, its head data before the edit against its data after
+([] when the edit left the tab's data as it was). It is None for a tab of another kind, and for a tab the head does
+not hold yet.
 
 An edit the engine refuses writes nothing. When a batch (`submit_edits`) fails part way, or the commit itself
 fails, the tabs the batch touched are reopened in the engine from the store's head data and nothing is staged, so
@@ -19,6 +23,7 @@ import hashlib
 import json
 
 from ..session import DocumentSession, SessionError
+from .inverse import inverse_ops
 
 OP_FORMAT_VERSION = 1           # microversion.op_format: the shape of the edit dicts in `ops`
 PLACEHOLDER_PERSON = None       # microversion.person until sign-in names one (I2.2)
@@ -72,15 +77,27 @@ class HostedSession(DocumentSession):
             data = self._tab_bytes(tid, self.store.blobs(tid))
             if not self.store.has_tab(tid) or bytes(self.store.read_tab(tid)) != data:
                 changed[tid] = data
+        head = bytes(self.store.read_tab(tab)) if self.store.has_tab(tab) else None
+        inverse = self._inverse(tab, head, changed.get(tab, head))
         for tid, data in changed.items():
             self.store.write_tab(tid, data)
-        named = changed.get(tab) or (self.store.read_tab(tab) if self.store.has_tab(tab) else None)
+        named = changed.get(tab) or head
         summary = "; ".join(self._summary(tab, e, named) for e in edits)
-        self.store.commit(list(edits), person, summary, OP_FORMAT_VERSION)
+        self.store.commit(list(edits), person, summary, OP_FORMAT_VERSION, inverse)
         for tid in rebuilt:
             self._edited[tid] = 0
         for tid, data in changed.items():
             self._base[tid] = hashlib.sha256(data).hexdigest()
+
+    def _inverse(self, tab, before, after):
+        """inverse_ops of Part Studio tab `tab` from its data `before` the edit to its data `after`; None for another
+        kind of tab or no `before`."""
+        entry = next((e for e in self._entries if e["id"] == tab), None)
+        if entry is None or entry["kind"] != "studio" or before is None:
+            return None
+        if after == before:
+            return []
+        return inverse_ops(json.loads(before.decode("utf-8")), json.loads(after.decode("utf-8")))
 
     def _roll_back(self, tabs):
         """Reopen `tabs` in the engine from the store's head data, dropping edits not committed. A tab that cannot

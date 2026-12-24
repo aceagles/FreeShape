@@ -47,6 +47,8 @@ export interface SceneStats {
   visiblePartIds: string[]
   /** Colour each drawn part is built with (its base colour, r g b in 0..1; a face override is not in it). */
   partColors: Record<string, number[]>
+  /** Test hook (I1.1): each drawn part's size in mm along x, y and z (the extent of its mesh), so a spec reads a depth change off the part. */
+  partSizes: Record<string, [number, number, number]>
   /** Half-size of the default planes, mm. */
   planeHalf: number
   /** Reference parts drawn translucent. */
@@ -87,6 +89,7 @@ export const EMPTY_STATS: SceneStats = {
   hiddenParts: 0,
   visiblePartIds: [],
   partColors: {},
+  partSizes: {},
   planeHalf: 0,
   context: 0,
   faces: 0,
@@ -234,6 +237,18 @@ export interface BuiltScene {
 }
 
 type Rgb = readonly [number, number, number]
+
+/** The size of a mesh along x, y and z: the largest coordinate minus the smallest. */
+function extentOf(p: Float32Array): [number, number, number] {
+  const lo = [Infinity, Infinity, Infinity]
+  const hi = [-Infinity, -Infinity, -Infinity]
+  for (let i = 0; i < p.length; i++) {
+    const k = i % 3
+    if (p[i]! < lo[k]!) lo[k] = p[i]!
+    if (p[i]! > hi[k]!) hi[k] = p[i]!
+  }
+  return [hi[0]! - lo[0]!, hi[1]! - lo[1]!, hi[2]! - lo[2]!]
+}
 
 /** Triangles of a mesh coloured by the part's colour, or by a face's override. Contiguous runs share a group. */
 function faceGroups(part: Part, mesh: PartMesh): { start: number; count: number; color: Rgb }[] {
@@ -492,7 +507,7 @@ export function buildScene(outputs: StudioOutputs, opts: SceneOptions = {}): Bui
   const materials: Material[] = []
   const lineMats: LineMaterial[] = []
   const geometries: BufferGeometry[] = []
-  const stats: SceneStats = { ...EMPTY_STATS, visiblePartIds: [], partColors: {} }
+  const stats: SceneStats = { ...EMPTY_STATS, visiblePartIds: [], partColors: {}, partSizes: {} }
   /** Per drawn part: what the highlight changes. */
   const looks = new Map<string, { shaders: ShaderMaterial[]; line: LineMaterial | null; edge: Color }>()
   const sources: {
@@ -541,6 +556,7 @@ export function buildScene(outputs: StudioOutputs, opts: SceneOptions = {}): Bui
         stats.visibleParts++
         stats.visiblePartIds.push(part.id)
         stats.partColors[part.id] = [...colorOf(part)]
+        stats.partSizes[part.id] = extentOf(mesh.positions)
         stats.faces += mesh.faceRanges.length
         stats.edges += mesh.edges.length
         stats.triangles += mesh.indices.length / 3

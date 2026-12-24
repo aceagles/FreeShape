@@ -12,6 +12,7 @@ import type { PointerStep } from './support/pointer.ts'
 import { chooseWithRing, place, regionSpot, screenFor } from './support/draw.ts'
 import { openNewSketch, openSketchFeature, screenOf, settledSketch, uvAt } from './support/sketch.ts'
 import { settled } from './support/viewport.ts'
+import { CONFIG_FIXTURE, CONFIG_TABLE_FIXTURE, dropConfigFixture, dropConfigTableFixture, makeConfigFixture, makeConfigTableFixture } from './support/configs.ts'
 import { gizmoOf, openAssemblyTab, readAssembly, settledAssembly } from './support/assembly.ts'
 
 /**
@@ -445,6 +446,18 @@ export const shots: ShotState[] = [
       await page.getByRole('button', { name: 'Add tab' }).click()
       await page.getByRole('menu', { name: 'Add tab' }).waitFor()
     },
+  },
+  {
+    // I1.2: a new Variable Studio draws its read-only table (no rows yet) in place of the 3D view; the layout has no such tab
+    name: 'variable-studio-empty',
+    mock: 'browsing',
+    steps: async (page) => {
+      await openApp(page)
+      await page.getByRole('button', { name: 'Add tab' }).click()
+      await page.getByRole('menuitem', { name: 'Variable Studio' }).click()
+      await page.getByTestId('variables-table').waitFor() // no 3D view on this tab, so nothing for `settled` to wait on
+    },
+    after: closeAllDiscard,
   },
   {
     name: 'rename-tab',
@@ -3303,7 +3316,131 @@ export const shots: ShotState[] = [
     },
     after: closeAllDiscard,
   },
+  {
+    // I1.6: a Part Studio with configurations A and B: the picker in the top bar shows the active one
+    name: 'config-picker',
+    mock: null, // the layout has no configuration picker
+    steps: async (page) => {
+      await makeConfigFixture(page.request)
+      await openApp(page, { document: CONFIG_FIXTURE })
+      await page.getByTestId('config-picker').waitFor()
+      await settled(page)
+    },
+    after: async (page) => dropConfigFixture(page.request),
+  },
+  {
+    // I1.6: the picker open: A (active, ticked) and B
+    name: 'config-picker-open',
+    mock: null,
+    steps: async (page) => {
+      await makeConfigFixture(page.request)
+      await openApp(page, { document: CONFIG_FIXTURE })
+      await page.getByTestId('config-picker').click()
+      await page.getByRole('menuitemradio', { name: 'B' }).waitFor()
+      await settled(page)
+    },
+    after: async (page) => dropConfigFixture(page.request),
+  },
+  // I1.1: no mock state has the Variable dialog or the variables panel
+  {
+    name: 'variable-dialog',
+    mock: null,
+    steps: async (page) => {
+      await startVariable(page)
+      await page.getByRole('dialog', { name: /Variable/ }).getByRole('button', { name: /^Name/ }).click()
+      await page.getByRole('textbox').fill('w')
+      await page.getByRole('button', { name: 'Done', exact: true }).click()
+    },
+    after: closeAllDiscard,
+  },
+  {
+    name: 'variables-panel',
+    mock: null,
+    steps: async (page) => {
+      await startVariable(page)
+      const dialog = page.getByRole('dialog', { name: /Variable/ })
+      await dialog.getByRole('button', { name: /^Name/ }).click()
+      await page.getByRole('textbox').fill('w')
+      await page.getByRole('button', { name: 'Done', exact: true }).click()
+      await dialog.getByRole('button', { name: /^Value/ }).click()
+      await padKeys(page, '2', '0', 'Enter')
+      await page.locator('.dialog-header').getByRole('button', { name: 'Accept', exact: true }).click()
+      await page.getByRole('dialog').waitFor({ state: 'detached' })
+      await dragRollbackTo(page, null)
+      await page.getByTestId('variables-panel').locator('.variables-row').waitFor()
+      await settled(page)
+    },
+    after: closeAllDiscard,
+  },
+  {
+    name: 'variables-panel-empty',
+    mock: null,
+    steps: async (page) => {
+      await openApp(page)
+      await page.getByTestId('variables-panel').getByText('No variables yet').waitFor()
+      await settled(page)
+    },
+  },
+  {
+    // I1.3: a Variable Studio with two rows, b = #a * 2 evaluated; the layout has no such tab
+    name: 'variable-studio-rows',
+    mock: 'browsing',
+    steps: async (page) => {
+      await studioWithRows(page)
+    },
+    after: studioAfter,
+  },
+  {
+    // I1.3: a row whose expression fails shows the engine's message on that row
+    name: 'variable-studio-row-error',
+    mock: 'browsing',
+    steps: async (page) => {
+      await studioWithRows(page)
+      await studioExpression(page, 2, '#nope')
+      await page.getByTestId('variables-error').filter({ hasText: 'nope' }).waitFor()
+    },
+    after: studioAfter,
+  },
+  {
+    // I1.3: the pad open on row b's expression, with the variables in scope listed
+    name: 'variable-studio-pad',
+    mock: 'browsing',
+    steps: async (page) => {
+      await studioWithRows(page)
+      await page.getByRole('button', { name: 'Expression of row 2' }).click()
+      await page.getByTestId('variables-pad').waitFor()
+      await page.getByTestId('pad').getByRole('button', { name: 'Variables', exact: true }).click()
+      await page.getByTestId('pad-variables').waitFor()
+    },
+    after: studioAfter,
+  },
+  {
+    // I1.9: the Insert panel on a Part Studio with configurations: the choice under the list, B picked
+    name: 'insert-config',
+    mock: null, // the layout has no configuration choice
+    steps: async (page) => {
+      await makeConfigFixture(page.request)
+      await openApp(page, { document: CONFIG_FIXTURE, model: false })
+      await page.getByRole('button', { name: 'Add tab' }).click()
+      await page.getByRole('menuitem', { name: /^Assembly$/ }).click()
+      await page.getByTestId('assembly-panel').waitFor()
+      await page.locator('[data-strip="assembly"] [data-tool="insert"]').click()
+      await page.locator('[data-picker-studio]').first().click()
+      await page.getByTestId('insert-config').getByRole('radio', { name: 'B', exact: true }).click()
+      await settledAssembly(page)
+    },
+    after: async (page) => dropConfigFixture(page.request),
+  },
 ]
+
+/** I1.1: the Bracket open at the rollback bar above its first feature, and the Variable dialog open from the Create group. */
+async function startVariable(page: Page): Promise<void> {
+  await openApp(page)
+  await dragRollbackTo(page, /^Bracket profile$/)
+  await page.locator('.tool-strip').getByRole('button', { name: /^Create/ }).click()
+  await page.getByRole('menuitem', { name: 'Variable', exact: true }).click()
+  await page.getByRole('dialog', { name: /Variable/ }).waitFor()
+}
 
 /** I11.14: the server lists an export root "shared" (the shots server has none); a save answers 409 exists when `taken`, else 201. */
 async function mockExportRoot(page: Page, taken: boolean): Promise<void> {
@@ -3502,3 +3639,98 @@ async function calibrateAfter(page: Page): Promise<void> {
   await closeAll(page.request)
   ;(await import('./support/docs.ts')).removeDocument('Canvas shot')
 }
+
+
+const STUDIO_SHOT = 'Studio shot'
+
+/** I1.3: a Document of its own with a Variable Studio holding a = 10 and b = #a * 2. */
+async function studioWithRows(page: Page): Promise<void> {
+  const { emptyDocument } = await import('./support/canvas.ts')
+  await emptyDocument(page, STUDIO_SHOT)
+  await openApp(page, { document: STUDIO_SHOT, model: false })
+  await page.getByRole('button', { name: 'Add tab' }).click()
+  await page.getByRole('menuitem', { name: 'Variable Studio' }).click()
+  const rows = page.getByTestId('variables-row')
+  const wanted = [
+    ['a', '10'],
+    ['b', '#a * 2'],
+  ] as const
+  for (const [i, [name, expression]] of wanted.entries()) {
+    await page.getByRole('button', { name: 'Add row', exact: true }).click()
+    await rows.nth(i).waitFor()
+    const field = page.getByRole('textbox', { name: `Name of row ${i + 1}` })
+    await field.fill(name)
+    await field.press('Enter')
+    await studioExpression(page, i + 1, expression)
+  }
+  await rows.nth(1).getByTestId('variables-value').filter({ hasText: '20' }).waitFor()
+}
+
+async function studioExpression(page: Page, row: number, text: string): Promise<void> {
+  await page.getByRole('button', { name: `Expression of row ${row}` }).click()
+  await page.getByTestId('variables-pad').waitFor()
+  await page.keyboard.type(text)
+  await page.keyboard.press('Enter')
+  await page.getByTestId('variables-pad').waitFor({ state: 'detached' })
+}
+
+async function studioAfter(page: Page): Promise<void> {
+  await closeAll(page.request)
+  ;(await import('./support/docs.ts')).removeDocument(STUDIO_SHOT)
+}
+
+
+/** I1.7: the Configurations table over the config-table fixture: rows A (w = 10) and B (w = 30, Fillet 1 suppressed). */
+async function configurationsTable(page: Page, pad: boolean, tablet = false): Promise<void> {
+  await makeConfigTableFixture(page.request)
+  await openApp(page, { document: CONFIG_TABLE_FIXTURE })
+  if (tablet) {
+    await page.locator('.tool-strip').getByRole('button', { name: /^Create/ }).click()
+    await page.getByRole('menuitem', { name: /^Configurations/ }).click()
+  } else await page.locator('[data-tool="configs"]').click()
+  await page.getByTestId('config-table').waitFor()
+  await page.getByTestId('config-add-column').click()
+  for (const [i, [name, w]] of [['A', '10'], ['B', '30']].entries()) {
+    await page.getByTestId('config-add-row').click()
+    await page.getByTestId(`config-name-${i}`).fill(name!)
+    await page.getByTestId(`config-cell-${i}-w`).click()
+    await page.keyboard.type(w!)
+    await page.keyboard.press('Enter')
+    await page.getByTestId('config-pad').waitFor({ state: 'detached' })
+  }
+  await page.getByRole('checkbox', { name: 'Suppress Fillet 1 in B' }).check()
+  if (pad) {
+    await page.getByTestId('config-cell-1-w').click()
+    await page.getByTestId('config-pad').waitFor()
+  }
+}
+
+shots.push(
+  // the Tablet-mode states: the dialog is opened from the Create group of the strip
+  {
+    name: 'configs-table-tablet',
+    mock: null,
+    steps: (page) => configurationsTable(page, false, true),
+    after: (page) => dropConfigTableFixture(page.request),
+  },
+  {
+    name: 'configs-cell-pad-tablet',
+    mock: null,
+    steps: (page) => configurationsTable(page, true, true),
+    after: (page) => dropConfigTableFixture(page.request),
+  },
+  {
+    name: 'configs-table',
+    mock: null,
+    mode: 'desktop',
+    steps: (page) => configurationsTable(page, false),
+    after: (page) => dropConfigTableFixture(page.request),
+  },
+  {
+    name: 'configs-cell-pad',
+    mock: null,
+    mode: 'desktop',
+    steps: (page) => configurationsTable(page, true),
+    after: (page) => dropConfigTableFixture(page.request),
+  },
+)

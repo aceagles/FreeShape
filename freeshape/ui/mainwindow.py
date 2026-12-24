@@ -639,7 +639,8 @@ class MainWindow(QMainWindow):
         menu_btn.setMenu(m)
         self._lock_actions = [a for a in m.actions() if a.text() in (
             "New Part Studio", "New Assembly", "New Drawing…", "Add files to Document…", "Save", "Save as…",
-            "Save Document archive…", "Import STEP / BREP (new tab)…", "Import STEP / BREP into this tab…",
+            "Save Document archive…", "Import STEP / BREP / STL (new tab)…",
+            "Import STEP / BREP / STL into this tab…",
             "Insert canvas…")]
         h.addWidget(menu_btn)
         view_btn = QToolButton()

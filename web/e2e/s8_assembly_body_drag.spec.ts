@@ -282,3 +282,25 @@ for (const how of ['pointercancel', 'Escape'] as const) {
     expect(ops.length).toBe(sent)
   })
 }
+
+test('a pen drag from empty space in an Assembly draws the selection box and selects the instances in it; no part moves', async ({ page }) => {
+  const ops = await open(page)
+  const before = (await readAssembly(page)).placements
+  const cam = (await readAssembly(page)).camera
+  const from = { x: 6, y: 6 }
+  const to = { x: cam.width - 6, y: cam.height - 6 }
+  expect(await page.evaluate(() => window.__freeshapeAssembly!.pickAt(6, 6, 'pen'))).toBeNull()
+  await expect(page.getByTestId('selection-count')).toHaveText('Nothing selected')
+  await send(page, 'pen', 'pointerdown', from)
+  for (const p of line(from, to.x - from.x, to.y - from.y, 4).slice(1)) await send(page, 'pen', 'pointermove', p)
+  // the box is on screen while the pen is down, and no part is being dragged
+  await expect(page.getByTestId('select-box')).toBeVisible()
+  expect((await readAssembly(page)).bodyDrag).toBeNull()
+  await send(page, 'pen', 'pointerup', to)
+  await expect(page.getByTestId('select-box')).toBeHidden()
+  // left to right over the whole view: everything is wholly inside, and is selected
+  await expect(page.getByTestId('selection-count')).not.toHaveText('Nothing selected')
+  expect(ops.filter((o) => o.op.startsWith('move_'))).toEqual([])
+  const after = (await readAssembly(page)).placements
+  for (const id of [BASE, LEAF]) expect(farthest(after[id]!, before[id]!)).toBe(0)
+})

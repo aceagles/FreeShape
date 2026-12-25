@@ -143,6 +143,14 @@ describe('a small box in a sketch that lifts over an item is an Aim', () => {
     expect(r.sent.filter((m) => String(m['type']).includes('drag'))).toEqual([])
   })
 
+  it('the lift selects the point that is highlighted, even when the lift itself lands off it', () => {
+    r.fire('pointerdown', pen(beside(r)))
+    r.fire('pointermove', pen(r.at('p3')))
+    expect(r.store.getState().aimed).toEqual({ kind: 'point', id: 'p3' })
+    r.fire('pointerup', pen(beside(r)))
+    expect(selected(r)).toEqual(['point:p3'])
+  })
+
   it('Multi mode: the point is added, and the same again takes it out', () => {
     r.store.setMulti(true)
     r.store.setSelection([{ kind: 'entity', id: 'e5' }])

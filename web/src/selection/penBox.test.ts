@@ -245,6 +245,37 @@ describe('a small box that lifts over an item is an Aim (hold and steer)', () =>
     expect(r.drawn.at(-1)).toBeNull()
   })
 
+  it('the lift commits the face that is highlighted, even when the lift itself lands off it', () => {
+    const s = steer(r)
+    r.fire('pointerdown', pen(s.from.x, s.from.y))
+    r.fire('pointermove', pen(s.to.x, s.to.y))
+    expect(r.selection.getAimed()?.id).toBe(s.id)
+    // the pointerup arrives over empty space (where the pen landed), with no move before it
+    r.fire('pointerup', pen(s.from.x, s.from.y))
+    expect(ids(r)).toEqual([s.id])
+  })
+
+  it('Escape during a small box takes the highlight away with the box, and the lift selects nothing', () => {
+    const s = steer(r)
+    r.fire('pointerdown', pen(s.from.x, s.from.y))
+    r.fire('pointermove', pen(s.to.x, s.to.y))
+    expect(r.selection.getAimed()?.id).toBe(s.id)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    expect(r.selection.getAimed()).toBeNull()
+    expect(r.drawn.at(-1)).toBeNull()
+    r.fire('pointerup', pen(s.to.x, s.to.y))
+    expect(ids(r)).toEqual([])
+  })
+
+  it('a small right to left box that lifts over empty space is a box: drawn as crossing, and it clears in single mode', () => {
+    const f = faceSpot(r)
+    drag(r, f, f)
+    drag(r, { x: 40, y: 30 }, { x: 20, y: 15 })
+    const last = r.drawn.filter((d) => d !== null).at(-1)!
+    expect(last.x1).toBeLessThan(last.x0)
+    expect(ids(r)).toEqual([])
+  })
+
   it('Multi mode: it toggles that one face, as a pen Commit does', () => {
     r.selection.setMulti(true)
     const s = steer(r)

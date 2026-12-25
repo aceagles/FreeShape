@@ -277,10 +277,12 @@ export class SketchMode {
       },
       boxEnd: (b) => {
         draw(null)
+        // the highlighted item, as the pen's plain Commit takes it: set by the last move while the box was small, and not
+        // picked again where the lift landed, which can be a pixel or two off
+        const steered = this.store.getState().aimed
         this.store.aim(null)
         // what allowed the box may have changed while it was open (a tool chosen by key or from a menu): then it selects nothing
         if (!this.layout || !this.selecting) return
-        const steered = isSmallBox(b) ? itemAt(b.x1, b.y1, 'pen') : null
         if (steered !== null) {
           // as the pen's plain Commit: a tool that is picking takes it, else it is selected
           if (!this.store.commitTools(steered, this.uvAt(b.x1, b.y1), 'pen', this.mmPerPx(), this.viewAim(b.x1, b.y1))) this.store.select(steered)

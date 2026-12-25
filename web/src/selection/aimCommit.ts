@@ -82,7 +82,9 @@ export function wireSelection(pointer: PointerModule, selection: SelectionStore,
     }
     pen.boxEnd = (b) => {
       box.draw(null)
-      const steered = isSmallBox(b) ? itemAt(b.x1, b.y1, 'pen') : null
+      // the highlighted item, as the pen's plain Commit takes it: set by the last move while the box was small, and not
+      // picked again where the lift landed, which can be a pixel or two off
+      const steered = selection.getAimed()
       selection.aim(null)
       if (steered !== null) return selection.commit(steered)
       // a dialog may have lost its active field while the box was open: then there is nowhere for it to go

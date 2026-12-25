@@ -255,7 +255,11 @@ export class PointerModule {
     this.pen?.boxCancel?.()
   }
 
-  /** The pen draws a box: fingers do nothing until it is over (no navigation, no tap, no hold menu, no Drag handle). */
+  /**
+   * The pen draws a box. A finger that lands meanwhile does nothing while it stays down (no navigation, no tap, no hold
+   * menu, no Drag handle), and a finger that was already navigating stops (`quietTouches`). A finger that already held
+   * a Drag handle or the hold menu when the box opened keeps it: `handleId` and `held` are left alone.
+   */
   private get penBoxOpen(): boolean {
     return this.penPress?.box === true
   }

@@ -130,6 +130,8 @@ def _drag_goal(edit):
         if axis.shape != (3,) or origin.shape != (3,) or not (np.all(np.isfinite(axis)) and np.all(np.isfinite(origin))
                                                               and np.isfinite(value)) or np.linalg.norm(axis) < 1e-12:
             raise EngineError(bad)
+        if key == "turn" and abs(value) > MAX_TYPED_TURN:
+            raise EngineError(f"turn: at most {MAX_TYPED_TURN:g} degrees ({MAX_TYPED_TURN / 360:g} turns) in one move")
         return "amount", key == "turn", axis / np.linalg.norm(axis), origin, value
     if edit.get("point") is not None:
         pt, bad = edit["point"], "point: needs local and target (3 numbers each), and plane (rows of 3) if given"
@@ -158,6 +160,9 @@ def _drag_goal(edit):
 # move, and the time they may take. Each move starts from the pose the move before reached, so a goal one move does
 # not get to is got to by the next; the sender keeps one move in flight, so a long one freezes the part on screen.
 DRAG_ITERS = 10
+# A typed turn is taken in steps (AssemblyDoc.follow_amount), so its cost grows with the angle: one move takes at most
+# this many degrees. A cap on the amount, not on the time: where a typed value ends must not depend on the machine.
+MAX_TYPED_TURN = 3600.0
 MOVE_GOALS = ("T", "point", "turn", "slide")        # what a move_to carries, and a move_begin that moves
 
 

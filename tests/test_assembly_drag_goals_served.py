@@ -212,6 +212,13 @@ def test_a_typed_turn_lands_on_the_angle_typed_whatever_it_is(tmp_path):
         status, _ = h.request("POST", f"{h.tab}/edit", {"op": "move_begin", "instance": ARM, "T": np.eye(4).tolist(),
                                                         "exact": "yes"})
         assert status == 400
+        # a typed turn of more than ten turns is refused at once, and the Assembly is as it was
+        import time
+        started = time.monotonic()
+        status, body = h.request("POST", f"{h.tab}/edit", {"op": "move_begin", "instance": ARM, "turn": {
+            "axis": [0, 0, 1], "origin": PIN_O.tolist(), "angle": 1e9}})
+        assert status == 400 and "3600" in json.dumps(body) and time.monotonic() - started < 5.0
+        assert np.allclose(_arm(h), T0, atol=1e-12)
     finally:
         h.close()
 

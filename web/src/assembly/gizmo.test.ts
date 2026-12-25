@@ -6,7 +6,7 @@ import { SelectionStore } from '../selection/store'
 import { STANDARD_VIEWS, ViewCamera } from '../viewport/camera'
 import { decodeOutputs, isAssembly } from '../wire'
 import type { AssemblyOutputs } from '../wire'
-import { GizmoController, centreOf, hitHandle, layoutOf, parseTyped, readoutText } from './gizmo'
+import { GizmoController, MAX_TYPED_TURN, centreOf, hitHandle, layoutOf, parseTyped, readoutText } from './gizmo'
 import type { DragSender, GizmoShape } from './gizmo'
 import { instanceItem } from './select'
 import { makeDragSender } from './useAssembly'
@@ -323,6 +323,28 @@ describe('a tap on a handle (FS-78)', () => {
     await r.gizmo.typed(-330)
     expect((posted.at(-2)!['turn'] as { angle: number }).angle).toBeCloseTo(-530, 9)
     expect(r.gizmo.readout()!.value).toBeCloseTo(0, 9)
+  })
+
+  it('a typed angle more than ten turns from the one shown sends nothing', async () => {
+    const r = rig('I2')
+    const posted: Record<string, unknown>[] = []
+    r.gizmo.setSender(makeDragSender(async (edit) => (posted.push(edit), 'turn' in edit ? { travel: (edit['turn'] as { angle: number }).angle } : {}), () => {}, false))
+    const s = r.gizmo.current()!
+    const ring = s.axes.find((a) => a.turn)!
+    const at = { x: ring.turn!.x, y: ring.turn!.y, pressure: 1, pointerId: 1 }
+    r.gizmo.press(at, 'touch')
+    leave(r.gizmo, at, s.origin)
+    r.gizmo.release({ ...at, x: at.x + (at.x - s.origin.x) * 0.2, y: at.y + (at.y - s.origin.y) * 0.2 })
+    await new Promise((res) => setTimeout(res, 0))
+    posted.length = 0
+    await r.gizmo.typed(1e9)
+    await r.gizmo.typed(-MAX_TYPED_TURN - 0.5)
+    expect(posted).toEqual([])
+    expect(r.gizmo.readout()!.value).toBeCloseTo(0, 9)
+    // ten turns exactly is sent, and shown
+    await r.gizmo.typed(MAX_TYPED_TURN)
+    expect((posted[0]!['turn'] as { angle: number }).angle).toBe(MAX_TYPED_TURN)
+    expect(r.gizmo.readout()!.value).toBeCloseTo(MAX_TYPED_TURN, 9)
   })
 
   it('a typed distance goes as a slide along the handle\'s axis', async () => {

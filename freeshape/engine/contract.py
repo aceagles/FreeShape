@@ -124,7 +124,7 @@ ASSEMBLY_OPS = {
                "that pose as its mates allow, turning if T rotates and sliding if not (goal: 'turn' | 'slide' says "
                "which). Or point {local, target, plane?}: the instance's own point goes as near the world target. "
                "exact: true: solved until the pose stops changing, not in a drag's few steps. Or a typed value, "
-               "as the amount it is: turn {axis, origin, angle (degrees, signed, any number of turns)} or slide "
+               "as the amount it is: turn {axis, origin, angle (degrees, signed, at most ten turns)} or slide "
                "{axis, distance}, from the placements at move_begin; a turn goes the way round the sign says, so "
                "Mate values count it, and stops at a mate limit. The reply's travel is the amount done",
     "move_end": "close the drag (nothing moved: the undo step is dropped); a last move its time budget cut short is "

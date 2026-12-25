@@ -451,6 +451,12 @@ export function travelOf(start: M4, now: M4, kind: HandleKind, dir: V3, at: V3):
 
 // ----------------------------------------------------------------------------------------------- the controller
 
+/**
+ * The most a typed angle may differ from the angle shown, degrees (ten turns): the server takes a typed turn in steps, so
+ * its cost grows with the angle, and it refuses more in one move (MAX_TYPED_TURN in freeshape/engine/executor.py).
+ */
+export const MAX_TYPED_TURN = 3600
+
 /** A typed distance (mm, cm, m, in) or angle (deg, rad); the number and unit are read here, the server gets the motion. */
 export function parseTyped(text: string, kind: HandleKind): number | null {
   const m = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*([a-z°]*)\s*$/i.exec(text)
@@ -658,6 +664,7 @@ export class GizmoController implements HandleHandler {
     const slot = this.frame(inst).slots.find((x) => x.axis === last.handle.axis)
     if (!slot) return
     const diff = total - last.value
+    if (last.handle.kind !== 'move' && Math.abs(diff) > MAX_TYPED_TURN) return // (the pad says why; the server would refuse it)
     const T = last.handle.kind === 'move' ? translationMotion(slot.dir, diff) : rotationMotion(slot.dir, (diff * Math.PI) / 180, slot.at)
     this.track = null
     const mine = ++this.begun

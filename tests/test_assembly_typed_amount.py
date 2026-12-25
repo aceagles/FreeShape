@@ -172,6 +172,36 @@ def test_an_unmated_instance_goes_the_whole_amount():
     assert np.allclose(doc.instance("I2")["T"], _about_pin(40.0) @ T0, atol=1e-9)
 
 
+def test_the_most_a_typed_turn_may_be_is_ten_turns_and_that_much_is_still_counted_exactly(counted_solves):
+    eng, tab, doc, _ = _hinge()
+    way = _way(eng, tab, doc)
+    v0 = doc.mate("M5")["values"]["rz"]
+    T0 = np.array(doc.instance("I2")["T"], float)
+    # a slip on the number pad: refused before anything is solved, and no drag is opened for it
+    counted_solves.clear()
+    for angle in (EX.MAX_TYPED_TURN + 0.5, -1e9, 1e300):
+        with pytest.raises(EngineError, match="at most 3600 degrees"):
+            eng.submit_edit(tab, {"op": "move_begin", "instance": "I2", "turn": {"axis": [0, 0, 1], "origin": PIN, "angle": angle}})
+    assert counted_solves == [] and doc.mate("M5")["values"]["rz"] == v0
+    with pytest.raises(EngineError, match="without move_begin"):
+        eng.submit_edit(tab, {"op": "move_to", "T": np.eye(4).tolist()})
+    # ten turns: 80 steps of 45 degrees, counted to the degree, back at the pose it started from
+    assert _typed(eng, tab, -EX.MAX_TYPED_TURN) == -EX.MAX_TYPED_TURN
+    assert len(counted_solves) == 80
+    assert doc.mate("M5")["values"]["rz"] - v0 == pytest.approx(-way * 3600.0, abs=1e-4)
+    assert np.allclose(doc.instance("I2")["T"], T0, atol=1e-5) and not doc.errors
+
+
+@pytest.fixture
+def counted_solves(monkeypatch):
+    """One entry per drag solve (the work a typed turn costs)."""
+    from freeshape import assembly as A
+    seen = []
+    real = A.AssemblyDoc.solve
+    monkeypatch.setattr(A.AssemblyDoc, "solve", lambda self, *a, **k: (seen.append(1) if k.get("drag") is not None else None, real(self, *a, **k))[1])
+    return seen
+
+
 @pytest.mark.parametrize("bad", [{"turn": {"axis": [0, 0, 0], "origin": PIN, "angle": 10}}, {"turn": {"axis": [0, 0, 1], "angle": 10}},
                                  {"turn": {"axis": [0, 0, 1], "origin": PIN, "angle": float("nan")}}, {"turn": 90},
                                  {"slide": {"axis": [1, 0], "distance": 4}}, {"slide": {"axis": [1, 0, 0]}}])

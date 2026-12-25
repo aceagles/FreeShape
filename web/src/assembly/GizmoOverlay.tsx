@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { NumberPad, PadField } from '../pad/NumberPad'
 import { usePadEditor } from '../pad/usePadEditor'
-import { AXIS_NAMES, HANDLE_R, RING_R, padText, parseTyped, readoutText } from './gizmo'
+import { AXIS_NAMES, HANDLE_R, MAX_TYPED_TURN, RING_R, padText, parseTyped, readoutText, trimmed } from './gizmo'
 import type { Pt } from './gizmo'
 import type { AxisShape, GizmoShape, HandleKind, HandleRef } from './gizmo'
 import './gizmo.css'
@@ -64,6 +64,10 @@ export function GizmoPad({ kind, value, onApply, onClose }: { kind: HandleKind; 
       const n = parseTyped(text, kind)
       if (n === null) {
         setError(kind === 'move' ? 'Type a distance, such as 12 mm or 0.5 in.' : 'Type an angle, such as 30 deg.')
+        return
+      }
+      if (kind !== 'move' && Math.abs(n - value) > MAX_TYPED_TURN) {
+        setError(`Type an angle within ${MAX_TYPED_TURN / 360} turns (${MAX_TYPED_TURN} deg) of the ${trimmed(value)} deg it is at.`)
         return
       }
       onApply(n)

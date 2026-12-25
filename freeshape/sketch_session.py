@@ -40,9 +40,10 @@ MAX_PATTERN_COUNT = 500         # instances one linear or circular pattern may m
 MAX_PATTERN_POINTS = 160        # copied points the patterns of a sketch may hold between them (copies x the points of
 #                                 what is copied; a pattern made here is refused past it, a sketch that has more opens
 #                                 as it is). Every
-#                                 one is a constraint the solver meets on each step and each drag move, and the cost
-#                                 climbs steeply: measured with one BLAS thread, 156 points make in 0.13 s and drag
-#                                 in under 0.1 s a move; 199 take 0.6 s and 4 s; 499 take 15 s and 100 s
+#                                 one is a constraint the solver meets on each step and each drag move: measured
+#                                 with one BLAS thread, 156 points make in 0.13 s and drag in under 0.1 s a move.
+#                                 (Larger figures once quoted here, seconds for 199 and 499 points, measured the
+#                                 drag freeze fixed in 2c646f7 and 7ed613d, not the solver's cost.)
 MAX_COORD = 1e9                 # largest absolute coordinate a pick may give (mm)
 
 SHAPES = {                      # shape -> number of picks, in the order the desktop's tool is clicked
@@ -755,7 +756,8 @@ class SketchSession:
         held = sum(1 for c in self.sk.constraints if c["type"] in ("pattern", "cpattern"))
         if held + copies * len(pts) > MAX_PATTERN_POINTS:
             raise SketchError(f"count: the patterns of a sketch hold at most {MAX_PATTERN_POINTS} copied points "
-                              f"between them, and {copies} copies of this selection would make it "
+                              f"between them, and {copies} {'copy' if copies == 1 else 'copies'} of this "
+                              f"selection would make it "
                               f"{held + copies * len(pts)}; pattern fewer or simpler items")
 
     @staticmethod

@@ -1,10 +1,14 @@
 """FS-78: where AssemblyDoc.instance_freedoms puts a part's turns, for the cases the hinge does not show: links of a
 chain turn about their own joints, a ball's turns share its centre, and a Relation the solve leaves out does not
 hold a part. And the engine works the freedoms out once per state of the Assembly, never during a drag."""
+import copy
+import json
 import os
 
 import numpy as np
 import pytest
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+from OCP.gp import gp_Pnt
 
 from conftest import EXAMPLES_DIR
 from freeshape import assembly as A
@@ -155,7 +159,10 @@ def test_a_drag_works_the_freedoms_out_at_no_tick_and_once_after(counted):
         eng.submit_edit(tab, {"op": "move_to", "T": _rz(deg)})
         for _ in range(3):                          # a served move_to builds the outputs three times
             out = eng.outputs(tab)
-        assert next(i for i in out.instances if i.id == arm.id).free == pressed
+        held = next(i for i in out.instances if i.id == arm.id).free
+        # carried with the arm: about its own pin that is where it was
+        assert held["slide"] == [] and np.allclose(held["turn"][0]["axis"], pressed["turn"][0]["axis"], atol=1e-9)
+        assert np.allclose(held["turn"][0]["origin"], pressed["turn"][0]["origin"], atol=1e-6)
     assert len(counted) == 1                        # nothing worked out during the drag
     eng.submit_edit(tab, {"op": "move_end"})
     after = next(i for i in eng.outputs(tab).instances if i.id == arm.id)
@@ -166,9 +173,94 @@ def test_a_drag_works_the_freedoms_out_at_no_tick_and_once_after(counted):
     assert next(i for i in eng.outputs(tab).instances if i.id == arm.id).free is None and len(counted) == 3
 
 
+def _hinge_mate(**change):
+    with open(HINGE_ASM) as fh:
+        m = copy.deepcopy(next(m for m in json.load(fh)["mates"] if m["id"] == "M5"))
+    m.update(change)
+    return m
+
+
+def _free_of(eng, tab, iid="I2"):
+    return next(i for i in eng.outputs(tab).instances if i.id == iid).free
+
+
+def test_a_drag_never_ended_does_not_hold_the_freedoms_for_later_edits():
+    eng = InProcessEngine()
+    tab = eng.open_tab(HINGE_ASM)
+    eng.submit_edit(tab, {"op": "replace_mate", "mate": _hinge_mate(type="planar")})
+    planar = _free_of(eng, tab)
+    assert len(planar["turn"]) == 1 and len(planar["slide"]) == 2
+    eng.submit_edit(tab, {"op": "move_begin", "instance": "I2"})
+    T = np.eye(4)
+    T[0, 3] = 5.0
+    eng.submit_edit(tab, {"op": "move_to", "T": T.tolist()})
+    assert len(_free_of(eng, tab)["slide"]) == 2
+    # no move_end ever comes (a failed POST, a reload, a closed page): every later edit still shows its own freedoms
+    eng.submit_edit(tab, {"op": "replace_mate", "mate": _hinge_mate(type="slider")})
+    slider = _free_of(eng, tab)
+    assert slider["turn"] == [] and len(slider["slide"]) == 1
+    eng.submit_edit(tab, {"op": "replace_mate", "mate": _hinge_mate(type="fastened")})
+    assert _free_of(eng, tab) == {"turn": [], "slide": []}
+    eng.submit_edit(tab, {"op": "undo"})
+    back = _free_of(eng, tab)
+    assert back["turn"] == [] and len(back["slide"]) == 1
+    # the drag is still the open one: a move_to moves from where it began, and its freedoms are the slider's
+    eng.submit_edit(tab, {"op": "move_to", "T": np.eye(4).tolist()})
+    assert _free_of(eng, tab)["turn"] == []
+    eng.submit_edit(tab, {"op": "move_end"})
+
+
+def test_during_a_drag_the_freedoms_go_with_the_part(counted):
+    eng = InProcessEngine()
+    tab = eng.open_tab(HINGE_ASM)
+    eng.submit_edit(tab, {"op": "replace_mate", "mate": _hinge_mate(type="planar")})
+    start = next(i for i in eng.outputs(tab).instances if i.id == "I2")
+    T0, pressed = np.array(start.T, float), start.free
+    slide = np.array(pressed["slide"][0]["axis"], float)
+    n = len(counted)
+    eng.submit_edit(tab, {"op": "move_begin", "instance": "I2"})
+    for mm in (10.0, 25.0, 40.0):
+        M = np.eye(4)
+        M[:3, 3] = slide * mm
+        eng.submit_edit(tab, {"op": "move_to", "T": M.tolist()})
+        now = next(i for i in eng.outputs(tab).instances if i.id == "I2")
+        went = np.array(now.T, float)[:3, 3] - T0[:3, 3]
+        assert np.allclose(went, slide * mm, atol=1e-6)
+        # the ring is where the part is, not where it was pressed
+        assert np.allclose(np.array(now.free["turn"][0]["origin"]) - pressed["turn"][0]["origin"], went, atol=1e-6)
+    assert len(counted) == n                        # and nothing was worked out for it
+    eng.submit_edit(tab, {"op": "move_end"})
+    after = _free_of(eng, tab)
+    assert len(counted) == n + 1
+    assert np.allclose(np.array(after["turn"][0]["origin"]) - pressed["turn"][0]["origin"], slide * 40.0, atol=1e-4)
+
+
+def test_the_freedoms_follow_the_parts_shape_and_the_errors_not_the_part_objects_address(counted):
+    eng = InProcessEngine()
+    tab = eng.open_tab(HINGE_ASM)
+    doc = eng._get(tab).doc
+    before = _free_of(eng, tab)
+    n = len(counted)
+    # the same Part object, changed in place (twice as long): worked out again, with the ring where the middle now is
+    part = doc.parts["I2"]
+    box = A.K.bbox(part.shape)
+    part.shape = BRepPrimAPI_MakeBox(gp_Pnt(*[float(v) for v in box[0]]), *[float(b - a) * (2 if k == 2 else 1)
+                                     for k, (a, b) in enumerate(zip(box[0], box[1]))]).Shape()
+    after = _free_of(eng, tab)
+    assert len(counted) == n + 1
+    assert abs(after["turn"][0]["origin"][2] - before["turn"][0]["origin"][2]) > 1.0
+    # an error that takes a mate out of the solve changes which mates are active: worked out again
+    doc.errors["M5"] = "Can't be solved together with the other mates (shown red)"
+    _free_of(eng, tab)
+    assert len(counted) == n + 2
+
+
 def test_a_failing_freedoms_computation_is_logged_once_and_the_outputs_still_come(monkeypatch, capsys):
+    tries = []
+
     def broken(self):
-        raise ZeroDivisionError("freedoms test")
+        tries.append(1)
+        raise ZeroDivisionError(f"freedoms test {len(tries)}")        # a message that differs every time
     monkeypatch.setattr(A.AssemblyDoc, "instance_freedoms", broken)
     monkeypatch.setattr(EX, "_FREEDOMS_FAILED", set(), raising=False)
     eng = InProcessEngine()
@@ -179,4 +271,4 @@ def test_a_failing_freedoms_computation_is_logged_once_and_the_outputs_still_com
     eng.submit_edit(tab, {"op": "set_fixed", "instance": arm.id, "value": True})
     eng.outputs(tab)
     err = capsys.readouterr().err
-    assert err.count("instance_freedoms failed") == 1 and "ZeroDivisionError: freedoms test" in err
+    assert len(tries) == 2 and err.count("instance_freedoms failed") == 1 and "ZeroDivisionError: freedoms test 1" in err

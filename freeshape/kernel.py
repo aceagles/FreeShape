@@ -2229,7 +2229,7 @@ def _search_apart(search, limit=None):
     return last[0], finished
 
 
-def _largest_blend(make, shape, edge_list, size, add=None, two=None):
+def _largest_blend(make, shape, edge_list, size, add=None):
     """(a size below `size` that works or None, whether the search finished) -- for a helpful error message.
     A binary search for the largest such size, run through _search_apart: a search that was ended early gives
     the largest size it had found by then.
@@ -2247,14 +2247,11 @@ def _largest_blend(make, shape, edge_list, size, add=None, two=None):
         end = time.monotonic() + blend_worker.LIMIT
         for _ in range(9):
             mid = (lo + hi) / 2
-            t = two
-            if two is not None and two[0] == "two":     # keep the ratio of the two distances while searching
-                t = ("two", two[1] * mid / float(size), two[2])
             left = None if blend_worker.in_worker else end - time.monotonic()    # (the child has its own limit)
             try:
                 if left is not None and left <= 0.1:
                     raise BlendStuck()
-                ok = _try_blend(make, shape, edge_list, mid, add, left, two=t) is not None
+                ok = _try_blend(make, shape, edge_list, mid, add, left) is not None
             except BlendStuck:
                 if lo <= 1e-6:
                     raise KernelError("That size doesn't work on these edges, and the search for one that does "
@@ -2740,7 +2737,7 @@ def fillet(shape, edge_list, radius: float, radius2: float | None = None, propag
         if round_at is not None and (not best or round_at > best):      # the full round, which that search cannot build
             best, hint = round_at, f" — the largest that works here is about {round_at:g} mm"
         err = _fillet_failure(shape, edge_list, why, best is not None, hint, searched=finished)
-        if not best:
+        if not best and finished:       # (a search ended early found nothing yet: why is not known)
             err.args = (err.args[0] + ". They may meet very narrow faces or slivers left by earlier features: try "
                         "picking the face instead, or a different edge",)
         raise err

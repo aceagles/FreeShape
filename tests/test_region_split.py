@@ -206,6 +206,46 @@ def test_rectangle_whose_sides_are_cut_by_a_crossing_line():
     assert_same_extrude(doc, ex, 40 * 19.5)
 
 
+def _corner_line_case(with_outer):
+    """A 40 x 19.5 rectangle extruded, then a line drawn across one corner, between two ADJACENT sides: it cuts
+    off a 9.5 x 9.5 triangle. `with_outer` False drops `outer` from the region reference first, which is how
+    every reference saved before the upstream v3.4 merge looks."""
+    doc = Document()
+
+    def rect(s):
+        p = [s.add_point(x, y) for x, y in ((0, 0.5), (40, 0.5), (40, 20), (0, 20))]
+        for a, b in zip(p, p[1:] + p[:1]):
+            s.add_line(a, b)
+    sid = sketch_feature(doc, rect)
+    refs = region_refs(doc, sid)
+    assert all("outer" in r and r.get("name") for r in refs)
+    if not with_outer:
+        refs = [{k: v for k, v in r.items() if k not in ("outer", "twins", "twin")} for r in refs]
+    ex = add(doc, "extrude", regions=refs, depth=DEPTH, op="new")
+    edit_sketch(doc, sid, lambda s: line(s, (30.5, 0.5), (40, 10)))
+    assert len(doc.state.sketches[sid].regions) == 2 and not doc.errors, doc.errors
+    return doc, ex
+
+
+# The two tests below pin a behaviour that is OPEN FOR THE OWNER (merge-notes-v3.4/RULINGS.md, card 16 "Sketch
+# region cut by a later line", 2026-12-24): they say what the merge does today, not what was decided. A line between
+# two adjacent sides leaves one region whose outline still runs along all four old sides. Card 2's outline match
+# takes that region (the corner is cut off, as upstream's notch); the fork's tiling would keep the corner (FS-78:
+# "there are just extra lines there"). features.resolve_regions uses the tiling only where the two cover the same
+# area (`_same_area`), so a reference that carries `outer` loses the corner. A line between OPPOSITE sides keeps
+# the whole area either way (test_rectangle_whose_sides_are_cut_by_a_crossing_line).
+
+def test_corner_line_cuts_the_extrude_for_a_reference_with_outer():
+    doc, ex = _corner_line_case(with_outer=True)
+    assert volume(doc) == pytest.approx((40 * 19.5 - 9.5 * 9.5 / 2) * DEPTH, rel=1e-6)       # 734.875 mm2
+    assert ex["id"] in doc.state.recovered
+
+
+def test_corner_line_keeps_the_extrude_for_a_reference_without_outer():
+    doc, ex = _corner_line_case(with_outer=False)
+    assert_same_extrude(doc, ex, 40 * 19.5)                                                  # 780 mm2, not recovered
+
+
 # --------------------------------------------------------------------------- a region that is really gone
 
 def assert_lost(doc, ex):

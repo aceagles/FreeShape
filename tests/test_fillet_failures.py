@@ -328,6 +328,53 @@ def test_a_search_ended_before_it_found_anything_does_not_claim_no_smaller_radiu
     msg = str(ei.value)
     assert msg.startswith("Fillet failed on these edges. "), msg
     assert "no smaller radius" not in msg and "works here" not in msg, msg
+    assert "narrow faces" not in msg, msg       # upstream's advice is for a search that finished and found nothing
+
+
+def test_a_finished_search_that_found_nothing_gives_the_advice(monkeypatch):
+    real = K._try_blend
+
+    def trial(make, shape, edge_list, size, *a, **k):
+        return real(make, shape, edge_list, size, *a, **k) if abs(size - 15.0) < 1e-9 else None
+    monkeypatch.setattr(K, "_try_blend", trial)
+    box = BRepPrimAPI_MakeBox(40, 30, 10).Shape()
+    with pytest.raises(K.KernelError) as ei:
+        K.fillet(box, _edges_at(box, 10), 15.0)
+    msg = str(ei.value)
+    assert "no smaller radius works either" in msg and "narrow faces or slivers" in msg, msg
+
+
+def _chamfer_trial(monkeypatch, works_at=None):
+    """Stand-in for the chamfer's trials: the distance asked for fails, `works_at` works, any other never returns."""
+    import time
+
+    def trial(make, shape, edge_list, size, *a, **k):
+        if abs(size - 100.0) < 1e-9:
+            return None
+        if works_at is not None and abs(size - works_at) < 1e-9:
+            return object()
+        time.sleep(120)
+        return None
+    monkeypatch.setattr(K, "_try_blend", trial)
+    monkeypatch.setattr(K, "_chamfer_by_cut", lambda *a, **k: None)
+    monkeypatch.setattr(K, "SEARCH_LIMIT_S", 2.0)
+    box = BRepPrimAPI_MakeBox(40, 30, 10).Shape()
+    with pytest.raises(K.KernelError) as ei:
+        K.chamfer(box, _edges_at(box, 10), 100.0)
+    return str(ei.value)
+
+
+@linux_only
+def test_a_chamfer_search_ended_early_names_a_size_that_works_but_not_as_the_largest(monkeypatch):
+    msg = _chamfer_trial(monkeypatch, works_at=50.0)
+    assert msg.startswith("Chamfer too large for these edges (the cuts would overlap or not fit) — "), msg
+    assert "about 50 mm works here" in msg and "largest that works" not in msg, msg
+
+
+@linux_only
+def test_a_chamfer_search_ended_before_it_found_anything_does_not_say_no_size_works(monkeypatch):
+    msg = _chamfer_trial(monkeypatch)
+    assert msg == "Chamfer too large for these edges (the cuts would overlap or not fit)", msg
 
 
 def test_search_apart_gives_the_last_value_reported_and_whether_the_search_finished():

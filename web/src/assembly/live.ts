@@ -64,14 +64,22 @@ export class DragPoses {
     return true
   }
 
-  /** A move_to answered: the instances its solve moved go where it put them. `T`: the motion that move_to sent. */
-  answer(placements: Record<string, number[][]>, T: number[][]): void {
+  /**
+   * A move_to answered: the instances its solve moved go where it put them. `T`: the motion that move_to sent. `current`:
+   * it was a move of the drag begun last; a late answer to the drag before it says where this drag begins instead (the
+   * server remembers the placements at this drag's move_begin, which it gets after that drag's move_end).
+   */
+  answer(placements: Record<string, number[][]>, T: number[][], current = true): void {
     if (!this.dragging) return
     for (const [id, P] of Object.entries(placements)) this.solved.set(id, P)
     const l = this.live
     if (!l) return
     // a reply lists only what its solve changed: an instance it leaves out is still where the reply before put it
     const mine = placements[l.instance]
+    if (!current) {
+      if (mine) l.start = l.base = copy(mine)
+      return
+    }
     if (mine) l.base = mine
     l.answered = T
     if (!l.held && !same(l.base, livePose(T, IDENTITY, l.start))) l.held = true

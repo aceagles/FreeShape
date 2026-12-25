@@ -1,6 +1,6 @@
 import type { HandleHandler, PenPoint } from '../input/pointer'
 import type { SelectionStore } from '../selection/store'
-import type { AssemblyOutputs, InstanceEntry, Part } from '../wire'
+import type { AssemblyOutputs, InstanceEntry, InstanceFree, Part } from '../wire'
 import type { ViewCamera } from '../viewport/camera'
 import { selectedInstance } from './select'
 
@@ -10,6 +10,10 @@ import { selectedInstance } from './select'
  * handle sends move_begin, then move_to for the latest position, then move_end. A dragged instance no mate holds follows
  * the pointer at once (`LiveDrag`, F17); each move_to's reply brings the poses the mates solved, and an instance its mates
  * hold is drawn only at those (FS-78, live.ts). A fixed or hidden instance shows no gizmo.
+ *
+ * An instance its mates hold is given handles for the motions they leave it, as the solver names them (`InstanceEntry.free`,
+ * FS-78): a circle about each axis it can turn on, drawn on that axis with its handle on the circle, and an arrow along
+ * each way it can slide. Motions the mates forbid get no handle, and an instance held completely gets none.
  *
  * This file holds the layout on screen, the hit test and the drag arithmetic, and the controller that the pointer module
  * hands the press to. Nothing here draws: `AssemblyViewport` draws the shape this reports.
@@ -30,6 +34,10 @@ export const HANDLE_R = 20
 export const RING_R = 15
 /** How far past the arrow's tip the rotation ring sits, px. */
 export const RING_GAP = 30
+/** Radius on screen of the circle drawn about an axis the mates leave an instance free to turn on, px. */
+export const SWEEP_PX = 78
+/** A swept circle seen flatter than this (the axis this near the view plane) is dragged along its tangent, not round it. */
+export const SWEEP_FLAT = 0.3
 /** How close a press must be to a handle (px from its middle, or from the arrow's shaft) to take it. */
 export const HIT_TOUCH = 24
 export const HIT_MOUSE = 16
@@ -56,6 +64,10 @@ export interface AxisShape {
   turn: Pt | null
   /** Unit screen direction of the arrow. */
   dir: Pt | null
+  /** Where the arrow starts when that is not the gizmo's origin (a slide's arrow starts on its own axis). */
+  from?: Pt
+  /** The circle the instance sweeps about an axis its mates leave it free to turn on, as drawn; `turn` is a point of it. */
+  sweep?: Pt[]
 }
 
 export interface Readout {
@@ -75,10 +87,36 @@ export interface GizmoShape {
   readout: Readout | null
   /** A drag is in progress on this handle. */
   active: HandleRef | null
+  /** The mates hold the instance completely: it has no handles (FS-78). */
+  held?: boolean
 }
 
-/** The placements a move_to changed, as its reply carries them (F17), and the motion `T` that move_to sent. */
-export type SolvedListener = (placements: Record<string, number[][]>, T: number[][]) => void
+/** One direction of a gizmo in the world: `axis` names and colours it, `at` is where its arrow starts and what it turns about. */
+export interface GizmoSlot {
+  axis: 0 | 1 | 2
+  dir: V3
+  at: V3
+  move: boolean
+  turn: boolean
+  /** A turn the mates leave free: drawn as the circle swept about `dir`, its handle on the circle towards `grip` (a unit vector square to `dir`). */
+  grip: V3 | null
+}
+
+/** The handles of an instance in the world, before they are laid out in a view. */
+export interface GizmoFrame {
+  o: V3
+  slots: GizmoSlot[]
+  /** Laid out by what the mates leave free, not by the instance's own axes. */
+  free: boolean
+  /** The mates leave nothing: no handles. */
+  held: boolean
+}
+
+/**
+ * The placements a move_to changed, as its reply carries them (F17), and the motion `T` that move_to sent. `current`: the
+ * move_to belongs to the drag begun last; false for a late answer to the drag before it (FS-78).
+ */
+export type SolvedListener = (placements: Record<string, number[][]>, T: number[][], current: boolean) => void
 
 /** What sends a drag to the server: `AssemblyEdits.drag`. `move` keeps only the newest transform while one is in flight. */
 export interface DragSender {
@@ -194,22 +232,91 @@ export function rotationMotion(a: V3, radians: number, about: V3): number[][] {
   ]
 }
 
-/** Where the gizmo of an instance sits in the view, and what it is made of. */
-export function layoutOf(view: ViewCamera, T: readonly (readonly number[])[], local: V3 = [0, 0, 0]): { origin: Pt; axes: Omit<AxisShape, 'colour'>[] } {
-  const { o, axes } = poseOf(T, local)
-  const origin = view.project(o)
-  const out = axes.map((a, k) => {
-    const s = view.project([o[0] + a[0], o[1] + a[1], o[2] + a[2]])
-    const dx = s.x - origin.x
-    const dy = s.y - origin.y
-    const len = Math.hypot(dx, dy)
-    // px per mm of an axis lying across the view is 1 / scale
-    if (len * view.scale < MIN_FORESHORTEN) return { axis: k as 0 | 1 | 2, tip: null, move: null, turn: null, dir: null }
-    const dir = { x: dx / len, y: dy / len }
-    const at = (d: number): Pt => ({ x: origin.x + dir.x * d, y: origin.y + dir.y * d })
-    return { axis: k as 0 | 1 | 2, tip: at(ARROW_PX), move: at(ARROW_PX * HANDLE_AT), turn: at(ARROW_PX + RING_GAP), dir }
+const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+const add = (a: V3, b: V3, k = 1): V3 => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k]
+/** `v` less its part along the unit vector `d`. */
+const across = (v: V3, d: V3): V3 => add(v, d, -dot(v, d))
+
+/** How far (mm) a part's middle must lie from a turn's axis for the handle to go on that side of the circle. */
+export const GRIP_OFF_AXIS = 0.25
+
+/**
+ * The handles of an instance placed at `T` whose middle is `local` (its own coordinates). With no `free`: three arrows and
+ * three rings on its own axes, at its middle. With `free` (what its mates leave it, FS-78): one direction for each motion
+ * left, a turn on its own axis in the world, a slide along its own way; a slide along an axis it also turns on shares that
+ * direction. Each takes the name and colour of the instance's axis it lies nearest. More than three: its own axes, as with no `free`.
+ */
+export function frameOf(T: readonly (readonly number[])[], local: V3 = [0, 0, 0], free?: InstanceFree | null): GizmoFrame {
+  const pose = poseOf(T, local)
+  const own = (): GizmoFrame => ({ o: pose.o, free: false, held: false, slots: ([0, 1, 2] as const).map((k) => ({ axis: k, dir: pose.axes[k], at: pose.o, move: true, turn: true, grip: null })) })
+  if (!free) return own()
+  const found: { dir: V3; at: V3 | null; move: boolean; turn: boolean }[] = free.turn.map((t) => ({ dir: norm(t.axis), at: t.origin, move: false, turn: true }))
+  for (const s of free.slide) {
+    const d = norm(s.axis)
+    const shared = found.find((e) => e.turn && Math.abs(dot(e.dir, d)) > 0.999)
+    if (shared) shared.move = true
+    else found.push({ dir: d, at: null, move: true, turn: false })
+  }
+  // more motions than there are axis names to show them under (a parallel mate leaves four): nearly nothing is held,
+  // so the six handles on its own axes say more than any three of these would
+  if (found.length > 3) return own()
+  const o = found.find((e) => e.at !== null)?.at ?? pose.o
+  const taken = new Set<number>()
+  const slots: GizmoSlot[] = found.map((e) => {
+    const k = ([0, 1, 2] as const).filter((i) => !taken.has(i)).sort((i, j) => Math.abs(dot(e.dir, pose.axes[j])) - Math.abs(dot(e.dir, pose.axes[i])))[0]!
+    taken.add(k)
+    const at = e.at ?? o
+    let grip: V3 | null = null
+    if (e.turn) {
+      // the handle sits on the circle on the side of the part's middle; a part whose middle is on the axis has none, so
+      // the handle goes along the axis of the part that lies most across the turn's. "On the axis" is to GRIP_OFF_AXIS:
+      // the axis point comes from the server's exact box and the middle from the mesh's, which differ a little
+      const out = across(add(pose.o, at, -1), e.dir)
+      const flat = ([0, 1, 2] as const).map((i) => across(pose.axes[i], e.dir)).sort((a, b) => Math.hypot(...b) - Math.hypot(...a))[0]!
+      grip = norm(Math.hypot(...out) > GRIP_OFF_AXIS ? out : flat)
+    }
+    return { axis: k, dir: e.dir, at, move: e.move, turn: e.turn, grip }
   })
-  return { origin, axes: out }
+  slots.sort((a, b) => a.axis - b.axis)
+  return { o, slots, free: true, held: found.length === 0 }
+}
+
+/** Where a gizmo's handles sit in the view: one entry for each of the three axis names, empty where there is no handle. */
+export function layoutFrame(view: ViewCamera, frame: GizmoFrame): { origin: Pt; axes: Omit<AxisShape, 'colour'>[] } {
+  const origin = view.project(frame.o)
+  const axes = ([0, 1, 2] as const).map((k): Omit<AxisShape, 'colour'> => {
+    const slot = frame.slots.find((x) => x.axis === k)
+    if (!slot) return { axis: k, tip: null, move: null, turn: null, dir: null }
+    const from = view.project(slot.at)
+    const s = view.project(add(slot.at, slot.dir))
+    const dx = s.x - from.x
+    const dy = s.y - from.y
+    const len = Math.hypot(dx, dy)
+    // px per mm of an axis lying across the view is 1 / scale; an axis that points along the view has no arrow
+    const dir = len * view.scale < MIN_FORESHORTEN ? null : { x: dx / len, y: dy / len }
+    const at = (d: number): Pt | null => (dir ? { x: from.x + dir.x * d, y: from.y + dir.y * d } : null)
+    const out: Omit<AxisShape, 'colour'> = { axis: slot.axis, tip: null, move: null, turn: null, dir }
+    if (frame.free) out.from = from
+    if (slot.move) {
+      out.tip = at(ARROW_PX)
+      out.move = at(ARROW_PX * HANDLE_AT)
+    }
+    if (slot.turn && slot.grip) {
+      // the circle the part sweeps: on the axis, square to it, the same size on screen whatever the zoom
+      const r = SWEEP_PX * view.scale
+      const e2 = cross(slot.dir, slot.grip)
+      const on = (a: number): Pt => view.project(add(add(slot.at, slot.grip!, r * Math.cos(a)), e2, r * Math.sin(a)))
+      out.sweep = Array.from({ length: 49 }, (_, i) => on((i / 48) * 2 * Math.PI))
+      out.turn = on(0)
+    } else if (slot.turn) out.turn = at(ARROW_PX + RING_GAP)
+    return out
+  })
+  return { origin, axes }
+}
+
+/** Where the gizmo of an instance with no mates sits in the view, and what it is made of. */
+export function layoutOf(view: ViewCamera, T: readonly (readonly number[])[], local: V3 = [0, 0, 0]): { origin: Pt; axes: Omit<AxisShape, 'colour'>[] } {
+  return layoutFrame(view, frameOf(T, local))
 }
 
 const near = (p: Pt, q: Pt): number => Math.hypot(p.x - q.x, p.y - q.y)
@@ -229,10 +336,9 @@ export function hitHandle(shape: Pick<GizmoShape, 'origin' | 'axes'>, p: Pt, poi
     if (score <= 0 && (!best || score < best.score)) best = { ref, score }
   }
   for (const a of shape.axes) {
-    if (!a.tip || !a.move || !a.turn) continue
-    offer({ kind: 'turn', axis: a.axis }, near(p, a.turn) - Math.max(RING_R, reach))
-    offer({ kind: 'move', axis: a.axis }, near(p, a.move) - Math.max(HANDLE_R, reach - 4))
-    offer({ kind: 'move', axis: a.axis }, segmentDistance(p, shape.origin, a.tip) - (reach - 8))
+    if (a.turn) offer({ kind: 'turn', axis: a.axis }, near(p, a.turn) - Math.max(a.sweep ? HANDLE_R : RING_R, reach))
+    if (a.move) offer({ kind: 'move', axis: a.axis }, near(p, a.move) - Math.max(HANDLE_R, reach - 4))
+    if (a.move && a.tip) offer({ kind: 'move', axis: a.axis }, segmentDistance(p, a.from ?? shape.origin, a.tip) - (reach - 8))
   }
   return best ? (best as { ref: HandleRef; score: number }).ref : null
 }
@@ -249,26 +355,49 @@ export class HandleDrag {
   private readonly screenOrigin: Pt
   private readonly flip: number
   private readonly startAngle: number
-  /** How far round the ring the pointer has gone since the press, radians on screen; more than half a turn counts on. */
+  /** A swept circle (FS-78) and how its plane is read. `round`: by the angle of the pointer about the axis, in the circle's plane; else (seen edge on) by the pointer's travel along `tangent`, the way the rim moves on screen where it faces the viewer. */
+  private readonly sweep: { round: boolean; e1: V3; e2: V3; tangent: Pt; radius: number } | null = null
+  /** How far round the ring the pointer has gone since the press, radians; more than half a turn counts on. */
   private turned = 0
 
   constructor(
-    view: ViewCamera,
-    T: readonly (readonly number[])[],
-    local: V3,
+    private readonly view: ViewCamera,
+    slot: Pick<GizmoSlot, 'dir' | 'at' | 'grip'>,
     readonly handle: HandleRef,
     from: Pt,
   ) {
-    const pose = poseOf(T, local)
-    this.axis = pose.axes[handle.axis]
-    this.origin = pose.o
+    this.axis = slot.dir
+    this.origin = slot.at
     this.start = from
-    this.screenOrigin = view.project(pose.o)
-    const tip = view.project([pose.o[0] + this.axis[0], pose.o[1] + this.axis[1], pose.o[2] + this.axis[2]])
+    this.screenOrigin = view.project(slot.at)
+    const tip = view.project(add(slot.at, slot.dir))
     this.screenAxis = { x: tip.x - this.screenOrigin.x, y: tip.y - this.screenOrigin.y }
+    const back = norm(((b) => [b.x, b.y, b.z] as V3)(view.axes().back))
     // turning counter-clockwise on screen is a positive turn about an axis that points at the viewer; screen y runs down
-    this.flip = dot(this.axis, norm(((b) => [b.x, b.y, b.z] as V3)(view.axes().back))) >= 0 ? -1 : 1
-    this.startAngle = Math.atan2(from.y - this.screenOrigin.y, from.x - this.screenOrigin.x)
+    this.flip = dot(this.axis, back) >= 0 ? -1 : 1
+    if (handle.kind === 'turn' && slot.grip) {
+      const e2 = cross(slot.dir, slot.grip)
+      const radius = SWEEP_PX * view.scale
+      // edge on, the circle is a wheel rolled by the pointer: its rim moves across the screen where it faces the viewer
+      const facing = norm(across(back, slot.dir))
+      const a = view.project(slot.at)
+      const b = view.project(add(slot.at, cross(slot.dir, facing)))
+      this.sweep = { round: Math.abs(dot(this.axis, back)) >= SWEEP_FLAT, e1: slot.grip, e2, tangent: { x: b.x - a.x, y: b.y - a.y }, radius }
+    }
+    this.startAngle = this.angleAt(from)
+  }
+
+  /** The pointer's angle about the axis: in a swept circle's plane, where the pointer's line of sight meets it; else on screen. */
+  private angleAt(p: Pt): number {
+    const s = this.sweep
+    if (!s || !s.round) return Math.atan2(p.y - this.screenOrigin.y, p.x - this.screenOrigin.x)
+    const { back } = this.view.axes()
+    const b: V3 = [back.x, back.y, back.z]
+    const q = this.view.unproject(p.x, p.y)
+    const r0: V3 = [q.x, q.y, q.z]
+    const hit = add(r0, b, dot(add(this.origin, r0, -1), this.axis) / dot(b, this.axis))
+    const d = add(hit, this.origin, -1)
+    return Math.atan2(dot(d, s.e2), dot(d, s.e1))
   }
 
   /** The motion for a pointer at `p`, and the value (mm or degrees) it stands for. */
@@ -278,12 +407,32 @@ export class HandleDrag {
       const mm = l2 < 1e-9 ? 0 : ((p.x - this.start.x) * this.screenAxis.x + (p.y - this.start.y) * this.screenAxis.y) / l2
       return { T: translationMotion(this.axis, mm), value: mm }
     }
-    // each sample goes the short way round from the one before, so a turn past 180 degrees keeps counting (as the desktop's)
-    const step = Math.atan2(p.y - this.screenOrigin.y, p.x - this.screenOrigin.x) - this.startAngle - this.turned
-    this.turned += Math.atan2(Math.sin(step), Math.cos(step))
-    const rad = this.turned * this.flip
+    const s = this.sweep
+    let rad: number
+    if (s && !s.round) {
+      // the circle is seen nearly edge on: the pointer rolls it, and the arc its rim has gone is the turn
+      const l2 = s.tangent.x ** 2 + s.tangent.y ** 2
+      rad = l2 < 1e-9 ? 0 : ((p.x - this.start.x) * s.tangent.x + (p.y - this.start.y) * s.tangent.y) / l2 / s.radius
+    } else {
+      // each sample goes the short way round from the one before, so a turn past 180 degrees keeps counting (as the desktop's)
+      const step = this.angleAt(p) - this.startAngle - this.turned
+      this.turned += Math.atan2(Math.sin(step), Math.cos(step))
+      rad = s ? this.turned : this.turned * this.flip
+    }
     return { T: rotationMotion(this.axis, rad, this.origin), value: (rad * 180) / Math.PI }
   }
+}
+
+/**
+ * How far a placement has gone from `start` in the way of one handle (FS-78: the readout says what the part did, not what
+ * the pointer did): mm of its point `at` along the unit `dir`, or radians turned about `dir` (between -pi and pi).
+ */
+export function travelOf(start: M4, now: M4, kind: HandleKind, dir: V3, at: V3): number {
+  const D = mul(now, invRigid(start))
+  const row = (i: number): number => D[i]![0]! * at[0] + D[i]![1]! * at[1] + D[i]![2]! * at[2] + D[i]![3]! - at[i]!
+  if (kind === 'move') return dot([row(0), row(1), row(2)], dir)
+  const vee: V3 = [(D[2]![1]! - D[1]![2]!) / 2, (D[0]![2]! - D[2]![0]!) / 2, (D[1]![0]! - D[0]![1]!) / 2]
+  return Math.atan2(dot(vee, dir), (D[0]![0]! + D[1]![1]! + D[2]![2]! - 1) / 2)
 }
 
 // ----------------------------------------------------------------------------------------------- the controller
@@ -319,6 +468,13 @@ export class GizmoController implements HandleHandler {
   private outputs: AssemblyOutputs | null = null
   private sender: DragSender | null = null
   private drag: { handle: HandleDrag; instance: string } | null = null
+  /**
+   * What the readout follows (FS-78): the placement the last drag began at and its handle's direction, so the value shown
+   * is what the instance has done, not how far the pointer went. Kept until the server has answered the whole drag.
+   */
+  private track: { instance: string; handle: HandleRef; start: number[][]; dir: V3; at: V3; turned: number; base: number } | null = null
+  /** Counts the drags begun: the end of one says `done` only when no drag began after it (FS-78). */
+  private begun = 0
   private last: { instance: string; handle: HandleRef; value: number } | null = null
   private shown: GizmoShape | null = null
   private key = ''
@@ -361,7 +517,9 @@ export class GizmoController implements HandleHandler {
   shape(): GizmoShape | null {
     const inst = this.target()
     if (!inst) return null
-    const { origin, axes } = layoutOf(this.view, this.poseT(inst), this.anchor(inst))
+    const frame = this.frame(inst)
+    const { origin, axes } = layoutFrame(this.view, frame)
+    this.follow(inst)
     const last = this.last && this.last.instance === inst.id ? this.last : null
     const a = last ? axes[last.handle.axis]! : null
     const spot = a ? (last!.handle.kind === 'move' ? a.move : a.turn) : null
@@ -372,6 +530,26 @@ export class GizmoController implements HandleHandler {
       axes: axes.map((x) => ({ ...x, colour: AXIS_COLOURS[x.axis] })),
       readout: last && spot ? { handle: last.handle, value: last.value, at: spot } : null,
       active: this.drag ? this.drag.handle.handle : null,
+      ...(frame.held ? { held: true } : {}),
+    }
+  }
+
+  /** The instance's handles in the world: by what its mates leave it free to do when the outputs say, else on its own axes. */
+  private frame(inst: InstanceEntry): GizmoFrame {
+    return frameOf(this.poseT(inst), this.anchor(inst), inst.free)
+  }
+
+  /** The readout's value from where the instance is drawn now. With no live view (nothing draws a drag) it stays the pointer's. */
+  private follow(inst: InstanceEntry): void {
+    const t = this.track
+    if (!t || !this.live || t.instance !== inst.id || !this.last) return
+    const v = travelOf(t.start, this.poseT(inst), t.handle.kind, t.dir, t.at)
+    if (t.handle.kind === 'move') this.last = { ...this.last, value: t.base + v }
+    else {
+      // the short way round from the last reading, so a turn past half a turn keeps counting
+      const step = v - t.turned
+      t.turned += Math.atan2(Math.sin(step), Math.cos(step))
+      this.last = { ...this.last, value: t.base + (t.turned * 180) / Math.PI }
     }
   }
 
@@ -397,7 +575,11 @@ export class GizmoController implements HandleHandler {
     if (!s || !inst || !this.sender) return false
     const ref = hitHandle(s, p, pointer)
     if (!ref) return false
-    this.drag = { handle: new HandleDrag(this.view, this.poseT(inst), this.anchor(inst), ref, p), instance: inst.id }
+    const slot = this.frame(inst).slots.find((x) => x.axis === ref.axis)
+    if (!slot) return false
+    this.drag = { handle: new HandleDrag(this.view, slot, ref, p), instance: inst.id }
+    this.track = { instance: inst.id, handle: ref, start: this.poseT(inst).map((r) => [...r]), dir: slot.dir, at: slot.at, turned: 0, base: 0 }
+    this.begun++
     this.live?.begin(inst.id)
     this.sender.begin(inst.id)
     this.refresh()
@@ -408,6 +590,7 @@ export class GizmoController implements HandleHandler {
     const d = this.drag
     if (!d || !this.sender) return
     const r = d.handle.at(p)
+    // the pointer's value; with a live view `follow` puts what the instance has done in its place (in `refresh`)
     this.last = { instance: d.instance, handle: d.handle.handle, value: r.value }
     // an instance no mate holds follows the pointer now; the server's solve, when it answers, says where the mates put everything
     this.live?.motion(d.instance, r.T)
@@ -427,7 +610,15 @@ export class GizmoController implements HandleHandler {
   private finish(): void {
     if (!this.drag || !this.sender) return
     this.drag = null
-    void this.sender.end().finally(() => this.live?.done())
+    const mine = this.begun
+    // a handle pressed again before this drag is answered: that drag is the view's now, and its own end says done
+    void this.sender.end().finally(() => {
+      if (mine !== this.begun) return
+      // the last answer is drawn: read the value once more, then it stands
+      this.refresh()
+      this.track = null
+      this.live?.done()
+    })
     this.refresh()
   }
 
@@ -436,16 +627,26 @@ export class GizmoController implements HandleHandler {
     const inst = this.target()
     const last = this.last
     if (!inst || !last || last.instance !== inst.id || !this.sender) return
-    const pose = poseOf(this.poseT(inst), this.anchor(inst))
-    const axis = pose.axes[last.handle.axis]
+    // a handle still held: that drag ends first, so its edits and this one's go to the server one drag after the other
+    if (this.drag) this.finish()
+    const slot = this.frame(inst).slots.find((x) => x.axis === last.handle.axis)
+    if (!slot) return
     const diff = total - last.value
-    const T = last.handle.kind === 'move' ? translationMotion(axis, diff) : rotationMotion(axis, (diff * Math.PI) / 180, pose.o)
+    const T = last.handle.kind === 'move' ? translationMotion(slot.dir, diff) : rotationMotion(slot.dir, (diff * Math.PI) / 180, slot.at)
+    // the value shown afterwards is what the instance did: the typed total where the mates let it go there
+    this.track = { instance: inst.id, handle: last.handle, start: this.poseT(inst).map((r) => [...r]), dir: slot.dir, at: slot.at, turned: 0, base: last.value }
+    const mine = ++this.begun
     this.live?.begin(inst.id)
     this.live?.motion(inst.id, T)
     this.sender.begin(inst.id)
     this.sender.move(T)
-    await this.sender.end().finally(() => this.live?.done())
-    this.last = { ...last, value: total }
+    await this.sender.end().finally(() => {
+      if (mine !== this.begun) return
+      this.refresh()
+      this.track = null
+      this.live?.done()
+    })
+    if (!this.live) this.last = { ...last, value: total }
     this.refresh()
   }
 

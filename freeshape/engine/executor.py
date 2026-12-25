@@ -14,6 +14,8 @@ import itertools
 import json
 import os
 import re
+import sys
+import traceback
 from concurrent.futures import Future
 from types import SimpleNamespace
 
@@ -108,6 +110,8 @@ def put_blobs(sink, blobs, tab):
     for b in blobs.values():
         sink.put(b)
 
+
+_FREEDOMS_FAILED: set = set()      # (exception type, file, line) instance_freedoms failed at, already logged
 
 class _Collect:
     """A blob sink that keeps what is put into it ({key: bytes})."""
@@ -1193,10 +1197,72 @@ class AssemblyTab(_ConsumerTab):
                                             kind=str(end.get("kind", "connector"))))
         return out
 
+    def apply(self, edit):
+        try:
+            super().apply(edit)
+        finally:
+            # the freedoms are held only while the last edit was a move of the open drag (see _freedoms): any other
+            # edit, move_end or one from elsewhere while a drag was never closed, has them worked out afresh. The
+            # drag itself stays open as it was: a later move_to still moves from the placements at its move_begin.
+            self._free_held = (isinstance(edit, dict) and edit.get("op") in ("move_begin", "move_to")
+                               and getattr(self, "_drag", None) is not None)
+
+    def _freedoms(self):
+        """AssemblyDoc.instance_freedoms for the outputs, worked out once per state of the Assembly it depends on
+        (placements, fixed and suppressed, the parts' shapes, mates, Relations, Groups, conflicts and errors) and
+        not for the moves of a drag: every move_to builds the outputs several times. While the last edit was a
+        move of the open drag the outputs carry the freedoms worked out before it, each instance's moved with the
+        instance (its axes and origins by the change of its placement since): a hinge's ring stays on its pin, a
+        sliding part's goes with it. That is exact when the axis is the instance's own or one it turns about; where
+        the axis belongs to the other part and the instance slides off it (a slot sliding over a fixed pin), the
+        ring goes with the instance until the drag's next other edit, move_end included, works it out again."""
+        doc = self.doc
+        cached = getattr(self, "_free_cache", None)
+        if cached is not None and getattr(self, "_free_held", False):
+            return self._carried(*cached[1:])
+        digest = lambda p: None if p is None else self.engine.encoder.brep(p.shape)[1]     # (kept by the encoder)
+        key = json.dumps([[(i["id"], i["T"], bool(i.get("fixed")), bool(i.get("suppressed")), digest(doc.parts.get(i["id"])))
+                           for i in doc.instances],
+                          doc.mates, doc.relations, doc.groups, sorted(doc._conflicts), sorted(doc.errors.items())],
+                         sort_keys=True, default=str)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        try:
+            value = doc.instance_freedoms()
+        except Exception as e:                               # noqa: BLE001  (the handles fall back to the part's axes)
+            value = {}
+            at = traceback.extract_tb(e.__traceback__)[-1]
+            cause = (type(e).__name__, at.filename, at.lineno)       # not the message: its numbers differ every time
+            if cause not in _FREEDOMS_FAILED:                # said once per cause: every outputs build would repeat it
+                _FREEDOMS_FAILED.add(cause)
+                print(f"[engine] instance_freedoms failed, Drag handles fall back to the part's axes: "
+                      f"{type(e).__name__}: {e}\n{traceback.format_exc()}", file=sys.stderr, flush=True)
+        self._free_cache = (key, value, {i["id"]: np.array(i["T"], float) for i in doc.instances})
+        return value
+
+    def _carried(self, value, Ts):
+        """Freedoms worked out at the placements Ts, each instance's moved rigidly to where the instance is now."""
+        out = {}
+        for iid, free in value.items():
+            inst = self.doc.instance(iid)
+            if inst is None or iid not in Ts:
+                continue
+            D = np.array(inst["T"], float) @ np.linalg.inv(Ts[iid])
+            if np.allclose(D, np.eye(4), atol=1e-12):
+                out[iid] = free
+                continue
+            turn = lambda v: [float(a) for a in D[:3, :3] @ np.asarray(v, float)]
+            out[iid] = {"turn": [{"axis": turn(t["axis"]),
+                                  "origin": [float(a) for a in D[:3, :3] @ np.asarray(t["origin"], float) + D[:3, 3]]}
+                                 for t in free["turn"]],
+                        "slide": [{"axis": turn(t["axis"])} for t in free["slide"]]}
+        return out
+
     def outputs(self):
         self.sync()
         doc, enc = self.doc, self.engine.encoder
         parts, instances, mates = {}, [], []
+        freedoms = self._freedoms()
         for inst in doc.instances:
             p = doc.parts.get(inst["id"])
             key = None
@@ -1219,7 +1285,7 @@ class AssemblyTab(_ConsumerTab):
                 T=[[float(x) for x in row] for row in doc.T(inst["id"])], hidden=bool(inst.get("hidden")),
                 fixed=bool(inst.get("fixed")), color=tuple(float(c) for c in doc.instance_color(inst)),
                 source=plain(copy.deepcopy(inst.get("source") or {})),
-                connectors=self._instance_connectors(inst["id"])))
+                connectors=self._instance_connectors(inst["id"]), free=plain(freedoms.get(inst["id"]))))
         for m in doc.mates:
             rest = {k: v for k, v in m.items() if k not in ("id", "name", "type", "suppressed", "a", "b")}
             mates.append(MateOut(id=str(m["id"]), name=str(m.get("name", "")), type=str(m.get("type")),

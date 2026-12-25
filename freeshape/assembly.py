@@ -2454,6 +2454,162 @@ class AssemblyDoc:
         self._rel_filter = None
         return not self._conflicts and not bad
 
+    def instance_freedoms(self):
+        """What the mates leave each instance free to do, at the placements as they are (FS-78): the Browser client lays
+        an instance's Drag handles out by it, so the handles shown are the motions the solver will allow.
+
+        {instance id: {"turn": [{"axis": unit vector, "origin": the point of that axis nearest the middle of the
+        instance's body}], "slide": [{"axis": unit vector}]}}, world coordinates. An instance is left out when nothing
+        holds it: no mate reaches it, it is fixed, or all six of its freedoms are left (a mated set with nothing fixed
+        moves as a whole). Both lists empty: the mates hold it completely.
+
+        It is the null space of the same residuals, variables and pivots a solve uses (_solve_core), with the mates
+        and Relations a drag's solve uses (those not in conflict): a motion in it changes no residual to first order.
+        For each body the motions it has with every other part held still come first, so a link turns about its own
+        joint; a body that can only move when others follow (a crank of a four-bar) gets the motions of the whole
+        solve, cut down to it. Either way a turn parallel to one of the body's own revolute or cylindrical mates is
+        put on that mate's axis (the mate whose other end is nearest a fixed part), and turns whose axes all meet in
+        one point (a ball) share that point as origin. Mate limits are not counted."""
+        mates = [m for m in self._active_mates() if m["id"] not in self._conflicts]
+        if not mates:
+            return {}
+        rels = {r["id"] for r in self.relations if r["id"] not in self._conflicts}
+        residuals = lambda T: self._relations_in(rels, lambda: self._residuals(mates, T, frames, L))
+        gkey = {iid: g["id"] for g in self.groups for iid in g["instances"]}
+        body = lambda iid: gkey.get(iid, iid)
+        fixed = {body(i["id"]) for i in self.instances if i.get("fixed") and not i.get("suppressed")}
+        involved = set()
+        for m in mates:
+            involved |= {body(m["a"]["inst"]), body(m["b"]["inst"])}
+        members: dict = {}
+        for i in self.instances:
+            if i["id"] in self.parts and not i.get("suppressed"):
+                members.setdefault(body(i["id"]), []).append(i["id"])
+        free = [k for k in members if k in involved and k not in fixed]
+        if not free:
+            return {}
+        L = self.length_scale()
+        frames = {m["id"]: (frame_from_json(m["a"]["frame"]), frame_from_json(m["b"]["frame"])) for m in mates}
+        Ts = {i["id"]: np.array(i["T"], float) for i in self.instances}
+        pivots = {}
+        for key in free:
+            boxes = [K.bbox(self.world_shape(iid)) for iid in members[key]]
+            pivots[key] = (np.min([b[0] for b in boxes], axis=0) + np.max([b[1] for b in boxes], axis=0)) / 2
+        n = 6 * len(free)
+
+        def moved(x):
+            out = dict(Ts)
+            for k, key in enumerate(free):
+                R = rodrigues(x[6 * k:6 * k + 3] / L)
+                c = pivots[key]
+                D = np.eye(4)
+                D[:3, :3] = R
+                D[:3, 3] = c - R @ c + x[6 * k + 3:6 * k + 6]
+                for iid in members[key]:
+                    out[iid] = D @ Ts[iid]
+            return out
+
+        r0 = residuals(Ts)
+        J = np.zeros((len(r0), n))
+        h = 1e-6 * L
+        for j in range(n):
+            dx = np.zeros(n)
+            dx[j] = h
+            J[:, j] = (residuals(moved(dx)) - r0) / h
+
+        def null(M):
+            """The motions (columns) the rows of M do not resist."""
+            if not M.shape[0]:
+                return np.eye(M.shape[1])
+            _, sv, Vt = np.linalg.svd(M, full_matrices=True)
+            rank = int(np.sum(sv > 1e-6 * max(float(sv[0]), 1e-12))) if len(sv) else 0
+            return Vt[rank:].T
+
+        N = null(J)                                          # n x (n - rank): the motions no mate resists
+
+        # each body's own revolute and cylindrical mates, as (steps from a fixed body to the mate's other end, a
+        # point of the axis, its direction): where a turn parallel to one is shown
+        steps = {key: 0 for key in fixed}
+        edges = [(body(m["a"]["inst"]), body(m["b"]["inst"])) for m in mates]
+        grew = True
+        while grew:
+            grew = False
+            for p_, q_ in edges:
+                for x_, y_ in ((p_, q_), (q_, p_)):
+                    if x_ in steps and steps[x_] + 1 < steps.get(y_, len(edges) + 2):
+                        steps[y_], grew = steps[x_] + 1, True
+        joints: dict = {}
+        for m in mates:
+            if m["type"] in ("revolute", "cylindrical"):
+                fr = transform_frame(Ts[m["a"]["inst"]], frames[m["id"]][0])
+                ba, bb = body(m["a"]["inst"]), body(m["b"]["inst"])
+                for mine, other in ((ba, bb), (bb, ba)):
+                    joints.setdefault(mine, []).append((steps.get(other, len(edges) + 2), np.array(fr["o"], float),
+                                                        unit(fr["z"])))
+
+        def span(M, tol=1e-4):
+            """An orthonormal basis (columns) of the columns of M."""
+            if M.size == 0:
+                return np.zeros((M.shape[0], 0))
+            U, sv, _ = np.linalg.svd(M, full_matrices=False)
+            return U[:, :int(np.sum(sv > tol))]
+
+        def along_own_axes(S, own):
+            """Unit directions spanning the columns of S (3 x d, orthonormal), each as near an axis of the instance
+            as the span allows, so the handles do not turn about at random from one solve to the next."""
+            out, left = [], S
+            for _ in range(S.shape[1]):
+                proj = [left @ (left.T @ own[:, a]) for a in range(3)]
+                a = int(np.argmax([np.linalg.norm(q) for q in proj]))
+                d = proj[a] / np.linalg.norm(proj[a])
+                out.append(d)
+                left = span(left - np.outer(d, d @ left))
+            return out
+
+        result = {}
+        for k, key in enumerate(free):
+            B = span(N[6 * k:6 * k + 6, :])                  # 6 x d: the body's motions when the others follow
+            d = B.shape[1]
+            if d == 6:
+                continue
+            alone = null(J[:, 6 * k:6 * k + 6])              # its motions with every other body held still
+            if alone.shape[1]:
+                B, d = alone, alone.shape[1]
+            c = pivots[key]
+            rot, vel = B[:3, :], B[3:, :]                    # turning (mm of arc at L) and the pivot's velocity
+            if d:
+                _, sv, Vt = np.linalg.svd(rot, full_matrices=True)
+                dr = int(np.sum(sv > 1e-4))
+                slide_span = span(vel @ Vt[dr:].T)           # the motions that turn nothing
+            else:
+                dr, slide_span = 0, np.zeros((3, 0))
+            for iid in members[key]:
+                own = Ts[iid][:3, :3]
+                turns = []
+                for u in (along_own_axes(span(rot), own) if dr else []):
+                    y = np.linalg.pinv(rot, rcond=1e-6) @ u  # the motion of the body that turns about u
+                    v = vel @ y
+                    v = v - slide_span @ (slide_span.T @ v)  # (less any sliding it is free to do as well)
+                    o = c + L * np.cross(u, v)
+                    near = lambda q, z: q + ((c - q) @ z) * z            # the point of an axis nearest the middle
+                    along = [(far, q, z) for far, q, z in joints.get(key, []) if abs(abs(z @ u) - 1) < 1e-6]
+                    if along and not any(np.linalg.norm(o - near(q, z)) < 1e-6 * L for _, q, z in along):
+                        _, q, z = min(along, key=lambda j: j[0])
+                        o = near(q, z)
+                    turns.append({"axis": [float(a) for a in u], "origin": o})
+                if len(turns) > 1:
+                    # axes that all pass through one point (a ball): that point is where they all turn about
+                    P = [np.eye(3) - np.outer(t["axis"], t["axis"]) for t in turns]
+                    meet = np.linalg.lstsq(sum(P), sum(Pi @ t["origin"] for Pi, t in zip(P, turns)), rcond=None)[0]
+                    if all(np.linalg.norm(Pi @ (meet - t["origin"])) < 1e-6 * L for Pi, t in zip(P, turns)):
+                        for t in turns:
+                            t["origin"] = meet
+                for t in turns:
+                    t["origin"] = [float(a) for a in t["origin"]]
+                slides = [{"axis": [float(a) for a in t]} for t in along_own_axes(slide_span, own)]
+                result[iid] = {"turn": turns, "slide": slides}
+        return result
+
     def _solve_core(self, mates, drag, iters, keep):
         """One least-squares solve over the given mates. Returns the ids of mates left unsatisfied."""
         # a group is one body: its members share one set of six variables, and one fixed member fixes all

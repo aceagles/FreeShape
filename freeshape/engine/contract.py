@@ -249,6 +249,10 @@ class InstanceOut:
     color: tuple
     source: dict             # the link as stored (kind, uid, path, part ...)
     connectors: list = field(default_factory=list)     # [InstanceConnectorOut] (I10.3), in the order the part offers
+    # FS-78: what the mates leave the instance free to do (AssemblyDoc.instance_freedoms): {"turn": [{"axis",
+    # "origin"}], "slide": [{"axis"}]} in world coordinates; None when nothing holds it (no mate, fixed, or all six
+    # freedoms left). A client lays the instance's Drag handles out by it. An older payload has none.
+    free: dict | None = None
 
 
 @dataclass

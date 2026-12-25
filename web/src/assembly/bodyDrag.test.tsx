@@ -228,6 +228,18 @@ it('a pen drag that starts on the fixed base is no drag of it: the pen goes on a
   r.store.stop()
 })
 
+it('a view that goes away with a part held by its body (a tab switch) tells the server the drag is given up', async () => {
+  const r = await rig()
+  const at = r.on('I2')
+  r.pen('pointerdown', at.x, at.y)
+  r.pen('pointermove', at.x + 30, at.y)
+  await r.answer()
+  expect(r.hook().bodyDrag).toBe('I2')
+  act(() => r.c.dispose())
+  await waitFor(() => expect(r.posted.at(-1)).toMatchObject({ op: 'move_end', cancel: true }))
+  r.store.stop()
+})
+
 for (const how of ['the pointer is taken away (pointercancel)', 'Escape is pressed'] as const) {
   it(`when ${how} mid-drag the part goes back where the drag began and the server is told to keep no undo step`, async () => {
     const r = await rig()

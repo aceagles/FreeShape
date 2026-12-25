@@ -431,6 +431,23 @@ describe('a drag that starts on something a Drag handle handler can take (FS-78)
     r.fire('pointerup', touch(1, 501, 340))
   })
 
+  it('a finger that went down just before the drag began and lifts during it is no tap', () => {
+    const calls = wired(true)
+    const taps: string[] = []
+    r.module.setTapHandler({ tap: (x, y) => void taps.push(`tap ${x},${y}`), undoTap: () => void taps.push('undo') })
+    r.fire('pointerdown', touch(1, 400, 300, 1000))
+    r.fire('pointerdown', { ...pen(100, 100), t: 1050 } as PointerEventInit)
+    r.fire('pointermove', { ...pen(130, 100), t: 1100 } as PointerEventInit)
+    expect(calls).toContain('take pen 100,100 -> 130,100')
+    r.fire('pointerup', touch(1, 400, 300, 1150)) // 150 ms after it went down, where it went down
+    r.fire('pointerup', { ...pen(130, 100), t: 1200 } as PointerEventInit)
+    expect(taps).toEqual([])
+    // and with no drag the same finger is a tap
+    r.fire('pointerdown', touch(1, 400, 300, 3000))
+    r.fire('pointerup', touch(1, 400, 300, 3150))
+    expect(taps).toEqual(['tap 400,300'])
+  })
+
   it('a pointer taken away mid-drag tells the handler to cancel, not to release', () => {
     const calls = wired(true)
     r.fire('pointerdown', pen(100, 100))

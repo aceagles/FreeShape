@@ -491,6 +491,9 @@ export class AssemblyController implements NavHost {
 
   dispose(): void {
     window.removeEventListener('keydown', this.onKey, true)
+    // the view is going (a tab switch) with a drag open: the server is told now, since no lift will come to tell it. A
+    // part held by its body goes back; a handle's drag ends where it is
+    this.gizmo.cancel()
     this.disposed = true
     this.dropSnapshot()
     this.sender?.listen(null)

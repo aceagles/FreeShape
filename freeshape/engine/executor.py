@@ -1385,9 +1385,10 @@ class AssemblyTab(_ConsumerTab):
         # that is refused leaves no drag open and no undo step behind
         goal = _drag_goal(edit) if any(k in edit for k in MOVE_GOALS) else None
         self._drag_close()
+        redo = list(self.doc._redo)                 # (the checkpoint clears it; a drag that is given up puts it back)
         self.doc.checkpoint()
         self.doc._defer_status = True               # the status of every mate is worked out once, when the drag ends
-        self._drag = {"inst": iid, "undo_len": len(self.doc._undo),
+        self._drag = {"inst": iid, "undo_len": len(self.doc._undo), "redo": redo,
                       "T": {i["id"]: copy.deepcopy(i["T"]) for i in self.doc.instances}}
         if goal is not None:
             self._move_to(edit)
@@ -1464,15 +1465,22 @@ class AssemblyTab(_ConsumerTab):
         if edit.get("cancel") not in (None, True, False):
             raise EngineError("cancel: true or false")
         if d is not None and edit.get("cancel") is True:
-            # given up (the pointer was taken away, Escape): everything as move_begin found it, and no undo step. An
-            # undo that got in first has already done that
+            # given up (the pointer was taken away, Escape): everything as move_begin found it, and no trace of the
+            # drag on the undo or the redo stack (what could be redone before the press can be redone after it)
             self._drag = None
             self.doc._defer_status = False
-            if len(self.doc._undo) == d["undo_len"]:
-                self.doc._restore(self.doc._undo.pop())
-                self.doc.refresh(solve=False)
+            doc, redo = self.doc, d.get("redo", [])
+            if len(doc._undo) == d["undo_len"]:
+                doc._restore(doc._undo.pop())
+                doc._redo[:] = redo
+                doc.refresh(solve=False)
             else:
-                self.doc._update_status()
+                if doc._redo and len(doc._undo) + len(doc._redo) == d["undo_len"]:
+                    # nothing but undos since the press: the first took the drag's step off the undo stack, put
+                    # everything back and left the dragged poses to be redone; those go, and what could be redone
+                    # before the press comes back under whatever the undos added
+                    doc._redo[:] = redo + doc._redo[1:]
+                doc._update_status()
             return
         rev = getattr(self, "revision", None)
         if d is not None and d.get("cut") and rev is not None and d.get("rev") is not None and rev == d["rev"] + 1:

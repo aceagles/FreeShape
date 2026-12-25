@@ -310,6 +310,37 @@ def test_a_drag_that_is_given_up_puts_everything_back_and_keeps_no_undo_step():
     assert len(doc._undo) == undo
 
 
+@pytest.mark.parametrize("undos", [0, 1, 2])
+def test_a_drag_that_is_given_up_leaves_what_could_be_redone_as_it_was(undos):
+    """Undo an edit, press a part, give the drag up: Redo is still offered, and it redoes that edit, not the drag.
+    Also when undos arrived while the drag was open (the first of them undoes the drag itself)."""
+    eng, tab, doc = _hinge_engine()
+    for iid in ("I1", "I3", "I2"):                    # three steps to undo
+        eng.submit_edit(tab, {"op": "set_fixed", "instance": iid, "value": not doc.instance(iid).get("fixed")})
+    eng.submit_edit(tab, {"op": "undo"})              # I2 is free again, and fixing it can be redone
+    eng.submit_edit(tab, {"op": "set_fixed", "instance": "I1", "value": False})    # (the base free: the arm can swing)
+    eng.submit_edit(tab, {"op": "undo"})
+    assert len(doc._redo) >= 1
+    redo, undo = list(doc._redo), list(doc._undo)
+    T0 = copy.deepcopy([i["T"] for i in doc.instances])
+    eng.submit_edit(tab, {"op": "move_begin", "instance": "I2", "T": _about_pin(30.0).tolist(), "goal": "turn"})
+    assert [i["T"] for i in doc.instances] != T0 and not doc._redo
+    for _ in range(undos):
+        eng.submit_edit(tab, {"op": "undo"})
+    eng.submit_edit(tab, {"op": "move_end", "cancel": True})
+    if undos == 0:
+        assert doc._undo == undo and doc._redo == redo and [i["T"] for i in doc.instances] == T0
+    else:
+        # the first undo undid the drag; each one after it undid an edit before the press, and can be redone, on top
+        # of what could be redone before. Nowhere on either stack is there a state with the dragged pose
+        assert doc._undo == undo[:len(undo) - (undos - 1)] and doc._redo[:len(redo)] == redo
+        assert len(doc._redo) == len(redo) + undos - 1
+    import json
+    for snap in doc._undo + doc._redo:
+        arm = next(i for i in json.loads(snap)["instances"] if i["id"] == "I2")
+        assert np.allclose(arm["T"], T0[[i["id"] for i in doc.instances].index("I2")], atol=1e-9)
+
+
 def test_a_moves_time_budget_is_read_from_a_clock_a_test_can_supply(monkeypatch, counted):
     def turn(clock):
         _eng, _tab, doc = _hinge_engine()

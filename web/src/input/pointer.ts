@@ -377,6 +377,7 @@ export class PointerModule {
     const free = e.pointerType === 'touch' ? this.touches.size === 0 : e.pointerType === 'mouse' ? e.button === 0 && this.mouseId === null && this.mouseSelectId === null : this.penId === null
     if (free && this.handleId === null && this.handle?.press(this.penPoint(e), e.pointerType === 'pen' ? 'pen' : e.pointerType === 'mouse' ? 'mouse' : 'touch')) {
       this.handleId = e.pointerId
+      this.tapping = null // (a finger that went down just before is no tap now: see `grabbed`)
       return
     }
     if (e.pointerType === 'pen') {
@@ -515,6 +516,8 @@ export class PointerModule {
       this.pen?.cancel()
     }
     this.handleId = e.pointerId
+    // a finger that went down just before the drag began and lifts during it is no tap: it selects nothing under the drag
+    this.tapping = null
     return true
   }
 

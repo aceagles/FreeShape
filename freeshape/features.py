@@ -1489,11 +1489,12 @@ def _split_region_pieces(sk, ref, refs=()):
 
 
 def _picked_twins(ref, refs):
-    """How many of `refs` (named, one loop, in ref's sketch) have the outline ref has: more than one when the
-    feature picked several regions the same curves bound (see `_split_region_pieces`)."""
+    """How many different regions among `refs` (named, one loop, in ref's sketch) have the outline ref has: more
+    than one when the feature picked several regions the same curves bound (see `_split_region_pieces`). One
+    region listed twice is still one."""
     ids = _outline_curves(ref["name"])
-    return sum(1 for q in refs if q.get("name") and q["sketch"] == ref["sketch"] and q.get("loops", 1) == 1
-               and _outline_curves(q["name"]) == ids)
+    return len({q["name"] for q in refs if q.get("name") and q["sketch"] == ref["sketch"] and q.get("loops", 1) == 1
+                and _outline_curves(q["name"]) == ids})
 
 
 def _same_area(face, pieces):

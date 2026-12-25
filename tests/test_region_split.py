@@ -206,7 +206,7 @@ def test_rectangle_whose_sides_are_cut_by_a_crossing_line():
     assert_same_extrude(doc, ex, 40 * 19.5)
 
 
-def _corner_line_case(with_outer):
+def _corner_line_case(with_outer, twice=False):
     """A 40 x 19.5 rectangle extruded, then a line drawn across one corner, between two ADJACENT sides: it cuts
     off a 9.5 x 9.5 triangle. `with_outer` False drops `outer` from the region reference first, which is how
     every reference saved before the upstream v3.4 merge looks."""
@@ -221,6 +221,8 @@ def _corner_line_case(with_outer):
     assert all("outer" in r and r.get("name") for r in refs)
     if not with_outer:
         refs = [{k: v for k, v in r.items() if k not in ("outer", "twins", "twin")} for r in refs]
+    if twice:
+        refs = refs + [dict(r) for r in refs]
     ex = add(doc, "extrude", regions=refs, depth=DEPTH, op="new")
     edit_sketch(doc, sid, lambda s: line(s, (30.5, 0.5), (40, 10)))
     assert len(doc.state.sketches[sid].regions) == 2 and not doc.errors, doc.errors
@@ -238,6 +240,14 @@ def _corner_line_case(with_outer):
 def test_corner_line_cuts_the_extrude_for_a_reference_with_outer():
     doc, ex = _corner_line_case(with_outer=True)
     assert volume(doc) == pytest.approx((40 * 19.5 - 9.5 * 9.5 / 2) * DEPTH, rel=1e-6)       # 734.875 mm2
+    assert ex["id"] in doc.state.recovered
+
+
+def test_corner_line_case_is_the_same_when_the_region_is_listed_twice():
+    """One region listed twice in a feature is not two regions the same curves bound: the twins rule (which uses
+    the tiling) must not fire."""
+    doc, ex = _corner_line_case(with_outer=True, twice=True)
+    assert volume(doc) == pytest.approx((40 * 19.5 - 9.5 * 9.5 / 2) * DEPTH, rel=1e-6)
     assert ex["id"] in doc.state.recovered
 
 

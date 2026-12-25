@@ -2678,44 +2678,13 @@ class AssemblyController:
         self.gizmo.draw(p)
 
     def _moves_with(self, iid):
-        """The instances that move rigidly with `iid`: its mate-connected instances and its Group's members,
-        closed over both."""
-        doc = self.doc
-        group = {iid}
-        while True:
-            more = set(group)
-            for i in group:
-                more |= doc._groups()[i]
-                g = doc.group_of(i)
-                if g is not None:
-                    more |= set(g["instances"])
-            if more == group:
-                return group
-            group = more
+        """The instances that move rigidly with `iid` (AssemblyDoc.moves_with)."""
+        return self.doc.moves_with(iid)
 
     def apply_motion(self, iid, M, T0s, local_pts, exact=False, turn=False):
-        """Move instance `iid` by the world motion M (from the poses T0s), as far as its mates allow:
-        a part with no mates, or a mated group with nothing fixed, moves exactly (the whole group together);
-        otherwise the solver moves it within its mates' freedom."""
-        doc = self.doc
-        group = self._moves_with(iid)
-        if not any(doc.instance(i).get("fixed") for i in group):
-            for i in group:
-                doc.instance(i)["T"] = A.orthonormalize(M @ T0s[i]).tolist()
-        else:
-            T0 = T0s[iid]
-            if exact:
-                for i in doc.instances:
-                    i["T"] = T0s[i["id"]].tolist()
-            o = np.asarray(local_pts[0], float)
-            if turn:
-                # turning: aim for the new orientation and let the mates decide where the part sits
-                # (a hinged part turns about its hinge, wherever the triad is)
-                dirs = [(lp - o, (M @ T0)[:3, :3] @ (lp - o)) for lp in map(np.asarray, local_pts[1:])]
-                drag = {"inst": iid, "dirs": dirs}
-            else:
-                drag = {"inst": iid, "points": [(o, (M @ T0 @ np.append(o, 1.0))[:3])]}
-            doc.solve(drag=drag, iters=40 if exact else 10)
+        """Move instance `iid` by the world motion M (from the poses T0s), as far as its mates allow
+        (AssemblyDoc.follow_motion, which `freeshape serve` uses for a Browser client's drag too)."""
+        self.doc.follow_motion(iid, M, T0s, local_pts, exact=exact, turn=turn)
         self.show_scene()
 
     def typed_value_applied(self):
@@ -2743,19 +2712,7 @@ class AssemblyController:
         t = ((d["plane_o"] - o) @ d["n"]) / denom
         target = o + t * dr
         d["moved"] = True
-        doc = self.doc
-        group = self._moves_with(d["inst"])
-        if not any(doc.instance(i).get("fixed") for i in group):
-            # nothing in this group is fixed: slide the whole group together, like Onshape — the mates
-            # between them stay exactly as they are and nothing spins round
-            T = np.array(doc.instance(d["inst"])["T"], float)
-            delta = target - (T[:3, :3] @ d["local"] + T[:3, 3])
-            for i in group:
-                Ti = np.array(doc.instance(i)["T"], float)
-                Ti[:3, 3] += delta
-                doc.instance(i)["T"] = Ti.tolist()
-        else:
-            doc.solve(drag={"inst": d["inst"], "local": d["local"], "target": target, "P": d["P"]}, iters=8)
+        self.doc.follow_point(d["inst"], d["local"], target, d["P"])
         self.show_scene()
 
     def release(self, x, y, e, moved):

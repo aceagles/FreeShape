@@ -198,7 +198,8 @@ describe('a drag of an instance its mates hold (FS-78)', () => {
     const waiting: { T: number[][]; d: ReturnType<typeof deferred<unknown>> }[] = []
     const sender = makeDragSender(
       (edit) => {
-        if (edit['op'] !== 'move_to') return Promise.resolve({ rebuilt: ['T2'] })
+        // a move is a move_to, or the move_begin that carries the drag's first position
+        if (!edit['T']) return Promise.resolve({ rebuilt: ['T2'] })
         const d = deferred<unknown>()
         waiting.push({ T: edit['T'] as number[][], d })
         return d.promise
@@ -327,7 +328,7 @@ describe('a drag of an instance its mates hold (FS-78)', () => {
 })
 
 describe('the drag sender', () => {
-  it('keeps one move_to in flight, sends the newest next, and hands each reply\'s placements over with the motion it answered', async () => {
+  it('sends the first position with move_begin, keeps one move in flight, sends the newest next, and hands each reply\'s placements over with the motion it answered', async () => {
     const posted: Record<string, unknown>[] = []
     const replies: ReturnType<typeof deferred<unknown>>[] = []
     const post = (edit: Record<string, unknown>) => {
@@ -341,24 +342,25 @@ describe('the drag sender', () => {
     s.listen((p, T) => heard.push([p, T]))
     const T = (x: number) => translationMotion([1, 0, 0], x)
     s.begin('I2')
-    replies[0]!.resolve({ rebuilt: ['T2'] })
     await flush()
+    expect(posted).toEqual([]) // a press alone sends nothing
     s.move(T(1))
     await flush()
     s.move(T(2))
     s.move(T(3))
     await flush()
-    expect(posted.map((e) => e['op'])).toEqual(['move_begin', 'move_to'])
-    replies[1]!.resolve({ rebuilt: ['T2'], placements: { I2: T(1) } })
+    // the first position goes with move_begin
+    expect(posted).toEqual([{ op: 'move_begin', instance: 'I2', T: T(1) }])
+    replies[0]!.resolve({ rebuilt: ['T2'], placements: { I2: T(1) } })
     await flush()
     expect(heard).toEqual([[{ I2: T(1) }, T(1)]])
     // the waiting T(2) was replaced by T(3)
-    expect(posted.map((e) => e['T'] ?? e['op'])).toEqual(['move_begin', T(1), T(3)])
+    expect(posted.map((e) => [e['op'], e['T']])).toEqual([['move_begin', T(1)], ['move_to', T(3)]])
     // a reply with no placements (an older server) says nothing
-    replies[2]!.resolve({ rebuilt: ['T2'] })
+    replies[1]!.resolve({ rebuilt: ['T2'] })
     const ended = s.end()
     await flush()
-    replies[3]!.resolve({ rebuilt: ['T2'] })
+    replies[2]!.resolve({ rebuilt: ['T2'] })
     await ended
     expect(heard.length).toBe(1)
     expect(posted.at(-1)).toEqual({ op: 'move_end' })

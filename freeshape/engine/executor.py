@@ -1310,21 +1310,56 @@ class AssemblyTab(_ConsumerTab):
         self.doc.checkpoint()
         self._drag = {"inst": iid, "undo_len": len(self.doc._undo),
                       "T": {i["id"]: copy.deepcopy(i["T"]) for i in self.doc.instances}}
+        if "T" in edit or "point" in edit:            # the first position, sent with the press (one round trip less)
+            self._move_to(edit)
 
     def _move_to(self, edit):
+        """The drag's goal, absolute against the placements at move_begin (FS-78): the dragged instance goes as
+        near it as its mates allow, by the rules the desktop's triad and body drag use (AssemblyDoc.follow_motion
+        and follow_point). T: a 4x4 world motion, a turn when it rotates and a slide when it does not ("goal":
+        "turn" | "slide" says which outright). Or point: {"local": the grabbed point in the instance's own
+        space, "target": the world point it should reach, "plane": two world directions the miss is measured
+        along, e.g. the view's right and up; without it, all three}."""
         d = getattr(self, "_drag", None)
         if d is None:
             raise EngineError("move_to without move_begin")
+        doc, iid = self.doc, d["inst"]
+        T0s = {k: np.array(T, float) for k, T in d["T"].items()}
+        if edit.get("point") is not None:
+            pt = edit["point"]
+            try:
+                local, target = (np.asarray(pt[k], float) for k in ("local", "target"))
+                P = np.asarray(pt["plane"], float) if pt.get("plane") is not None else np.eye(3)
+            except (KeyError, TypeError, ValueError):
+                raise EngineError("point: needs local and target (3 numbers each), and plane (rows of 3) if given")
+            if local.shape != (3,) or target.shape != (3,) or P.ndim != 2 or P.shape[1] != 3 or not (
+                    np.all(np.isfinite(local)) and np.all(np.isfinite(target)) and np.all(np.isfinite(P))):
+                raise EngineError("point: needs local and target (3 numbers each), and plane (rows of 3) if given")
+            if not any(doc.instance(i).get("fixed") for i in doc.moves_with(iid)):
+                for i in doc.instances:               # the free set slides from where it started: absolute
+                    if i["id"] in d["T"]:
+                        i["T"] = copy.deepcopy(d["T"][i["id"]])
+            doc.follow_point(iid, local, target, P, iters=40)
+            doc.notify()
+            return
         M = np.asarray(_need(edit, "T"), float)
-        if M.shape != (4, 4):
+        if M.shape != (4, 4) or not np.all(np.isfinite(M)):
             raise EngineError("T must be a 4x4 matrix")
-        for i in self.doc.instances:
-            if i["id"] in d["T"]:
-                i["T"] = copy.deepcopy(d["T"][i["id"]])
-        inst = self.doc.instance(d["inst"])
-        inst["T"] = A.orthonormalize(M @ np.array(d["T"][d["inst"]], float)).tolist()
-        self.doc.solve(keep=d["inst"])
-        self.doc.notify()
+        goal = edit.get("goal")
+        if goal not in (None, "turn", "slide"):
+            raise EngineError("goal: 'turn' or 'slide'")
+        turn = goal == "turn" if goal else not np.allclose(M[:3, :3], np.eye(3), atol=1e-12)
+        if "pts" not in d:
+            # the points that pin the pose down: the instance's middle (the point a slide carries) and its own X
+            # and Y from there, a part's size long (the directions a turn aims)
+            lo, hi = (np.asarray(v, float) for v in K.bbox(doc.world_shape(iid)))
+            Ti = np.linalg.inv(np.array(doc.instance(iid)["T"], float))
+            o = Ti[:3, :3] @ ((lo + hi) / 2) + Ti[:3, 3]
+            size = max(float(np.linalg.norm(hi - lo)) / 2, 1.0)
+            d["pts"] = [o, o + np.array([size, 0.0, 0.0]), o + np.array([0.0, size, 0.0])]
+        pts = d["pts"]
+        doc.follow_motion(iid, M, T0s, pts, turn=turn, iters=40)
+        doc.notify()
 
     def _move_end(self, edit):
         self._drag_close()

@@ -2454,6 +2454,65 @@ class AssemblyDoc:
         self._rel_filter = None
         return not self._conflicts and not bad
 
+    # -- following a pull (the desktop triad and body drag, and a Browser client's move_to, all come through here)
+    def moves_with(self, iid):
+        """The instances that move rigidly with `iid`: its mate-connected instances and its Group's members,
+        closed over both."""
+        group = {iid}
+        while True:
+            more = set(group)
+            connected = self._groups()
+            for i in group:
+                more |= connected[i]
+                g = self.group_of(i)
+                if g is not None:
+                    more |= set(g["instances"])
+            if more == group:
+                return group
+            group = more
+
+    def follow_motion(self, iid, M, T0s, local_pts, exact=False, turn=False, iters=None):
+        """Move instance `iid` by the world motion M (from the poses T0s), as far as its mates allow:
+        a part with no mates, or a mated group with nothing fixed, moves exactly (the whole group together);
+        otherwise the solver moves it within its mates' freedom, towards the pose M asks for.
+        local_pts: part-space points that pin the pose down, the first the one a slide carries and the rest
+        giving (with the first) the directions a turn aims. exact: solve from T0s, not from where the parts are."""
+        group = self.moves_with(iid)
+        if not any(self.instance(i).get("fixed") for i in group):
+            for i in group:
+                self.instance(i)["T"] = orthonormalize(M @ T0s[i]).tolist()
+            return
+        T0 = T0s[iid]
+        if exact:
+            for i in self.instances:
+                if i["id"] in T0s:
+                    i["T"] = np.asarray(T0s[i["id"]], float).tolist()
+        o = np.asarray(local_pts[0], float)
+        if turn:
+            # turning: aim for the new orientation and let the mates decide where the part sits
+            # (a hinged part turns about its hinge, wherever the triad is)
+            dirs = [(lp - o, (M @ T0)[:3, :3] @ (lp - o)) for lp in map(np.asarray, local_pts[1:])]
+            drag = {"inst": iid, "dirs": dirs}
+        else:
+            drag = {"inst": iid, "points": [(o, (M @ T0 @ np.append(o, 1.0))[:3])]}
+        self.solve(drag=drag, iters=iters or (40 if exact else 10))
+
+    def follow_point(self, iid, local, target, P, iters=8):
+        """Bring the part-space point `local` of instance `iid` to the world point `target`, as seen in the
+        plane the two rows of P span (a view plane), as far as its mates allow. With nothing fixed in its mated
+        set the whole set slides together, like Onshape: the mates between them stay as they are and nothing
+        spins round."""
+        group = self.moves_with(iid)
+        if not any(self.instance(i).get("fixed") for i in group):
+            T = np.array(self.instance(iid)["T"], float)
+            delta = target - (T[:3, :3] @ local + T[:3, 3])
+            for i in group:
+                Ti = np.array(self.instance(i)["T"], float)
+                Ti[:3, 3] += delta
+                self.instance(i)["T"] = Ti.tolist()
+        else:
+            self.solve(drag={"inst": iid, "local": local, "target": target, "P": P}, iters=iters)
+
     def instance_freedoms(self):
         """What the mates leave each instance free to do, at the placements as they are (FS-78): the Browser client lays
         an instance's Drag handles out by it, so the handles shown are the motions the solver will allow.
@@ -2746,12 +2805,22 @@ class AssemblyDoc:
                 else:
                     N = np.eye(n)
                 Jd = jac(drag_res, cur, rd) @ S
-                dx = clamp(S @ (N @ (np.linalg.pinv(Jd @ N, rcond=1e-6) @ (-rd))))
+                JdN = Jd @ N
+                if np.linalg.norm(JdN, 2) < 1e-5 * max(np.linalg.norm(Jd, 2), 1e-12):
+                    break       # nothing the mates allow brings the goal nearer (what is left of Jd is rounding)
+                dx = clamp(S @ (N @ (np.linalg.pinv(JdN, rcond=1e-6) @ (-rd))))
                 alpha, ok = 1.0, False
                 for _ls in range(6):
                     # step within what the mates allow, then pull back onto the mates exactly
                     trial = correct(apply(cur, alpha * dx), 4)
-                    if float(np.linalg.norm(drag_res(trial))) < ed:
+                    e1 = float(np.linalg.norm(drag_res(trial)))
+                    if e1 < ed:
+                        if e1 > 0.5 * ed:
+                            # little gained: a goal the mates keep out of reach makes the full step overshoot (a
+                            # point pulled from outside its circle goes twice too far round), so try half of it
+                            half = correct(apply(cur, 0.5 * alpha * dx), 4)
+                            if float(np.linalg.norm(drag_res(half))) < e1:
+                                trial = half
                         cur, ok = trial, True
                         break
                     alpha *= 0.5

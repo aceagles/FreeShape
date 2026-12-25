@@ -130,10 +130,11 @@ export class AssemblyLoader {
 }
 
 /**
- * Sends a drag as move_begin, then move_to for the newest transform only (a sample that arrives while one is in flight
- * replaces the one waiting, which loses nothing: move_to is absolute against the placements move_begin remembered), and
- * move_end once the last move_to has been answered. A refusal is shown once and ends the stream of moves. Each move_to's
- * reply carries the placements its solve changed (F17), handed to the listener with the motion it answered.
+ * Sends a drag as move_begin carrying its first transform (nothing is sent for a press that never moves), then move_to
+ * for the newest transform only (a sample that arrives while one is in flight replaces the one waiting, which loses
+ * nothing: move_to is absolute against the placements move_begin remembered), and move_end once the last move has been
+ * answered. A refusal is shown once and ends the stream of moves. Each move's reply carries the placements its solve
+ * changed (F17), handed to the listener with the motion it answered.
  *
  * Each drag keeps its own state, and its edits go out after the drag before it has sent its move_end (FS-78): a handle
  * pressed again before the last drag was answered used to lose that drag's last move and then be switched off by its end,
@@ -145,13 +146,16 @@ export function makeDragSender(
   disabled: boolean,
 ): DragSender {
   interface Drag {
+    instance: string
     pending: number[][] | null
     ok: boolean
     pumping: Promise<void> | null
-    started: Promise<boolean>
+    /** move_begin is answered: the server has this drag open. */
+    begun: boolean
+    /** The end of the drag before, still being answered when this one was pressed: its move_begin waits for it. */
+    after: Promise<void> | null
   }
   let current: Drag | null = null
-  /** The end of the drag before, while its edits are still being answered: the next drag's move_begin waits for it. */
   let ending: Promise<void> | null = null
   let listener: SolvedListener | null = null
   const solved = (d: Drag, reply: unknown, T: number[][]): void => {
@@ -165,11 +169,17 @@ export function makeDragSender(
   const pump = (d: Drag): Promise<void> => {
     d.pumping ??= (async () => {
       try {
+        if (d.after) await d.after
         while (d.pending && d.ok) {
           const T = d.pending
           d.pending = null
-          await post({ op: 'move_to', T }).then(
-            (r) => solved(d, r, T),
+          // the first position goes with move_begin (FS-78): one round trip, not two, before the first solved step
+          const first = !d.begun
+          await post(first ? { op: 'move_begin', instance: d.instance, T } : { op: 'move_to', T }).then(
+            (r) => {
+              if (first) d.begun = true
+              solved(d, r, T)
+            },
             (e) => fail(d, e),
           )
         }
@@ -182,27 +192,21 @@ export function makeDragSender(
   return {
     disabled,
     begin(instance) {
-      const d: Drag = { pending: null, ok: true, pumping: null, started: Promise.resolve(false) }
-      const send = (): Promise<unknown> => post({ op: 'move_begin', instance })
-      d.started = (ending ? ending.then(send) : send()).then(
-        () => true,
-        (e) => (fail(d, e), false),
-      )
-      current = d
+      // nothing is sent until the pointer moves: a press that goes nowhere costs the server nothing
+      current = { instance, pending: null, ok: true, pumping: null, begun: false, after: ending }
     },
     move(T) {
       const d = current
       if (!d) return
       d.pending = T
-      void d.started.then((s) => (s ? pump(d) : undefined))
+      void pump(d)
     },
     end() {
       const d = current
       if (!d) return Promise.resolve()
       const ended = (async () => {
-        const began = await d.started
         await pump(d)
-        if (began) await post({ op: 'move_end' }).catch(() => {})
+        if (d.begun) await post({ op: 'move_end' }).catch(() => {})
         d.ok = false
       })()
       ending = ended

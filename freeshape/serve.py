@@ -2104,9 +2104,10 @@ class _Server:
 
     async def _edit(self, d, tab, edit, client, base, reply=None):
         """Apply one edit, record who made it, push `changed` (and `tabs` when states moved); the rebuilt ids.
-        `reply` (a dict, optional): for an Assembly's move_to it gets "placements", {instance id: 4x4} of only the
+        `reply` (a dict, optional): for an Assembly's move_to (and a move_begin that moves) it gets "placements", {instance id: 4x4} of only the
         instances the move changed (F17), so a drag can be drawn from the edit's answer without fetching the outputs."""
-        moving = reply is not None and isinstance(edit, dict) and edit.get("op") == "move_to"
+        moving = reply is not None and isinstance(edit, dict) and (
+            edit.get("op") == "move_to" or (edit.get("op") == "move_begin" and ("T" in edit or "point" in edit)))
 
         def work():
             d.check_writable()

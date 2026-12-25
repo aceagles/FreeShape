@@ -245,10 +245,11 @@ describe('the drag sender', () => {
     s.move([[1]])
     s.move([[2]])
     await tick()
-    expect(posted.map((p) => p['op'])).toEqual(['move_begin']) // nothing goes before move_begin is answered
+    // the first position goes with move_begin, and nothing more before it is answered
+    expect(posted).toEqual([{ op: 'move_begin', instance: 'I2', T: [[1]] }])
     gates.shift()!() // move_begin answered
     await tick()
-    expect(posted.map((p) => p['T'] ?? p['op'])).toEqual(['move_begin', [[2]]]) // the newer one, not [[1]]
+    expect(posted.at(-1)).toEqual({ op: 'move_to', T: [[2]] })
     s.move([[3]])
     s.move([[4]])
     const ended = s.end()

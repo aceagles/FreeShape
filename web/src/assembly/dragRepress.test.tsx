@@ -80,7 +80,8 @@ async function rig() {
     const h = held.shift()!
     let body: Record<string, unknown> = { rebuilt: ['T2'] }
     if (h.edit.op === 'move_begin') base = served
-    if (h.edit.op === 'move_to') {
+    // a move is a move_to, or the move_begin that carries the drag's first position
+    if (h.edit.T) {
       served = mul(h.edit.T!, base)
       body = { rebuilt: ['T2'], placements: { I2: served } }
     }
@@ -117,18 +118,18 @@ it('a handle pressed again before the last drag was answered still sends its mov
     r.c.gizmo.move(second.at(6))
   })
   expect(r.posted).toEqual(['move_begin'])
-  // the first drag is answered in full before the second begins: its flick is not lost
-  expect((await r.answer()).op).toBe('move_begin')
+  // the first drag is answered in full before the second begins: its flick, sent with its move_begin, is not lost
   const flick = await r.answer()
-  expect(flick.op).toBe('move_to')
+  expect(flick.op).toBe('move_begin')
   const flicked = mul(flick.T!, r.start)
   expect(far(flicked, r.start)).toBeGreaterThan(1)
   expect(far(r.drawn(), flicked)).toBeLessThan(1e-9)
+  // (the release sent where the pointer lifted once more)
+  expect((await r.answer()).op).toBe('move_to')
   expect((await r.answer()).op).toBe('move_end')
   // the second drag: its move is sent, and the leaf is drawn where the server put it, 6 mm on from the flick
-  expect((await r.answer()).op).toBe('move_begin')
   const dragged = await r.answer()
-  expect(dragged.op).toBe('move_to')
+  expect(dragged.op).toBe('move_begin')
   const ended = mul(dragged.T!, flicked)
   expect(far(ended, flicked)).toBeGreaterThan(1)
   expect(far(r.drawn(), ended)).toBeLessThan(1e-9)
@@ -138,7 +139,7 @@ it('a handle pressed again before the last drag was answered still sends its mov
   expect((await r.answer()).op).toBe('move_to')
   expect((await r.answer()).op).toBe('move_end')
   await waitFor(() => expect(window.__freeshapeAssembly!.gizmo!.active).toBeNull())
-  expect(r.posted).toEqual(['move_begin', 'move_to', 'move_end', 'move_begin', 'move_to', 'move_to', 'move_end'])
+  expect(r.posted).toEqual(['move_begin', 'move_to', 'move_end', 'move_begin', 'move_to', 'move_end'])
   expect(far(r.drawn(), ended)).toBeLessThan(1e-9)
   r.store.stop()
 })

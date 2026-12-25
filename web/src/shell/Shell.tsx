@@ -68,6 +68,8 @@ import { OffsetTools } from '../sketch/tools/offset'
 import { OffsetDock, OffsetHint } from '../sketch/OffsetPad'
 import { ExtendTools } from '../sketch/tools/extend'
 import { ExtendHint } from '../sketch/ExtendHint'
+import { TextTools } from '../sketch/tools/text'
+import { TextDock, TextHint } from '../sketch/TextDialog'
 import { constructionPressed, SketchStore } from '../sketch/store'
 import { ConstraintHint, ConstraintNote } from '../sketch/ConstraintNote'
 import { attachKeys, keymapFor } from '../input/keys'
@@ -293,6 +295,13 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     return () => offset.detach()
   }, [offset])
   // Extend (I3.7): a line is lengthened at the end nearer the pen; its hint is all it shows
+  // Text (I3.9): a Commit places the corner and opens the text dialog in the dialog area; a Commit on a text edits it
+  const [textDock] = useState(() => new TextDock())
+  const [text] = useState(() => new TextTools({ sketch: sketchStore, transport: store, openDialog: textDock.open, closeDialog: textDock.close }))
+  useEffect(() => {
+    text.attach()
+    return () => text.detach()
+  }, [text])
   const [extend] = useState(() => new ExtendTools({ sketch: sketchStore, transport: store }))
   useEffect(() => {
     extend.attach()
@@ -388,9 +397,10 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
       dimension.padGone()
       edit.padGone()
       offset.padGone()
+      text.dialogGone()
       copy.panelGone()
     }
-  }, [api, dimension, edit, offset, copy])
+  }, [api, dimension, edit, offset, text, copy])
   useEffect(() => {
     window.__freeshape = {
       shell: api,
@@ -526,6 +536,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   useEffect(() => dock.bind(api, variables))
   useEffect(() => editDock.bind(api, variables))
   useEffect(() => offsetDock.bind(api, variables))
+  useEffect(() => textDock.bind(api))
   useEffect(() => copyDock.bind(api, variables))
   // the Polygon's sides and mode, and the Slot's width and Ellipse's minor radius, are in the dialog area for as long as the tool is on
   const [shapeDock] = useState(() => new ShapeDock())
@@ -1432,6 +1443,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
                 {sketchHere && <EditHint tool={edit} />}
                 {sketchHere && <OffsetHint tool={offset} />}
                 {sketchHere && <ExtendHint tool={extend} />}
+                {sketchHere && <TextHint tool={text} />}
                 {sketchHere && <CopyHint tool={copy} />}
               </div>
             )}

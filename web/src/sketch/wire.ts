@@ -17,6 +17,13 @@ export interface SketchEntity {
   r?: number
   /** point, text: its point */
   p?: string
+  /** text: the text, its height in mm, the font family, bold, italic and the angle in degrees (the corner is `p`). */
+  text?: string
+  size?: number
+  font?: string
+  bold?: boolean
+  italic?: boolean
+  angle?: number
   /** ellipse: end of the major axis */
   a?: string
   /** spline: the points it passes through */
@@ -76,6 +83,8 @@ export interface SketchView {
   status: SketchStatus
   canUndo: boolean
   canRedo: boolean
+  /** The outlines of each text of the sketch, as the server draws them (I3.8): text id to its loops in sketch coordinates. Absent when the sketch holds no text. */
+  outlines: Record<string, Uv[][]>
   frame: Frame
   edges: FrameEdge[]
   /** The tab revision the frame and the edges were read at: `sketch.use_edge` sends it back with a pick. */
@@ -102,6 +111,17 @@ export function parseSketchData(raw: unknown): SketchData | null {
         ...(isUv(c['pos_anchor']) ? { pos_anchor: c['pos_anchor'] } : {}),
       })
   return { points, entities, constraints }
+}
+
+/** The `outlines` of a sketch message: each text's loops of [u, v] points, as far as they are well formed. */
+export function parseOutlines(raw: unknown): Record<string, Uv[][]> {
+  const out: Record<string, Uv[][]> = {}
+  if (!isObj(raw)) return out
+  for (const [id, loops] of Object.entries(raw)) {
+    if (!Array.isArray(loops)) continue
+    out[id] = loops.filter((l): l is unknown[] => Array.isArray(l)).map((l) => l.filter(isUv))
+  }
+  return out
 }
 
 export function parseSketchStatus(raw: unknown): SketchStatus | null {
@@ -162,6 +182,7 @@ export function parseSketchView(m: unknown, keep?: SketchFrame): SketchView | nu
     status,
     canUndo: m['can_undo'] === true,
     canRedo: m['can_redo'] === true,
+    outlines: parseOutlines(m['outlines']),
     frame,
     edges,
     revision: isNum(m['revision']) ? m['revision'] : (keep?.revision ?? null),

@@ -4106,3 +4106,29 @@ async function extendAimed(page: Page): Promise<void> {
 }
 
 shots.push({ name: 'sketch-extend-aim', mock: 'dialog', steps: extendAimed, after: closeAllDiscard })
+
+/** Text chosen, the corner placed and "FS" typed: the text dialog (card I3.9). With `accept` the text is sent and drawn in the sketch. */
+async function textPlaced(page: Page, accept: boolean): Promise<void> {
+  await openApp(page)
+  await openNewSketch(page, 'Top')
+  const strip = page.locator('.tool-strip')
+  await strip.getByRole('button', { name: /^Draw/ }).click()
+  await page.getByRole('menu', { name: 'Draw' }).getByRole('menuitem', { name: /^Rectangle/ }).click()
+  await place(page, await screenFor(page, -26, -14))
+  await place(page, await screenFor(page, 8, 8))
+  await strip.getByRole('button', { name: /^Draw/ }).click()
+  await page.getByRole('menu', { name: 'Draw' }).getByRole('menuitem', { name: /^Text/ }).click()
+  await place(page, await screenFor(page, -20, -6))
+  const dialog = page.getByRole('dialog', { name: 'Text' })
+  await dialog.waitFor()
+  await dialog.getByRole('textbox', { name: 'Text' }).fill('FS')
+  await dialog.getByRole('switch', { name: 'Bold' }).click()
+  if (!accept) return
+  await dialog.getByRole('button', { name: 'Accept' }).click()
+  await page.locator('.sketch-layer g[data-kind="text"]').waitFor({ state: 'attached' })
+}
+
+shots.push(
+  { name: 'sketch-text-dialog', mock: 'dialog', steps: (page) => textPlaced(page, false), after: closeAllDiscard },
+  { name: 'sketch-text-drawn', mock: 'sketch', steps: (page) => textPlaced(page, true), after: closeAllDiscard },
+)

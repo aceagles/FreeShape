@@ -203,6 +203,8 @@ _DOC_PATTERN_PATHS = {
     "_DIALOG_PATH": lambda d, t: [f"{t}/features/F2/dialog", f"{t}/features/dialog", f"{t}/features/types"]
     + [f"{t}/dialog/{DIALOG}/{v}" for v in _verbs(SV._DIALOG_PATH)],
     "_MATE_PATH": lambda d, t: [f"{t}/mates/dialog"] + [f"{t}/mates/dialog/{DIALOG}/{v}" for v in _verbs(SV._MATE_PATH)],
+    "_RELATION_PATH": lambda d, t: ([f"{t}/relations/dialog"]
+                                    + [f"{t}/relations/dialog/{DIALOG}/{v}" for v in _verbs(SV._RELATION_PATH)]),
 }
 # `_respond` turns another method on these routes into a route of its own: route -> (that route, its method).
 _METHOD_ROUTES = {"tabs": ("tabs.add", "POST"), "export": ("export.save", "POST"), "shares": ("shares.put", "PUT")}

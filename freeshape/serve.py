@@ -790,6 +790,8 @@ _DOC_ACTIONS = {
     "dialog.accept": "edit", "dialog.cancel": "edit", "dialog.preview": "edit", "dialog.base": "edit",
     "dialog.calibrate": "edit",
     "mates.open": "edit", "mates.update": "edit", "mates.accept": "edit", "mates.cancel": "edit",
+    "relations.open": "edit", "relations.update": "edit", "relations.accept": "edit",     # Parity I2.4: as mates.*
+    "relations.cancel": "edit",
     "document.delete": "delete",
     "shares": "view", "shares.put": "share",                 # I2.4: GET and PUT /documents/<id>/shares
 }

@@ -88,7 +88,17 @@ export interface HandleHandler {
   move(p: PenPoint): void
   release(p: PenPoint): void
   cancel(): void
+  /**
+   * A pen or left mouse press that landed on no handle (`from`) has moved past the slop (GRAB_SLOP for the pen, BOX_SLOP
+   * for the mouse) and is at `now`. Return true to take the pointer (an Assembly drags the part under the press, FS-78):
+   * the press's Aim is cancelled, no selection box starts, and the pointer is the handle's until it lifts (`move`, then
+   * `release`, or `cancel`). Asked once for a press, before a selection box is; never for a finger, which navigates.
+   */
+  takeDrag?(from: PenPoint, now: PenPoint, pointer: 'pen' | 'mouse'): boolean
 }
+
+/** A pen press that has moved further than this (|dx| + |dy|, pixels) is a drag and no longer a tap: `HandleHandler.takeDrag` is asked. */
+export const GRAB_SLOP = 6
 
 /**
  * A press that stays within HOLD_SLOP pixels for HOLD_TIME ms is a hold (the sketch quick menu, I7.8). `open` is asked when
@@ -169,6 +179,8 @@ export class PointerModule {
   private mousePick: PenHandler | null = null
   private tapHandler: TapHandler | null = null
   private handle: HandleHandler | null = null
+  /** The pen or left mouse press a Drag handle may still take once it moves (`HandleHandler.takeDrag`). */
+  private grabFrom: { id: number; p: PenPoint; asked: boolean } | null = null
   /** The pointer that holds a Drag handle. */
   private handleId: number | null = null
   private penId: number | null = null
@@ -365,6 +377,7 @@ export class PointerModule {
     if (e.pointerType === 'pen') {
       if (this.penId !== null) return
       this.penId = e.pointerId
+      this.grabFrom = { id: e.pointerId, p: this.penPoint(e), asked: false }
       this.pen?.aim(this.penPoint(e))
       this.startHold(e, 'pen', p)
       return
@@ -381,6 +394,7 @@ export class PointerModule {
           return
         }
         this.leftPress = this.desktopMode ? { x: p.x, y: p.y, box: false, refused: false } : null
+        this.grabFrom = { id: e.pointerId, p: this.penPoint(e), asked: false }
         this.mousePick?.press?.(this.penPoint(e))
         this.mousePick?.aim(this.penPoint(e))
         return
@@ -441,6 +455,7 @@ export class PointerModule {
       this.handle?.move(this.penPoint(e))
       return
     }
+    if (this.grabbed(e)) return
     if (e.pointerType === 'pen') {
       if (this.penId === e.pointerId) this.pen?.aim(this.penPoint(e))
       return
@@ -461,6 +476,34 @@ export class PointerModule {
       this.tapping = null
     if (m.kind === 'orbit') this.drag(m, p)
     else if (m.kind === 'two') this.twoFingers(m)
+  }
+
+  /**
+   * A pen or left mouse press that has just moved past its slop: the Drag handle handler is asked once whether it takes
+   * the press (`HandleHandler.takeDrag`). True when it did: the selection's Aim is cancelled and the pointer is the handle's.
+   */
+  private grabbed(e: PointerEvent): boolean {
+    const g = this.grabFrom
+    if (!g || g.id !== e.pointerId || g.asked || this.handleId !== null) return false
+    const mouse = e.pointerType === 'mouse'
+    if (mouse ? this.mouseSelectId !== e.pointerId || this.leftPress?.double : this.penId !== e.pointerId) return false
+    const now = this.penPoint(e)
+    if (Math.abs(now.x - g.p.x) + Math.abs(now.y - g.p.y) <= (mouse ? BOX_SLOP : GRAB_SLOP)) return false
+    g.asked = true
+    if (!this.handle?.takeDrag?.(g.p, now, mouse ? 'mouse' : 'pen')) return false
+    this.grabFrom = null
+    this.clearHold()
+    if (mouse) {
+      this.mouseSelectId = null
+      this.leftPress = null
+      this.lastClick = null
+      this.mousePick?.cancel()
+    } else {
+      this.penId = null
+      this.pen?.cancel()
+    }
+    this.handleId = e.pointerId
+    return true
   }
 
   /** Desktop mode, the left button held: an Aim until it has moved past BOX_SLOP, then a box if the handler takes one. */
@@ -506,6 +549,7 @@ export class PointerModule {
   }
 
   private readonly onUp = (e: PointerEvent): void => {
+    if (this.grabFrom?.id === e.pointerId) this.grabFrom = null
     if (this.swallowed.delete(e.pointerId)) return
     if (this.holding?.id === e.pointerId) this.clearHold()
     if (this.held === e.pointerId) {
@@ -576,6 +620,7 @@ export class PointerModule {
   }
 
   private readonly onCancel = (e: PointerEvent): void => {
+    if (this.grabFrom?.id === e.pointerId) this.grabFrom = null
     if (this.swallowed.delete(e.pointerId)) return
     if (this.holding?.id === e.pointerId) this.clearHold()
     if (this.held === e.pointerId) {

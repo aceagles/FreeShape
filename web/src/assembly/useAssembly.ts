@@ -5,7 +5,7 @@ import { useConnection, useRefetchOnRevision } from '../net/react'
 import { explainError, explainLoadError } from '../shell/errors'
 import { decodeOutputs, isAssembly } from '../wire'
 import type { AssemblyOutputs } from '../wire'
-import type { DragSender, SolvedListener, TypedAmount } from './gizmo'
+import type { DragSender, PointGoal, SolvedListener, TypedAmount } from './gizmo'
 
 /** Fetch and decode an Assembly's outputs from `/documents/<document>/tabs/<tab>/outputs`; null when the tab is not an Assembly. */
 export async function fetchAssembly(document: string, tab: string, signal?: AbortSignal): Promise<AssemblyOutputs | null> {
@@ -147,7 +147,7 @@ export function makeDragSender(
 ): DragSender {
   interface Drag {
     instance: string
-    pending: { T: number[][]; amount?: TypedAmount } | null
+    pending: { T: number[][]; amount?: TypedAmount; point?: PointGoal } | null
     /** How much of the last move's typed amount the server said was done. */
     travel: number | null
     /** The motion of the last move sent, for the placements move_end's reply brings. */
@@ -175,10 +175,11 @@ export function makeDragSender(
       try {
         if (d.after) await d.after
         while (d.pending && d.ok) {
-          const { T, amount } = d.pending
+          const { T, amount, point } = d.pending
           d.pending = null
-          // a typed value goes as the amount it is (a matrix cannot say which way round, or how many turns)
-          const goal = !amount ? { T } : amount.kind === 'move' ? { slide: { axis: amount.axis, distance: amount.value } } : { turn: { axis: amount.axis, origin: amount.origin, angle: amount.value } }
+          // a typed value goes as the amount it is (a matrix cannot say which way round, or how many turns); a body drag
+          // sends the grabbed point's goal; a handle its motion
+          const goal = point ? { point } : !amount ? { T } : amount.kind === 'move' ? { slide: { axis: amount.axis, distance: amount.value } } : { turn: { axis: amount.axis, origin: amount.origin, angle: amount.value } }
           // the first position goes with move_begin (FS-78): one round trip, not two, before the first solved step
           const first = !d.begun
           d.sent = T

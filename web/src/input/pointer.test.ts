@@ -352,3 +352,74 @@ describe('capture', () => {
     expect(state(r.view).back).not.toEqual(back)
   })
 })
+
+describe('a drag that starts on something a Drag handle handler can take (FS-78)', () => {
+  const pen = (x: number, y: number): PointerEventInit => ({ pointerId: 9, pointerType: 'pen', clientX: x, clientY: y, pressure: 0.5 })
+  const mouse = (x: number, y: number): PointerEventInit => ({ pointerId: 1, pointerType: 'mouse', clientX: x, clientY: y, button: 0, buttons: 1 })
+  function wired(takes: boolean) {
+    const calls: string[] = []
+    const picks: PenHandler = { aim: () => void calls.push('aim'), commit: () => void calls.push('commit'), cancel: () => void calls.push('cancel'), boxStart: () => (calls.push('boxStart'), true), boxMove: () => void calls.push('boxMove'), boxEnd: () => void calls.push('boxEnd') }
+    r.module.setPenHandler(picks)
+    r.module.setMouseHandler(picks)
+    r.module.setHandleHandler({
+      press: () => false,
+      move: (p) => void calls.push(`move ${p.x},${p.y}`),
+      release: () => void calls.push('release'),
+      cancel: () => void calls.push('handle cancel'),
+      takeDrag: (from, now, pointer) => (calls.push(`take ${pointer} ${from.x},${from.y} -> ${now.x},${now.y}`), takes),
+    })
+    return calls
+  }
+
+  it('a pen press that moves past the slop is offered once; taken, the Aim is cancelled and the pen is the handler\'s', () => {
+    const calls = wired(true)
+    r.fire('pointerdown', pen(100, 100))
+    r.fire('pointermove', pen(102, 101)) // within the slop: still an Aim
+    r.fire('pointermove', pen(110, 100))
+    r.fire('pointermove', pen(130, 100))
+    r.fire('pointerup', pen(130, 100))
+    expect(calls).toEqual(['aim', 'aim', 'take pen 100,100 -> 110,100', 'cancel', 'move 130,100', 'release'])
+  })
+
+  it('a pen tap is never offered: it Commits as before', () => {
+    const calls = wired(true)
+    r.fire('pointerdown', pen(100, 100))
+    r.fire('pointermove', pen(101, 101))
+    r.fire('pointerup', pen(101, 101))
+    expect(calls).toEqual(['aim', 'aim', 'commit'])
+  })
+
+  it('refused, the pen goes on as an Aim and is not asked again', () => {
+    const calls = wired(false)
+    r.fire('pointerdown', pen(100, 100))
+    r.fire('pointermove', pen(110, 100))
+    r.fire('pointermove', pen(140, 100))
+    r.fire('pointerup', pen(140, 100))
+    expect(calls).toEqual(['aim', 'take pen 100,100 -> 110,100', 'aim', 'aim', 'commit'])
+  })
+
+  it('the mouse in Desktop mode is offered before a selection box starts; refused, the box starts as before', () => {
+    r.module.setDesktop(true)
+    let calls = wired(true)
+    r.fire('pointerdown', mouse(100, 100))
+    r.fire('pointermove', mouse(110, 100))
+    r.fire('pointermove', mouse(120, 100))
+    r.fire('pointerup', { ...mouse(120, 100), buttons: 0 })
+    expect(calls.filter((c) => c !== 'aim')).toEqual(['take mouse 100,100 -> 110,100', 'cancel', 'move 120,100', 'release'])
+    calls = wired(false)
+    r.fire('pointerdown', mouse(100, 100))
+    r.fire('pointermove', mouse(110, 100))
+    r.fire('pointerup', { ...mouse(110, 100), buttons: 0 })
+    expect(calls.filter((c) => c !== 'aim')).toEqual(['take mouse 100,100 -> 110,100', 'boxStart', 'boxMove', 'boxEnd'])
+  })
+
+  it('a finger is never offered: it orbits', () => {
+    const calls = wired(true)
+    const before = state(r.view)
+    r.fire('pointerdown', touch(1, 100, 100))
+    r.fire('pointermove', touch(1, 160, 120))
+    r.fire('pointerup', touch(1, 160, 120))
+    expect(calls).toEqual([])
+    expect(state(r.view).back).not.toEqual(before.back)
+  })
+})

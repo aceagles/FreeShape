@@ -48,6 +48,8 @@ export interface AssemblyReport extends AssemblyStats {
   boundsOf(instance: string): { lo: number[]; hi: number[] } | null
   /** The move gizmo as drawn (positions in CSS pixels from the view's top left), or null when nothing movable is selected. */
   gizmo: GizmoShape | null
+  /** The instance being dragged by its body (FS-78), or null. */
+  bodyDrag: string | null
   /** Each instance's placement (4 x 4, row-major) as drawn: the outputs on screen, or where a drag has put it (F17). */
   placements: Record<string, number[][]>
   /** The two ends of the measured distance's line as drawn (card F38), or null. */
@@ -126,6 +128,13 @@ export class AssemblyController implements NavHost {
       live,
     )
     this.pointer.setHandleHandler(this.gizmo)
+    // a pen or mouse drag that starts on a part drags that part (FS-78): the instance under the press and the point pressed
+    this.gizmo.setBodyPicker((x, y, pointer) => {
+      const hit = this.pickAt(x, y, pointer)
+      if (!hit || hit.kind === 'connector' || !hit.instance) return null
+      // the ray's hit on a face, the nearest point of an edge, the corner itself
+      return { instance: hit.instance, point: [hit.point[0], hit.point[1], hit.point[2]] }
+    })
     this.overlay = new MouseOverlay(canvas.parentElement ?? document.body)
     this.pointer.setCursorHandler((p) => this.overlay.cursor(p))
     // a press on a gizmo handle is the handle's (the pointer module asks it first): it moves the instance and draws no box
@@ -465,6 +474,7 @@ export class AssemblyController implements NavHost {
       boundsOf: (id) => this.boundsOf(id),
       connectorScreens: () => (this.built?.triads ?? []).filter((t) => t.kind === 'connector').map((t) => ({ id: t.id, instance: t.instance, ...this.view.project(t.o) })),
       gizmo: this.gizmo.current(),
+      bodyDrag: this.gizmo.bodyDrag(),
       measureLine: this.measure.ends,
       placements: Object.fromEntries((this.latest?.instances ?? []).map((i) => [i.id, (this.pose(i.id) ?? i.T).map((r) => [...r])])),
     }

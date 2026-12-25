@@ -127,6 +127,19 @@ export interface TypedAmount {
   value: number
 }
 
+/**
+ * A grabbed point's goal, as move_to takes it: `local` is the point in the instance's own coordinates, `target` where in
+ * the world it should be, `plane` the two world directions the miss is measured along (the view's right and up).
+ */
+export interface PointGoal {
+  local: V3
+  target: V3
+  plane: [V3, V3]
+}
+
+/** What a body drag needs to know of a press on the view: the instance under it and the world point pressed. */
+export type BodyPicker = (x: number, y: number, pointer: 'pen' | 'mouse') => { instance: string; point: V3 } | null
+
 export interface DragSender {
   /** Edits are not allowed here (a read-only Document). */
   readonly disabled: boolean
@@ -134,9 +147,10 @@ export interface DragSender {
   /**
    * `T`: the 4 x 4 world motion applied to the placements `begin` remembered. With `amount` (a typed value) the server
    * is sent that instead, as the signed amount it is: a matrix cannot say which way round a turn goes or how many turns
-   * it makes, and the Mate values count them.
+   * it makes, and the Mate values count them. With `point` (a body drag, FS-78) the server is sent that goal instead, and
+   * `T` is only what an instance no mate holds does meanwhile.
    */
-  move(T: number[][], how?: { amount?: TypedAmount }): void
+  move(T: number[][], how?: { amount?: TypedAmount; point?: PointGoal }): void
   end(): Promise<void>
   /** How much of the last move's `amount` the server says the mates allowed; null when it carried none or was not answered. */
   travel(): number | null
@@ -495,6 +509,11 @@ export class GizmoController implements HandleHandler {
   private track: { instance: string; handle: HandleRef; start: number[][]; dir: V3; at: V3; turned: number; base: number } | null = null
   /** Counts the drags begun: the end of one says `done` only when no drag began after it (FS-78). */
   private begun = 0
+  /** A part dragged by its body: the point grabbed, in its own coordinates and where it was in the world. */
+  private body: { instance: string; local: V3; at: V3; from: PenPoint } | null = null
+  private bodyPicker: BodyPicker | null = null
+  /** Whether a dialog is open: no part is dragged by its body then, so a press stays a pick for the dialog's field. */
+  private readonly picking = (): boolean => this.selection.dialogOpen
   private last: { instance: string; handle: HandleRef; value: number } | null = null
   private shown: GizmoShape | null = null
   private key = ''
@@ -606,7 +625,57 @@ export class GizmoController implements HandleHandler {
     return true
   }
 
+  setBodyPicker(picker: BodyPicker | null): void {
+    this.bodyPicker = picker
+  }
+
+  /** The part being dragged by its body, for tests and the hook. */
+  bodyDrag(): string | null {
+    return this.body?.instance ?? null
+  }
+
+  /**
+   * A pen or mouse press on the view has become a drag (PointerModule): when it began on a part that can move, that part
+   * is dragged by the point pressed (FS-78, as Onshape does). The point follows the pointer in the plane of the view
+   * through it, as near as the mates allow; a part no mate holds goes with it freely. Not while a dialog is open, in a
+   * read-only Document, or on a fixed or hidden instance: the press is then what it was before.
+   */
+  takeDrag(from: PenPoint, now: PenPoint, pointer: 'pen' | 'mouse'): boolean {
+    if (!this.sender || this.sender.disabled || !this.bodyPicker || this.drag || this.body || this.picking()) return false
+    const hit = this.bodyPicker(from.x, from.y, pointer)
+    const inst = hit ? this.outputs?.instances.find((i) => i.id === hit.instance) : undefined
+    if (!hit || !movable(inst)) return false
+    const T = this.poseT(inst)
+    const d = [hit.point[0] - T[0]![3]!, hit.point[1] - T[1]![3]!, hit.point[2] - T[2]![3]!]
+    // the placement is rigid: its inverse turns by the transpose
+    const local = ([0, 1, 2] as const).map((j) => T[0]![j]! * d[0]! + T[1]![j]! * d[1]! + T[2]![j]! * d[2]!) as unknown as V3
+    this.body = { instance: inst.id, local, at: hit.point, from }
+    this.track = null
+    this.last = null
+    this.begun++
+    this.live?.begin(inst.id)
+    this.sender.begin(inst.id)
+    this.move(now)
+    return true
+  }
+
+  private bodyMove(p: PenPoint): void {
+    const b = this.body
+    if (!b || !this.sender) return
+    const { right, up } = this.view.axes()
+    const dx = (p.x - b.from.x) * this.view.scale
+    const dy = -(p.y - b.from.y) * this.view.scale
+    const by: V3 = [right.x * dx + up.x * dy, right.y * dx + up.y * dy, right.z * dx + up.z * dy]
+    const target = add(b.at, by)
+    // an instance no mate holds goes with the pointer now (the server moves it the same way); a held one waits for the solve
+    const T = translationMotion(by, 1)
+    this.live?.motion(b.instance, T)
+    this.sender.move(T, { point: { local: b.local, target, plane: [[right.x, right.y, right.z], [up.x, up.y, up.z]] } })
+    this.refresh()
+  }
+
   move(p: PenPoint): void {
+    if (this.body) return this.bodyMove(p)
     const d = this.drag
     if (!d || !this.sender) return
     if (!d.moved) {
@@ -640,8 +709,9 @@ export class GizmoController implements HandleHandler {
   }
 
   private finish(): void {
-    if (!this.drag || !this.sender) return
+    if ((!this.drag && !this.body) || !this.sender) return
     this.drag = null
+    this.body = null
     const mine = this.begun
     // a handle pressed again before this drag is answered: that drag is the view's now, and its own end says done
     void this.sender.end().finally(() => {
@@ -660,7 +730,7 @@ export class GizmoController implements HandleHandler {
     const last = this.last
     if (!inst || !last || last.instance !== inst.id || !this.sender) return
     // a handle still held: that drag ends first, so its edits and this one's go to the server one drag after the other
-    if (this.drag) this.finish()
+    if (this.drag || this.body) this.finish()
     const slot = this.frame(inst).slots.find((x) => x.axis === last.handle.axis)
     if (!slot) return
     const diff = total - last.value

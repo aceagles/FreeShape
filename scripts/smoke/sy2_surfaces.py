@@ -173,7 +173,8 @@ def feature(w, ftype, **values):
     T.check(dlg is not None and dlg.ftype == ftype, f"the {ftype} tool did not open")
     for k, v in values.items():
         if k == "pick":
-            dlg.handle_pick(v)
+            for pk in chain_clicks(dlg, v):
+                dlg.handle_pick(pk)
         elif k == "activate":
             dlg.activate(dlg.fields[v])
         else:
@@ -182,6 +183,17 @@ def feature(w, ftype, **values):
                 app_events()
                 dlg.activate(dlg.fields["curves"])         # the picks that follow are curves
     return dlg, dlg.feature
+
+
+def chain_clicks(dlg, pick):
+    """A click for each curve of the chain a picked sketch curve belongs to: on the desktop a click in the curves
+    box takes the one curve (upstream #85; merge-notes RULINGS.md card 19), so a chain is a click a curve."""
+    from freeshape import sketch_ops
+    if pick.kind != "sketch_line" or dlg.feature["params"].get("creation", "solid") == "solid":
+        return [pick]
+    sid, eid = pick.key
+    chain, _closed = sketch_ops._chain(dlg.base_state.sketches[sid].sketch, eid, splines=True)
+    return [Pick("sketch_line", (sid, e)) for e, _ in chain]
 
 
 def app_events():

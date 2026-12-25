@@ -1,6 +1,6 @@
 import { color } from '../theme/tokens'
 import { inlinePaths } from '../tools/inlinePaths'
-import type { P, ScreenDim, ScreenGlyph, ScreenLayout, ScreenStroke } from './layout'
+import type { P, ScreenDim, ScreenGlyph, ScreenLayout, ScreenStroke, ScreenText } from './layout'
 import { DIM } from './layout'
 import { handleMarkup, offsetHandleMarkup } from './handle'
 import type { HandleSpot } from './handle'
@@ -62,6 +62,18 @@ function strokeMarkup(s: ScreenStroke, look: SketchLook): string {
   return `${under}<path ${attrs} d="${d}" fill="none" stroke="${colourOf(s)}" stroke-width="${s.construction ? 1.5 : STROKE_WIDTH}"${dash} stroke-linecap="round" stroke-linejoin="round"/>`
 }
 
+/** A text: the letters filled as a region is and outlined in the curve colour; a selected or aimed text has a box round it. */
+function textMarkup(t: ScreenText, look: SketchLook): string {
+  const here = (h: SketchHit | null) => h !== null && h.kind === 'entity' && h.id === t.id
+  const sel = look.selected.some(here)
+  const aim = here(look.aimed)
+  const d = t.loops.map((l) => path(l, true)).join('')
+  const b = t.box
+  const box = sel || aim ? `<rect data-part="box" x="${n(b.x - 6)}" y="${n(b.y - 6)}" width="${n(b.w + 12)}" height="${n(b.h + 12)}" rx="4" fill="none" stroke="${sel ? sketchColor.selected : sketchColor.aimed}" stroke-width="2" stroke-opacity="0.8"/>` : ''
+  const dash = t.construction ? ' stroke-dasharray="8 6"' : ''
+  return `<g data-kind="text" data-id="${esc(t.id)}" data-status="${t.status}"${t.construction ? ' data-dashed=""' : ''}>${box}<path d="${d}" fill="${sketchColor.region}" fill-opacity="${sketchColor.regionAlpha}" fill-rule="evenodd" stroke="${colourOf(t)}" stroke-width="1.5"${dash} stroke-linejoin="round"/></g>`
+}
+
 function arrow(tip: P, dir: P): string {
   const base = { x: tip.x - dir.x * DIM.arrowLength, y: tip.y - dir.y * DIM.arrowLength }
   const a = { x: base.x - dir.y * DIM.arrowHalf, y: base.y + dir.x * DIM.arrowHalf }
@@ -112,6 +124,7 @@ export function sketchMarkup(layout: ScreenLayout, look: SketchLook, width: numb
   // construction below, real curves above
   for (const s of layout.strokes) if (s.construction) out.push(strokeMarkup(s, look))
   for (const s of layout.strokes) if (!s.construction) out.push(strokeMarkup(s, look))
+  for (const t of layout.texts) out.push(textMarkup(t, look))
   for (const p of layout.points) {
     const isSel = look.selected.some((h) => h.kind === 'point' && h.id === p.id)
     const isAim = look.aimed?.kind === 'point' && look.aimed.id === p.id

@@ -299,7 +299,7 @@ export class SketchMode {
   /** Select is the tool: no drawing tool and no Dimension is on, so an item can be dragged. */
   private get selecting(): boolean {
     const tool = this.store.getState().tool
-    return !this.draw.active && tool !== 'dimension' && tool !== 'offset' && tool !== 'extend' && !EDIT_TOOLS.has(tool) && !COPY_TOOLS.has(tool)
+    return !this.draw.active && tool !== 'dimension' && tool !== 'offset' && tool !== 'extend' && tool !== 'text' && !EDIT_TOOLS.has(tool) && !COPY_TOOLS.has(tool)
   }
 
   /** The Offset tool's Drag handle on screen now: on the copy of the picked curve, up and to the right of it. */
@@ -396,7 +396,7 @@ export class SketchMode {
       hi: [Math.max(...world.map((w) => w[0])), Math.max(...world.map((w) => w[1])), Math.max(...world.map((w) => w[2]))],
     }
     // the chips, the hints and the foot-of-view hint lie over the view: lay the sketch out clear of them (F10)
-    fitSketchView(view, box, f, drawSketch(s.sketch, s.status))
+    fitSketchView(view, box, f, drawSketch(s.sketch, s.status, s.outlines))
   }
 
   /** Draw the layer for the view as it is now. Called once per frame, before the canvas is drawn. */
@@ -411,7 +411,7 @@ export class SketchMode {
     const f = s.view.frame
     if (this.drawnFor !== s.view || this.drawnLive !== s.live) {
       // a drag draws its items where the pointer or the solve has them, over the sketch the server holds
-      this.drawing = drawSketch(applyLive(s.view.sketch, s.live), s.view.status)
+      this.drawing = drawSketch(applyLive(s.view.sketch, s.live), s.view.status, s.view.outlines)
       this.drawnFor = s.view
       this.drawnLive = s.live
     }

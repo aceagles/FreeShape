@@ -16,6 +16,8 @@ export const STRIP_FULL_TEXT = 'The strip is full. Unpin a tool to pin another.'
 
 /** More rows than this and a group's list is two columns, as the layout's Constrain list is. */
 const ONE_COLUMN_ROWS = 7
+/** More than this and it is three, so the list stays short enough to clear the panels under it (the sketch's Draw list has 20 rows). */
+const TWO_COLUMN_ROWS = 19
 const NO_PINS: readonly string[] = []
 
 export interface ToolStripProps {
@@ -172,7 +174,7 @@ export function ToolStrip({ strip, defs, stateOf, note, disabled, width, active,
       data-group-part=""
       role="menu"
       aria-label={d.name}
-      style={{ left, gridTemplateColumns: `repeat(${d.tools.length > ONE_COLUMN_ROWS ? 2 : 1}, ${d.tools.some((t) => note?.(t.id) !== undefined) ? 276 : 216}px)` }}
+      style={{ left, gridTemplateColumns: `repeat(${d.tools.length > TWO_COLUMN_ROWS ? 3 : d.tools.length > ONE_COLUMN_ROWS ? 2 : 1}, ${d.tools.some((t) => note?.(t.id) !== undefined) ? 276 : 216}px)` }}
     >
       {d.tools.map((tool) => {
         const state = stateOf(tool.id)

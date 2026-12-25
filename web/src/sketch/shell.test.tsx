@@ -105,11 +105,11 @@ it('the sketch strip and its right end fit a 1024 pixel window with the two pins
   expect(stripWidth(SKETCH_STRIP, 2) + 106 + 2 + 64 + 2 + 6 + 76 + 4 + 84).toBeLessThanOrEqual(1024)
 })
 
-it('the Draw group ends with Mirror and the two patterns, all three wired (d-s14-strip, I14.3)', () => {
+it('the Draw group ends with Mirror, the two patterns and Insert DXF/SVG, all four wired (d-s14-strip, I14.3, I3.10)', () => {
   const draw = SKETCH_STRIP.find((d) => d.kind === 'group' && d.key === 'draw')
   const ids = draw?.kind === 'group' ? draw.tools.map((t) => t.id) : []
-  expect(ids.slice(-3)).toEqual(['sk_mirror', 'sk_lpattern', 'sk_cpattern'])
-  expect([sketchToolState('sk_mirror'), sketchToolState('sk_lpattern'), sketchToolState('sk_cpattern')]).toEqual(['ok', 'ok', 'ok'])
+  expect(ids.slice(-4)).toEqual(['sk_mirror', 'sk_lpattern', 'sk_cpattern', 'insert_file'])
+  expect([sketchToolState('sk_mirror'), sketchToolState('sk_lpattern'), sketchToolState('sk_cpattern'), sketchToolState('insert_file')]).toEqual(['ok', 'ok', 'ok', 'ok'])
 })
 
 it('Construct with nothing selected shows pressed on the strip, and the mode ends when the sketch closes (F20)', async () => {

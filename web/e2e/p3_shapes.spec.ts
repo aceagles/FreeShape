@@ -177,6 +177,34 @@ test('five pen points and Finish give an open spline with no region; five and a 
   await expect(panel).toHaveCount(0)
 })
 
+// card I3.14, the gate: in an open sketch no tool of the tablet strip is disabled or says "Desktop only for now".
+test('every tool of the sketch strip is on, in every group, and none carries the desktop-only note', async ({ page }) => {
+  await openApp(page)
+  await openNewSketch(page, 'Top')
+  const note = 'Desktop only for now'
+  const seen: string[] = []
+  const buttons = await strip(page).locator('[data-tool]').evaluateAll((els) => els.map((e) => ({ tool: (e as HTMLElement).dataset.tool!, state: (e as HTMLElement).dataset.state ?? 'ok', text: `${e.textContent ?? ''}${e.getAttribute('title') ?? ''}` })))
+  for (const b of buttons) {
+    expect(b.state, `${b.tool} state`).toBe('ok')
+    expect(b.text, `${b.tool} note`).not.toContain(note)
+    seen.push(b.tool)
+  }
+  for (const g of ['Draw', 'Constrain']) {
+    await strip(page).getByRole('button', { name: new RegExp(`^${g}`) }).click()
+    const menu = page.getByRole('menu', { name: g })
+    await expect(menu).toBeVisible()
+    const rows = await menu.locator('.group-row').evaluateAll((els) => els.map((e) => ({ tool: (e as HTMLElement).dataset.tool!, state: (e as HTMLElement).dataset.state ?? 'ok', off: e.querySelector('[role="menuitem"]')?.getAttribute('aria-disabled') === 'true', text: `${e.textContent ?? ''}${e.getAttribute('title') ?? ''}` })))
+    for (const r of rows) {
+      expect(r, `${g}: ${r.tool}`).toMatchObject({ state: 'ok', off: false })
+      expect(r.text, `${g}: ${r.tool} note`).not.toContain(note)
+      seen.push(r.tool)
+    }
+    await page.getByTestId('strip-scrim').click({ position: { x: 900, y: 700 } })
+    await expect(menu).toHaveCount(0)
+  }
+  for (const t of ['polygon', 'slot', 'ellipse', 'spline', 'text', 'offset', 'extend', 'insert_file', 'coincident', 'normal', 'select', 'dimension', 'construct', 'delete']) expect(seen).toContain(t)
+})
+
 test.describe('Desktop mode', () => {
   test.use({ ...desktopMode, viewport: { width: 1440, height: 900 } })
 
@@ -190,6 +218,19 @@ test.describe('Desktop mode', () => {
       await b.click()
       await expect(b).toHaveAttribute('aria-pressed', 'true')
       await expect.poll(async () => (await settledSketch(page)).draw.tool).toBe(tool)
+    }
+  })
+
+  // card I3.14: every button of the sketch toolbar but Undo and Redo (which follow the history) is enabled and has no note
+  test('every tool of the sketch toolbar is enabled and none carries the desktop-only note', async ({ page }) => {
+    await openApp(page)
+    await openNewSketch(page, 'Top')
+    const bar = page.locator('[data-strip="sketch"]')
+    const all = await bar.locator('button[data-tool]').evaluateAll((els) => els.map((e) => ({ tool: (e as HTMLElement).dataset.tool!, state: (e as HTMLElement).dataset.state!, disabled: (e as HTMLButtonElement).disabled, title: e.getAttribute('title') ?? '' })))
+    expect(all.length).toBeGreaterThan(40)
+    for (const b of all.filter((x) => x.tool !== 'undo' && x.tool !== 'redo')) {
+      expect(b, b.tool).toMatchObject({ state: 'ok', disabled: false })
+      expect(b.title, `${b.tool} note`).not.toContain('Desktop only for now')
     }
   })
 })

@@ -87,6 +87,8 @@ export interface Sketch {
    * list of [u, v] points. Missing or empty when the server sent none (an older server); an entry is empty when it could not make that one.
    */
   readonly outlines?: ReadonlyArray<ReadonlyArray<ReadonlyArray<readonly [number, number]>>>
+  /** The curves of the letters of each text entity of the sketch, by entity id: a list of closed loops of [u, v] (card I3.14). Missing or empty from an older server. */
+  readonly textOutlines?: Readonly<Record<string, ReadonlyArray<ReadonlyArray<readonly [number, number]>>>>
 }
 
 /**

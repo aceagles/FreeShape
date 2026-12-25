@@ -14,6 +14,14 @@ export interface Stroke {
   status: Status
 }
 
+/** A text of the sketch as the server draws it: the loops of its letters (closed; fill them with the even-odd rule). */
+export interface DrawnText {
+  id: string
+  loops: Uv[][]
+  construction: boolean
+  status: Status
+}
+
 export interface DrawnPoint {
   id: string
   at: Uv
@@ -55,6 +63,8 @@ export interface DrawStats {
   circles: number
   ellipses: number
   splines: number
+  /** Texts the sketch holds. */
+  texts: number
   arcs: number
   points: number
   dashed: number
@@ -65,6 +75,8 @@ export interface DrawStats {
 
 export interface SketchDrawing {
   strokes: Stroke[]
+  /** The sketch's texts that have outlines. */
+  texts: DrawnText[]
   points: DrawnPoint[]
   /** Closed outlines of the shaded regions (every one, holes included: fill them with the even-odd rule). */
   regions: Uv[][]
@@ -73,7 +85,7 @@ export interface SketchDrawing {
   stats: DrawStats
 }
 
-const DIMENSION_TYPES = new Set(['distance', 'hdistance', 'vdistance', 'radius', 'diameter', 'angle'])
+const DIMENSION_TYPES = new Set(['distance', 'hdistance', 'vdistance', 'radius', 'diameter', 'angle', 'offset'])
 /** Constraints with no glyph: the points they join are drawn already. */
 const NO_GLYPH = new Set(['coincident', 'point_on', 'offset', ...DIMENSION_TYPES])
 
@@ -123,6 +135,37 @@ function ellipsePoints(c: Uv, a: Uv, r: number): Uv[] {
     out.push([c[0] + Math.cos(t) * major[0] + Math.sin(t) * r * minor[0], c[1] + Math.cos(t) * major[1] + Math.sin(t) * r * minor[1]])
   }
   return out
+}
+
+const JOIN = 1e-4
+
+/**
+ * The server sends a text's outline one edge at a time (`Sketch.polylines`): a letter is a ring of edges, each a polyline that
+ * starts where the one before ended. Edges that meet end to start (or end to end, turned round) are joined into one loop;
+ * an edge that meets nothing starts the next loop.
+ */
+export function chainEdges(edges: readonly (readonly Uv[])[]): Uv[][] {
+  const near = (a: Uv, b: Uv): boolean => Math.hypot(a[0] - b[0], a[1] - b[1]) < JOIN
+  const loops: Uv[][] = []
+  let run: Uv[] = []
+  for (const edge of edges) {
+    if (edge.length === 0) continue
+    const end = run[run.length - 1]
+    if (end === undefined) run = [...edge]
+    else if (near(end, edge[0]!)) run.push(...edge.slice(1))
+    else if (near(end, edge[edge.length - 1]!)) run.push(...[...edge].reverse().slice(1))
+    else {
+      loops.push(run)
+      run = [...edge]
+    }
+    // a ring that is back at its start is done: the next edge is another letter
+    if (run.length > 2 && near(run[0]!, run[run.length - 1]!)) {
+      loops.push(run.slice(0, -1))
+      run = []
+    }
+  }
+  if (run.length > 0) loops.push(run)
+  return loops
 }
 
 /** A smooth curve through the points (Catmull-Rom): near the kernel's spline, not the same curve. */
@@ -235,10 +278,40 @@ function foot(p: Uv, a: Uv, b: Uv): Uv {
   return [a[0] + d[0] * t, a[1] + d[1] * t]
 }
 
+/** The radius of a circle or an arc entity, else null. */
+function radiusOf(id: string, data: SketchData): { centre: Uv; r: number } | null {
+  const e = data.entities[id]
+  const centre = e?.c ? data.points[e.c] : undefined
+  if (!e || !centre) return null
+  if (e.type === 'arc') return { centre, r: len(sub(data.points[e.p1 ?? ''] ?? centre, centre)) }
+  return e.type === 'circle' && e.r !== undefined ? { centre, r: e.r } : null
+}
+
+/**
+ * An offset dimension (its refs are [new, source, new, source, ...], the first pair leading) is drawn as the gap it holds: from
+ * the middle of the source line straight to the new line, or along a ray from the centre across the source circle or arc and
+ * the new one.
+ */
+function offsetDim(c: SketchConstraint, data: SketchData, ok: boolean, v: number): Dim | null {
+  const [fresh, source] = [c.refs[0] ?? '', c.refs[1] ?? '']
+  const text = `${formatValue(v)} mm`
+  const src = lineEnds(source, data)
+  const now = lineEnds(fresh, data)
+  if (src && now) {
+    const mid: Uv = [(src[0][0] + src[1][0]) / 2, (src[0][1] + src[1][1]) / 2]
+    return { id: c.id, kind: 'length', a: mid, b: foot(mid, now[0], now[1]), text, ok }
+  }
+  const rs = radiusOf(source, data)
+  const rn = radiusOf(fresh, data)
+  if (!rs || !rn) return null
+  return { id: c.id, kind: 'length', a: [rs.centre[0] + rs.r, rs.centre[1]], b: [rn.centre[0] + rn.r, rn.centre[1]], text, ok }
+}
+
 function dimOf(c: SketchConstraint, data: SketchData, ok: boolean): Dim | null {
   const v = c.value
   if (v === undefined || !DIMENSION_TYPES.has(c.type)) return null
   const refs = c.refs
+  if (c.type === 'offset') return offsetDim(c, data, ok, v)
   if (c.type === 'distance' || c.type === 'hdistance' || c.type === 'vdistance') {
     let a: Uv | null = null
     let b: Uv | null = null
@@ -319,14 +392,20 @@ function labelAt(c: SketchConstraint, data: SketchData): Uv | null {
 }
 
 /** Everything the viewport draws of a sketch, in sketch coordinates, with the solve status that colours it. */
-export function drawSketch(data: SketchData, status: SketchStatus): SketchDrawing {
+export function drawSketch(data: SketchData, status: SketchStatus, outlines: Readonly<Record<string, readonly (readonly Uv[])[]>> = {}): SketchDrawing {
   const strokes: Stroke[] = []
+  const texts: DrawnText[] = []
   const stat = (map: Record<string, Status>, id: string): Status => map[id] ?? 'free'
   for (const [id, e] of Object.entries(data.entities)) {
     const pt = (k: string | undefined): Uv | null => (k ? (data.points[k] ?? null) : null)
     let kind: Stroke['kind'] | null = null
     let pts: Uv[] = []
     let closed = false
+    if (e.type === 'text') {
+      const loops = chainEdges(outlines[id] ?? []).filter((l) => l.length >= 3)
+      if (loops.length > 0) texts.push({ id, loops, construction: e.construction === true, status: stat(status.entities, id) })
+      continue
+    }
     if (e.type === 'line') {
       const a = pt(e.p1)
       const b = pt(e.p2)
@@ -371,6 +450,7 @@ export function drawSketch(data: SketchData, status: SketchStatus): SketchDrawin
   const count = (k: Stroke['kind']) => strokes.filter((s) => s.kind === k).length
   return {
     strokes,
+    texts,
     points,
     regions,
     dims,
@@ -380,6 +460,7 @@ export function drawSketch(data: SketchData, status: SketchStatus): SketchDrawin
       circles: count('circle'),
       ellipses: count('ellipse'),
       splines: count('spline'),
+      texts: Object.values(data.entities).filter((e) => e.type === 'text').length,
       arcs: count('arc'),
       points: count('point'),
       dashed: strokes.filter((s) => s.construction).length,

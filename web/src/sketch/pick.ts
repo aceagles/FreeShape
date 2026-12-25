@@ -61,5 +61,7 @@ export function pickSketch(layout: ScreenLayout, x: number, y: number, pointer: 
       best = { kind: 'entity', id: s.id }
     }
   }
+  // a text is picked by the box round its letters, which are thin: a curve within reach still wins
+  if (best === null) for (const t of layout.texts) if (inRect(x, y, t.box, tol.entity)) return { kind: 'entity', id: t.id }
   return best
 }

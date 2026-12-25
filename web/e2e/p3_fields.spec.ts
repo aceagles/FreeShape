@@ -140,3 +140,48 @@ test('a Fill over a hole with one edge tangent builds, and its dialog shows one 
     await dropFixture(page.request)
   }
 })
+
+// card I3.14, the gate: no feature type the server can start has a dialog the browser cannot draw. The server's list of types
+// names none as hand-built (custom_feature_types(), so none of Fill, Hole or Split), and every tool of the strip that starts a
+// dialog opens one with no desktop-only notice.
+test('no startable feature type is hand-built and no tool of the strip opens a dialog with the desktop-only notice', async ({ page }) => {
+  await openApp(page)
+  const id = await idOf(page.request, 'Bracket')
+  const tabs = (await (await page.request.get(`/documents/${id}/tabs`)).json()).tabs as Array<{ id: string }>
+  const list = await (await page.request.get(`/documents/${id}/tabs/${tabs[0]!.id}/features/types`)).json()
+  const types = list.types as Array<{ type: string; standard: boolean }>
+  const custom = types.filter((t) => !t.standard).map((t) => t.type)
+  for (const t of ['fill', 'hole', 'split']) expect(custom).not.toContain(t)
+  expect(custom).toEqual([]) // the server draws every row of every type it can start
+
+  const known = new Set(types.map((t) => t.type))
+  const openGroup = async (g: string) => {
+    await strip(page).getByRole('button', { name: new RegExp(`^${g}`) }).click()
+    await expect(page.getByRole('menu', { name: g })).toBeVisible()
+    return page.getByRole('menu', { name: g })
+  }
+  let opened = 0
+  for (const g of ['Create', 'Modify', 'Copy']) {
+    const menu = await openGroup(g)
+    // a row reads 'off' until the types route has answered
+    await expect.poll(() => menu.locator('.group-row').evaluateAll((els, k) => els.filter((e) => k.includes((e as HTMLElement).dataset.tool!) && (e as HTMLElement).dataset.state === 'off').length, [...known])).toBe(0)
+    const tools = await menu.locator('.group-row').evaluateAll((els) => els.map((e) => ({ tool: (e as HTMLElement).dataset.tool!, state: (e as HTMLElement).dataset.state! })))
+    await page.getByTestId('strip-scrim').click({ position: { x: 900, y: 700 } })
+    for (const t of tools.filter((x) => known.has(x.tool))) {
+      expect(t.state, `${t.tool} is not desktop-only`).not.toBe('desktop')
+      const row = (await openGroup(g)).locator(`.group-row[data-tool="${t.tool}"]`)
+      await row.getByRole('menuitem').click()
+      const dialog = page.getByRole('dialog')
+      if (!(await dialog.isVisible({ timeout: 2500 }).catch(() => false))) {
+        if (await page.getByTestId('strip-scrim').isVisible().catch(() => false)) await page.getByTestId('strip-scrim').click({ position: { x: 900, y: 700 } })
+        continue // a tool that needs a selection first stays shut
+      }
+      opened++
+      await expect(page.locator('.dlg-desktop-only'), `${t.tool} dialog`).toHaveCount(0)
+      await expect(page.getByText('can only be edited on the desktop')).toHaveCount(0)
+      await header(page, 'Cancel').click()
+      await expect(dialog).toHaveCount(0)
+    }
+  }
+  expect(opened).toBeGreaterThan(15)
+})

@@ -23,6 +23,15 @@ export interface ScreenStroke {
   status: Status
 }
 
+/** A text as it lies on screen: the loops of its letters, and the box around them that picks it. */
+export interface ScreenText {
+  id: string
+  loops: P[][]
+  box: Rect
+  construction: boolean
+  status: Status
+}
+
 export interface ScreenDim {
   id: string
   ok: boolean
@@ -48,6 +57,7 @@ export interface ScreenGlyph {
 /** The sketch as it lies on screen: what the SVG draws and what a pick measures against. */
 export interface ScreenLayout {
   strokes: ScreenStroke[]
+  texts: ScreenText[]
   points: { id: string; x: number; y: number; status: Status; origin: boolean }[]
   regions: P[][]
   /** The sketch's x and y axes through the origin, as dotted lines across the view. */
@@ -167,6 +177,13 @@ function layoutDim(d: Dim, proj: Project, centre: P): ScreenDim {
  */
 export function layoutSketch(d: SketchDrawing, proj: Project, opts: { glyphs?: boolean } = {}): ScreenLayout {
   const strokes: ScreenStroke[] = d.strokes.map((s) => ({ id: s.id, kind: s.kind, pts: s.pts.map(proj), closed: s.closed, construction: s.construction, status: s.status }))
+  const texts: ScreenText[] = d.texts.map((t) => {
+    const loops = t.loops.map((l) => l.map(proj))
+    const all = loops.flat()
+    const x0 = Math.min(...all.map((p) => p.x))
+    const y0 = Math.min(...all.map((p) => p.y))
+    return { id: t.id, loops, box: { x: x0, y: y0, w: Math.max(...all.map((p) => p.x)) - x0, h: Math.max(...all.map((p) => p.y)) - y0 }, construction: t.construction, status: t.status }
+  })
   const o = proj([0, 0])
   const axes = ([[1, 0], [0, 1]] as const).map((u): [P, P] => {
     const dir = norm(sub(proj(u), o))
@@ -208,6 +225,7 @@ export function layoutSketch(d: SketchDrawing, proj: Project, opts: { glyphs?: b
   }
   return {
     strokes,
+    texts,
     points: d.points.map((p) => ({ ...proj(p.at), id: p.id, status: p.status, origin: p.origin })),
     regions: d.regions.map((r) => r.map(proj)),
     axes,

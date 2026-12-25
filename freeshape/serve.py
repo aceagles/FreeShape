@@ -611,6 +611,22 @@ dimension as its "expr", as the desktop does.
                 (sketch.changed, sketch.state) carries "outlines": {text id: [[[u, v], ...], ...]} while the sketch holds text.
   sketch.text.set {"type": "sketch.text.set", "entity": a text's id, and any of "text", "size", "font", "bold", "italic",
                 "angle" as sketch.text takes them}  change those fields of the text. made as sketch.text.
+  sketch.import (I3.10) is an HTTP route, not a message: a file is too big for the live channel.
+  POST /documents/<id>/tabs/<tab>/sketch/import?name=<file name>[&scale=<number > 0>][&x=<u>&y=<v>]   body: the file's
+                bytes (application/octet-stream, at most MAX_UPLOAD, Content-Length required; X-Client-Id required: the
+                sketch is that client's). The reader is chosen by the extension of `name`, .dxf (freeshape.dxfimport) or
+                .svg (freeshape.svgimport); only what follows the last `/` or `\\` of the name is used and nothing is read
+                from or written to a server folder. The curves are added to the client's open sketch on `tab` as one
+                step (SketchSession.import_file, through freeshape.sketchimport): `scale` multiplies the file's
+                millimetres (default 1); with `x` and `y` (both or neither) the centre of the curves' box is put at that
+                sketch point, else the file's own origin is the sketch's. 200 {"type": "sketch.changed", ...the sketch's
+                state as every step answers it, "made": {"name", "entities": [ids], "made": counts by type, "input",
+                "dropped_short", "dropped_duplicate", "open_ends": count, "bbox", "skipped"}}; the same
+                sketch.changed is pushed to the client's sockets, so its sketch store takes it as it takes any step.
+                400 for a name without .dxf or .svg, a file that cannot be read, one with no curve, a bad scale or point,
+                or a sketch that is not open on `tab` for this client (nothing changes); 413 over MAX_UPLOAD (from the
+                Content-Length, before the body is read); 415 for a Content-Type that is not application/octet-stream;
+                423 on a read-only Document.
   sketch.use_edge {"type": "sketch.use_edge", "pick": {"part", "index"}: an `edges[].pick` of sketch.opened or of
                 the newest sketch.frame, "construction"?: bool (default true), "revision"?: the `revision` that came
                 with that edge list}  With "revision", a pick whose list is older than the tab is refused (an error
@@ -753,7 +769,7 @@ _TAB_PATH = re.compile(r"^/tabs/([A-Za-z0-9_-]{1,64})/(outputs|mesh\.json|edit)$
 _DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})"
                        r"(?:/(open|close|take-over|save|tabs|recover|discard-autosave|archive|rename|shares)"
                        r"|/tabs/([A-Za-z0-9_-]{1,64})(?:/(outputs|mesh\.json|edit|rename|refs|measure|assembly/types"
-                       r"|assembly/standard-parts|assembly/standard-plan))?)$")
+                       r"|assembly/standard-parts|assembly/standard-plan|sketch/import))?)$")
 _DOC_VERBS = {"open": "POST", "close": "POST", "take-over": "POST", "save": "POST", "tabs": "GET", "recover": "POST",
               "discard-autosave": "POST", "archive": "GET", "rename": "POST", "shares": "GET"}
 _HOSTED_DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})$")       # DELETE, hosted mode only (I1.9)
@@ -774,7 +790,8 @@ MAX_DIALOGS_TOTAL = 256         # and all clients together
 _FIXED = {"/health": ("GET",), "/tabs": ("GET",), "/save": ("POST",)}
 _EDGE_METHODS = {"outputs": "GET", "mesh.json": "GET", "edit": "POST", "rename": "POST", "refs": "POST",
                  "measure": "POST",
-                 "assembly/types": "GET", "assembly/standard-parts": "GET", "assembly/standard-plan": "POST"}
+                 "assembly/types": "GET", "assembly/standard-parts": "GET", "assembly/standard-plan": "POST",
+                 "sketch/import": "POST"}
 # I2.3: under --hosted, the access.check action of every route `_respond` resolves with a Document id. A route that
 # carries a Document id and is not listed here is refused (fail closed); tests/test_hosted_access.py walks the route
 # tables and fails when one is missing.
@@ -785,6 +802,7 @@ _DOC_ACTIONS = {
     "assembly/standard-parts": "view", "assembly/standard-plan": "view",     # I2.6, I2.8: queries, allowed read-only
     "take-over": "edit", "save": "edit", "recover": "edit", "discard-autosave": "edit", "rename": "edit",
     "tabs.add": "edit", "tab": "edit", "edit": "edit", "import": "edit", "images.upload": "edit",
+    "sketch/import": "edit",                                 # Parity I3.10: puts a file's curves in a sketch
     "export.save": "edit",
     "dialog.open": "edit", "dialog.new": "edit", "dialog.types": "edit", "dialog.update": "edit",
     "dialog.accept": "edit", "dialog.cancel": "edit", "dialog.preview": "edit", "dialog.base": "edit",
@@ -2164,7 +2182,7 @@ class _Server:
                                               and _PERSON.get().email.strip().lower() in self.hosted.admins):
             return self._fail(403, "only an admin may do that")  # I2.4: the team routes are admin only
         body = None
-        if method in ("POST", "PUT") and route not in ("import", "archive.upload", "images.upload"):
+        if method in ("POST", "PUT") and route not in ("import", "archive.upload", "images.upload", "sketch/import"):
             body = await self._body(request, DRAG_BODY if route == "diagnostics.drag" else MAX_BODY)
             if not isinstance(body, dict):
                 return body                                        # the refusal response
@@ -2414,6 +2432,8 @@ class _Server:
             return await self._import(d, tab, request)
         if route == "images.upload":
             return await self._image_upload(d, tab, request)
+        if route == "sketch/import":
+            return await self._sketch_import(d, tab, request)
         if route == "images.get":
             return await self._image_get(d, tab, request)
         if route == "export":
@@ -3133,6 +3153,72 @@ class _Server:
             "document": d.id, "tab": next(t for t in tabs if t["id"] == tab), "rebuilt": rebuilt, "tabs": tabs,
             "feature": None if made is None else {"id": made.id, "name": made.name, "error": made.error},
             "parts": [{"id": p.id, "name": p.name} for p in after.parts if p.id not in held]})
+
+    async def _sketch_import(self, d, tab, request):
+        """POST /documents/<id>/tabs/<tab>/sketch/import (see "Sketch sessions" in the module docstring)."""
+        from .sketch_session import SketchError
+        client = self._dialog_client(request)
+        ctype = (request.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype != "application/octet-stream":
+            return self._fail(415, "Content-Type must be application/octet-stream")
+        raw = request.headers.get("Content-Length")
+        if request.headers.get("Transfer-Encoding") is not None or raw is None:
+            return self._fail(411, "Content-Length is required")
+        raw = raw.strip()
+        if not raw.isascii() or not raw.isdigit():
+            return self._fail(400, "Content-Length is not a number")
+        n = int(raw)
+        if n > MAX_UPLOAD:
+            return self._fail(413, self._upload_too_big(n))
+        q = request.query
+        for k in q:
+            if k not in ("name", "scale", "x", "y") or len(q.getall(k)) != 1:
+                return self._fail(400, f"query {k[:40]!r}: only name, scale, x and y, once each")
+
+        def number(key, default=None):
+            text = q.get(key)
+            if text is None:
+                return default
+            try:
+                return float(text)
+            except ValueError:
+                raise SketchError(f"import.{key}: must be a number") from None
+        try:
+            scale, x, y = number("scale", 1.0), number("x"), number("y")
+            if (x is None) != (y is None):
+                raise SketchError("import.at: give x and y together")
+        except SketchError as e:
+            return self._fail(400, str(e))
+        entry = self.clients.get(client)
+        sk = entry.data.get("sketch") if entry is not None else None
+        if sk is None or sk.document != d.id or sk.tab != tab:
+            return self._fail(400, "no sketch of this client is open on this tab")
+        await self._in_session(d, d.check_writable)                   # 423 on a read-only Document, before the body
+        try:
+            data = await asyncio.wait_for(request.content.readexactly(n), UPLOAD_DEADLINE) if n else b""
+        except asyncio.TimeoutError:
+            return self._fail(408, "request body too slow")
+        except asyncio.IncompleteReadError:
+            return self._fail(400, "body shorter than Content-Length")
+        name = q.get("name", "")
+
+        def step():
+            with sk.lock:
+                if sk.committing or entry.data.get("sketch") is not sk:
+                    raise SketchError("the sketch is being committed or closed")
+                made = sk.import_file(name, data, scale, None if x is None else [x, y])
+                return {"type": "sketch.changed", **sk.view(), "made": made}
+        try:
+            out = await self._off_loop(step)
+        except SketchError as e:
+            self._log_refused(client, "sketch.import", e)
+            return self._fail(400, str(e))
+        finally:
+            del data
+        for ws, owner in list(self._sockets.items()):
+            if owner == client and d.id in self._subs.get(ws, ()):
+                await self._push(ws, out)
+        return self._json(200, out)
 
     def _upload_too_big(self, n):
         """The 413 text for an uploaded file of `n` bytes: both sizes in MiB, and where a bigger file goes."""

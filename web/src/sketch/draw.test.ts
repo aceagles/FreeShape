@@ -54,6 +54,30 @@ describe('drawing a session sketch', () => {
   })
 })
 
+describe('an offset dimension', () => {
+  it('draws as one label with its value: line to line as the gap between them, circle to circle as the radius change', () => {
+    const data = rectAndCircle()
+    data.points['q1'] = [0, -2]
+    data.points['q2'] = [60, -2]
+    data.entities['n1'] = { type: 'line', p1: 'q1', p2: 'q2' }
+    data.entities['n2'] = { type: 'circle', c: 'c1', r: 12 }
+    data.constraints.push({ id: 'k9', type: 'offset', refs: ['n1', 'e1'], value: 2 }, { id: 'k10', type: 'offset', refs: ['n2', 'e5'], value: 2 })
+    const d = drawSketch(data, statusOf(data))
+    const gap = d.dims.find((x) => x.id === 'k9')!
+    expect(gap.text).toBe('2 mm')
+    expect(gap.a).toEqual([30, 0])
+    expect(gap.b).toEqual([30, -2])
+    const ring = d.dims.find((x) => x.id === 'k10')!
+    expect(ring.text).toBe('2 mm')
+    expect([ring.a, ring.b]).toEqual([[40, 24], [42, 24]])
+    expect(d.stats.labels).toBe(3)
+    const svg = sketchMarkup(layoutSketch(d, identity), { selected: [], aimed: null }, 800, 600)
+    const host = document.createElement('div')
+    host.innerHTML = svg
+    expect(host.querySelectorAll('g[data-kind="dimension"][data-id="k9"] text')).toHaveLength(1)
+  })
+})
+
 describe('status colours', () => {
   const data = rectAndCircle()
   const stroke = (svg: string, id: string): string => {

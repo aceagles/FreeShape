@@ -73,6 +73,9 @@ import { OffsetTools } from '../sketch/tools/offset'
 import { OffsetDock, OffsetHint } from '../sketch/OffsetPad'
 import { ExtendTools } from '../sketch/tools/extend'
 import { ExtendHint } from '../sketch/ExtendHint'
+import { useSketchImport } from '../sketch/useSketchImport'
+import { TextTools } from '../sketch/tools/text'
+import { TextDock, TextHint } from '../sketch/TextDialog'
 import { constructionPressed, SketchStore } from '../sketch/store'
 import { ConstraintHint, ConstraintNote } from '../sketch/ConstraintNote'
 import { attachKeys, keymapFor } from '../input/keys'
@@ -315,6 +318,13 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
     return () => offset.detach()
   }, [offset])
   // Extend (I3.7): a line is lengthened at the end nearer the pen; its hint is all it shows
+  // Text (I3.9): a Commit places the corner and opens the text dialog in the dialog area; a Commit on a text edits it
+  const [textDock] = useState(() => new TextDock())
+  const [text] = useState(() => new TextTools({ sketch: sketchStore, transport: store, openDialog: textDock.open, closeDialog: textDock.close }))
+  useEffect(() => {
+    text.attach()
+    return () => text.detach()
+  }, [text])
   const [extend] = useState(() => new ExtendTools({ sketch: sketchStore, transport: store }))
   useEffect(() => {
     extend.attach()
@@ -418,9 +428,10 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
       dimension.padGone()
       edit.padGone()
       offset.padGone()
+      text.dialogGone()
       copy.panelGone()
     }
-  }, [api, dimension, edit, offset, copy])
+  }, [api, dimension, edit, offset, text, copy])
   useEffect(() => {
     window.__freeshape = {
       shell: api,
@@ -557,6 +568,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
   useEffect(() => drawingTools.setPadHost({ open: (req) => api.openDialog(req.title, <NumberAsk key={req.title} req={req} tools={drawingTools} />), close: api.closeDialog }))
   useEffect(() => editDock.bind(api, variables))
   useEffect(() => offsetDock.bind(api, variables))
+  useEffect(() => textDock.bind(api))
   useEffect(() => copyDock.bind(api, variables))
   // the Polygon's sides and mode, and the Slot's width and Ellipse's minor radius, are in the dialog area for as long as the tool is on
   const [shapeDock] = useState(() => new ShapeDock())
@@ -884,6 +896,8 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
     configs: { run: () => currentTab !== null && setConfiguring(currentTab), enabled: configurable },
   }
   // the Desktop sketch toolbar: what a tool button does is what the tablet strip's does (a Constrain tool is tool-first)
+  // Insert DXF/SVG (card I3.10): the device's picker, then the file goes to the open sketch
+  const sketchImport = useSketchImport(sketchHere && !readOnly && doc !== null && currentTab !== null ? { document: doc.id, tab: currentTab, client } : null)
   const askCancelSketch = () => (sketch.view?.canUndo ? setModal({ kind: 'discard' }) : sketchStore.cancel())
   const constructing = constructionPressed(sketch)
   const sketchCommands = sketchRowCommands({
@@ -904,6 +918,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
     onNormalTo: () => sketchStore.normalTo(),
     onFit: () => void runViewCommand('fit'),
     onFinish: () => sketchStore.commit(),
+    onInsertFile: () => sketchImport.pick(),
   })
   const visibilityKeys = visibilityCommands({
     tabKind,
@@ -1210,6 +1225,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
               // Delete and Construct act on the selection and change no tool; a Constrain tool acts on it at once when it fits,
               // and otherwise waits for picks with Select on (the desktop's flow)
               if (id === 'delete' || id === 'construct') return runSketchTool(sketchStore, id)
+              if (id === 'insert_file') return sketchImport.pick()
               if (isConstrainTool(id) && constraints.getState().picking === id) return constraints.leave()
               sketchStore.chooseTool(isConstrainTool(id) ? 'select' : id)
               if (isConstrainTool(id)) constraints.choose(id)
@@ -1474,6 +1490,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
                 {sketchHere && <EditHint tool={edit} />}
                 {sketchHere && <OffsetHint tool={offset} />}
                 {sketchHere && <ExtendHint tool={extend} />}
+                {sketchHere && <TextHint tool={text} />}
                 {sketchHere && <CopyHint tool={copy} />}
               </div>
             )}
@@ -1584,6 +1601,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
         {archiveDownload.element}
         {archiveOpen.element}
         {canvasImage.element}
+        {sketchImport.element}
         {modal?.kind === 'leave' && (
           <ConfirmDialog
             title={`Save changes to "${name}"?`}

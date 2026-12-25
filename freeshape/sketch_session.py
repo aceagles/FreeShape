@@ -166,6 +166,7 @@ class SketchSession:
         self.drag_pending = None               # serve.py: the one move waiting for the solver (latest wins)
         self.drag_worker = None                # serve.py: the task that solves the waiting moves
         self.drag_solves = 0                   # moves solved so far (tests count them)
+        self.replaned = False                  # set_plane moved the sketch: its frame is `plane`'s, not the stored one
         work = self.sk.copy()                  # the stored sketch is shown as stored; its status from a solved copy
         work.solve()
         self._status = status_of(work)
@@ -181,6 +182,23 @@ class SketchSession:
     def params(self):
         """The sketch feature's params to store at commit: {"plane", "sketch"}."""
         return {"plane": copy.deepcopy(self.plane), "sketch": self.sk.to_dict()}
+
+    def check_replane(self):
+        """Whether the sketch can move to another plane now (sketch.plane); SketchError if not. Points are in plane
+        coordinates, so what is drawn goes with the plane. A used model edge does not: it is the edge as the old
+        plane saw it, and only a rebuild projects it again."""
+        self._not_dragging()
+        if any("src" in e for e in self.sk.entities.values()):
+            raise SketchError("plane: this sketch uses edges of the model, which lie where the old plane saw them; "
+                              "delete them first, then change the plane")
+
+    def set_plane(self, plane):
+        """Move the sketch to plane reference `plane` (sketch.plane): what is drawn keeps its coordinates and so goes
+        with the plane. Not a step: the undo stack holds the sketch, and the sketch is unchanged. The caller gives the
+        new plane's frame (serve._take_frame)."""
+        self.check_replane()
+        self.plane = copy.deepcopy(plane)
+        self.replaned = True
 
     # ------------------------------------------------------------------ one step
     def _step(self, change):

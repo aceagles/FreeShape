@@ -415,13 +415,16 @@ Each refusal is one line in the server log, "sketch refused: tab <tab> sketch <f
                 "made": {"points": [point id per pick], "entities": [ids the builder returned]}.
   sketch.state  {"type": "sketch.state"}  answers {"type": "sketch.state"} with the fields of sketch.opened, the
                 frame, edges and revision as the newest sketch.frame gave them (a client that reconnected asks for it).
-  sketch.plane  {"type": "sketch.plane", "plane": ref}  moves the open sketch, new or stored, to another plane (a reference
-                as sketch.open takes it). Points are in plane coordinates, so what is drawn keeps its numbers and goes
-                with the plane; the stored feature changes at sketch.commit, as with any step. Not a step of the
-                session: undo does not put the plane back (send the old plane again). Refused while the sketch holds
-                a used model edge (it lies where the old plane saw it) and for a reference that is not a plane.
+  sketch.plane  {"type": "sketch.plane", "plane": {"kind": "std", "name": "Top" | "Front" | "Right"}}  moves the open
+                sketch, new or stored, to another default plane (no other reference is taken: a stored sketch could
+                be put on a face its own later features make). Points are in plane coordinates, so what is drawn
+                keeps its numbers and goes with the plane; the stored feature changes at sketch.commit. It is one
+                step of the session: can_undo is true afterwards, the redo stack is dropped, and sketch.undo puts
+                the plane back with the sketch. The plane it is on already is no step. Refused while the sketch
+                holds used model geometry of any kind (it lies where the old plane saw it).
                 Answers {"type": "sketch.state"} with the fields of sketch.opened: the new plane, its frame and the
-                edges measured from it.
+                edges measured from it. A sketch.undo or sketch.redo that crosses a plane change answers the same
+                way (not sketch.changed), since the frame and the edges change with the plane.
   sketch.commit {"type": "sketch.commit"}  writes the sketch through the normal edit path: replace_feature (an
                 existing sketch) or add_feature (a new one, at the rollback bar), so the `changed` push and the revision
                 are an edit's; the regions and names come from the rebuild. Answer {"type": "sketch.committed",
@@ -3353,7 +3356,7 @@ class _Server:
         if kind == "sketch.plane":
             return await self._sketch_replane(sk, body)
 
-        got = None
+        got, on, was = None, [None], [None]
         if kind == "sketch.use_edge":                            # the engine answers which entity the edge gives
             d = self.docs.get(sk.document)
             if d is None:
@@ -3369,6 +3372,7 @@ class _Server:
                         raise SketchError("the sketch is being committed")
                     sk._not_dragging()
                     pick, plane = sk.use_edge_pick(body), sk.plane
+                    on[0] = plane
                 if seen is not None and seen != d.revisions.get(sk.tab):
                     raise SketchError("pick: the model has changed since this edge was shown; pick the edge again")
                 return d.session.project_edge(sk.tab, plane, pick)
@@ -3395,7 +3399,7 @@ class _Server:
                 elif kind == "sketch.trim":
                     made = sk.trim(body)
                 elif kind == "sketch.use_edge":
-                    made = sk.use_edge(body, got)
+                    made = sk.use_edge(body, got, on[0])
                 elif kind in ("sketch.mirror", "sketch.linear_pattern", "sketch.circular_pattern",
                               "sketch.offset"):
                     made = getattr(sk, kind[7:])(body)
@@ -3407,21 +3411,38 @@ class _Server:
                     sk.delete(body)
                 elif kind == "sketch.construction":
                     sk.construction(body)
-                elif kind == "sketch.undo":
-                    sk.undo()
                 else:
-                    sk.redo()
+                    was[0] = sk.plane
+                    sk.undo() if kind == "sketch.undo" else sk.redo()
+                    if sk.plane != was[0]:                       # the step undone or redone was a plane change
+                        return None
                 out = {"type": "sketch.changed", **sk.view()}
                 if made is not None:
                     out["made"] = made
                 return out
-        return await self._off_loop(step)
+        out = await self._off_loop(step)
+        if out is not None:
+            return out
+        # undo or redo crossed a sketch.plane: the plane is back with the sketch, and its frame and edges follow
+        d = self.docs.get(sk.document)
+        if d is None:
+            raise SketchError("the sketch's Document is not open")
+        frame, revision = await self._in_session(
+            d, lambda: (d.session.sketch_frame(sk.tab, sk.frame_ref()), d.revisions.get(sk.tab)))
+        self._take_frame(sk, frame, revision)
+        return {"type": "sketch.state", **await self._off_loop(self._sketch_full, sk)}
 
     async def _sketch_replane(self, sk, body):
-        """sketch.plane: the open sketch moves to another plane. The engine gives the new plane's frame first, so a
-        reference that is not a plane changes nothing."""
+        """sketch.plane: the open sketch moves to another default plane, as one undo step. The engine gives the new
+        plane's frame first, so nothing changes when it cannot. The plane and its frame are then set together under
+        the session's lock, after a second look at the sketch: another socket of the client may have used an edge
+        while the engine worked."""
         from .sketch_session import SketchError
-        plane = self._plane_ref(body.get("plane"))
+        plane = body.get("plane")
+        if not isinstance(plane, dict) or plane.get("kind") != "std":
+            raise SketchError("plane: sketch.plane takes a default plane, {\"kind\": \"std\", \"name\": Top, Front "
+                              "or Right}")
+        plane = self._plane_ref(plane)
         d = self.docs.get(sk.document)
         if d is None:
             raise SketchError("the sketch's Document is not open")
@@ -3433,11 +3454,12 @@ class _Server:
                 sk.check_replane()
             return d.session.sketch_frame(sk.tab, plane), d.revisions.get(sk.tab)
         frame, revision = await self._in_session(d, work)
-        with sk.lock:
+
+        def move():
             if sk.committing:
                 raise SketchError("the sketch is being committed")
             sk.set_plane(plane)
-        self._take_frame(sk, frame, revision)
+        self._take_frame(sk, frame, revision, first=move)
         return {"type": "sketch.state", **await self._off_loop(self._sketch_full, sk)}
 
     async def _sketch_drag(self, sk, kind, msg, body, ws):
@@ -3503,14 +3525,18 @@ class _Server:
             return {**sk.view(), "frame": sk.frame, "edges": sk.edges, "revision": sk.frame_revision}
 
     @classmethod
-    def _take_frame(cls, sk, frame, revision):
+    def _take_frame(cls, sk, frame, revision, first=None):
         """Give sketch `sk` what the engine's sketch_frame answered at tab revision `revision`: the plane's frame,
-        the model edges a pick names, and the variables an expression may use. All three depend on the model."""
+        the model edges a pick names, and the variables an expression may use. All three depend on the model.
+        `first()` runs under the session's lock just before (sketch.plane sets the plane there, so no reader sees
+        the new plane with the old frame); when it raises, nothing is taken."""
         took = {k: [float(x) for x in frame[k]] for k in ("origin", "xdir", "ydir", "normal")}
         edges = cls._json_plain(frame["edges"])
         variables = {k: v for k, v in dict(frame.get("variables") or {}).items()
                      if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool)}
         with sk.lock:
+            if first is not None:
+                first()
             sk.frame, sk.edges, sk.variables, sk.frame_revision = took, edges, variables, revision
 
     async def _refresh_sketch_frames(self, d, rebuilt, only=None):
@@ -3532,8 +3558,7 @@ class _Server:
 
             def work(sk=sk):
                 # a stored sketch is asked for by its id (its plane as built), unless sketch.plane moved it since
-                stored = sk.feature is not None and not sk.replaned
-                frame = d.session.sketch_frame(sk.tab, sk.feature if stored else sk.plane)
+                frame = d.session.sketch_frame(sk.tab, sk.frame_ref())
                 return frame, d.revisions.get(sk.tab)
             try:
                 frame, revision = await self._in_session(d, work)

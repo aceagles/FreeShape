@@ -141,6 +141,14 @@ def status_of(sk: Sketch):
 
 
 # ---------------------------------------------------------------------------------------------- the session
+class _Snap(dict):
+    """One entry of the undo or redo stack: the sketch's dict (so an entry still compares as one), with the plane the
+    sketch lay on and the used model geometry it held (`SketchSession.used`). A plane change is a step like any
+    other, so undo and redo put the plane back together with what was drawn on it (FS-78)."""
+    plane = None
+    used = None
+
+
 class SketchSession:
     """One client's sketch. `feature` is the id of the stored sketch feature being edited, or None for a new
     sketch; `plane` the plane reference the feature stores (its `plane` param); `frame` and `edges` what the
@@ -151,6 +159,8 @@ class SketchSession:
         self.tab = tab
         self.feature = feature
         self.plane = copy.deepcopy(plane)
+        self.opened_plane = copy.deepcopy(plane)   # the plane at the open: a stored sketch's plane as built
+        self.used = frozenset()                # ids of used model geometry that carries no `src` (use_edge)
         self.name = name
         self.frame = frame or {}
         self.edges = edges or []
@@ -166,7 +176,6 @@ class SketchSession:
         self.drag_pending = None               # serve.py: the one move waiting for the solver (latest wins)
         self.drag_worker = None                # serve.py: the task that solves the waiting moves
         self.drag_solves = 0                   # moves solved so far (tests count them)
-        self.replaned = False                  # set_plane moved the sketch: its frame is `plane`'s, not the stored one
         work = self.sk.copy()                  # the stored sketch is shown as stored; its status from a solved copy
         work.solve()
         self._status = status_of(work)
@@ -183,22 +192,57 @@ class SketchSession:
         """The sketch feature's params to store at commit: {"plane", "sketch"}."""
         return {"plane": copy.deepcopy(self.plane), "sketch": self.sk.to_dict()}
 
+    @property
+    def replaned(self):
+        """Whether the sketch lies on another plane than at the open (set_plane, or an undo across one)."""
+        return self.plane != self.opened_plane
+
+    def frame_ref(self):
+        """What to ask the engine's sketch_frame for: a stored sketch by its feature id (its plane as built, the
+        model before it), unless it was moved since; a new or a moved sketch by its plane reference."""
+        return self.feature if self.feature is not None and not self.replaned else self.plane
+
+    def _snap(self, sketch=None):
+        """The sketch as it is now (or the dict `sketch` of it), with its plane, as an undo or redo entry."""
+        snap = _Snap(self.sk.to_dict() if sketch is None else sketch)
+        snap.plane, snap.used = self.plane, self.used
+        return snap
+
+    def _push_undo(self, snap):
+        self.undo_stack.append(snap)
+        if len(self.undo_stack) > MAX_UNDO:
+            self.undo_stack.pop(0)
+        self.redo_stack.clear()
+
+    def _uses_model(self):
+        """Whether the sketch holds used model geometry (use_edge) of any kind: an entity that follows its edge
+        (`src`), or a copy with no reference (`used`: an edge seen end-on is a fixed point, and an edge the engine
+        gave no reference for is a fixed entity)."""
+        sk = self.sk
+        return any("src" in e for e in sk.entities.values()) or any(i in sk.points or i in sk.entities
+                                                                    for i in self.used)
+
     def check_replane(self):
         """Whether the sketch can move to another plane now (sketch.plane); SketchError if not. Points are in plane
-        coordinates, so what is drawn goes with the plane. A used model edge does not: it is the edge as the old
-        plane saw it, and only a rebuild projects it again."""
+        coordinates, so what is drawn goes with the plane. Used model geometry does not: it is the edge as the old
+        plane saw it, and only a rebuild projects it again (and a copy with no reference, never)."""
         self._not_dragging()
-        if any("src" in e for e in self.sk.entities.values()):
+        if self._uses_model():
             raise SketchError("plane: this sketch uses edges of the model, which lie where the old plane saw them; "
                               "delete them first, then change the plane")
 
     def set_plane(self, plane):
-        """Move the sketch to plane reference `plane` (sketch.plane): what is drawn keeps its coordinates and so goes
-        with the plane. Not a step: the undo stack holds the sketch, and the sketch is unchanged. The caller gives the
-        new plane's frame (serve._take_frame)."""
+        """Move the sketch to plane reference `plane` (sketch.plane) as ONE undo step: what is drawn keeps its
+        coordinates and so goes with the plane. The step's entry holds the old plane, so undo puts plane and sketch
+        back together, and the redo stack is dropped as after any step: a used edge that was undone cannot come back
+        on a plane it was not projected on. The same plane again is no step. The caller gives the new plane's frame
+        (serve._take_frame). Returns whether the plane changed."""
         self.check_replane()
+        if plane == self.plane:
+            return False
+        self._push_undo(self._snap())
         self.plane = copy.deepcopy(plane)
-        self.replaned = True
+        return True
 
     # ------------------------------------------------------------------ one step
     def _step(self, change):
@@ -221,10 +265,9 @@ class SketchSession:
             raise SketchError(str(e) if isinstance(e, ValueError) and str(e) else
                               f"the change could not be made ({type(e).__name__})") from None
         self._status = status_of(self.sk)
-        self.undo_stack.append(before)
-        if len(self.undo_stack) > MAX_UNDO:
-            self.undo_stack.pop(0)
-        self.redo_stack.clear()
+        self._push_undo(self._snap(before))
+        # an id of used geometry that the step removed is forgotten, so a later item with that id is not taken for it
+        self.used = frozenset(i for i in self.used if i in self.sk.points or i in self.sk.entities)
         return out
 
     def _check_size(self, sk=None):
@@ -679,14 +722,18 @@ class SketchSession:
             raise SketchError("use_edge.construction: must be true or false")
         return {"part": part, "kind": "edge", "index": index, "want": ["edge"]}
 
-    def use_edge(self, body, got):
+    def use_edge(self, body, got, plane=None):
         """Add the model edge the engine's project_edge answered (`got`: {"kind", "entity", "ref"}) as fixed geometry
         with its reference stored as `src`, so it follows the part, as the desktop's Use tool does
         (sketch_ops.add_projected_edge), as one step; `body` as use_edge_pick takes it. The copy is construction
         unless "construction" is false. An edge already in the sketch is not added twice: its entity is returned, with
         its construction flag set only if the message gave one; if that changes nothing there is no step.
-        Returns {"entity": the id, "points": [its point ids], "reused": bool}."""
+        `plane` is the plane reference `got` was projected on: when the sketch has moved since (sketch.plane from
+        another socket of the client while the engine worked), the edge is refused, not added where the old plane
+        saw it. Returns {"entity": the id, "points": [its point ids], "reused": bool}."""
         self.use_edge_pick(body)
+        if plane is not None and plane != self.plane:
+            raise SketchError("pick: the sketch's plane has changed since this edge was picked; pick the edge again")
         cons = body.get("construction", True)
         kind, ent = got.get("kind"), got.get("entity") or {}
         if kind == "line":
@@ -700,7 +747,7 @@ class SketchSession:
         else:
             raise SketchError("use_edge.pick: that edge cannot be used here")
         self._not_dragging()
-        before, redo = self.sk.to_dict(), list(self.redo_stack)
+        before, redo, used = self.sk.to_dict(), list(self.redo_stack), self.used
         out = {}
 
         def change():
@@ -708,6 +755,8 @@ class SketchSession:
             eid, reused = OPS.add_projected_edge(sk, tup, cons)
             if reused is None and eid in sk.entities and got.get("ref") is not None:
                 sk.entities[eid]["src"] = got["ref"]
+            elif reused is None:                                 # a fixed point, or a copy with no reference
+                out["used"] = eid
             if reused is not None and "construction" in body:
                 e = sk.entities[reused]
                 e["construction"] = bool(cons)
@@ -715,7 +764,14 @@ class SketchSession:
             e = sk.entities.get(eid)
             pts = [eid] if eid in sk.points else (sk.entity_points(eid) if e else [])
             out.update({"entity": eid, "points": list(pts), "reused": reused is not None})
-        self._step(change)
+        try:
+            self._step(change)
+        except SketchError:
+            out.pop("used", None)
+            raise
+        made = out.pop("used", None)
+        if made is not None:
+            self.used = used | {made}
         if out["reused"] and self.sk.to_dict() == before:        # nothing changed: no step
             self.undo_stack.pop()
             self.redo_stack[:] = redo
@@ -874,18 +930,20 @@ class SketchSession:
         self._not_dragging()
         if not self.undo_stack:
             raise SketchError("nothing to undo")
-        self.redo_stack.append(self.sk.to_dict())
+        self.redo_stack.append(self._snap())
         self._restore(self.undo_stack.pop())
 
     def redo(self):
         self._not_dragging()
         if not self.redo_stack:
             raise SketchError("nothing to redo")
-        self.undo_stack.append(self.sk.to_dict())
+        self.undo_stack.append(self._snap())
         self._restore(self.redo_stack.pop())
 
     def _restore(self, d):
         self.sk = Sketch.from_dict(d)          # exactly the state the step started from
+        if isinstance(d, _Snap):               # and the plane it lay on then (the caller asks for its frame)
+            self.plane, self.used = d.plane, d.used
         work = self.sk.copy()
         work.solve()
         self._status = status_of(work)
@@ -966,10 +1024,7 @@ class SketchSession:
             raise SketchError("no drag is in progress")
         if cancel or d["cur"] is None or self._same(d["orig"], d["cur"]):
             return
-        self.undo_stack.append(self.sk.to_dict())
-        if len(self.undo_stack) > MAX_UNDO:
-            self.undo_stack.pop(0)
-        self.redo_stack.clear()
+        self._push_undo(self._snap())
         self.sk = d["cur"]
         self.sk.solve(iters=0)                                 # the status only: a drag leaves the constraints met
         self._status = status_of(self.sk)

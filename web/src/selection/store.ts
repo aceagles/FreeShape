@@ -90,6 +90,7 @@ export class SelectionStore {
   /** The general selection as it was when a dialog took the view over (card I5.7), or null when no dialog has. */
   private saved: readonly SelectionItem[] | null = null
   private picker: ((item: SelectionItem | null) => void) | null = null
+  private boxPicker: ((items: readonly SelectionItem[]) => void) | null = null
   private readonly listeners = new Set<Listener>()
   private filter: PickFilter | undefined = undefined
   /** The Select menu's kinds (I9.14, Desktop mode), or undefined: no menu filter. A dialog's own `filter` goes first. */
@@ -221,7 +222,27 @@ export class SelectionStore {
     this.setItems(next, true)
   }
 
-  /** A feature dialog has the view: picks go to its field (no selection box is drawn then, as on the desktop). */
+  /**
+   * The pen's selection box was released (FS-78). It adds the way the pen's Commit does: in single mode `found` replaces
+   * the selection (an empty box clears it, as a lift over empty space does), in Multi mode it is added and nothing leaves.
+   * While a dialog has the view the box goes to the active field: only the kinds the field wants, only what the field does
+   * not hold yet (a box never removes), all of them for a field that takes several and the first for a field that takes one.
+   */
+  commitBox(found: readonly SelectionItem[]): void {
+    if (this.saved === null) return this.addBox(found, this.multi)
+    this.aimedItem = null
+    const want = this.filter === undefined ? null : new Set<PickKind>(this.filter)
+    const held = new Set(this.items.map((i) => i.id))
+    const fresh = found.filter((i) => (want === null || want.has(i.kind)) && !held.has(i.id))
+    const taken = this.dialogMulti ? fresh : fresh.slice(0, 1)
+    if (taken.length > 0 && this.picker !== null) {
+      if (this.boxPicker) this.boxPicker(taken)
+      else for (const item of taken) this.picker(item)
+    }
+    this.publish(false)
+  }
+
+  /** A feature dialog has the view: picks go to its field (the mouse draws no selection box then, as on the desktop; the pen's goes to the field). */
   get dialogOpen(): boolean {
     return this.saved !== null
   }
@@ -242,6 +263,7 @@ export class SelectionStore {
     const back = this.saved
     this.saved = null
     this.picker = null
+    this.boxPicker = null
     this.filter = undefined
     this.dialogMulti = false
     this.setItems(back, true)
@@ -264,6 +286,14 @@ export class SelectionStore {
     const filter = this.pickFilter
     if (filter !== undefined && !new Set<PickKind>(filter).has(item.kind)) return
     this.commit(item)
+  }
+
+  /**
+   * How the dialog's active field takes a whole box at once (one request for all of it), or null: the box's items then go
+   * to the field's picker one by one. Set beside `setFieldPicker`.
+   */
+  setFieldBoxPicker(picker: ((items: readonly SelectionItem[]) => void) | null): void {
+    this.boxPicker = picker
   }
 
   /** Replace the selection (the Parts list selects one part). */

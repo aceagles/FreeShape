@@ -199,7 +199,7 @@ export class SketchMode {
         this.store.setPreview(null)
       },
     })
-    p.setPenHandler(this.draw.wrap('pen', picking('pen')))
+    p.setPenHandler({ ...this.draw.wrap('pen', picking('pen')), ...this.penBoxing(itemAt) })
     p.setMouseHandler({ ...this.draw.wrap('mouse', picking('mouse')), ...this.boxing() })
     p.setHoldHandler(this.menu)
     // a Drag handle takes a press before the pen's Aim and the finger's navigation
@@ -245,6 +245,35 @@ export class SketchMode {
         draw(null)
         if (!this.layout) return
         this.store.setSelection(boxSelection(this.store.getState().selected, sketchBoxHits(this.layout, b), additive))
+      },
+      boxCancel: () => draw(null),
+    }
+  }
+
+  /**
+   * The pen's selection box in the sketch (FS-78), in both modes: a drag that began on empty space, with Select the tool,
+   * draws a box, and lifting selects the entities it takes (left to right those wholly inside, right to left those it
+   * touches). A press that began on anything (a movable item, the origin, a constraint glyph) stays an Aim or a drag.
+   * The box replaces the selection, or adds to it in Multi mode and while a tool is picking, as a pen Commit does.
+   */
+  private penBoxing(itemAt: (x: number, y: number, kind: PickPointer) => SketchHit | null): Pick<PenHandler, 'boxStart' | 'boxMove' | 'boxEnd' | 'boxCancel'> {
+    const draw = this.host.drawBox
+    if (!draw) return {}
+    return {
+      boxStart: (_p, origin) => {
+        if (!this.selecting || this.penDrag.armed || !this.layout || itemAt(origin.x, origin.y, 'pen') !== null) return false
+        // no Commit ends this press: the next press starts fresh
+        this.penDown = false
+        this.store.aim(null)
+        this.store.setPreview(null)
+        return true
+      },
+      boxMove: (b) => draw(b),
+      boxEnd: (b) => {
+        draw(null)
+        if (!this.layout) return
+        const s = this.store.getState()
+        this.store.setSelection(boxSelection(s.selected, sketchBoxHits(this.layout, b), s.multi || s.picking))
       },
       boxCancel: () => draw(null),
     }

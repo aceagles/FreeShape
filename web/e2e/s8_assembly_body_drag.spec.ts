@@ -174,7 +174,8 @@ test('a pen tap on the leaf still selects it and moves nothing', async ({ page }
   const ops = await open(page)
   const before = (await readAssembly(page)).placements[LEAF]!
   const at = await pointOn(page, LEAF)
-  await drag(page, 'pen', [at, { x: at.x + 2, y: at.y + 1 }], { wait: 50 })
+  // the tip slips as it taps, as far as a finger's tap may (10 px in a straight line): still a tap
+  await drag(page, 'pen', [at, { x: at.x + 4, y: at.y + 3 }, { x: at.x + 7, y: at.y + 6 }], { wait: 50 })
   // selected: its gizmo is shown
   await expect.poll(async () => (await readAssembly(page)).gizmo?.instance ?? null).toBe(LEAF)
   expect(ops).toEqual([])
@@ -231,3 +232,53 @@ test('a leaf no mate holds follows the pen in the plane of the view', async ({ p
     for (let j = 0; j < 3; j++) expect(after[i]![j]!).toBeCloseTo(before[i]![j]!, 9)
   }
 })
+
+/** One pointer event on the view's canvas, at a point of the view. */
+async function send(page: Page, kind: Kind, type: string, p: { x: number; y: number }, id = 7) {
+  const box = (await viewCanvas(page).boundingBox())!
+  await page.evaluate(
+    ({ kind, type, x, y, id }) => {
+      const canvas = document.querySelector('[data-region="viewport"] canvas') as HTMLCanvasElement
+      const down = type !== 'pointerup' && type !== 'pointercancel'
+      canvas.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: id, pointerType: kind, isPrimary: id === 7, clientX: x, clientY: y, button: type === 'pointermove' ? -1 : 0, buttons: down ? 1 : 0, pressure: down ? 0.5 : 0 }))
+    },
+    { kind, type, x: box.x + p.x, y: box.y + p.y, id },
+  )
+}
+
+for (const how of ['pointercancel', 'Escape'] as const) {
+  test(`a body drag given up by ${how} puts the leaf back, and a finger that lands meanwhile does not turn the view`, async ({ page }) => {
+    const ops = await open(page)
+    const doc = await idOf(page.request, 'Hinge')
+    const before = (await readAssembly(page)).placements[LEAF]!
+    const at = await pointOn(page, LEAF)
+    await send(page, 'pen', 'pointerdown', at)
+    for (const p of line(at, -60, 40).slice(1)) await send(page, 'pen', 'pointermove', p)
+    await expect.poll(async () => farthest((await readAssembly(page)).placements[LEAF]!, before), { timeout: 30_000 }).toBeGreaterThan(1)
+    expect((await readAssembly(page)).bodyDrag).toBe(LEAF)
+    // a finger (or the palm) lands and moves while the pen holds the part: the view stays as it is
+    const camera = (await readAssembly(page)).camera
+    await send(page, 'touch', 'pointerdown', { x: 300, y: 300 }, 21)
+    for (const p of line({ x: 300, y: 300 }, 80, 50).slice(1)) await send(page, 'touch', 'pointermove', p, 21)
+    await send(page, 'touch', 'pointerup', { x: 380, y: 350 }, 21)
+    expect((await readAssembly(page)).camera).toEqual(camera)
+    if (how === 'Escape') await page.keyboard.press('Escape')
+    else await send(page, 'pen', 'pointercancel', { x: at.x - 60, y: at.y + 40 })
+    await expect.poll(() => ops.at(-1), { timeout: 30_000 }).toMatchObject({ op: 'move_end', cancel: true })
+    await expect.poll(async () => (await readAssembly(page)).bodyDrag).toBeNull()
+    await expect.poll(async () => farthest((await readAssembly(page)).placements[LEAF]!, before), { timeout: 30_000 }).toBeLessThan(1e-9)
+    if (how === 'Escape') {
+      // the pen is still down: it moves nothing more, and lifting it sends nothing
+      await send(page, 'pen', 'pointermove', { x: at.x - 90, y: at.y + 60 })
+      await send(page, 'pen', 'pointerup', { x: at.x - 90, y: at.y + 60 })
+    }
+    await settledAssembly(page)
+    const sent = ops.length
+    // no undo step was left: the Document says there is nothing to undo
+    const out = await page.request.post(`/documents/${doc}/tabs/T2/edit`, { data: { op: 'undo' } })
+    expect(out.ok()).toBe(true)
+    await settledAssembly(page)
+    expect(farthest((await readAssembly(page)).placements[LEAF]!, before)).toBeLessThan(1e-9)
+    expect(ops.length).toBe(sent)
+  })
+}

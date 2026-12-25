@@ -93,7 +93,7 @@ describe('the gizmo with a live view', () => {
       begin: () => void calls.push('send begin'),
       move: () => void calls.push('send move'),
       end: () => (calls.push('send end'), end.promise),
-      travel: () => null, listen: () => {},
+      cancel: async () => {}, travel: () => null, listen: () => {},
     }
     let shape: GizmoShape | null = null
     const gizmo = new GizmoController(view, selection, (s) => (shape = s), live)

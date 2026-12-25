@@ -128,7 +128,8 @@ ASSEMBLY_OPS = {
                "{axis, distance}, from the placements at move_begin; a turn goes the way round the sign says, so "
                "Mate values count it, and stops at a mate limit. The reply's travel is the amount done",
     "move_end": "close the drag (nothing moved: the undo step is dropped); a last move its time budget cut short is "
-                "given its steps first",
+                "given its steps first. cancel: true gives the drag up instead: every instance back where move_begin "
+                "found it, no undo step",
     "add_mate": "mate (a whole mate dict, as a mate dialog's result gives it; its id must be free): one undo step",
     "replace_mate": "mate (a whole mate dict, matched by its id): one undo step",
     "undo": "", "redo": "",

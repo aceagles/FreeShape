@@ -1461,6 +1461,19 @@ class AssemblyTab(_ConsumerTab):
         seen (nothing shifts on release, and the end costs no solve). Not when any edit came in between (an undo, a
         limit set): the drag's goal is not followed under a state the user has changed since."""
         d = getattr(self, "_drag", None)
+        if edit.get("cancel") not in (None, True, False):
+            raise EngineError("cancel: true or false")
+        if d is not None and edit.get("cancel") is True:
+            # given up (the pointer was taken away, Escape): everything as move_begin found it, and no undo step. An
+            # undo that got in first has already done that
+            self._drag = None
+            self.doc._defer_status = False
+            if len(self.doc._undo) == d["undo_len"]:
+                self.doc._restore(self.doc._undo.pop())
+                self.doc.refresh(solve=False)
+            else:
+                self.doc._update_status()
+            return
         rev = getattr(self, "revision", None)
         if d is not None and d.get("cut") and rev is not None and d.get("rev") is not None and rev == d["rev"] + 1:
             self._follow(d, d["goal"], False, budget=None)

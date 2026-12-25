@@ -42,7 +42,7 @@ function rig(free: InstanceFree | null | undefined, back: keyof typeof STANDARD_
   const inst = outputs.instances.find((i) => i.id === 'I2')!
   selection.set([instanceItem(inst.id, inst.part)])
   const sent: number[][][] = []
-  const sender: DragSender = { disabled: false, begin: () => {}, move: (T) => void sent.push(T), end: async () => {}, travel: () => null, listen: () => {} }
+  const sender: DragSender = { disabled: false, begin: () => {}, move: (T) => void sent.push(T), end: async () => {}, cancel: async () => {}, travel: () => null, listen: () => {} }
   let drawn: number[][] | null = null
   const view3: LiveDrag = { pose: () => drawn, begin: () => {}, motion: () => {}, done: () => {} }
   let shape: GizmoShape | null = null
@@ -220,7 +220,7 @@ describe('review of the free-motion gizmo (FS-78)', () => {
     const inst = outputs.instances.find((i) => i.id === 'I2')!
     selection.set([instanceItem(inst.id, inst.part)])
     const calls: string[] = []
-    const sender: DragSender = { disabled: false, begin: () => void calls.push('begin'), move: () => void calls.push('move'), end: async () => void calls.push('end'), travel: () => null, listen: () => {} }
+    const sender: DragSender = { disabled: false, begin: () => void calls.push('begin'), move: () => void calls.push('move'), end: async () => void calls.push('end'), cancel: async () => {}, travel: () => null, listen: () => {} }
     let shape: GizmoShape | null = null
     const gizmo = new GizmoController(view, selection, (s) => (shape = s), null)
     gizmo.setSender(sender)

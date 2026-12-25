@@ -286,6 +286,28 @@ def test_moves_cut_by_the_real_budget_stay_on_the_mates_and_the_drag_ends_on_its
     eng.submit_edit(tab, {"op": "move_end"})
     assert _residual(doc, doc.mate("M5")) < 1e-6 and not doc.errors
     assert _angle(T0, doc.instance("I2")["T"]) == pytest.approx(95.0, abs=1e-3)
+def test_a_drag_that_is_given_up_puts_everything_back_and_keeps_no_undo_step():
+    eng, tab, doc = _hinge_engine()
+    T0, undo = copy.deepcopy([i["T"] for i in doc.instances]), len(doc._undo)
+    eng.submit_edit(tab, {"op": "move_begin", "instance": "I2"})
+    eng.submit_edit(tab, {"op": "move_to", "T": _about_pin(30.0).tolist(), "goal": "turn"})
+    assert _angle(T0[1], doc.instance("I2")["T"]) == pytest.approx(30.0, abs=1e-3)
+    with pytest.raises(EngineError):
+        eng.submit_edit(tab, {"op": "move_end", "cancel": "yes"})
+    eng.submit_edit(tab, {"op": "move_end", "cancel": True})
+    assert [i["T"] for i in doc.instances] == T0 and len(doc._undo) == undo and not doc._redo and not doc.errors
+    with pytest.raises(EngineError, match="without move_begin"):
+        eng.submit_edit(tab, {"op": "move_to", "T": np.eye(4).tolist()})
+    # an undo that got in first has already put it back: giving up then takes nothing more off the undo stack
+    eng.submit_edit(tab, {"op": "set_hidden", "instance": "I2", "value": True})
+    undo = len(doc._undo)
+    eng.submit_edit(tab, {"op": "move_begin", "instance": "I2", "T": _about_pin(30.0).tolist(), "goal": "turn"})
+    eng.submit_edit(tab, {"op": "undo"})
+    eng.submit_edit(tab, {"op": "move_end", "cancel": True})
+    assert len(doc._undo) == undo and [i["T"] for i in doc.instances] == T0
+    # with no drag open it is nothing
+    eng.submit_edit(tab, {"op": "move_end", "cancel": True})
+    assert len(doc._undo) == undo
 
 
 def test_a_moves_time_budget_is_read_from_a_clock_a_test_can_supply(monkeypatch, counted):

@@ -128,6 +128,8 @@ export class AssemblyController implements NavHost {
       live,
     )
     this.pointer.setHandleHandler(this.gizmo)
+    // Escape while a part is dragged by its body gives the drag up: the part goes back where it was (FS-78)
+    window.addEventListener('keydown', this.onKey, true)
     // a pen or mouse drag that starts on a part drags that part (FS-78): the instance under the press and the point pressed
     this.gizmo.setBodyPicker((x, y, pointer) => {
       const hit = this.pickAt(x, y, pointer)
@@ -480,7 +482,15 @@ export class AssemblyController implements NavHost {
     }
   }
 
+  private readonly onKey = (e: KeyboardEvent): void => {
+    if (e.key !== 'Escape' || this.gizmo.bodyDrag() === null) return
+    e.preventDefault()
+    e.stopPropagation()
+    this.gizmo.cancel()
+  }
+
   dispose(): void {
+    window.removeEventListener('keydown', this.onKey, true)
     this.disposed = true
     this.dropSnapshot()
     this.sender?.listen(null)

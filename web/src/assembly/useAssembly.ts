@@ -200,6 +200,29 @@ export function makeDragSender(
     })()
     return d.pumping
   }
+  const close = (cancel: boolean): Promise<void> => {
+    const d = current
+    if (!d) return Promise.resolve()
+    // given up: a move still waiting is not sent (one on its way is answered first, so the server has the drag to undo)
+    if (cancel) d.pending = null
+    const ended = (async () => {
+      await pump(d)
+      // move_end finishes the last move exactly (a move takes a few steps, within a time limit): its reply is where
+      // the drag ended, drawn like a move's
+      if (d.begun)
+        await post(cancel ? { op: 'move_end', cancel: true } : { op: 'move_end' }).then(
+          // (given up: everything is back where it began, whatever the last move asked)
+          (r) => d.sent && solved(d, r, cancel ? [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]] : d.sent),
+          () => {},
+        )
+      d.ok = false
+    })()
+    ending = ended
+    void ended.then(() => {
+      if (ending === ended) ending = null
+    })
+    return ended
+  }
   return {
     disabled,
     begin(instance) {
@@ -213,24 +236,10 @@ export function makeDragSender(
       void pump(d)
     },
     end() {
-      const d = current
-      if (!d) return Promise.resolve()
-      const ended = (async () => {
-        await pump(d)
-        // move_end finishes the last move exactly (a move takes a few steps, within a time limit): its reply is where
-        // the drag ended, drawn like a move's
-        if (d.begun)
-          await post({ op: 'move_end' }).then(
-            (r) => d.sent && solved(d, r, d.sent),
-            () => {},
-          )
-        d.ok = false
-      })()
-      ending = ended
-      void ended.then(() => {
-        if (ending === ended) ending = null
-      })
-      return ended
+      return close(false)
+    },
+    cancel() {
+      return close(true)
     },
     travel() {
       return current?.travel ?? null

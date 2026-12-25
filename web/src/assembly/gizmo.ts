@@ -154,6 +154,8 @@ export interface DragSender {
   end(): Promise<void>
   /** How much of the last move's `amount` the server says the mates allowed; null when it carried none or was not answered. */
   travel(): number | null
+  /** Give the drag up: the server puts every instance back where `begin` found it and keeps no undo step. */
+  cancel(): Promise<void>
   /** Hear the placements each answered move_to solved (null stops). */
   listen(onSolved: SolvedListener | null): void
 }
@@ -704,8 +706,22 @@ export class GizmoController implements HandleHandler {
     this.finish()
   }
 
+  /**
+   * The pointer was taken away (palm rejection, the app left the screen) or Escape was pressed. A part dragged by its
+   * body goes back where the drag began, with no undo step (FS-78); a handle's drag ends where it is, as before.
+   */
   cancel(): void {
-    this.finish()
+    const b = this.body
+    if (!b || !this.sender) return this.finish()
+    this.body = null
+    const mine = this.begun
+    this.live?.motion(b.instance, translationMotion([0, 0, 0], 1))
+    void this.sender.cancel().finally(() => {
+      if (mine !== this.begun) return
+      this.refresh()
+      this.live?.done()
+    })
+    this.refresh()
   }
 
   private finish(): void {

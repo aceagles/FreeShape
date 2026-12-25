@@ -89,16 +89,15 @@ export interface HandleHandler {
   release(p: PenPoint): void
   cancel(): void
   /**
-   * A pen or left mouse press that landed on no handle (`from`) has moved past the slop (GRAB_SLOP for the pen, BOX_SLOP
-   * for the mouse) and is at `now`. Return true to take the pointer (an Assembly drags the part under the press, FS-78):
+   * A pen or left mouse press that landed on no handle (`from`) has moved past the slop and is at `now`: for the pen the
+   * slop of a tap (TAP_SLOP, in a straight line, as for a finger's tap and a handle's drag), for the mouse BOX_SLOP, where
+   * its selection box would start. Return true to take the pointer (an Assembly drags the part under the press, FS-78):
    * the press's Aim is cancelled, no selection box starts, and the pointer is the handle's until it lifts (`move`, then
    * `release`, or `cancel`). Asked once for a press, before a selection box is; never for a finger, which navigates.
    */
   takeDrag?(from: PenPoint, now: PenPoint, pointer: 'pen' | 'mouse'): boolean
 }
 
-/** A pen press that has moved further than this (|dx| + |dy|, pixels) is a drag and no longer a tap: `HandleHandler.takeDrag` is asked. */
-export const GRAB_SLOP = 6
 
 /**
  * A press that stays within HOLD_SLOP pixels for HOLD_TIME ms is a hold (the sketch quick menu, I7.8). `open` is asked when
@@ -368,6 +367,12 @@ export class PointerModule {
       this.swallowed.add(e.pointerId)
       return
     }
+    // a finger that lands while a handle or a part is being dragged does nothing for as long as it stays down (FS-78): the
+    // drag is measured against the view, which must not turn or zoom under it
+    if (e.pointerType === 'touch' && this.handleId !== null) {
+      this.swallowed.add(e.pointerId)
+      return
+    }
     // a Drag handle comes first; a second finger is a pinch, never a handle
     const free = e.pointerType === 'touch' ? this.touches.size === 0 : e.pointerType === 'mouse' ? e.button === 0 && this.mouseId === null && this.mouseSelectId === null : this.penId === null
     if (free && this.handleId === null && this.handle?.press(this.penPoint(e), e.pointerType === 'pen' ? 'pen' : e.pointerType === 'mouse' ? 'mouse' : 'touch')) {
@@ -474,6 +479,12 @@ export class PointerModule {
     this.touches.set(e.pointerId, p)
     if (this.tapping && this.tapping.id === e.pointerId && Math.hypot(p.x - this.tapping.x, p.y - this.tapping.y) > TAP_SLOP)
       this.tapping = null
+    if (this.handleId !== null) {
+      // fingers that were down before the drag began stop navigating until it ends, and go on from where they are then
+      if (m.kind === 'orbit') this.last = p
+      else if (m.kind === 'two') this.rebaseTwo(m)
+      return
+    }
     if (m.kind === 'orbit') this.drag(m, p)
     else if (m.kind === 'two') this.twoFingers(m)
   }
@@ -488,7 +499,8 @@ export class PointerModule {
     const mouse = e.pointerType === 'mouse'
     if (mouse ? this.mouseSelectId !== e.pointerId || this.leftPress?.double : this.penId !== e.pointerId) return false
     const now = this.penPoint(e)
-    if (Math.abs(now.x - g.p.x) + Math.abs(now.y - g.p.y) <= (mouse ? BOX_SLOP : GRAB_SLOP)) return false
+    // the pen's tap may slip as far as a finger's; the mouse does not slip, and takes the part where it would take a box
+    if (mouse ? Math.abs(now.x - g.p.x) + Math.abs(now.y - g.p.y) <= BOX_SLOP : Math.hypot(now.x - g.p.x, now.y - g.p.y) <= TAP_SLOP) return false
     g.asked = true
     if (!this.handle?.takeDrag?.(g.p, now, mouse ? 'mouse' : 'pen')) return false
     this.grabFrom = null
@@ -529,6 +541,16 @@ export class PointerModule {
     else if (m.kind === 'pan') this.host.view.pan(dx, dy)
     else return
     this.host.requestRender()
+  }
+
+  /** Two fingers moved while they may not navigate: the gesture goes on from here, not from where it was. */
+  private rebaseTwo(m: Extract<Mode, { kind: 'two' }>): void {
+    const a = this.touches.get(m.ids[0])
+    const b = this.touches.get(m.ids[1])
+    if (!a || !b) return
+    m.mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+    m.spacing = Math.max(Math.hypot(b.x - a.x, b.y - a.y), 1)
+    m.angle = Math.atan2(b.y - a.y, b.x - a.x)
   }
 
   private twoFingers(m: Extract<Mode, { kind: 'two' }>): void {
@@ -673,6 +695,7 @@ export class PointerModule {
 
   private readonly onWheel = (e: WheelEvent): void => {
     e.preventDefault()
+    if (this.handleId !== null) return // no zoom under a drag (FS-78)
     const unit = e.deltaMode === 1 ? LINE_PIXELS : e.deltaMode === 2 ? this.el.clientHeight : 1
     const p = this.local(e)
     this.host.view.zoomAt(Math.exp(-e.deltaY * unit * WHEEL_RATE), p.x, p.y)

@@ -55,6 +55,7 @@ function rig(select: string) {
     end: async () => void sent.push({ op: 'move_end' }),
     // (this stand-in for the server lets every typed amount through whole)
     travel: () => typed,
+    cancel: async () => {},
     listen: () => {},
   }
   let shape: GizmoShape | null = null
@@ -79,7 +80,7 @@ describe('the gizmo of an Assembly instance', () => {
 
   it('shows none when no sender is allowed (a read-only Document)', () => {
     const r = rig('I2')
-    r.gizmo.setSender({ disabled: true, begin() {}, move() {}, async end() {}, travel: () => null, listen() {} })
+    r.gizmo.setSender({ disabled: true, begin() {}, move() {}, async end() {}, async cancel() {}, travel: () => null, listen() {} })
     expect(r.shape()).toBeNull()
   })
 })

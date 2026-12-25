@@ -375,10 +375,10 @@ describe('a drag that starts on something a Drag handle handler can take (FS-78)
     const calls = wired(true)
     r.fire('pointerdown', pen(100, 100))
     r.fire('pointermove', pen(102, 101)) // within the slop: still an Aim
-    r.fire('pointermove', pen(110, 100))
+    r.fire('pointermove', pen(112, 100))
     r.fire('pointermove', pen(130, 100))
     r.fire('pointerup', pen(130, 100))
-    expect(calls).toEqual(['aim', 'aim', 'take pen 100,100 -> 110,100', 'cancel', 'move 130,100', 'release'])
+    expect(calls).toEqual(['aim', 'aim', 'take pen 100,100 -> 112,100', 'cancel', 'move 130,100', 'release'])
   })
 
   it('a pen tap is never offered: it Commits as before', () => {
@@ -389,13 +389,63 @@ describe('a drag that starts on something a Drag handle handler can take (FS-78)
     expect(calls).toEqual(['aim', 'aim', 'commit'])
   })
 
+  it('a pen tap that slips is still a tap: the slop is a finger tap\'s, 10 px in a straight line', () => {
+    const calls = wired(true)
+    r.fire('pointerdown', pen(100, 100))
+    r.fire('pointermove', pen(104, 103)) // 7 px by |dx| + |dy|, 5 in a straight line
+    r.fire('pointermove', pen(108, 105)) // 13 and 9.4
+    r.fire('pointermove', pen(100, 110)) // 10 exactly: not past it
+    r.fire('pointerup', pen(104, 103))
+    expect(calls).toEqual(['aim', 'aim', 'aim', 'aim', 'commit'])
+    // one pixel further it is a drag
+    calls.length = 0
+    r.fire('pointerdown', pen(100, 100))
+    r.fire('pointermove', pen(108, 107))
+    expect(calls).toEqual(['aim', 'take pen 100,100 -> 108,107', 'cancel'])
+    r.fire('pointerup', pen(108, 107))
+  })
+
+  it('while the drag is open no finger and no wheel moves the view under it', () => {
+    const calls = wired(true)
+    // one finger is orbiting when the pen takes a part
+    r.fire('pointerdown', touch(1, 400, 300))
+    r.fire('pointermove', touch(1, 430, 300))
+    r.fire('pointerdown', pen(100, 100))
+    r.fire('pointermove', pen(130, 100))
+    expect(calls).toContain('take pen 100,100 -> 130,100')
+    const held = state(r.view)
+    r.fire('pointermove', touch(1, 500, 340)) // the finger already down
+    r.fire('pointerdown', touch(2, 600, 300)) // one that lands (a palm): no pinch
+    r.fire('pointermove', touch(2, 650, 380))
+    r.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -240, clientX: 400, clientY: 300, bubbles: true, cancelable: true }))
+    r.fire('pointermove', pen(150, 100))
+    expect(state(r.view)).toEqual(held)
+    r.fire('pointerup', touch(2, 650, 380))
+    r.fire('pointerup', pen(150, 100))
+    expect(calls.slice(-2)).toEqual(['move 150,100', 'release'])
+    // the drag over, the finger still down goes on from where it is: no jump for what it did meanwhile
+    expect(state(r.view)).toEqual(held)
+    r.fire('pointermove', touch(1, 501, 340))
+    const after = state(r.view)
+    expect(after).not.toEqual(held)
+    r.fire('pointerup', touch(1, 501, 340))
+  })
+
+  it('a pointer taken away mid-drag tells the handler to cancel, not to release', () => {
+    const calls = wired(true)
+    r.fire('pointerdown', pen(100, 100))
+    r.fire('pointermove', pen(130, 100))
+    r.fire('pointercancel', pen(130, 100))
+    expect(calls.slice(-2)).toEqual(['cancel', 'handle cancel'])
+  })
+
   it('refused, the pen goes on as an Aim and is not asked again', () => {
     const calls = wired(false)
     r.fire('pointerdown', pen(100, 100))
-    r.fire('pointermove', pen(110, 100))
+    r.fire('pointermove', pen(112, 100))
     r.fire('pointermove', pen(140, 100))
     r.fire('pointerup', pen(140, 100))
-    expect(calls).toEqual(['aim', 'take pen 100,100 -> 110,100', 'aim', 'aim', 'commit'])
+    expect(calls).toEqual(['aim', 'take pen 100,100 -> 112,100', 'aim', 'aim', 'commit'])
   })
 
   it('the mouse in Desktop mode is offered before a selection box starts; refused, the box starts as before', () => {

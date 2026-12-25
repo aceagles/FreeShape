@@ -97,7 +97,7 @@ describe('a left drag on a gizmo handle in Desktop mode', () => {
     const inst = outputs.instances.find((i) => i.id === 'I2')!
     selection.set([instanceItem(inst.id, inst.part)])
     const sent: string[] = []
-    const sender: DragSender = { disabled: false, begin: () => void sent.push('move_begin'), move: () => void sent.push('move_to'), end: async () => void sent.push('move_end'), travel: () => null, listen: () => {} }
+    const sender: DragSender = { disabled: false, begin: () => void sent.push('move_begin'), move: () => void sent.push('move_to'), end: async () => void sent.push('move_end'), cancel: async () => {}, travel: () => null, listen: () => {} }
     let shape: ReturnType<GizmoController['current']> = null
     const gizmo = new GizmoController(v, selection, (s) => (shape = s))
     gizmo.setSender(sender)

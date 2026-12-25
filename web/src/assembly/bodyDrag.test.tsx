@@ -96,7 +96,11 @@ async function rig() {
     await waitFor(() => expect(held.length).toBeGreaterThan(0))
     const h = held.shift()!
     let body: Record<string, unknown> = { rebuilt: ['T2'] }
-    if (h.edit.point) {
+    if ((h.edit as { cancel?: boolean }).cancel) {
+      // given up: the server puts the leaf back where move_begin found it
+      served = start
+      body = { rebuilt: ['T2'], placements: { I2: served } }
+    } else if (h.edit.point) {
       const now = carried(served, h.edit.point.local)
       const a = Math.atan2(h.edit.point.target[1] - PIN[1]!, h.edit.point.target[0] - PIN[0]!) - Math.atan2(now[1] - PIN[1]!, now[0] - PIN[0]!)
       const [co, si] = [Math.cos(a), Math.sin(a)]
@@ -111,7 +115,12 @@ async function rig() {
     return { ...h.edit, served }
   }
   const pt = (x: number, y: number) => ({ x, y, pressure: 0.5, pointerId: 9 })
-  return { store, c, posted, held, answer, on, drawn, start, pt, hook }
+  /** A real pen event on the view's canvas, through the pointer module. */
+  const canvas = document.querySelector('[data-region="viewport"] canvas') ?? document.querySelector('canvas')!
+  const pen = (type: string, x: number, y: number) =>
+    act(() => void canvas.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 9, pointerType: 'pen', clientX: x, clientY: y, pressure: type === 'pointerup' ? 0 : 0.5, buttons: type === 'pointerup' ? 0 : 1 })))
+  const selected = () => (c as unknown as { selection: SelectionStore }).selection.getState().items.map((i) => (i as { instance?: string }).instance)
+  return { store, c, posted, held, answer, on, drawn, start, pt, hook, pen, selected }
 }
 
 it('a drag that starts on the leaf drags it by the point pressed: goals go to the server and the leaf is drawn where each was solved', async () => {
@@ -183,3 +192,66 @@ it('is refused on a fixed part, on empty space and while a dialog is open: nothi
   })
   r.store.stop()
 })
+
+it('a pen tap on the leaf that slips a few pixels selects it and sends nothing; past a tap\'s reach it drags', async () => {
+  const r = await rig()
+  const at = r.on('I2')
+  r.pen('pointerdown', at.x, at.y)
+  r.pen('pointermove', at.x + 4, at.y + 3)
+  r.pen('pointerup', at.x + 4, at.y + 3)
+  expect(r.posted).toEqual([])
+  expect(r.hook().bodyDrag).toBeNull()
+  expect(r.selected()).toEqual(['I2'])
+  // further than a tap slips, the same press is a drag of the part
+  r.pen('pointerdown', at.x, at.y)
+  r.pen('pointermove', at.x + 9, at.y + 8)
+  expect(r.hook().bodyDrag).toBe('I2')
+  expect(r.posted.map((e) => e.op)).toEqual(['move_begin'])
+  r.pen('pointerup', at.x + 9, at.y + 8)
+  await r.answer()
+  await r.answer()
+  await waitFor(() => expect(r.hook().bodyDrag).toBeNull())
+  r.store.stop()
+})
+
+it('a pen drag that starts on the fixed base is no drag of it: the pen goes on aiming and selects where it lifts', async () => {
+  const r = await rig()
+  const base = r.on('I1')
+  const leaf = r.on('I2')
+  r.pen('pointerdown', base.x, base.y)
+  r.pen('pointermove', base.x + 15, base.y)
+  expect(r.hook().bodyDrag).toBeNull()
+  r.pen('pointermove', leaf.x, leaf.y)
+  r.pen('pointerup', leaf.x, leaf.y)
+  expect(r.posted).toEqual([])
+  expect(r.selected()).toEqual(['I2'])
+  r.store.stop()
+})
+
+for (const how of ['the pointer is taken away (pointercancel)', 'Escape is pressed'] as const) {
+  it(`when ${how} mid-drag the part goes back where the drag began and the server is told to keep no undo step`, async () => {
+    const r = await rig()
+    const at = r.on('I2')
+    r.pen('pointerdown', at.x, at.y)
+    r.pen('pointermove', at.x + 30, at.y)
+    const moved = await r.answer()
+    expect(far(r.drawn(), moved.served)).toBeLessThan(1e-9)
+    expect(far(r.drawn(), r.start)).toBeGreaterThan(0.1)
+    // a later position is waiting when the drag is given up: it is never sent
+    r.pen('pointermove', at.x + 60, at.y - 20)
+    r.pen('pointermove', at.x + 80, at.y - 30)
+    if (how === 'Escape is pressed') act(() => void fireEvent.keyDown(window, { key: 'Escape' }))
+    else r.pen('pointercancel', at.x + 80, at.y - 30)
+    expect(r.hook().bodyDrag).toBeNull()
+    await r.answer() // (the move that was on its way)
+    const end = await r.answer()
+    expect(end).toMatchObject({ op: 'move_end', cancel: true })
+    expect(r.posted.map((e) => e.op)).toEqual(['move_begin', 'move_to', 'move_end'])
+    await waitFor(() => expect(far(r.drawn(), r.start)).toBeLessThan(1e-9))
+    // the pen still down after Escape moves nothing more
+    r.pen('pointermove', at.x + 120, at.y)
+    r.pen('pointerup', at.x + 120, at.y)
+    expect(r.posted.length).toBe(3)
+    r.store.stop()
+  })
+}

@@ -39,6 +39,21 @@ def add_document(h, name):
     return str(doc)
 
 
+SESSION_FIELDS = ("revision", "can_undo", "can_redo")
+
+
+def _model(wire):
+    """What a tab's outputs say of the model: (the StudioOutputs fields but the session's own, the buffers). The
+    edit counter and the undo flags are the open session's, so a reopened Document starts them again, in folder mode
+    as well; and since the header is padded to 8 bytes, "true" against "false" can move the body's length by 8, so
+    neither the length nor a fixed byte range compares two sessions."""
+    assert wire[:4] == b"FSW1", wire[:16]
+    end = 8 + int.from_bytes(wire[4:8], "little")
+    fields = json.loads(wire[8:end])["root"]["f"]
+    assert set(SESSION_FIELDS) <= set(fields), sorted(fields)
+    return {k: v for k, v in fields.items() if k not in SESSION_FIELDS}, wire[end:]
+
+
 def test_the_open_limit_refuses_the_fourth_document_and_names_the_limit(hosted):
     docs = [str(hosted.document)] + [add_document(hosted, f"Copy {i}") for i in range(3)]
     hosted.start("--max-open", "3")
@@ -92,7 +107,6 @@ def test_a_document_with_no_socket_closes_after_the_client_expiry_and_keeps_its_
     status, body = hosted.request("POST", f"/documents/{doc}/open")
     assert status == 200, body
     status, body = hosted.request("GET", f"/documents/{doc}/tabs/T1/outputs")
-    assert status == 200 and len(body) == len(edited)
-    geometry = slice(139, 17800)         # the header's session counter and the trailing flags differ per session
-    assert body[geometry] == edited[geometry], "reopening shows the last edit"
-    assert body[geometry] != original[geometry], "the edit changed the model"
+    assert status == 200, body
+    assert _model(body) == _model(edited), "reopening shows the last edit"
+    assert _model(body) != _model(original), "the edit changed the model"

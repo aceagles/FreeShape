@@ -1515,13 +1515,16 @@ export const shots: ShotState[] = [
     after: closeAllDiscard,
   },
   {
-    name: 'sketch-plane-ask',
-    mock: 'browsing', // the Sketch tool with nothing selected: the small dialog asks for a plane, the three default planes as buttons
+    name: 'sketch-plane-selector',
+    mock: 'sketch', // the Sketch tool with nothing selected (FS-78): the sketch opens on Top, and Top, Front and Right are offered under the view cube
     steps: async (page) => {
       await openApp(page)
       await page.locator('[data-tool="sketch"]').click()
-      await page.getByRole('dialog', { name: 'Sketch on which plane?' }).waitFor()
+      await page.locator('[data-strip="sketch"]').waitFor()
+      await page.getByRole('radiogroup', { name: 'Sketch plane' }).waitFor()
+      await page.waitForFunction(() => (window.__freeshapeViewport?.sketch?.paints ?? 0) > 0)
     },
+    after: closeAllDiscard,
   },
   {
     name: 'sketch-discard',

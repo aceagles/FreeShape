@@ -356,9 +356,9 @@ describe('capture', () => {
 describe('a drag that starts on something a Drag handle handler can take (FS-78)', () => {
   const pen = (x: number, y: number): PointerEventInit => ({ pointerId: 9, pointerType: 'pen', clientX: x, clientY: y, pressure: 0.5 })
   const mouse = (x: number, y: number): PointerEventInit => ({ pointerId: 1, pointerType: 'mouse', clientX: x, clientY: y, button: 0, buttons: 1 })
-  function wired(takes: boolean) {
+  function wired(takes: boolean, boxes = true) {
     const calls: string[] = []
-    const picks: PenHandler = { aim: () => void calls.push('aim'), commit: () => void calls.push('commit'), cancel: () => void calls.push('cancel'), boxStart: () => (calls.push('boxStart'), true), boxMove: () => void calls.push('boxMove'), boxEnd: () => void calls.push('boxEnd') }
+    const picks: PenHandler = { aim: () => void calls.push('aim'), commit: () => void calls.push('commit'), cancel: () => void calls.push('cancel'), boxStart: () => (calls.push('boxStart'), boxes), boxMove: () => void calls.push('boxMove'), boxEnd: () => void calls.push('boxEnd') }
     r.module.setPenHandler(picks)
     r.module.setMouseHandler(picks)
     r.module.setHandleHandler({
@@ -456,13 +456,21 @@ describe('a drag that starts on something a Drag handle handler can take (FS-78)
     expect(calls.slice(-2)).toEqual(['cancel', 'handle cancel'])
   })
 
-  it('refused, the pen goes on as an Aim and is not asked again', () => {
-    const calls = wired(false)
+  it('refused, the pen is not asked again and goes on as it would have: an Aim where no box may start, else its box', () => {
+    // a press on a part that cannot be dragged (a fixed one): the selection's handler starts no box on an item
+    let calls = wired(false, false)
     r.fire('pointerdown', pen(100, 100))
     r.fire('pointermove', pen(112, 100))
     r.fire('pointermove', pen(140, 100))
     r.fire('pointerup', pen(140, 100))
-    expect(calls).toEqual(['aim', 'take pen 100,100 -> 112,100', 'aim', 'aim', 'commit'])
+    expect(calls).toEqual(['aim', 'take pen 100,100 -> 112,100', 'aim', 'boxStart', 'aim', 'commit'])
+    // a press on empty space (nothing to drag there): the pen's selection box
+    calls = wired(false, true)
+    r.fire('pointerdown', pen(100, 100))
+    r.fire('pointermove', pen(112, 100))
+    r.fire('pointermove', pen(140, 100))
+    r.fire('pointerup', pen(140, 100))
+    expect(calls).toEqual(['aim', 'take pen 100,100 -> 112,100', 'aim', 'boxStart', 'boxMove', 'boxEnd'])
   })
 
   it('the mouse in Desktop mode is offered before a selection box starts; refused, the box starts as before', () => {

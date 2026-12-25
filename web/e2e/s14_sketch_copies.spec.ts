@@ -290,10 +290,9 @@ async function run(page: Page, io: Io, name: string): Promise<void> {
   expect(tabs).toHaveLength(1)
   const tab = tabs[0]!.id
 
-  // a sketch on the Top plane, asked for because nothing is selected
+  // a sketch on the Top plane: where a new sketch starts when nothing is selected
   if (io.mode === 'tablet') await page.locator('[data-tool="sketch"]').click()
   else await page.keyboard.press('Shift+S')
-  await page.getByRole('dialog', { name: 'Sketch on which plane?' }).getByRole('button', { name: 'Top', exact: true }).click()
   await expect(strip(page)).toBeVisible({ timeout: 20_000 })
   await page.waitForFunction(() => (window.__freeshapeViewport?.sketch?.paints ?? 0) > 0)
   await fitPlate(page, io)

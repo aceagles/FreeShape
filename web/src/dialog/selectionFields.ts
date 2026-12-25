@@ -177,6 +177,17 @@ export function afterPick(items: readonly SelItem[], added: readonly SelItem[], 
   return next
 }
 
+/**
+ * A field's items after the pen's selection box (FS-78): the box only adds, so an item the field holds stays (a pick would
+ * take it out). A field that takes one item takes the first; one that takes several is cut at MAX_FIELD_ITEMS.
+ */
+export function addedByBox(items: readonly SelItem[], added: readonly SelItem[], multi: boolean): SelItem[] {
+  if (!multi) return added.slice(0, 1)
+  const next = [...items]
+  for (const a of added) if (!next.some((i) => sameItem(i, a))) next.push(a)
+  return next.slice(0, MAX_FIELD_ITEMS)
+}
+
 /** The item as it is sent back to the server: only what the update route reads. */
 export const asSent = (i: SelItem): SelItem => ({ ok: true, kind: i.kind ?? 'item', ref: i.ref, name: i.name ?? null, ...(i.stamp === undefined ? {} : { stamp: i.stamp }) })
 

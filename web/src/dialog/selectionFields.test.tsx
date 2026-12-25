@@ -73,7 +73,7 @@ async function setup(script: Script) {
       const values = (c.body as { values: Record<string, SelItem[]> }).values
       return { json: { ...script.open, fields: { ...script.open.fields, ...values }, errors: {}, preview: null } }
     }
-    if (c.url.endsWith('/refs')) return { json: { document: 'd', tab: 'T1', revision: 1, items: [script.refs?.((c.body as { picks: Record<string, unknown>[] }).picks[0]!)] } }
+    if (c.url.endsWith('/refs')) return { json: { document: 'd', tab: 'T1', revision: 1, items: (c.body as { picks: Record<string, unknown>[] }).picks.map((p) => script.refs?.(p)) } }
     if (c.url.endsWith('/cancel')) return { json: { cancelled: true } }
     if (c.method === 'GET' && c.url.endsWith('/dialog/did1/base')) return script.base === null ? undefined : { bytes: script.base ?? script.committed ?? bytes, headers: { 'X-Revision': String(bracket.revision) } }
     return undefined
@@ -132,6 +132,37 @@ it('a Commit on an edge goes to the refs route, adds a chip with the returned na
   await waitFor(() => expect(chips('Edges to fillet')).toEqual([lab(0), lab(1)]))
   // the picks went to the field: the view highlights the field's two edges
   expect(selection().getState().items.map((i) => i.name)).toEqual([edgeNames[0]![1], edgeNames[1]![1]])
+})
+
+// FS-78: the pen's selection box in a dialog
+const faceItem = (): SelectionItem => ({ id: idOfItem('face', part.id, part.names.face.get(0) ?? null, 0, null), kind: 'face', part: part.id, index: 0, name: part.names.face.get(0) ?? null, key: null })
+const byPick = (p: Record<string, unknown>) => ok(edgeNames.findIndex(([index]) => index + 1 === p['index']))
+
+it('a box over three edges, one already in the field, asks the refs route once for the other two and adds them; the edge it holds stays', async () => {
+  const { calling, selection } = await setup({ open: open([sel('edges', 'Edges to fillet')], { edges: [stored(0)] }, 'edges'), refs: byPick })
+  await waitFor(() => expect(selection().getState().items).toHaveLength(1))
+  act(() => selection().commitBox([itemAt(0), itemAt(1), itemAt(2), faceItem()]))
+  await waitFor(() => expect(calling('/update').length).toBe(1))
+  expect(calling('/refs')).toHaveLength(1)
+  // the box held edges, so the face it also touched is not turned into all of its edges
+  expect((calling('/refs')[0]!.body as { picks: { kind: string; index: number }[] }).picks).toEqual([1, 2].map((i) => ({ part: part.id, kind: 'edge', index: itemAt(i).index + 1, want: ['edge'] })))
+  expect(calling('/update')[0]!.body).toEqual({ values: { edges: [stored(0), stored(1), stored(2)] } })
+  await waitFor(() => expect(chips('Edges to fillet')).toEqual([lab(0), lab(1), lab(2)]))
+})
+
+it('a box into a field that takes one item puts the first in it', async () => {
+  const { calling, selection } = await setup({ open: open([sel('edges', 'Edge', { multi: false })], {}, null), refs: byPick })
+  act(() => selection().commitBox([itemAt(1), itemAt(2)]))
+  await waitFor(() => expect(calling('/update').length).toBe(1))
+  expect((calling('/refs')[0]!.body as { picks: unknown[] }).picks).toHaveLength(1)
+  expect(calling('/update')[0]!.body).toEqual({ values: { edges: [stored(1)] } })
+})
+
+it('a box of items the route refuses shows the first reason and changes nothing', async () => {
+  const { calling, selection } = await setup({ open: open([sel('edges', 'Edges to fillet')], {}, null), refs: () => ({ ok: false, code: 'wrong_kind', reason: 'An edge is needed' }) })
+  act(() => selection().commitBox([itemAt(1), itemAt(2)]))
+  expect((await screen.findAllByRole('alert')).map((a) => a.textContent)).toContain('An edge is needed')
+  expect(calling('/update').length).toBe(0)
 })
 
 it('a refused pick shows the server reason and adds nothing', async () => {

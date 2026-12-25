@@ -89,6 +89,10 @@
   top: calc(var(--inset) + 72px + var(--sp-8));
   right: max(var(--inset), var(--clear-right, 0px));
   z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--sp-8);
 }
 .sketch-view-options .strip-button {
   /* as wide as its label needs: "Constraints" does not fit the strip's 72 px */
@@ -284,4 +288,30 @@
 /* the pattern panel (I14.3), Desktop mode: Instances has no unit, so it keeps the unit's room (24 px and the 6 px gap) and lines up with Spacing or Total angle */
 .shell[data-mode='desktop'] .copy-panel .inline-number:not(:has(.inline-number-unit)) {
   padding-right: 30px;
+}
+/* The sketch's plane selector (FS-78): three quiet words in one small pill under Show constraints, the sketch's own plane
+   pressed. Each word is a touch target; the look is muted text, not a row of buttons. */
+.sketch-plane {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-lg);
+  background: var(--c-white);
+}
+.sketch-plane button {
+  height: var(--touch);
+  min-width: var(--touch);
+  padding: 0 var(--sp-8);
+  border: none;
+  border-radius: var(--r-lg);
+  background: transparent;
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+.sketch-plane button[aria-checked='true'] {
+  background: var(--c-accentSoft);
+  color: var(--c-accentDark);
+  font-weight: 600;
 }

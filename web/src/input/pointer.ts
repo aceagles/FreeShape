@@ -226,14 +226,34 @@ export class PointerModule {
   }
 
   setPenHandler(handler: PenHandler | null): void {
-    // a box being drawn belongs to the handler that started it: it goes with that handler, and the press does nothing more
-    if (this.penPress?.box) {
-      this.penPress.box = false
-      this.penPress.dead = true
-      window.removeEventListener('keydown', this.onBoxKey, true)
-      this.pen?.boxCancel?.()
-    }
+    this.cancelPenBox()
     this.pen = handler
+  }
+
+  /**
+   * Ends a box the pen is drawing, with the handler that started it, and makes the rest of that press do nothing. Call it
+   * before anything puts another handler in the pen's slot: the box is the old handler's to take away, and its lift
+   * must not reach the new one.
+   */
+  private cancelPenBox(): void {
+    const press = this.penPress
+    if (!press?.box) return
+    press.box = false
+    press.dead = true
+    window.removeEventListener('keydown', this.onBoxKey, true)
+    this.pen?.boxCancel?.()
+  }
+
+  /** The pen draws a box: fingers do nothing until it is over (no navigation, no tap, no hold menu, no Drag handle). */
+  private get penBoxOpen(): boolean {
+    return this.penPress?.box === true
+  }
+
+  /** A box has just opened: a finger already down stops navigating, is no longer a tap, and is no longer timed for a hold. */
+  private quietTouches(): void {
+    this.tapping = null
+    if (this.holding?.kind === 'touch') this.clearHold()
+    if (this.touches.size > 0) this.mode = { kind: 'settling' }
   }
 
   /** The mouse Aims by hovering (and while the left button is down), and Commits when the left button is released. */
@@ -308,6 +328,8 @@ export class PointerModule {
    * off with null. A slot that something else took meanwhile is left as that one has it.
    */
   setRulerMode(handlers: RulerHandlers | null): void {
+    // the pen's slot changes hands either way: a box open in it goes first, with the handler that drew it
+    this.cancelPenBox()
     const was = this.ruled
     this.ruled = null
     if (was) {
@@ -374,6 +396,12 @@ export class PointerModule {
     // a press on the view while a hold's ring is open closes it and does nothing else
     if (this.hold?.isOpen() && this.held === null && (e.pointerType !== 'mouse' || e.button === 0)) {
       this.hold.dismiss()
+      this.swallowed.add(e.pointerId)
+      return
+    }
+    // a finger (or the palm) that lands while the pen draws a box does nothing, for as long as it stays down: the box's hit
+    // test at the lift reads the camera, and a tap's selection would be overwritten by it
+    if (e.pointerType === 'touch' && this.penBoxOpen) {
       this.swallowed.add(e.pointerId)
       return
     }
@@ -503,6 +531,7 @@ export class PointerModule {
     if (press && !press.box && !press.refused && Math.hypot(p.x - press.x, p.y - press.y) > PEN_BOX_SLOP) {
       if (this.pen?.boxStart?.(p, { x: press.x, y: press.y })) {
         press.box = true
+        this.quietTouches()
         window.addEventListener('keydown', this.onBoxKey, true)
       } else press.refused = true
     }
@@ -524,10 +553,7 @@ export class PointerModule {
     if (e.key !== 'Escape' || !press?.box) return
     e.preventDefault()
     e.stopImmediatePropagation()
-    press.box = false
-    press.dead = true
-    window.removeEventListener('keydown', this.onBoxKey, true)
-    this.pen?.boxCancel?.()
+    this.cancelPenBox()
   }
 
   private drag(m: Mode, p: Touch): void {

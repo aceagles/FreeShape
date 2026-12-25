@@ -271,7 +271,8 @@ export class SketchMode {
       boxMove: (b) => draw(b),
       boxEnd: (b) => {
         draw(null)
-        if (!this.layout) return
+        // what allowed the box may have changed while it was open (a tool chosen by key or from a menu): then it selects nothing
+        if (!this.layout || !this.selecting) return
         const s = this.store.getState()
         this.store.setSelection(boxSelection(s.selected, sketchBoxHits(this.layout, b), s.multi || s.picking))
       },

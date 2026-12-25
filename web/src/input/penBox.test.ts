@@ -2,7 +2,7 @@ import { Vector3 } from 'three'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ViewCamera } from '../viewport/camera'
 import { HOLD_SLOP, HOLD_TIME, PEN_BOX_SLOP, PointerModule } from './pointer'
-import type { PenHandler } from './pointer'
+import type { HandleHandler, HoldHandler, PenHandler, TapHandler } from './pointer'
 
 // FS-78: the pen's selection box as the pointer module sees it. The handler only records what it is sent and says whether
 // it takes a box; what a box selects is tested with the views (selection/penBox.test.ts, sketch/penBox.test.ts).
@@ -157,6 +157,131 @@ describe('the pen and the selection box', () => {
     r.fire('pointerup', mouse(200, 200))
     expect(r.calls.some((c) => c.startsWith('box'))).toBe(false)
     expect(r.calls.at(-1)).toBe('commit 200,200')
+  })
+})
+
+describe('Ruler mode and the pen’s box', () => {
+  const ruler = () => {
+    const h = (): PenHandler => ({ aim: vi.fn(), commit: vi.fn(), cancel: vi.fn() })
+    return { pen: h(), mouse: h(), tap: { tap: vi.fn<TapHandler['tap']>(), undoTap: vi.fn<TapHandler['undoTap']>() }, handle: { press: vi.fn<HandleHandler['press']>(() => false), move: vi.fn<HandleHandler['move']>(), release: vi.fn<HandleHandler['release']>(), cancel: vi.fn<HandleHandler['cancel']>() } }
+  }
+  beforeEach(() => {
+    r = rig()
+    r.module.setPenHandler(r.handler)
+  })
+
+  it('Ruler mode turned on while a box is open cancels the box with the handler that drew it; the ruler gets nothing of that press', () => {
+    const on = ruler()
+    r.fire('pointerdown', pen(100, 100))
+    r.fire('pointermove', pen(160, 160))
+    r.module.setRulerMode(on)
+    expect(r.calls.at(-1)).toBe('boxCancel')
+    r.fire('pointermove', pen(200, 200))
+    r.fire('pointerup', pen(200, 200))
+    expect(on.pen.aim).not.toHaveBeenCalled()
+    expect(on.pen.commit).not.toHaveBeenCalled()
+    expect(r.calls.filter((c) => c === 'boxCancel')).toHaveLength(1)
+  })
+
+  it('Ruler mode turned off while the ruler’s pen handler has a box open cancels that box', () => {
+    const on = ruler()
+    on.pen.boxStart = () => true
+    on.pen.boxMove = vi.fn()
+    on.pen.boxEnd = vi.fn()
+    on.pen.boxCancel = vi.fn()
+    r.module.setRulerMode(on)
+    r.fire('pointerdown', pen(100, 100))
+    r.fire('pointermove', pen(160, 160))
+    r.module.setRulerMode(null)
+    expect(on.pen.boxCancel).toHaveBeenCalledTimes(1)
+    r.fire('pointerup', pen(160, 160))
+    expect(on.pen.boxEnd).not.toHaveBeenCalled()
+    expect(r.calls.some((c) => c.startsWith('boxEnd') || c.startsWith('commit'))).toBe(false)
+  })
+})
+
+describe('fingers while the pen draws a box', () => {
+  const finger = (id: number, x: number, y: number): PointerEventInit => ({ pointerId: id, pointerType: 'touch', clientX: x, clientY: y })
+  const mocks = () => ({
+    tap: { tap: vi.fn<TapHandler['tap']>(), undoTap: vi.fn<TapHandler['undoTap']>() },
+    hold: { open: vi.fn<HoldHandler['open']>(() => true), move: vi.fn<HoldHandler['move']>(), release: vi.fn<HoldHandler['release']>(), cancel: vi.fn<HoldHandler['cancel']>(), isOpen: () => false, dismiss: vi.fn<HoldHandler['dismiss']>() },
+    handle: { press: vi.fn<HandleHandler['press']>(() => false), move: vi.fn<HandleHandler['move']>(), release: vi.fn<HandleHandler['release']>(), cancel: vi.fn<HandleHandler['cancel']>() },
+  })
+  let tap: ReturnType<typeof mocks>['tap']
+  let hold: ReturnType<typeof mocks>['hold']
+  let handle: ReturnType<typeof mocks>['handle']
+  beforeEach(() => {
+    vi.useFakeTimers()
+    r = rig()
+    r.module.setPenHandler(r.handler)
+    ;({ tap, hold, handle } = mocks())
+    r.module.setTapHandler(tap)
+    r.module.setHoldHandler(hold)
+    r.module.setHandleHandler(handle)
+  })
+  const openBox = () => {
+    r.fire('pointerdown', pen(100, 100))
+    r.fire('pointermove', pen(200, 200))
+  }
+
+  it('a finger that lands and drags does not move the camera, and the box ends where the pen lifts', () => {
+    openBox()
+    const before = JSON.stringify(r.view.state())
+    r.fire('pointerdown', finger(1, 400, 300))
+    for (let i = 1; i <= 5; i++) r.fire('pointermove', finger(1, 400 + 20 * i, 300 + 12 * i))
+    r.fire('pointerup', finger(1, 500, 360))
+    expect(JSON.stringify(r.view.state())).toBe(before)
+    r.fire('pointerup', pen(220, 220))
+    expect(r.calls.at(-1)).toBe('boxEnd 100,100 220,220 false')
+  })
+
+  it('two fingers do not pan, zoom or roll', () => {
+    openBox()
+    const before = JSON.stringify(r.view.state())
+    r.fire('pointerdown', finger(1, 300, 300))
+    r.fire('pointerdown', finger(2, 500, 300))
+    r.fire('pointermove', finger(1, 250, 350))
+    r.fire('pointermove', finger(2, 560, 240))
+    r.fire('pointerup', finger(1, 250, 350))
+    r.fire('pointerup', finger(2, 560, 240))
+    expect(JSON.stringify(r.view.state())).toBe(before)
+  })
+
+  it('a finger tap selects nothing, a finger held still opens no hold menu, and a finger takes no Drag handle', () => {
+    openBox()
+    r.fire('pointerdown', finger(1, 400, 300))
+    r.fire('pointerup', finger(1, 400, 300))
+    expect(tap.tap).not.toHaveBeenCalled()
+    r.fire('pointerdown', finger(2, 420, 320))
+    vi.advanceTimersByTime(HOLD_TIME + 50)
+    expect(hold.open).not.toHaveBeenCalled()
+    r.fire('pointerup', finger(2, 420, 320))
+    expect(handle.press).not.toHaveBeenCalledWith(expect.anything(), 'touch')
+  })
+
+  it('a finger already down when the box opens stops navigating, is no tap, and opens no hold menu', () => {
+    r.fire('pointerdown', finger(1, 400, 300))
+    handle.press.mockClear()
+    openBox()
+    const before = JSON.stringify(r.view.state())
+    r.fire('pointermove', finger(1, 460, 340))
+    vi.advanceTimersByTime(HOLD_TIME + 50)
+    r.fire('pointerup', finger(1, 460, 340))
+    expect(JSON.stringify(r.view.state())).toBe(before)
+    expect(hold.open).not.toHaveBeenCalled()
+    expect(tap.tap).not.toHaveBeenCalled()
+  })
+
+  it('once the pen has lifted, a finger navigates and taps again', () => {
+    openBox()
+    r.fire('pointerdown', finger(1, 400, 300))
+    r.fire('pointerup', pen(220, 220))
+    r.fire('pointerup', finger(1, 400, 300))
+    const before = JSON.stringify(r.view.state())
+    r.fire('pointerdown', finger(2, 400, 300))
+    for (let i = 1; i <= 5; i++) r.fire('pointermove', finger(2, 400 + 20 * i, 300))
+    r.fire('pointerup', finger(2, 500, 300))
+    expect(JSON.stringify(r.view.state())).not.toBe(before)
   })
 })
 

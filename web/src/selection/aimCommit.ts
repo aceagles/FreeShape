@@ -75,6 +75,8 @@ export function wireSelection(pointer: PointerModule, selection: SelectionStore,
     pen.boxMove = (b) => box.draw(b)
     pen.boxEnd = (b) => {
       box.draw(null)
+      // a dialog may have lost its active field while the box was open: then there is nowhere for it to go
+      if (selection.dialogOpen && !selection.getState().field) return
       selection.commitBox(box.hits(b, selection.pickFilter))
     }
     pen.boxCancel = () => box.draw(null)

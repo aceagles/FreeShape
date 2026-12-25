@@ -129,6 +129,33 @@ describe('a pen drag in an open sketch that begins on empty space', () => {
   })
 })
 
+describe('a box that is no longer allowed when the pen lifts', () => {
+  it('a drawing tool chosen while the box is open: the lift takes the box away and selects nothing', () => {
+    const k = corners(r)
+    r.store.setSelection([{ kind: 'point', id: 'p3' }])
+    r.fire('pointerdown', pen(k.outTL))
+    r.fire('pointermove', pen(k.outBR))
+    expect(r.drawn.at(-1)).not.toBeNull()
+    r.store.chooseTool('line')
+    r.fire('pointerup', pen(k.outBR))
+    expect(r.drawn.at(-1)).toBeNull()
+    expect(selected(r).filter((s) => s.startsWith('entity'))).toEqual([])
+  })
+
+  it('a finger dragged while the box is open does not pan the sketch, so the box takes what was under it', () => {
+    const k = corners(r)
+    r.fire('pointerdown', pen(k.outTL))
+    r.fire('pointermove', pen(k.outBR))
+    const touch = (x: number, y: number): PointerEventInit => ({ pointerId: 3, pointerType: 'touch', clientX: x, clientY: y })
+    r.fire('pointerdown', touch(300, 300))
+    for (let i = 1; i <= 5; i++) r.fire('pointermove', touch(300 + 60 * i, 300 + 40 * i))
+    r.fire('pointerup', touch(600, 500))
+    expect(r.at('p4').x).toBeCloseTo(k.tl.x, 6)
+    r.fire('pointerup', pen(k.outBR))
+    expect(selected(r)).toEqual(['entity:e1', 'entity:e2', 'entity:e3', 'entity:e4', 'entity:e5', 'entity:e6'])
+  })
+})
+
 describe('what stays as it was in a sketch', () => {
   it('a pen drag that begins on a line drags the line: no box', () => {
     const k = corners(r)

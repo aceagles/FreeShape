@@ -467,7 +467,7 @@ export const movable = (inst: InstanceEntry | undefined): inst is InstanceEntry 
 export class GizmoController implements HandleHandler {
   private outputs: AssemblyOutputs | null = null
   private sender: DragSender | null = null
-  private drag: { handle: HandleDrag; instance: string } | null = null
+  private drag: { handle: HandleDrag; instance: string; from: PenPoint; moved: boolean } | null = null
   /**
    * What the readout follows (FS-78): the placement the last drag began at and its handle's direction, so the value shown
    * is what the instance has done, not how far the pointer went. Kept until the server has answered the whole drag.
@@ -577,7 +577,7 @@ export class GizmoController implements HandleHandler {
     if (!ref) return false
     const slot = this.frame(inst).slots.find((x) => x.axis === ref.axis)
     if (!slot) return false
-    this.drag = { handle: new HandleDrag(this.view, slot, ref, p), instance: inst.id }
+    this.drag = { handle: new HandleDrag(this.view, slot, ref, p), instance: inst.id, from: p, moved: false }
     this.track = { instance: inst.id, handle: ref, start: this.poseT(inst).map((r) => [...r]), dir: slot.dir, at: slot.at, turned: 0, base: 0 }
     this.begun++
     this.live?.begin(inst.id)
@@ -589,6 +589,7 @@ export class GizmoController implements HandleHandler {
   move(p: PenPoint): void {
     const d = this.drag
     if (!d || !this.sender) return
+    d.moved = true
     const r = d.handle.at(p)
     // the pointer's value; with a live view `follow` puts what the instance has done in its place (in `refresh`)
     this.last = { instance: d.instance, handle: d.handle.handle, value: r.value }
@@ -599,7 +600,9 @@ export class GizmoController implements HandleHandler {
   }
 
   release(p: PenPoint): void {
-    this.move(p)
+    // a handle pressed and let go where it was pressed never moved: nothing is sent for it, not even where it lifted
+    const d = this.drag
+    if (!d || d.moved || p.x !== d.from.x || p.y !== d.from.y) this.move(p)
     this.finish()
   }
 

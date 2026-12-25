@@ -111,6 +111,37 @@ def put_blobs(sink, blobs, tab):
         sink.put(b)
 
 
+def _drag_goal(edit):
+    """The goal a move_to (or a move_begin that moves) carries, checked: ("point", local, target, P) or
+    ("T", M, turn). Raises EngineError for one that cannot be used; nothing is changed by looking."""
+    if edit.get("point") is not None:
+        pt, bad = edit["point"], "point: needs local and target (3 numbers each), and plane (rows of 3) if given"
+        try:
+            local, target = (np.asarray(pt[k], float) for k in ("local", "target"))
+            P = np.asarray(pt["plane"], float) if pt.get("plane") is not None else np.eye(3)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise EngineError(bad) from None
+        if local.shape != (3,) or target.shape != (3,) or P.ndim != 2 or P.shape[1] != 3 or not (
+                np.all(np.isfinite(local)) and np.all(np.isfinite(target)) and np.all(np.isfinite(P))):
+            raise EngineError(bad)
+        return "point", local, target, P
+    try:
+        M = np.asarray(_need(edit, "T"), float)
+    except (TypeError, ValueError):
+        raise EngineError("T must be a 4x4 matrix") from None
+    if M.shape != (4, 4) or not np.all(np.isfinite(M)):
+        raise EngineError("T must be a 4x4 matrix")
+    goal = edit.get("goal")
+    if goal not in (None, "turn", "slide"):
+        raise EngineError("goal: 'turn' or 'slide'")
+    return "T", M, (goal == "turn" if goal else not np.allclose(M[:3, :3], np.eye(3), atol=1e-12))
+
+
+# A move of a drag (move_to): the solver's steps towards the goal, as many as the desktop's triad takes for a mouse
+# move, and the time they may take. Each move starts from the pose the move before reached, so a goal one move does
+# not get to is got to by the next; the sender keeps one move in flight, so a long one freezes the part on screen.
+DRAG_ITERS = 10
+DRAG_BUDGET_S = 0.5
 _FREEDOMS_FAILED: set = set()      # (exception type, file, line) instance_freedoms failed at, already logged
 
 class _Collect:
@@ -1306,11 +1337,14 @@ class AssemblyTab(_ConsumerTab):
 
     def _move_begin(self, edit):
         iid = self._instance(_need(edit, "instance"))
+        # the first position, sent with the press (one round trip less): checked before the drag is opened, so one
+        # that is refused leaves no drag open and no undo step behind
+        goal = _drag_goal(edit) if "T" in edit or "point" in edit else None
         self._drag_close()
         self.doc.checkpoint()
         self._drag = {"inst": iid, "undo_len": len(self.doc._undo),
                       "T": {i["id"]: copy.deepcopy(i["T"]) for i in self.doc.instances}}
-        if "T" in edit or "point" in edit:            # the first position, sent with the press (one round trip less)
+        if goal is not None:
             self._move_to(edit)
 
     def _move_to(self, edit):
@@ -1323,32 +1357,19 @@ class AssemblyTab(_ConsumerTab):
         d = getattr(self, "_drag", None)
         if d is None:
             raise EngineError("move_to without move_begin")
+        goal = _drag_goal(edit)
         doc, iid = self.doc, d["inst"]
-        T0s = {k: np.array(T, float) for k, T in d["T"].items()}
-        if edit.get("point") is not None:
-            pt = edit["point"]
-            try:
-                local, target = (np.asarray(pt[k], float) for k in ("local", "target"))
-                P = np.asarray(pt["plane"], float) if pt.get("plane") is not None else np.eye(3)
-            except (KeyError, TypeError, ValueError):
-                raise EngineError("point: needs local and target (3 numbers each), and plane (rows of 3) if given")
-            if local.shape != (3,) or target.shape != (3,) or P.ndim != 2 or P.shape[1] != 3 or not (
-                    np.all(np.isfinite(local)) and np.all(np.isfinite(target)) and np.all(np.isfinite(P))):
-                raise EngineError("point: needs local and target (3 numbers each), and plane (rows of 3) if given")
+        if goal[0] == "point":
+            _, local, target, P = goal
             if not any(doc.instance(i).get("fixed") for i in doc.moves_with(iid)):
                 for i in doc.instances:               # the free set slides from where it started: absolute
                     if i["id"] in d["T"]:
                         i["T"] = copy.deepcopy(d["T"][i["id"]])
-            doc.follow_point(iid, local, target, P, iters=40)
+            doc.follow_point(iid, local, target, P, iters=DRAG_ITERS, budget=DRAG_BUDGET_S)
             doc.notify()
             return
-        M = np.asarray(_need(edit, "T"), float)
-        if M.shape != (4, 4) or not np.all(np.isfinite(M)):
-            raise EngineError("T must be a 4x4 matrix")
-        goal = edit.get("goal")
-        if goal not in (None, "turn", "slide"):
-            raise EngineError("goal: 'turn' or 'slide'")
-        turn = goal == "turn" if goal else not np.allclose(M[:3, :3], np.eye(3), atol=1e-12)
+        _, M, turn = goal
+        T0s = {k: np.array(T, float) for k, T in d["T"].items()}
         if "pts" not in d:
             # the points that pin the pose down: the instance's middle (the point a slide carries) and its own X
             # and Y from there, a part's size long (the directions a turn aims)
@@ -1357,8 +1378,7 @@ class AssemblyTab(_ConsumerTab):
             o = Ti[:3, :3] @ ((lo + hi) / 2) + Ti[:3, 3]
             size = max(float(np.linalg.norm(hi - lo)) / 2, 1.0)
             d["pts"] = [o, o + np.array([size, 0.0, 0.0]), o + np.array([0.0, size, 0.0])]
-        pts = d["pts"]
-        doc.follow_motion(iid, M, T0s, pts, turn=turn, iters=40)
+        doc.follow_motion(iid, M, T0s, d["pts"], turn=turn, iters=DRAG_ITERS, budget=DRAG_BUDGET_S)
         doc.notify()
 
     def _move_end(self, edit):

@@ -231,6 +231,25 @@ describe('a typed value', () => {
   })
 })
 
+describe('a tap on a handle (FS-78)', () => {
+  it('sends nothing: a press that never moved is no drag', async () => {
+    const r = rig('I2')
+    const posted: Record<string, unknown>[] = []
+    r.gizmo.setSender(makeDragSender(async (edit) => void posted.push(edit), () => {}, false))
+    const a = r.gizmo.current()!.axes[0]!
+    const at = { x: a.move!.x, y: a.move!.y, pressure: 1, pointerId: 1 }
+    expect(r.gizmo.press(at, 'touch')).toBe(true)
+    r.gizmo.release(at)
+    await new Promise((res) => setTimeout(res, 0))
+    expect(posted).toEqual([])
+    // and one that moved, however little, is sent whole
+    expect(r.gizmo.press(at, 'touch')).toBe(true)
+    r.gizmo.release({ ...at, x: at.x + 1 })
+    await new Promise((res) => setTimeout(res, 0))
+    expect(posted.map((e) => e['op'])).toEqual(['move_begin', 'move_end'])
+  })
+})
+
 describe('the drag sender', () => {
   it('sends only the latest move_to while one is in flight, then move_end after the last answer', async () => {
     const posted: Record<string, unknown>[] = []

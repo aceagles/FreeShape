@@ -116,7 +116,7 @@ def test_a_grabbed_point_goes_as_near_its_target_as_the_pin_allows(tmp_path):
         got = h.edit({"op": "move_begin", "instance": ARM, "point": {**point, "target": at(90, 2).tolist()}})
         T1 = np.array(got["placements"][ARM], float)        # the press carries the first goal and is answered
         # the point is on the line from the pin to the target, at its own radius: the arm turned a quarter
-        assert np.allclose(T1[:3, :3] @ grab + T1[:3, 3], at(90, 1), atol=1e-3)
+        assert np.allclose(T1[:3, :3] @ grab + T1[:3, 3], at(90, 1), atol=1e-2)
         # a target it can reach is reached
         got = h.edit({"op": "move_to", "point": {**point, "target": at(30, 1).tolist()}})
         T2 = np.array(got["placements"][ARM], float)

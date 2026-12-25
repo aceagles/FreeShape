@@ -5,10 +5,14 @@
 #
 #   sh scripts/web/e2e-hosted.sh        every slice that has an h<n>_ spec
 #   sh scripts/web/e2e-hosted.sh 0      only slice 0 (also H0 or h0)
+#   sh scripts/web/e2e-hosted.sh 0 2    slices 0 and 2, on one server
 #
-# A spec makes one browser context per person with asPerson (web/e2e/hosted.ts). scripts/web/e2e.sh runs only s<n>_
-# specs and does not know this script. The database is empty and the server is the only one: a spec makes the Documents
-# and people it needs. Exit 0 only if every slice run passed. Runs in the gate image with no network (the repo
+# scripts/web/e2e.sh runs this script for the h slices it is asked for or its shard holds (the CI gate reaches the h
+# specs that way), with FS_E2E_BUILT=1 (the client is built already: do not build it again) and, under --shard,
+# FS_E2E_OUTPUT=test-results/serve (slice h<n> writes its traces to that folder's h<n>, beside the other slices').
+#
+# A spec makes one browser context per person with asPerson (web/e2e/hosted.ts). The database is empty and the server
+# is the only one: a spec makes the Documents and people it needs. Exit 0 only if every slice run passed. Runs in the gate image with no network (the repo
 # mounted, web/node_modules installed on the runner). On exit, failure or interrupt it stops the browser, serve,
 # Postgres and weed and deletes their data; none is left behind.
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -17,7 +21,11 @@ only=""
 for arg in "$@"; do
   case "$arg" in
     -*) echo "unknown option $arg" >&2; exit 2 ;;
-    *) only=$(printf '%s' "$arg" | tr -d 'Hh') ;;
+    *)
+      n=$(printf '%s' "$arg" | tr -d 'Hh')
+      case "$n" in '' | *[!0-9]*) echo "unknown slice $arg" >&2; exit 2 ;; esac
+      only="$only $n"
+      ;;
   esac
 done
 
@@ -26,12 +34,12 @@ for f in "$ROOT"/web/e2e/h[0-9]*_*.spec.ts; do
   [ -e "$f" ] || continue
   n=$(basename "$f" | sed -n 's/^h\([0-9][0-9]*\)_.*/\1/p')
   [ -n "$n" ] || continue
-  [ -z "$only" ] || [ "$n" = "$only" ] || continue
+  case "$only" in '') ;; *" $n "* | *" $n") ;; *) continue ;; esac
   case " $slices " in *" $n "*) ;; *) slices="$slices $n" ;; esac
 done
 slices=$(printf '%s\n' $slices | sort -n | tr '\n' ' ')
 if [ -z "$slices" ]; then
-  echo "no spec web/e2e/h${only:-<n>}_*.spec.ts" >&2
+  echo "no spec web/e2e/h<n>_*.spec.ts for slice${only:- <n>}" >&2
   exit 2
 fi
 
@@ -78,15 +86,17 @@ if [ ! -d "$ROOT/web/node_modules" ]; then
   echo "web/node_modules is missing: run 'npm --prefix web ci' first" >&2
   exit 2
 fi
-echo "== building the client"
-log=$(mktemp) || exit 2
-if ! npm --prefix "$ROOT/web" run build >"$log" 2>&1; then
-  cat "$log" >&2
+if [ -z "${FS_E2E_BUILT:-}" ]; then
+  echo "== building the client"
+  log=$(mktemp) || exit 2
+  if ! npm --prefix "$ROOT/web" run build >"$log" 2>&1; then
+    cat "$log" >&2
+    rm -f "$log"
+    echo "client build failed" >&2
+    exit 1
+  fi
   rm -f "$log"
-  echo "client build failed" >&2
-  exit 1
 fi
-rm -f "$log"
 
 # Python: $FS_PYTHON if set; else the gate image's fs_py (OCP defaults to the 8.x venv); else python3.
 if [ -n "${FS_PYTHON:-}" ]; then
@@ -159,7 +169,10 @@ cd "$ROOT/web" || exit 2
 for n in $slices; do
   echo "== slice H$n under WebKit"
   # In the background and waited for, so an interrupt reaches the trap at once and cleanup can stop the browser.
-  npx playwright test --config playwright.hosted.config.ts --project=webkit "e2e/h${n}_" &
+  out=""
+  [ -z "${FS_E2E_OUTPUT:-}" ] || out="--output=$FS_E2E_OUTPUT/h$n"
+  # shellcheck disable=SC2086  # $out is empty or one word
+  npx playwright test --config playwright.hosted.config.ts --project=webkit $out "e2e/h${n}_" &
   PW_PID=$!
   if wait "$PW_PID"; then
     echo "WEB SMOKE H$n OK"

@@ -1,8 +1,8 @@
 import { defineConfig, devices } from '@playwright/test'
 import { modeState } from './e2e/support/mode.ts'
 
-// The specs that run against `python -m freeshape serve`: web/e2e/<key>_*.spec.ts, key s<n>, p<n>, h<n> or v<n> (scripts/web/e2e.sh sets
-// FS_BASE_URL to the server it started). WebKit gates, with a 1024 x 768 touch viewport; Chromium is an optional
+// The specs that run against `python -m freeshape serve`: web/e2e/<key>_*.spec.ts, key s<n>, p<n> or v<n> (scripts/web/e2e.sh sets
+// FS_BASE_URL to the server it started). The h<n> specs need `serve --hosted`: playwright.hosted.config.ts, scripts/web/e2e-hosted.sh. WebKit gates, with a 1024 x 768 touch viewport; Chromium is an optional
 // second pass (PW_CHROMIUM=1) that is reported and never gates. The static checks in e2e/static use playwright.config.ts.
 const baseURL = process.env.FS_BASE_URL ?? 'http://127.0.0.1:8765'
 // Desktop Safari reports a fine pointer with hover, which would open every page in Desktop mode: seed Tablet mode for the
@@ -11,7 +11,7 @@ const base = { viewport: { width: 1024, height: 768 }, hasTouch: true, storageSt
 
 export default defineConfig({
   testDir: 'e2e',
-  testMatch: /\/[sphv]\d+_[^/]*\.spec\.ts$/,
+  testMatch: /\/[spv]\d+_[^/]*\.spec\.ts$/,
   // The server holds one Document; specs share it, so they run one after another.
   fullyParallel: false,
   workers: 1,

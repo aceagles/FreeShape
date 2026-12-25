@@ -1470,8 +1470,9 @@ def _split_region_pieces(sk, ref, refs=()):
     if not ids or {c["id"] for c in curves} != ids or len(curves) == len(every):
         return None                      # a curve of the outline is gone, or no other curve could have cut it
     try:
-        regions, history, edges = K.sketch_regions(sk.plane, curves, with_history=True)
-        named = N.name_sketch(regions, history, edges, ref["sketch"])
+        joins = []
+        regions, history, edges = K.sketch_regions(sk.plane, curves, with_history=True, joins=joins)
+        named = N.name_sketch(regions, history, edges, ref["sketch"], joins)
         whole = [r for r in regions if _outline_curves(named.name_of(r)) == ids]
         picked = {q["name"] for q in refs if q.get("name") and q["sketch"] == ref["sketch"]
                   and q.get("loops", 1) == 1 and _outline_curves(q["name"]) == ids} | {ref["name"]}
@@ -1485,6 +1486,14 @@ def _split_region_pieces(sk, ref, refs=()):
     if not pieces or abs(area - want) > 1e-6 * max(want, 1.0):
         return None                      # the pieces do not cover it exactly: not the same region
     return pieces
+
+
+def _picked_twins(ref, refs):
+    """How many of `refs` (named, one loop, in ref's sketch) have the outline ref has: more than one when the
+    feature picked several regions the same curves bound (see `_split_region_pieces`)."""
+    ids = _outline_curves(ref["name"])
+    return sum(1 for q in refs if q.get("name") and q["sketch"] == ref["sketch"] and q.get("loops", 1) == 1
+               and _outline_curves(q["name"]) == ids)
 
 
 def _same_area(face, pieces):
@@ -1511,7 +1520,9 @@ def resolve_regions(state: ModelState, refs, fid=None, split=False):
     Where both 1 and 2 answer, they cover the same area unless a curve drawn since cut a piece out of the region
     while its outline still runs along every old curve (a notch): the tiling then still holds the notch, the
     containing outline does not. The tiling is used where they agree, the containing outline where they differ
-    (card 2 names the notch; tests/test_face_edge_names.py pins it).
+    (card 2 names the notch; tests/test_face_edge_names.py pins it). Regions the same curves bound are a case
+    apart: when the references pick more than one of them, the tiling answers for them all together, so its area
+    says nothing about one of them, and the outline match cannot tell them apart. The tiling is used.
     A legacy reference with no name falls back to the curve matching and then to the geometric `_region_score`
     matcher, and feature `fid` is flagged recovered."""
     out = []
@@ -1527,7 +1538,7 @@ def resolve_regions(state: ModelState, refs, fid=None, split=False):
                 continue
             pieces = _split_region_pieces(sk, r, refs) if split else None
             face = _outer_match(r, refs, pairs, sk.bb, guess=False)[0] if r.get("outer") else None
-            if pieces is not None and (face is None or _same_area(face, pieces)):
+            if pieces is not None and (face is None or _same_area(face, pieces) or _picked_twins(r, refs) > 1):
                 out += pieces
                 continue
             if face is None:
@@ -2674,10 +2685,11 @@ def run_sketch(state, f):
 def sketch_result(fid, plane, sk) -> SketchResult:
     """The SketchResult of the solved sketch `sk` on `plane`: its region faces, their signatures (with the ids of
     the sketch curves each one's outside runs along, and twins noted: upstream's region matching) and names."""
-    regions, history, edges = K.sketch_regions(plane, sk.curves(), with_history=True)
+    joins = []
+    regions, history, edges = K.sketch_regions(plane, sk.curves(), with_history=True, joins=joins)
     bb = K.bbox(K.compound(regions)) if regions else None
     try:
-        named = N.name_sketch(regions, history, edges, fid)
+        named = N.name_sketch(regions, history, edges, fid, joins)
         names = [named.name_of(r) for r in regions]
     except N.NamingError:
         named, names = None, [None] * len(regions)     # unnameable ids: references fall back to signatures

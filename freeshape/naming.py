@@ -615,7 +615,7 @@ def name_result(shape, history, sources, tag, op=OP_MAKER, stamp=True, roles=Non
 
 # --------------------------------------------------------------------------- sketch roots (§ 4)
 
-def name_sketch(regions, history, edges, tag) -> NamedShape:
+def name_sketch(regions, history, edges, tag, joins=None) -> NamedShape:
     """The names of a sketch's regions, their edges and their vertices.
 
     `regions`, `history` and `edges` are what `kernel.sketch_regions(..., with_history=True)` returns:
@@ -631,6 +631,12 @@ def name_sketch(regions, history, edges, tag) -> NamedShape:
     its outer wire, `;:L` -- the rule FreeCAD applies to a pad's faces, and why a hole in a region
     does not rename it. Only the regions are named; the unbounded pieces of the split plane are not
     part of the result, so their history entries are skipped (§ 3).
+
+    `joins` is what `kernel.sketch_regions(..., joins=[])` noted: (region, the face the Splitter made, the
+    join's history) for each region whose boundary pieces of one curve were joined afterwards (a circle's own
+    start point is not a corner). Such a region is a new face the Splitter's history does not reach. The names
+    are worked out on the faces the Splitter made, so they are the names the sketch had before regions were
+    joined and a reference saved then still resolves; `_joined_names` then moves them onto the joined shapes.
     """
     seeds = []
     for i, (eid, edge) in enumerate(edges, 1):
@@ -641,7 +647,61 @@ def name_sketch(regions, history, edges, tag) -> NamedShape:
         seeds.append(seed(edge, tag, OP_SKETCH, labels))
     if not regions:
         return NamedShape(None, {})
-    return name_result(K.compound(regions), history, seeds, tag, op=None)
+    if not joins:
+        return name_result(K.compound(regions), history, seeds, tag, op=None)
+    made = {id(joined): (first, hist) for joined, first, hist in joins}
+    firsts = [made[id(r)][0] if id(r) in made else r for r in regions]
+    return _joined_names(regions, name_result(K.compound(firsts), history, seeds, tag, op=None), joins)
+
+
+def _joined_names(regions, named, joins) -> NamedShape:
+    """The names of a sketch's regions after some were joined: `named` names the faces the Splitter made,
+    `joins` is [(joined region, the face it was made from, the join's history)].
+
+    A joined region has the name of the face it was made from: it is still the same region. The join rebuilds
+    every edge and vertex of the face, also those it does not join, and its history says which each came from.
+    A copy has the name of the element it copies. So an edge the region shares with its neighbour is in this map
+    twice under one name, once in each face, at the same place: one sketch edge, as it was before the join, and
+    what is built on either copy (the wall of an extrude) is named as it was. An edge joined from pieces has the
+    name of one piece, the first in sorting order that no other element has: the neighbour across a joined arc
+    holds its own joined edge along it, made from the same pieces. Whatever the history does not reach stays
+    unnamed."""
+    out = NamedShape(K.compound(regions), {})
+    used = set()
+    for key in out.el.keys():
+        name = named.name_of(out.el.shape(key))
+        if name:
+            out.names[key] = name
+            used.add(name)
+    for joined, first, hist in joins:
+        key, name = out.el.key(joined), named.name_of(first)
+        if key is None:
+            continue                                     # (a region dropped after the join: a letter's hole)
+        if name:
+            out.names[key] = name
+            used.add(name)
+        sources = {}                                     # key of a rebuilt edge or vertex -> the names it came from
+        for letter in (EDGE, VERTEX):
+            for _, k in named.el.keys(letter):
+                old = named.el.shape((letter, k))
+                old_name = named.names.get((letter, k))
+                if not old_name or not _within(first, old, letter):
+                    continue
+                for new in hist.Modified(old):
+                    nk = out.el.key(new)
+                    if nk is not None and nk not in out.names:
+                        sources.setdefault(nk, []).append(old_name)
+        for nk, names in sorted(sources.items()):
+            names = sorted(set(names))
+            free = [n for n in names if n not in used] if len(names) > 1 else names
+            out.names[nk] = (free or names)[0]
+            used.add(out.names[nk])
+    return out
+
+
+def _within(shape, sub, letter) -> bool:
+    """Is `sub` (an edge or a vertex) one of `shape`'s own?"""
+    return any(sub.IsSame(x) for x in (K.edges(shape) if letter == EDGE else K._sub_shapes(shape, K.TopAbs_VERTEX)))
 
 
 # --------------------------------------------------------------------------- split pieces (ported from upstream)

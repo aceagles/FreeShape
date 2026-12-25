@@ -1106,7 +1106,7 @@ def sketch_geometry(plane: Plane, sketch):
     return compound(shapes)
 
 
-def sketch_regions(plane: Plane, curves, with_history=False) -> list:
+def sketch_regions(plane: Plane, curves, with_history=False, joins=None) -> list:
     """Split the sketch plane by all sketch curves and return every bounded region as a face.
 
     This mirrors Onshape: overlapping profiles give separate, individually selectable regions.
@@ -1114,6 +1114,10 @@ def sketch_regions(plane: Plane, curves, with_history=False) -> list:
     with_history=True returns (regions, history, edges): the Splitter's BRepTools_History and the
     (curve id, edge) pairs it was given, which is what the history starts at. naming.name_sketch
     names the regions from those (docs/reference/element-naming.md § 4).
+
+    A region whose boundary pieces were joined (_join_split_edges) is a new face the Splitter's history does
+    not know. `joins`, a list, gets (the region, the face the Splitter made, the join's history) for each, so
+    that name_sketch can name it as the face it was made from.
     """
     pairs = make_sketch_edges(plane, curves, with_ids=True)
     edges_ = [e for _, e in pairs]
@@ -1149,7 +1153,7 @@ def sketch_regions(plane: Plane, curves, with_history=False) -> list:
         if any(abs(u - u0) < tol or abs(u - u1) < tol or abs(w - v0) < tol or abs(w - v1) < tol
                for u, w in (plane.to_local(v) for v in _vertices_np(f))):
             continue
-        regions.append(_join_split_edges(f))
+        regions.append(_join_split_edges(f, joins))
     glyphs = _text_glyph_faces(plane, curves)
     if glyphs:
         regions = [f for f in regions if not _is_letter_hole(f, glyphs)]
@@ -1205,10 +1209,11 @@ def outline_key(face) -> tuple:
             tuple(sorted(out)))
 
 
-def _join_split_edges(face):
+def _join_split_edges(face, joins=None):
     """A region with its boundary pieces of one curve joined where nothing else meets them — chiefly a circle's
     own start point, which isn't a corner: without this an extruded round wall is two faces with an edge between
-    them that Onshape doesn't have (and that a later boolean, merging them, makes "disappear", #90)."""
+    them that Onshape doesn't have (and that a later boolean, merging them, makes "disappear", #90).
+    `joins`, a list, gets (the joined face, `face`, the join's history) when the face was joined."""
     try:
         u = ShapeUpgrade_UnifySameDomain(face, True, False, False)
         u.Build()
@@ -1218,6 +1223,8 @@ def _join_split_edges(face):
             return face
         if abs(face_info(fs[0])["area"] - face_info(face)["area"]) > 1e-7 * max(face_info(face)["area"], 1.0):
             return face
+        if joins is not None:
+            joins.append((fs[0], face, u.History()))
         return fs[0]
     except Exception:
         return face

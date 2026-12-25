@@ -280,3 +280,67 @@ def test_unnameable_entity_id_falls_back_to_signatures(bad):
     _, sr = sketch_state(s)
     assert sr.regions and sr.region_names == [None] * len(sr.regions)
     assert "name" not in F.region_ref(sr, "F1", sr.regions[0])
+
+
+# --------------------------------------------------------------------------- regions across a circle's start point
+# Upstream joins a region's boundary pieces of one curve where nothing else meets them (kernel._join_split_edges:
+# a circle's own start point is not a corner). The joined region is a new face the Splitter's history does not
+# reach, so on the v3.4 merge it had no name, and the names of the other regions shifted. The names are the
+# fork's again (naming._joined_names): pinned here as browser-client ef78fd5 gives them.
+
+HALF_RIGHT = "c1;SKT;:HF1:4,E;:M;:L(c1;SKT;:HF1:4,E;:M;D1;:HF1:3,E|l4;SKT;:HF1:4,E);:HF1:33,F"
+HALF_LEFT = "c1;SKT;:HF1:4,E;:M;D2;:L(l4;SKT;:HF1:4,E);:HF1:14,F"
+
+
+def _disc_with_chord(doc, radius=10.0):
+    """A disc at the origin with a chord up the middle. The circle starts at (radius, 0), inside the right half's
+    arc. Returns the sketch feature's id."""
+    from conftest import sketch_feature
+
+    def build(s):
+        s.add_circle("origin", radius)
+        s.add_line(s.add_point(0, -radius), s.add_point(0, radius))
+    return sketch_feature(doc, build)
+
+
+def test_region_across_a_circles_start_point_keeps_the_forks_names():
+    doc = Document()
+    sid = _disc_with_chord(doc)
+    sr = doc.state.sketches[sid]
+    halves = {round(K.face_info(r)["c"][0] / abs(K.face_info(r)["c"][0])): (r, n)
+              for r, n in zip(sr.regions, sr.region_names)}
+    assert len(K.edges(halves[1][0])) == 2                   # joined: one arc and the chord, no edge at the start point
+    assert halves[1][1] == HALF_RIGHT and halves[-1][1] == HALF_LEFT
+    assert sr.named.unnamed() == []
+    arc = [e for e in K.edges(halves[1][0]) if K.edge_info(e)["type"] != 0]
+    assert len(arc) == 1 and "c1;SKT" in sr.named.name_of(arc[0])
+
+
+def test_extrude_of_a_region_across_a_circles_start_point_is_named_and_follows_edits():
+    from conftest import add, only_part, region_refs
+    from freeshape import naming as N
+    doc = Document()
+    sid = _disc_with_chord(doc)
+    refs = region_refs(doc, sid, lambda i: i["c"][0] > 0)
+    assert [r["name"] for r in refs] == [HALF_RIGHT]
+    ex = add(doc, "extrude", regions=refs, depth=5.0, op="new")
+    part = only_part(doc)
+    named = doc.state.named(part.id)
+    assert not doc.errors and not doc.state.recovered and named.unnamed() == []
+    faces = named.names_of(N.FACE)
+    assert len(faces) == 4                                   # two ends, the chord's wall and one round wall
+    assert "l4;SKT;:HF1:4,E;:G;XTR;:HF2:7,F" in faces         # the chord's wall, named from the chord as before
+    assert K.volume(part.shape) == pytest.approx(3.141592653589793 * 100 / 2 * 5, rel=1e-6)
+
+    f = doc.feature(sid)                                     # the circle grows: the same region, by the same name
+    s = Sketch.from_dict(f["params"]["sketch"])
+    cid = next(k for k, e in s.entities.items() if e["type"] == "circle")
+    s.entities[cid]["r"] = 12.0
+    chord = next(e for e in s.entities.values() if e["type"] == "line")
+    for pid in (chord["p1"], chord["p2"]):
+        s.points[pid][1] = 12.0 if s.points[pid][1] > 0 else -12.0
+    f = dict(f, params=dict(f["params"], sketch=s.to_dict()))
+    doc.replace_feature(f)
+    assert not doc.errors and ex["id"] not in doc.state.recovered
+    assert HALF_RIGHT in doc.state.sketches[sid].region_names
+    assert K.volume(only_part(doc).shape) == pytest.approx(3.141592653589793 * 144 / 2 * 5, rel=1e-6)

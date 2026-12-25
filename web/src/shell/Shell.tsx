@@ -66,6 +66,8 @@ import { dockKind, ShapeDock } from '../sketch/ShapeValuePanel'
 import { EditTools } from '../sketch/tools/edit'
 import { OffsetTools } from '../sketch/tools/offset'
 import { OffsetDock, OffsetHint } from '../sketch/OffsetPad'
+import { ExtendTools } from '../sketch/tools/extend'
+import { ExtendHint } from '../sketch/ExtendHint'
 import { constructionPressed, SketchStore } from '../sketch/store'
 import { ConstraintHint, ConstraintNote } from '../sketch/ConstraintNote'
 import { attachKeys, keymapFor } from '../input/keys'
@@ -290,6 +292,12 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     offset.attach()
     return () => offset.detach()
   }, [offset])
+  // Extend (I3.7): a line is lengthened at the end nearer the pen; its hint is all it shows
+  const [extend] = useState(() => new ExtendTools({ sketch: sketchStore, transport: store }))
+  useEffect(() => {
+    extend.attach()
+    return () => extend.detach()
+  }, [extend])
   // Mirror (I14.2), and the patterns after it: the copy tools collect picks, preview and send in one place
   const [copyDock] = useState(() => new CopyDock())
   const [copy] = useState(() => new CopyTools({ sketch: sketchStore, transport: store, openPanel: copyDock.open, closePanel: copyDock.close, variables: copyDock.variables }))
@@ -1423,6 +1431,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
                 {sketchHere && <DimensionHint tool={dimension} />}
                 {sketchHere && <EditHint tool={edit} />}
                 {sketchHere && <OffsetHint tool={offset} />}
+                {sketchHere && <ExtendHint tool={extend} />}
                 {sketchHere && <CopyHint tool={copy} />}
               </div>
             )}

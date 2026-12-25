@@ -4080,3 +4080,29 @@ shots.push(
   { name: 'sketch-offset-distance', mock: 'dialog', steps: (page) => offsetPicked(page, false), after: closeAllDiscard },
   { name: 'sketch-offset-both-sides', mock: 'dialog', steps: (page) => offsetPicked(page, true), after: closeAllDiscard },
 )
+
+/** Two lines, the horizontal one short of the vertical one, Extend on and the pen aimed near the horizontal line's right end (card I3.7). */
+async function extendAimed(page: Page): Promise<void> {
+  await openApp(page)
+  await openNewSketch(page, 'Top')
+  const strip = page.locator('.tool-strip')
+  const choose = async (name: RegExp) => {
+    await strip.getByRole('button', { name: /^Draw/ }).click()
+    await page.getByRole('menu', { name: 'Draw' }).getByRole('menuitem', { name }).click()
+  }
+  await choose(/^Line$/)
+  await place(page, await screenFor(page, 0, -10))
+  await place(page, await screenFor(page, 0, 10))
+  await page.keyboard.press('Escape')
+  await place(page, await screenFor(page, -30, 0))
+  await place(page, await screenFor(page, -12, 0))
+  await choose(/^Extend/)
+  const near = await screenFor(page, -15, 0)
+  await sendPointer(page, [
+    { phase: 'down', kind: 'pen', id: 10, ...near },
+    { phase: 'move', kind: 'pen', id: 10, ...near },
+  ])
+  await page.locator('g[data-preview="extend"]').waitFor({ state: 'attached' })
+}
+
+shots.push({ name: 'sketch-extend-aim', mock: 'dialog', steps: extendAimed, after: closeAllDiscard })

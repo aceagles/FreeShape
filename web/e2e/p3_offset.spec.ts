@@ -6,6 +6,7 @@ import { PEN, place, screenFor } from './support/draw.ts'
 import { sendPointer } from './support/pointer.ts'
 import { offsetHandleOf, openNewSketch, settledSketch } from './support/sketch.ts'
 
+// Browser Parity P3, card I3.7: Extend lengthens the end of a line nearer the pen to the next curve (see the last test).
 // Browser Parity P3, card I3.6: Offset in the sketch's Draw group. The pen picks a curve (Aim highlights its chain), the distance is
 // typed on the pad or dragged on the Drag handle, Both sides copies to either side, and Enter sends sketch.offset. A new sketch on
 // Top is drawn in and never committed, so the spec shares the served copy with the other p3 specs. Tablet mode (1024 x 768, touch).
@@ -138,5 +139,42 @@ test('the Drag handle moves the copy with the pen, Both sides copies to either s
   await expect(page.getByTestId('pad')).toBeVisible()
   await page.getByTestId('pad').getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(page.getByTestId('pad')).toHaveCount(0)
+  await page.getByTestId('sketch-cancel').click()
+})
+
+test('Extend: aiming near one end of a line marks that end, and the lift on it puts the end on the crossing line', async ({ page }) => {
+  const w = wire(page)
+  await openApp(page)
+  await openNewSketch(page, 'Top')
+
+  // a vertical line at u = 0 to reach, and a horizontal one from -30 to -12 that stops short of it
+  await choose(page, /^Line$/)
+  await place(page, await screenFor(page, 0, -10))
+  await place(page, await screenFor(page, 0, 10))
+  // Esc ends the chain, so the next point starts a line of its own
+  await page.keyboard.press('Escape')
+  await expect.poll(async () => (await settledSketch(page)).stats.lines).toBe(1)
+  await place(page, await screenFor(page, -30, 0))
+  await place(page, await screenFor(page, -12, 0))
+  await expect.poll(async () => (await settledSketch(page)).stats.lines).toBe(2)
+
+  await choose(page, /^Extend/)
+  await expect(page.getByTestId('extend-hint')).toBeVisible()
+  // the Aim near the right end marks the stretch next to it before the lift
+  const near = await screenFor(page, -15, 0)
+  await sendPointer(page, [down(near), move(near)])
+  await expect(page.locator('g[data-preview="extend"]')).toBeAttached()
+  await sendPointer(page, [up(near)])
+
+  await expect.poll(() => w.sent.find((m) => m['type'] === 'sketch.extend')).toEqual(expect.objectContaining({ type: 'sketch.extend', end: 'p2' }))
+  const made = () => [...w.got].reverse().find((m) => m['type'] === 'sketch.changed' && (m['made'] as Msg | undefined)?.['to'] !== undefined)?.['made'] as { to: [number, number]; from: [number, number] } | undefined
+  await expect.poll(() => made()?.to[0]).toBeCloseTo(0, 3)
+  expect(made()!.to[1]).toBeCloseTo(0, 3)
+  expect(made()!.from[0]).toBeCloseTo(-12, 3)
+  await expect(page.locator('g[data-preview="extend"]')).toHaveCount(0)
+
+  // the end now lies on the vertical line, so there is nothing further to reach: the server refuses and the tool says so
+  await place(page, await screenFor(page, -5, 0))
+  await expect(page.getByTestId('extend-hint')).toContainText(/nothing lies beyond/)
   await page.getByTestId('sketch-cancel').click()
 })

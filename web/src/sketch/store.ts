@@ -43,6 +43,8 @@ export interface SketchPointerTool {
 export type SketchPreview =
   | { kind: 'trim'; from: Uv; to: Uv }
   | { kind: 'edge'; points: readonly Uv[] }
+  /** Extend (I3.7): the stretch of a line next to the end that would move. */
+  | { kind: 'extend'; points: readonly Uv[] }
   | { kind: 'copies'; outlines: readonly (readonly Uv[])[] }
   /** Offset (I3.6): the chain a pick would offset (highlighted) and the copies it would make (dashed). */
   | { kind: 'offset'; chain: readonly (readonly Uv[])[]; copies: readonly (readonly Uv[])[] }

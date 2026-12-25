@@ -299,7 +299,7 @@ export class SketchMode {
   /** Select is the tool: no drawing tool and no Dimension is on, so an item can be dragged. */
   private get selecting(): boolean {
     const tool = this.store.getState().tool
-    return !this.draw.active && tool !== 'dimension' && tool !== 'offset' && !EDIT_TOOLS.has(tool) && !COPY_TOOLS.has(tool)
+    return !this.draw.active && tool !== 'dimension' && tool !== 'offset' && tool !== 'extend' && !EDIT_TOOLS.has(tool) && !COPY_TOOLS.has(tool)
   }
 
   /** The Offset tool's Drag handle on screen now: on the copy of the picked curve, up and to the right of it. */
@@ -429,7 +429,7 @@ export class SketchMode {
   /** The screen path of the tool's preview, for the layer. */
   private previewPath(
     p: SketchPreview | null,
-  ): { kind: 'trim' | 'edge'; pts: { x: number; y: number }[] } | { kind: 'copies'; lines: { x: number; y: number }[][] } | { kind: 'offset'; chain: { x: number; y: number }[][]; copies: { x: number; y: number }[][] } | null {
+  ): { kind: 'trim' | 'edge' | 'extend'; pts: { x: number; y: number }[] } | { kind: 'copies'; lines: { x: number; y: number }[][] } | { kind: 'offset'; chain: { x: number; y: number }[][]; copies: { x: number; y: number }[][] } | null {
     const f = this.store.getState().view?.frame
     if (!p || !f) return null
     const { view } = this.host

@@ -37,6 +37,12 @@ MAX_STEP_CONSTRAINTS = 64       # constraints one add message may attach
 MAX_EXPR = 200                  # characters of an expression a dimension or fillet may take
 MAX_IDS = 1000                  # ids one delete or construction message may name
 MAX_PATTERN_COUNT = 500         # instances one linear or circular pattern may make (the desktop has no limit)
+MAX_PATTERN_POINTS = 160        # copied points the patterns of a sketch may hold between them (copies x the points of
+#                                 what is copied; a pattern made here is refused past it, a sketch that has more opens
+#                                 as it is). Every
+#                                 one is a constraint the solver meets on each step and each drag move, and the cost
+#                                 climbs steeply: measured with one BLAS thread, 156 points make in 0.13 s and drag
+#                                 in under 0.1 s a move; 199 take 0.6 s and 4 s; 499 take 15 s and 100 s
 MAX_COORD = 1e9                 # largest absolute coordinate a pick may give (mm)
 
 SHAPES = {                      # shape -> number of picks, in the order the desktop's tool is clicked
@@ -587,6 +593,11 @@ class SketchSession:
         text = value if isinstance(value, str) else None
         v = self._number(value, "dimension.set.value", angle=(c["type"] == "angle"),
                          positive=(c["type"] != "angle")) if value is not None else None
+        if v is not None and c["type"] == "angle" and abs(math.sin(math.radians(v))) < 1e-9 \
+                and math.cos(math.radians(v)) > 0 and any(
+                    set(c["refs"]) == {line, pat.get("line2")} for line, pat in OPS.pattern_lines(self.sk).items()):
+            # the step of a circular pattern (the angle between its two lines): as when the pattern is made
+            raise SketchError("dimension.set.value: a pattern's step of 0 would put every copy on its original")
         out = {}
 
         def change():
@@ -732,12 +743,25 @@ class SketchSession:
             raise SketchError(f"count: must be a whole number from 2 to {MAX_PATTERN_COUNT}")
         return n
 
-    def _copy_room(self, ids, copies):
-        """Refuse, before anything is copied, a pattern whose copies would not fit MAX_ITEMS."""
+    def _copy_room(self, ids, copies, extra=0):
+        """Refuse, before anything is copied, a pattern whose copies (and the `extra` points and construction lines
+        of its own a live pattern adds) would not fit MAX_ITEMS, or would bring what the sketch's patterns hold
+        past MAX_PATTERN_POINTS points."""
         pts = {p for i in ids for p in self.sk.entity_points(i)}
-        if len(self.sk.points) + len(self.sk.entities) + copies * (len(ids) + len(pts)) > MAX_ITEMS:
+        if len(self.sk.points) + len(self.sk.entities) + copies * (len(ids) + len(pts)) + extra > MAX_ITEMS:
             raise SketchError(f"count: the copies would make the sketch hold more than {MAX_ITEMS} points and "
                               "entities")
+        # every pattern of the sketch is solved together, so what they hold between them is what counts
+        held = sum(1 for c in self.sk.constraints if c["type"] in ("pattern", "cpattern"))
+        if held + copies * len(pts) > MAX_PATTERN_POINTS:
+            raise SketchError(f"count: the patterns of a sketch hold at most {MAX_PATTERN_POINTS} copied points "
+                              f"between them, and {copies} copies of this selection would make it "
+                              f"{held + copies * len(pts)}; pattern fewer or simpler items")
+
+    @staticmethod
+    def _pattern_of(sk, new):
+        """The id of the live pattern (its first construction line) whose copies are `new`."""
+        return next(k for k, pat in OPS.pattern_lines(sk).items() if pat.get("copies") == new)
 
     def _copy_run(self, body, build):
         """Run `build(sk)` (which makes the copies on `sk` and returns the `made` dict) as one step, or, when
@@ -815,10 +839,14 @@ class SketchSession:
     def linear_pattern(self, body):
         """{"ids": [...], "line": the direction line, "at": [u, v] the tapped point (it picks the side of the line the
         copies go towards: sketch_ops.pattern_direction), "count"?: whole number or expression (default 3, 2 to
-        MAX_PATTERN_COUNT), "spacing"?: number or expression (default sketch_ops.pattern_spacing with `floor`;
-        zero and negative are accepted), "floor"?: number (default 0), "preview"?: bool}: count - 1 plain copies of
-        the entities, spacing apart along the direction (sketch_ops.linear_pattern), as one step. Returns made
-        {"entities", "count", "spacing", "direction": [du, dv]}; with preview {"made", "outlines"}."""
+        MAX_PATTERN_COUNT, and no more copied points than MAX_PATTERN_POINTS), "spacing"?: number or expression
+        (default sketch_ops.pattern_spacing with `floor`; negative goes the other way, zero is refused),
+        "floor"?: number (default 0), "preview"?: bool}: a live pattern of count - 1 copies, spacing apart along
+        the direction (sketch_ops.linear_pattern, as the desktop makes it), as one step: a construction line one
+        step long from the first entity's first point, kept parallel to `line`, its length dimensioned, and every
+        copied point held its number of steps along it from its original by a "pattern" constraint. Returns made
+        {"entities": the copies, "count", "spacing", "direction": [du, dv], "pattern": the construction line's
+        id}; with preview {"made", "outlines"}."""
         _only(body, {"ids", "line", "at", "count", "spacing", "floor", "preview"}, "linear_pattern")
         ids = self._copy_ids(body)
         line = self._copy_line(body, ids, "pattern along")
@@ -830,26 +858,48 @@ class SketchSession:
         d = OPS.pattern_direction(self.sk, ids, line, uv)
         spacing = self._number(body["spacing"], "spacing", positive=False) if "spacing" in body \
             else OPS.pattern_spacing(self.sk, ids, d, floor)
-        self._copy_room(ids, n - 1)
+        if abs(spacing) < 1e-9:
+            raise SketchError("spacing: must not be 0")
+        self._copy_room(ids, n - 1, extra=2)                  # the pattern line and its far end
         direction = [float(d[0]), float(d[1])]
-        return self._copy_run(body, lambda sk: {"entities": OPS.linear_pattern_plain(sk, ids, d, n, spacing),
-                                                "count": n, "spacing": float(spacing), "direction": direction})
+
+        def build(sk):
+            new = OPS.linear_pattern(sk, ids, d, n, spacing, along=line)
+            return {"entities": new, "count": n, "spacing": float(spacing), "direction": direction,
+                    "pattern": self._pattern_of(sk, new)}
+        return self._copy_run(body, build)
 
     def circular_pattern(self, body):
-        """{"ids": [...], "centre": [u, v] or {"at": [u, v], "point": id} (the point's position is used: a position,
-        not a link), "count"?: (default 6, 2 to MAX_PATTERN_COUNT), "angle"?: degrees, a number or expression
-        (default 360; zero and negative are accepted), "preview"?: bool}: count - 1 plain copies turned about the
-        centre (sketch_ops.circular_pattern: 360 divides by the count, any other angle by the count less one), as one
-        step. Returns made {"entities", "count", "angle", "centre": [u, v]}; with preview {"made", "outlines"}."""
+        """{"ids": [...], "centre": [u, v] or {"at": [u, v], "point": id} (the pattern turns about that point and
+        follows it; a bare position gets a point of its own there, or the point already there), "count"?: (default
+        6, 2 to MAX_PATTERN_COUNT, and no more copied points than MAX_PATTERN_POINTS), "angle"?: degrees, a number
+        or expression (default 360; negative is clockwise; an angle that would put every copy on its original is
+        refused), "preview"?: bool}: a live pattern of
+        count - 1 copies turned about the centre (sketch_ops.circular_pattern, as the desktop makes it: 360 divides
+        by the count, any other angle by the count less one), as one step: two construction lines from the centre,
+        one step apart, with an angle dimension between them, and every copied point held its number of steps round
+        from its original by a "cpattern" constraint. Returns made {"entities": the copies, "count", "angle",
+        "centre": [u, v], "pattern": the first construction line's id}; with preview {"made", "outlines"}."""
         _only(body, {"ids", "centre", "count", "angle", "preview"}, "circular_pattern")
         ids = self._copy_ids(body)
         uv, pid = self._parse_pick(body.get("centre"), "centre")
         centre = [float(v) for v in self.sk.P(pid)] if pid is not None else uv
         n = self._copy_count(body, 6)
         angle = self._number(body.get("angle", 360.0), "angle", angle=True, positive=False)
-        self._copy_room(ids, n - 1)
-        return self._copy_run(body, lambda sk: {"entities": OPS.circular_pattern_plain(sk, ids, centre, n, angle),
-                                                "count": n, "angle": float(angle), "centre": centre})
+        full = abs(abs(angle) - 360) < 1e-9
+        step = math.radians(angle) / (n if full else n - 1)
+        if abs(math.sin(step)) < 1e-9 and math.cos(step) > 0:
+            raise SketchError("angle: the copies would all lie on top of each other, use a different angle")
+        pts = [q for i in ids for q in self.sk.entity_points(i)]
+        if all(float(np.linalg.norm(self.sk.P(q) - np.asarray(centre, float))) <= 1e-6 for q in pts):
+            raise SketchError("centre: pick a centre away from the entities to pattern")
+        self._copy_room(ids, n - 1, extra=4)                  # two construction lines, the centre, one far end
+
+        def build(sk):
+            new = OPS.circular_pattern(sk, ids, centre, n, angle, centre_point=pid)
+            return {"entities": new, "count": n, "angle": float(angle), "centre": centre,
+                    "pattern": self._pattern_of(sk, new)}
+        return self._copy_run(body, build)
 
     # ------------------------------------------------------------------ undo
     def undo(self):

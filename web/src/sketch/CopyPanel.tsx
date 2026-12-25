@@ -136,6 +136,16 @@ function PanelRows({ tool, panel, variables }: { tool: CopyTools; panel: Pattern
     el?.focus()
     el?.select()
   }, [desktop, picked])
+  // Desktop mode: the server's opening spacing can arrive after Enter in Instances has put the focus on an empty Spacing
+  // (a preview goes through the sketch solver). It is selected there, as it is when it arrives first, so the spacing typed
+  // next replaces it and is not added to its end. A field already being typed in shows its own text and is left alone.
+  const second = panel.second.text
+  const secondWasEmpty = useRef(second.trim() === '')
+  useEffect(() => {
+    const el = field('second')
+    if (desktop && secondWasEmpty.current && second.trim() !== '' && el !== null && document.activeElement === el && el.value === second) el.select()
+    secondWasEmpty.current = second.trim() === ''
+  }, [desktop, second])
   const keysOf = (key: PatternRowKey): RowKeys => ({
     // the desktop's keystrokes: count, Enter, spacing, Enter
     onEnter: () => {

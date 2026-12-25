@@ -47,6 +47,20 @@ describe('drawing a session sketch', () => {
     expect(d.glyphs.map((g) => g.type).sort()).toEqual(['horizontal', 'vertical'])
   })
 
+  it('puts no glyph on the ties of a live pattern (one per copied point), only on its other constraints', () => {
+    // a live circular pattern as the server makes it (freeshape/sketch_ops.py circular_pattern): two construction lines
+    // from the centre with an equal and an angle between them, and a cpattern per copied point; a linear one has `pattern`
+    const live = rectAndCircle()
+    live.constraints.push(
+      { id: 'k4', type: 'equal', refs: ['e1', 'e3'] },
+      { id: 'k5', type: 'cpattern', refs: ['p1', 'p3', 'e6', 'e1'] },
+      { id: 'k6', type: 'pattern', refs: ['p2', 'p4', 'e6'] },
+    )
+    const drawn = drawSketch(live, statusOf(live))
+    expect(drawn.glyphs.map((g) => g.type).sort()).toEqual(['equal', 'horizontal', 'vertical'])
+    expect(drawn.dims).toHaveLength(1)
+  })
+
   it('formats dimension values without trailing zeros', () => {
     expect(formatValue(60)).toBe('60')
     expect(formatValue(12.5)).toBe('12.5')

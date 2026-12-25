@@ -17,8 +17,8 @@ import { readViewport, viewCanvas } from './support/viewport.ts'
 // second a Mirror about the line, and the pair a linear pattern along the right side of the plate (2 at 40, downwards). Done,
 // and the plate is extruded 5 mm: the volume the kernel measures is the smoke's, (80 x 60 - 6 pi 3^2 - 4 pi 2^2) x 5
 // (scripts/smoke/sw14_sketch_copies.py makes the same sketch with the same numbers through the served messages and through the
-// desktop's functions). The sketch is then reopened and the source of the mirrored pair dragged: its image moves with it
-// and the circles of the patterns stay. Nothing is waited on but state (expect.poll and locators).
+// desktop's functions). The sketch is then reopened and the source of the mirrored pair dragged: its image moves with it,
+// the linear pattern's copies of the pair follow (the patterns are live, FS-78), and the ring of the circular pattern stays. Nothing is waited on but state (expect.poll and locators).
 //
 // Pixels are not millimetres: the circles are dimensioned (a circle drawn by two taps is only as exact as the pixels), and what
 // the sketch holds of the copies is asserted as relations (the image across the line, 40 apart, the same radius) and not as
@@ -481,9 +481,11 @@ async function run(page: Page, io: Io, name: string): Promise<void> {
   expect(Math.abs(off(after).mid)).toBeLessThan(1e-4)
   expect(Math.abs(off(after).square)).toBeLessThan(1e-4)
   expect(Math.hypot(after.points[img]![0] - before.points[img]![0], after.points[img]![1] - before.points[img]![1])).toBeGreaterThan(1)
-  for (const p of [lo, lo2]) {
-    expect(w.sketch().points[p]![0]).toBeCloseTo(before.points[p]![0], 9)
-    expect(w.sketch().points[p]![1]).toBeCloseTo(before.points[p]![1], 9)
+  // the linear pattern is live (FS-78): its copies of the pair went with their originals, still 40 down the plate's side
+  for (const [orig, copy] of [[src, lo], [img, lo2]] as const) {
+    expect(Math.hypot(after.points[copy]![0] - before.points[copy]![0], after.points[copy]![1] - before.points[copy]![1])).toBeGreaterThan(1)
+    expect(after.points[copy]![0]).toBeCloseTo(after.points[orig]![0], 6)
+    expect(after.points[copy]![1]).toBeCloseTo(after.points[orig]![1] - 40, 6)
   }
   for (const [eid, e] of w.circles()) {
     if (e.r === 3) {

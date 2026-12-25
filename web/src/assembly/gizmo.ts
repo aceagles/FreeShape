@@ -237,15 +237,19 @@ const add = (a: V3, b: V3, k = 1): V3 => [a[0] + b[0] * k, a[1] + b[1] * k, a[2]
 /** `v` less its part along the unit vector `d`. */
 const across = (v: V3, d: V3): V3 => add(v, d, -dot(v, d))
 
+/** How far (mm) a part's middle must lie from a turn's axis for the handle to go on that side of the circle. */
+export const GRIP_OFF_AXIS = 0.25
+
 /**
  * The handles of an instance placed at `T` whose middle is `local` (its own coordinates). With no `free`: three arrows and
  * three rings on its own axes, at its middle. With `free` (what its mates leave it, FS-78): one direction for each motion
  * left, a turn on its own axis in the world, a slide along its own way; a slide along an axis it also turns on shares that
- * direction. Each takes the name and colour of the instance's axis it lies nearest. At most three are shown.
+ * direction. Each takes the name and colour of the instance's axis it lies nearest. More than three: its own axes, as with no `free`.
  */
 export function frameOf(T: readonly (readonly number[])[], local: V3 = [0, 0, 0], free?: InstanceFree | null): GizmoFrame {
   const pose = poseOf(T, local)
-  if (!free) return { o: pose.o, free: false, held: false, slots: ([0, 1, 2] as const).map((k) => ({ axis: k, dir: pose.axes[k], at: pose.o, move: true, turn: true, grip: null })) }
+  const own = (): GizmoFrame => ({ o: pose.o, free: false, held: false, slots: ([0, 1, 2] as const).map((k) => ({ axis: k, dir: pose.axes[k], at: pose.o, move: true, turn: true, grip: null })) })
+  if (!free) return own()
   const found: { dir: V3; at: V3 | null; move: boolean; turn: boolean }[] = free.turn.map((t) => ({ dir: norm(t.axis), at: t.origin, move: false, turn: true }))
   for (const s of free.slide) {
     const d = norm(s.axis)
@@ -253,19 +257,23 @@ export function frameOf(T: readonly (readonly number[])[], local: V3 = [0, 0, 0]
     if (shared) shared.move = true
     else found.push({ dir: d, at: null, move: true, turn: false })
   }
+  // more motions than there are axis names to show them under (a parallel mate leaves four): nearly nothing is held,
+  // so the six handles on its own axes say more than any three of these would
+  if (found.length > 3) return own()
   const o = found.find((e) => e.at !== null)?.at ?? pose.o
   const taken = new Set<number>()
-  const slots: GizmoSlot[] = found.slice(0, 3).map((e) => {
+  const slots: GizmoSlot[] = found.map((e) => {
     const k = ([0, 1, 2] as const).filter((i) => !taken.has(i)).sort((i, j) => Math.abs(dot(e.dir, pose.axes[j])) - Math.abs(dot(e.dir, pose.axes[i])))[0]!
     taken.add(k)
     const at = e.at ?? o
     let grip: V3 | null = null
     if (e.turn) {
       // the handle sits on the circle on the side of the part's middle; a part whose middle is on the axis has none, so
-      // the handle goes along the axis of the part that lies most across the turn's
+      // the handle goes along the axis of the part that lies most across the turn's. "On the axis" is to GRIP_OFF_AXIS:
+      // the axis point comes from the server's exact box and the middle from the mesh's, which differ a little
       const out = across(add(pose.o, at, -1), e.dir)
       const flat = ([0, 1, 2] as const).map((i) => across(pose.axes[i], e.dir)).sort((a, b) => Math.hypot(...b) - Math.hypot(...a))[0]!
-      grip = norm(Math.hypot(...out) > 1e-6 ? out : flat)
+      grip = norm(Math.hypot(...out) > GRIP_OFF_AXIS ? out : flat)
     }
     return { axis: k, dir: e.dir, at, move: e.move, turn: e.turn, grip }
   })
@@ -619,6 +627,8 @@ export class GizmoController implements HandleHandler {
     const inst = this.target()
     const last = this.last
     if (!inst || !last || last.instance !== inst.id || !this.sender) return
+    // a handle still held: that drag ends first, so its edits and this one's go to the server one drag after the other
+    if (this.drag) this.finish()
     const slot = this.frame(inst).slots.find((x) => x.axis === last.handle.axis)
     if (!slot) return
     const diff = total - last.value

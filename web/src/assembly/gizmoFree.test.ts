@@ -5,7 +5,7 @@ import { SelectionStore } from '../selection/store'
 import { STANDARD_VIEWS, ViewCamera } from '../viewport/camera'
 import { decodeOutputs, isAssembly } from '../wire'
 import type { AssemblyOutputs, InstanceFree } from '../wire'
-import { GizmoController, SWEEP_PX, centreOf, frameOf, hitHandle, layoutFrame, layoutOf, rotationMotion, translationMotion, travelOf } from './gizmo'
+import { GRIP_OFF_AXIS, GizmoController, SWEEP_PX, centreOf, frameOf, hitHandle, layoutFrame, layoutOf, rotationMotion, translationMotion, travelOf } from './gizmo'
 import type { DragSender, GizmoShape, LiveDrag } from './gizmo'
 import { instanceItem } from './select'
 
@@ -180,6 +180,53 @@ describe('the handles of an instance, by what its mates leave it (FS-78)', () =>
     const g1 = after.slots[0]!.grip!
     expect(Math.atan2(g0[0] * g1[1] - g0[1] * g1[0], g0[0] * g1[0] + g0[1] * g1[1])).toBeCloseTo(1, 6)
     expect(layoutFrame(r.view, after).origin).toEqual(layoutFrame(r.view, before).origin)
+  })
+})
+
+describe('review of the free-motion gizmo (FS-78)', () => {
+  it('more than three free motions: the six handles on its own axes, none dropped', () => {
+    const four: InstanceFree = { turn: [{ axis: Z, origin: [15, 20, 13] }], slide: [{ axis: [1, 0, 0] }, { axis: [0, 1, 0] }, { axis: Z }, { axis: [0.6, 0.8, 0] }] }
+    const f = frameOf(hinge(null).instances[1]!.T, [25, 66, 3], four)
+    expect(f.free).toBe(false)
+    expect(f.slots.map((x) => [x.move, x.turn])).toEqual([[true, true], [true, true], [true, true]])
+    // exactly three (a planar mate: two slides and a turn) are all shown
+    const three: InstanceFree = { turn: [{ axis: Z, origin: [15, 20, 13] }], slide: [{ axis: [1, 0, 0] }, { axis: [0, 1, 0] }] }
+    expect(frameOf(hinge(null).instances[1]!.T, [25, 66, 3], three).slots).toHaveLength(3)
+  })
+
+  it('a middle within mesh error of the axis counts as on it: the handle does not jump sides', () => {
+    const T = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+    const on = frameOf(T, [15, 20, 13], REVOLUTE).slots[0]!.grip!
+    for (const off of [[0.01, -0.02, 0], [-0.03, 0.01, 0], [0, GRIP_OFF_AXIS * 0.9, 0]] as const) {
+      const g = frameOf(T, [15 + off[0], 20 + off[1], 13], REVOLUTE).slots[0]!.grip!
+      expect(g[0] * on[0] + g[1] * on[1] + g[2] * on[2]).toBeCloseTo(1, 9)
+    }
+    // well off the axis the handle is on the middle's side
+    const far = frameOf(T, [15, 60, 13], REVOLUTE).slots[0]!.grip!
+    expect(far[1]).toBeCloseTo(1, 9)
+  })
+
+  it('a value typed while a handle is still held ends that drag before starting its own', () => {
+    const outputs = hinge(REVOLUTE)
+    const view = new ViewCamera()
+    view.resize(800, 600)
+    view.setBack(STANDARD_VIEWS.top)
+    view.scale = 0.5
+    view.target.set(0, 0, 0)
+    const selection = new SelectionStore()
+    const inst = outputs.instances.find((i) => i.id === 'I2')!
+    selection.set([instanceItem(inst.id, inst.part)])
+    const calls: string[] = []
+    const sender: DragSender = { disabled: false, begin: () => void calls.push('begin'), move: () => void calls.push('move'), end: async () => void calls.push('end'), listen: () => {} }
+    let shape: GizmoShape | null = null
+    const gizmo = new GizmoController(view, selection, (s) => (shape = s), null)
+    gizmo.setSender(sender)
+    gizmo.setOutputs(outputs)
+    const a = shape!.axes.find((x) => x.turn)!
+    gizmo.press(pt(a.turn!), 'touch')
+    gizmo.move(pt({ x: a.turn!.x + 9, y: a.turn!.y + 9 }))
+    void gizmo.typed(30)
+    expect(calls).toEqual(['begin', 'move', 'end', 'begin', 'move', 'end'])
   })
 })
 

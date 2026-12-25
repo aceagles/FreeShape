@@ -14,6 +14,8 @@ import itertools
 import json
 import os
 import re
+import sys
+import traceback
 from concurrent.futures import Future
 from types import SimpleNamespace
 
@@ -108,6 +110,8 @@ def put_blobs(sink, blobs, tab):
     for b in blobs.values():
         sink.put(b)
 
+
+_FREEDOMS_FAILED: set = set()      # causes instance_freedoms failed for, already logged
 
 class _Collect:
     """A blob sink that keeps what is put into it ({key: bytes})."""
@@ -1193,14 +1197,37 @@ class AssemblyTab(_ConsumerTab):
                                             kind=str(end.get("kind", "connector"))))
         return out
 
+    def _freedoms(self):
+        """AssemblyDoc.instance_freedoms for the outputs, worked out once per state of the Assembly it depends on
+        (placements, fixed and suppressed, mates, Relations, Groups, conflicts) and never during a drag: every
+        move_to builds the outputs several times, and the Drag handle in use keeps the axis it was pressed on, so
+        until move_end the outputs carry the freedoms as they were at the press."""
+        doc = self.doc
+        cached = getattr(self, "_free_cache", None)
+        if cached is not None and getattr(self, "_drag", None) is not None:
+            return cached[1]
+        key = json.dumps([[(i["id"], i["T"], bool(i.get("fixed")), bool(i.get("suppressed")), id(doc.parts.get(i["id"])))
+                           for i in doc.instances],
+                          doc.mates, doc.relations, doc.groups, sorted(doc._conflicts)],
+                         sort_keys=True, default=str)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        try:
+            value = doc.instance_freedoms()
+        except Exception as e:                               # noqa: BLE001  (the handles fall back to the part's axes)
+            value, cause = {}, f"{type(e).__name__}: {e}"
+            if cause not in _FREEDOMS_FAILED:                # said once per cause: every outputs build would repeat it
+                _FREEDOMS_FAILED.add(cause)
+                print(f"[engine] instance_freedoms failed, Drag handles fall back to the part's axes: {cause}\n"
+                      f"{traceback.format_exc()}", file=sys.stderr, flush=True)
+        self._free_cache = (key, value)
+        return value
+
     def outputs(self):
         self.sync()
         doc, enc = self.doc, self.engine.encoder
         parts, instances, mates = {}, [], []
-        try:
-            freedoms = doc.instance_freedoms()
-        except Exception:                                    # noqa: BLE001  (the handles fall back to the part's axes)
-            freedoms = {}
+        freedoms = self._freedoms()
         for inst in doc.instances:
             p = doc.parts.get(inst["id"])
             key = None

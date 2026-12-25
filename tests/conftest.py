@@ -40,27 +40,36 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 _AUTOSAVE = tempfile.mkdtemp(prefix="freeshape-test-autosave-")
 os.environ["FREESHAPE_AUTOSAVE_DIR"] = _AUTOSAVE
 os.environ["FREESHAPE_NO_RECOVERY"] = "1"
-os.environ.setdefault("FREESHAPE_NO_PLUGINS", "1")
+# (FREESHAPE_NO_PLUGINS is set in pytest_configure, not here: a smoke that imports this file for its helpers and
+# installs a plugin, scripts/smoke/su1_upstream_v2.py step 9, must still have its plugins loaded)
 os.environ["FREESHAPE_NO_UPDATE_CHECK"] = "1"
 os.environ["FREESHAPE_DEFAULT_TOOLBARS"] = "1"        # the toolbars as they come, whatever order yours are in
 
 # FreeShape's own settings (QSettings("FreeShape", "FreeShape"), the Windows registry) aren't touched by tests either:
-# while they run, it reads and writes a settings file of its own here
-from PySide6 import QtCore as _QtCore  # noqa: E402
-
+# while they run, it reads and writes a settings file of its own here.
+#
+# This is done from pytest_configure, before any test module is imported, and NOT when this file is imported: the
+# headless smokes (scripts/smoke/s0_headless.py) import this file for its helpers and assert that no Qt was loaded.
+# Importing conftest must not import PySide6 (tests/test_goldens_frozen.py pins it).
 _SETTINGS = os.path.join(tempfile.mkdtemp(prefix="freeshape-test-settings-"), "settings.ini")
-_RealQSettings = _QtCore.QSettings
 
 
-class _TestSettings(_RealQSettings):
-    def __init__(self, *args, **kwargs):
-        if len(args) == 2 and all(isinstance(a, str) for a in args) and not kwargs:
-            super().__init__(_SETTINGS, _RealQSettings.IniFormat)
-        else:
-            super().__init__(*args, **kwargs)
+def _isolate_qsettings():
+    from PySide6 import QtCore
+    real = QtCore.QSettings
+    if getattr(real, "_freeshape_test_settings", False):
+        return
 
+    class _TestSettings(real):
+        _freeshape_test_settings = True
 
-_QtCore.QSettings = _TestSettings
+        def __init__(self, *args, **kwargs):
+            if len(args) == 2 and all(isinstance(a, str) for a in args) and not kwargs:
+                super().__init__(_SETTINGS, real.IniFormat)
+            else:
+                super().__init__(*args, **kwargs)
+
+    QtCore.QSettings = _TestSettings
 
 from OCP.Bnd import Bnd_Box  # noqa: E402
 from OCP.BRepBndLib import BRepBndLib  # noqa: E402
@@ -290,6 +299,8 @@ def pytest_addoption(parser):
 
 
 def pytest_configure(config):
+    os.environ.setdefault("FREESHAPE_NO_PLUGINS", "1")      # your own installed plugins stay out of the tests
+    _isolate_qsettings()
     gui_gc.install()            # as the app does: cyclic garbage (Qt widgets among it) is freed on this thread only
     _UPDATE["on"] = bool(config.getoption("--update-golden"))
     _REPORT["path"] = config.getoption("--golden-diff-report")
@@ -492,7 +503,8 @@ __all__ = [n for n in dir() if not n.startswith("_")]
 @pytest.fixture(autouse=True)
 def _no_remembered_sizes():
     """Each test starts from the defaults: no fillet / chamfer size remembered from another test (#164)."""
-    s = _TestSettings("FreeShape", "FreeShape")
+    from PySide6 import QtCore
+    s = QtCore.QSettings("FreeShape", "FreeShape")              # (the test settings file: _isolate_qsettings)
     s.remove("last")
     from freeshape.ui import sketcher as _sk
     getattr(_sk.Sketcher, "LAST_SIZES", {}).clear()

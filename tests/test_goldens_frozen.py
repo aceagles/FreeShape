@@ -128,3 +128,28 @@ def test_named_exception_needs_the_old_text_at_the_base():
     base = _topo_base()
     base["chamfer_suppressed_boss"]["errors"] = ["Some other base message"]
     assert compare_entries("toponaming.json", base, _topo_current(), REKEY)[0] == ["/chamfer_suppressed_boss/errors[0]"]
+
+
+def test_importing_conftest_loads_no_qt_and_leaves_plugins_on():
+    """The headless smokes import tests/conftest.py for its helpers and assert no Qt was loaded
+    (scripts/smoke/s0_headless.py). Upstream's test-wide QSettings isolation is applied from pytest_configure
+    for that reason, not at import."""
+    import subprocess
+    here = os.path.dirname(os.path.abspath(__file__))
+    code = ("import os, sys; sys.path.insert(0, %r); import conftest; "
+            "print('QT', sorted(m for m in sys.modules if m.split('.')[0] in ('PySide6', 'shiboken6'))); "
+            "print('NO_PLUGINS', os.environ.get('FREESHAPE_NO_PLUGINS'))" % here)
+    env = {k: v for k, v in os.environ.items() if k != "FREESHAPE_NO_PLUGINS"}
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, env=env)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert "QT []" in out.stdout, out.stdout[-500:]
+    # nor does it switch plugins off: scripts/smoke/su1_upstream_v2.py installs one after importing conftest
+    assert "NO_PLUGINS None" in out.stdout, out.stdout[-500:]
+    assert os.environ.get("FREESHAPE_NO_PLUGINS") == "1"            # while under pytest they are off
+
+
+def test_qsettings_are_isolated_while_tests_run():
+    from PySide6 import QtCore
+    import conftest
+    s = QtCore.QSettings("FreeShape", "FreeShape")
+    assert os.path.abspath(s.fileName()) == os.path.abspath(conftest._SETTINGS)

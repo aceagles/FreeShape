@@ -24,6 +24,15 @@ interface Sent {
   T?: number[][]
 }
 
+/**
+ * A ring's drag is measured from where the pointer leaves a tap's reach of the press (FS-78). Leaving it straight out
+ * from the ring's centre keeps the angle the press had, so the turn that follows is counted from the press's angle.
+ */
+function leave(gizmo: GizmoController, p: { x: number; y: number; pressure: number; pointerId: number }, centre: { x: number; y: number }): void {
+  const d = Math.hypot(p.x - centre.x, p.y - centre.y)
+  gizmo.move({ ...p, x: p.x + ((p.x - centre.x) / d) * (TAP_SLOP + 1), y: p.y + ((p.y - centre.y) / d) * (TAP_SLOP + 1) })
+}
+
 function rig(select: string) {
   const outputs = hinge()
   const view = new ViewCamera()
@@ -35,11 +44,17 @@ function rig(select: string) {
   const inst = outputs.instances.find((i) => i.id === select)!
   selection.set([instanceItem(inst.id, inst.part)])
   const sent: Sent[] = []
+  let typed: number | null = null
   const sender: DragSender = {
     disabled: false,
     begin: (instance) => void sent.push({ op: 'move_begin', instance }),
-    move: (T) => void sent.push({ op: 'move_to', T }),
+    move: (T, how) => {
+      typed = how?.amount?.value ?? null
+      sent.push({ op: 'move_to', T, ...(how?.amount ? { amount: how.amount } : {}) })
+    },
     end: async () => void sent.push({ op: 'move_end' }),
+    // (this stand-in for the server lets every typed amount through whole)
+    travel: () => typed,
     listen: () => {},
   }
   let shape: GizmoShape | null = null
@@ -64,7 +79,7 @@ describe('the gizmo of an Assembly instance', () => {
 
   it('shows none when no sender is allowed (a read-only Document)', () => {
     const r = rig('I2')
-    r.gizmo.setSender({ disabled: true, begin() {}, move() {}, async end() {}, listen() {} })
+    r.gizmo.setSender({ disabled: true, begin() {}, move() {}, async end() {}, travel: () => null, listen() {} })
     expect(r.shape()).toBeNull()
   })
 })
@@ -93,7 +108,8 @@ describe('dragging the X arrow handle', () => {
     const from = x.move!
     const fire = (t: string, p: { x: number; y: number }) =>
       canvas.dispatchEvent(new PointerEvent(t, { bubbles: true, cancelable: true, pointerId: 7, pointerType: type, button: 0, clientX: p.x, clientY: p.y }))
-    fire('pointerdown', from)
+    // (pressed a tap's reach short of where the drag is counted from: a handle's drag is measured from where the pointer leaves that reach)
+    fire('pointerdown', { x: from.x - x.dir!.x * 10, y: from.y - x.dir!.y * 10 })
     for (let k = 1; k <= 4; k++) fire('pointermove', { x: from.x + x.dir!.x * 10 * k, y: from.y + x.dir!.y * 10 * k })
     fire('pointerup', { x: from.x + x.dir!.x * 40, y: from.y + x.dir!.y * 40 })
     expect(r.sent[0]).toEqual({ op: 'move_begin', instance: 'I2' })
@@ -142,6 +158,7 @@ describe('turning by a ring', () => {
     // swing the finger a quarter turn about the origin
     const dx = p.x - s.origin.x
     const dy = p.y - s.origin.y
+    leave(r.gizmo, p, s.origin)
     r.gizmo.release({ ...p, x: s.origin.x - dy, y: s.origin.y + dx })
     const moves = r.sent.filter((m) => m.op === 'move_to')
     const T = moves.at(-1)!.T!
@@ -164,6 +181,7 @@ describe('turning a ring past half a turn', () => {
       expect(r.gizmo.press(p, 'touch')).toBe(true)
       const dx = p.x - s.origin.x
       const dy = p.y - s.origin.y
+      leave(r.gizmo, p, s.origin)
       const values: number[] = []
       // a turn and a half about the gizmo's origin, in 30 degree steps
       for (let k = 1; k <= 18; k++) {
@@ -187,6 +205,7 @@ describe('turning a ring past half a turn', () => {
     r.gizmo.press(p, 'touch')
     const dx = p.x - s.origin.x
     const dy = p.y - s.origin.y
+    leave(r.gizmo, p, s.origin)
     for (let k = 1; k <= 9; k++) {
       const a = (k * Math.PI) / 6
       r.gizmo.move({ ...p, x: s.origin.x + dx * Math.cos(a) - dy * Math.sin(a), y: s.origin.y + dx * Math.sin(a) + dy * Math.cos(a) })
@@ -264,19 +283,83 @@ describe('a tap on a handle (FS-78)', () => {
     expect(posted.map((e) => e['op'])).toEqual(['move_begin', 'move_to', 'move_end'])
   })
 
-  it('a typed value is marked exact, so the server solves it to the end in its one move', async () => {
+  it('a typed value goes to the server as the amount it is, and the readout is what the server says was done', async () => {
     const r = rig('I2')
     const posted: Record<string, unknown>[] = []
-    r.gizmo.setSender(makeDragSender(async (edit) => void posted.push(edit), () => {}, false))
-    const ring = r.gizmo.current()!.axes.find((a) => a.turn)!
+    // the server as a hinge with a limit 200 degrees on: it reports how much of each typed turn it let through
+    let room = 200
+    const post = async (edit: Record<string, unknown>) => {
+      posted.push(edit)
+      const turn = edit['turn'] as { angle: number } | undefined
+      if (!turn) return {}
+      const went = Math.max(Math.min(turn.angle, room), room - 200)
+      room -= went
+      return { travel: went }
+    }
+    r.gizmo.setSender(makeDragSender(post, () => {}, false))
+    const s = r.gizmo.current()!
+    const ring = s.axes.find((a) => a.turn)!
     const at = { x: ring.turn!.x, y: ring.turn!.y, pressure: 1, pointerId: 1 }
     r.gizmo.press(at, 'touch')
-    r.gizmo.release({ ...at, x: at.x + 30, y: at.y + 30 })
+    leave(r.gizmo, at, s.origin)
+    r.gizmo.release({ ...at, x: at.x + (at.x - s.origin.x) * 0.2, y: at.y + (at.y - s.origin.y) * 0.2 })
     await new Promise((res) => setTimeout(res, 0))
-    expect(posted.every((e) => !('exact' in e))).toBe(true)
+    expect(r.gizmo.readout()!.value).toBeCloseTo(0, 9)
     posted.length = 0
-    await r.gizmo.typed(180)
-    expect(posted.map((e) => [e['op'], e['exact']])).toEqual([['move_begin', true], ['move_end', undefined]])
+    // 190 of the 200 there is room for: no matrix (it would read as 170 the other way), the signed angle about the axis
+    await r.gizmo.typed(190)
+    expect(posted.map((e) => e['op'])).toEqual(['move_begin', 'move_end'])
+    expect(posted[0]!['T']).toBeUndefined()
+    const turn = posted[0]!['turn'] as { axis: number[]; origin: number[]; angle: number }
+    expect(turn.angle).toBeCloseTo(190, 9)
+    expect(Math.hypot(...turn.axis)).toBeCloseTo(1, 9)
+    expect(turn.origin.length).toBe(3)
+    expect(r.gizmo.readout()!.value).toBeCloseTo(190, 9)
+    // 270 typed next asks for 80 more; the limit lets 10 through, and the readout says where the part is: 200
+    await r.gizmo.typed(270)
+    expect((posted.at(-2)!['turn'] as { angle: number }).angle).toBeCloseTo(80, 9)
+    expect(r.gizmo.readout()!.value).toBeCloseTo(200, 9)
+    // back past a full turn the other way: -530 asked from 200, 200 of it done, and the readout is 0, not a multiple of 360 off
+    await r.gizmo.typed(-330)
+    expect((posted.at(-2)!['turn'] as { angle: number }).angle).toBeCloseTo(-530, 9)
+    expect(r.gizmo.readout()!.value).toBeCloseTo(0, 9)
+  })
+
+  it('a typed distance goes as a slide along the handle\'s axis', async () => {
+    const r = rig('I2')
+    const posted: Record<string, unknown>[] = []
+    r.gizmo.setSender(makeDragSender(async (edit) => (posted.push(edit), 'slide' in edit ? { travel: 12 } : {}), () => {}, false))
+    const a = r.gizmo.current()!.axes[0]!
+    const at = { x: a.move!.x, y: a.move!.y, pressure: 1, pointerId: 1 }
+    r.gizmo.press(at, 'touch')
+    r.gizmo.release({ ...at, x: at.x + a.dir!.x * 30, y: at.y + a.dir!.y * 30 })
+    await new Promise((res) => setTimeout(res, 0))
+    const shown = r.gizmo.readout()!.value
+    posted.length = 0
+    await r.gizmo.typed(shown + 40)
+    const slide = posted[0]!['slide'] as { axis: number[]; distance: number }
+    expect(slide.distance).toBeCloseTo(40, 9)
+    expect(posted[0]!['T']).toBeUndefined()
+    // a limit stopped it 12 mm on: that is what is shown
+    expect(r.gizmo.readout()!.value).toBeCloseTo(shown + 12, 9)
+  })
+
+  it('a handle\'s drag is measured from where the pointer left the tap slop, not from the press', async () => {
+    const r = rig('I2')
+    const a = r.shape()!.axes[0]!
+    const at = (px: number) => ({ x: a.move!.x + a.dir!.x * px, y: a.move!.y + a.dir!.y * px, pressure: 1, pointerId: 1 })
+    r.gizmo.press(at(0), 'pen')
+    r.gizmo.move(at(TAP_SLOP + 2))
+    // 2 px past the slop at 0.5 mm per px: the part goes 1 mm, not the 6 mm the pointer is from the press
+    const mm = (T: number[][]) => Math.hypot(T[0]![3]!, T[1]![3]!, T[2]![3]!)
+    expect(mm(r.sent.at(-1)!.T!)).toBeCloseTo(1, 6)
+    expect(r.gizmo.readout()!.value).toBeCloseTo(1, 6)
+    r.gizmo.move(at(TAP_SLOP + 20))
+    expect(mm(r.sent.at(-1)!.T!)).toBeCloseTo(10, 6)
+    // back at the press point it is 5 mm the other way: the slop is not a dead zone once the drag is on
+    r.gizmo.release(at(0))
+    expect(mm(r.sent.at(-2)!.T!)).toBeCloseTo(5, 6)
+    expect(r.gizmo.readout()!.value).toBeCloseTo(-5, 6)
   })
 })
 

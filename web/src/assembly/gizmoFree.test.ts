@@ -42,7 +42,7 @@ function rig(free: InstanceFree | null | undefined, back: keyof typeof STANDARD_
   const inst = outputs.instances.find((i) => i.id === 'I2')!
   selection.set([instanceItem(inst.id, inst.part)])
   const sent: number[][][] = []
-  const sender: DragSender = { disabled: false, begin: () => {}, move: (T) => void sent.push(T), end: async () => {}, listen: () => {} }
+  const sender: DragSender = { disabled: false, begin: () => {}, move: (T) => void sent.push(T), end: async () => {}, travel: () => null, listen: () => {} }
   let drawn: number[][] | null = null
   const view3: LiveDrag = { pose: () => drawn, begin: () => {}, motion: () => {}, done: () => {} }
   let shape: GizmoShape | null = null
@@ -104,6 +104,8 @@ describe('the handles of an instance, by what its mates leave it (FS-78)', () =>
       return pt({ x: s.origin.x + dx * Math.cos(t) + dy * Math.sin(t), y: s.origin.y - dx * Math.sin(t) + dy * Math.cos(t) })
     }
     expect(r.gizmo.press(at(0), 'touch')).toBe(true)
+    // (a drag is measured from where the pointer leaves a tap's reach of the press: straight out from the pin, at the angle pressed)
+    r.gizmo.move(pt({ x: s.origin.x + dx * 1.2, y: s.origin.y + dy * 1.2 }))
     for (const deg of [10, 25, 40]) r.gizmo.move(at(deg))
     r.gizmo.release(at(40))
     const T = r.sent.at(-1)!
@@ -119,7 +121,8 @@ describe('the handles of an instance, by what its mates leave it (FS-78)', () =>
     const a = r.handles()[0]!
     const ys = a.sweep!.map((p) => p.y)
     expect(Math.max(...ys) - Math.min(...ys)).toBeLessThan(1e-6)
-    expect(r.gizmo.press(pt(a.turn!), 'pen')).toBe(true)
+    // (pressed a tap's reach short of where the roll is counted from)
+    expect(r.gizmo.press(pt({ x: a.turn!.x - 10, y: a.turn!.y }), 'pen')).toBe(true)
     r.gizmo.release(pt({ x: a.turn!.x + 39, y: a.turn!.y }))
     const T = r.sent.at(-1)!
     carried(T, PIN).forEach((v, i) => expect(v).toBeCloseTo(PIN[i]!, 6))
@@ -144,7 +147,7 @@ describe('the handles of an instance, by what its mates leave it (FS-78)', () =>
     const a = r.handles()[0]!
     expect([a.axis, a.turn, a.sweep]).toEqual([2, null, undefined])
     expect(hitHandle(s, a.move!, 'touch')).toEqual({ kind: 'move', axis: 2 })
-    r.gizmo.press(pt(a.move!), 'touch')
+    r.gizmo.press(pt({ x: a.move!.x - a.dir!.x * 10, y: a.move!.y - a.dir!.y * 10 }), 'touch')
     r.gizmo.release(pt({ x: a.move!.x + a.dir!.x * 30, y: a.move!.y + a.dir!.y * 30 }))
     const T = r.sent.at(-1)!
     const want = translationMotion(Z, 15)
@@ -217,7 +220,7 @@ describe('review of the free-motion gizmo (FS-78)', () => {
     const inst = outputs.instances.find((i) => i.id === 'I2')!
     selection.set([instanceItem(inst.id, inst.part)])
     const calls: string[] = []
-    const sender: DragSender = { disabled: false, begin: () => void calls.push('begin'), move: () => void calls.push('move'), end: async () => void calls.push('end'), listen: () => {} }
+    const sender: DragSender = { disabled: false, begin: () => void calls.push('begin'), move: () => void calls.push('move'), end: async () => void calls.push('end'), travel: () => null, listen: () => {} }
     let shape: GizmoShape | null = null
     const gizmo = new GizmoController(view, selection, (s) => (shape = s), null)
     gizmo.setSender(sender)

@@ -231,6 +231,14 @@ def translation(v):
     return M
 
 
+def rotation_vector(R):
+    """Axis * angle (radians) of a rotation matrix; for a turn well short of half a turn."""
+    angle = float(np.arccos(np.clip((np.trace(R) - 1.0) / 2.0, -1.0, 1.0)))
+    if angle < 1e-12:
+        return np.zeros(3)
+    return np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]]) * (angle / (2.0 * np.sin(angle)))
+
+
 def turn_steps(R0, R1, direct=np.radians(100.0), step=np.radians(60.0)):
     """The orientations to aim at in turn to get from R0 to R1: R1 alone when it is within `direct` of R0, else
     ones no more than `step` apart on the shortest turn between them, R1 last."""
@@ -704,6 +712,10 @@ _clock = time.perf_counter      # what a drag's time budget is read from (solve(
 
 class AssemblyDoc:
     kind = "assembly"
+    # A drag in progress (the engine's move_begin .. move_end): the per-mate status and the freedom count, which cost
+    # a pass over every mate, wait for its end. And whether a drag solve was cut short by its time budget.
+    _defer_status = False
+    _drag_cut = False
 
     def __init__(self):
         self.uid = uuid.uuid4().hex
@@ -2456,14 +2468,22 @@ class AssemblyDoc:
         if drag is not None:
             live = self._drag_scope([m for m in mates if m["id"] not in self._conflicts], drag["inst"])
             self._rel_filter = {r["id"] for r in self.relations if r["id"] not in self._conflicts}
+            came = {i["id"]: list(i["T"]) for i in self.instances}
             try:
                 self._solve_core(live, drag, iters, keep, budget, fine)
                 self._update_mate_values(live)
                 self._enforce_limits(live, iters, keep, drag)      # limit rounds use the same relation set
+                if self._limit_failed:
+                    # the step went past a limit and could not be brought back to it (a hold round that fails leaves
+                    # the pose it was given): the step is not taken at all, so no drag leaves a value past its limit
+                    for i in self.instances:
+                        i["T"] = came[i["id"]]
+                    self._update_mate_values(live)
             finally:
                 self._rel_filter = None
             self._apply_patterns()
-            self._update_status()
+            if not self._defer_status:
+                self._update_status()
             return True
         before = {i["id"]: list(i["T"]) for i in self.instances}
         bad = self._solve_core(mates, None, iters, keep)
@@ -2554,15 +2574,60 @@ class AssemblyDoc:
             # has is reached through ones on the way: half a turn off, no small turn brings the goal nearer, and a
             # solve that goes by what a small step gains would stay where it is
             arms = [np.asarray(lp, float) - o for lp in local_pts[1:]]
-            now = np.array(self.instance(iid)["T"], float)[:3, :3]
+            off = lambda Ra, Rb: float(np.linalg.norm(rotation_vector(Ra @ Rb.T)))
             started = _clock()
-            for R in turn_steps(now, (M @ T0)[:3, :3]):
+            for _step in range(6):
+                now = np.array(self.instance(iid)["T"], float)[:3, :3]
+                steps = turn_steps(now, (M @ T0)[:3, :3])
+                R = steps[0]
                 # one budget for the whole move: a step on the way gets what is left of it (and always one step)
                 left = None if budget is None else max(budget - (_clock() - started), 0.0)
                 self.solve(drag={"inst": iid, "dirs": [(v, R @ v) for v in arms]}, iters=iters, budget=left, fine=fine)
+                # a step on the way that was stopped (a mate limit, or no way round the mates allow) ends the move
+                # there: aiming further round from a part that is held would ask a limit to give by half a turn
+                if len(steps) == 1 or off(np.array(self.instance(iid)["T"], float)[:3, :3], R) > 0.5 * off(now, R):
+                    break
         else:
             drag = {"inst": iid, "points": [(o, (M @ T0 @ np.append(o, 1.0))[:3])]}
             self.solve(drag=drag, iters=iters, budget=budget, fine=fine)
+
+    def follow_amount(self, iid, motion_at, amount, T0s, local_pts, turn, iters=40):
+        """Move instance `iid` by `amount` of a handle's motion, counted from the poses T0s, the way round the amount
+        says (a typed value): motion_at(a) is the world motion for a, degrees about the handle's axis for a turn and
+        mm along it for a slide. A matrix cannot say which way round or how many turns, so a turn is taken in steps
+        of at most 45 degrees: the Mate values count the turns made (270 is 270, not -90), Relations follow them,
+        and a mate limit stops the turn where it stands. Returns the amount done: `amount`, or less where the mates
+        stopped it."""
+        group = self.moves_with(iid)
+        if not any(self.instance(i).get("fixed") for i in group):
+            self.follow_motion(iid, motion_at(amount), T0s, local_pts)
+            return float(amount)
+        for i in self.instances:
+            if i["id"] in T0s:
+                i["T"] = np.asarray(T0s[i["id"]], float).tolist()
+        pose = lambda: np.array(self.instance(iid)["T"], float)
+        if not turn:
+            o = np.append(np.asarray(local_pts[0], float), 1.0)
+            p0 = (pose() @ o)[:3]
+            self.follow_motion(iid, motion_at(amount), T0s, local_pts, iters=iters, fine=True)
+            want = (motion_at(amount) @ np.append(p0, 1.0))[:3] - p0
+            n2 = float(want @ want)
+            return float(amount) * float(((pose() @ o)[:3] - p0) @ want) / n2 if n2 > 0 else 0.0
+        n = max(1, int(np.ceil(abs(amount) / 45.0)))
+        each = abs(float(amount)) / n
+        along = rotation_vector(np.asarray(motion_at(amount / n), float)[:3, :3])
+        if not np.linalg.norm(along):
+            return 0.0
+        along /= np.linalg.norm(along)
+        done = 0.0
+        for k in range(1, n + 1):
+            before = pose()[:3, :3]
+            self.follow_motion(iid, motion_at(amount * k / n), T0s, local_pts, turn=True, iters=iters, fine=True)
+            got = float(np.degrees(rotation_vector(pose()[:3, :3] @ before.T) @ along))
+            done += got
+            if got < each - 1e-6 * max(each, 1.0):
+                return float(np.sign(amount) * done)        # stopped on the way: no aiming further round
+        return float(amount)
 
     def follow_point(self, iid, local, target, P, iters=8, budget=None, fine=False):
         """Bring the part-space point `local` of instance `iid` to the world point `target`, as seen in the
@@ -2869,6 +2934,7 @@ class AssemblyDoc:
             reached, promised, gained = (1e-10, 1e-11, 1e-12) if fine else (1e-6, 1e-7, 1e-5)
             for _it in range(iters):
                 if budget is not None and _it and _clock() - started > budget:
+                    self._drag_cut = True
                     break               # out of time for this move: the pose so far is on the mates, and the best yet
                 rd = drag_res(cur)
                 ed = float(np.linalg.norm(rd))

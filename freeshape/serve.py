@@ -2108,7 +2108,7 @@ class _Server:
         "placements", {instance id: 4x4} of only the instances the move changed (F17), so a drag can be drawn from the edit's answer without fetching the outputs."""
         moving = reply is not None and isinstance(edit, dict) and (
             edit.get("op") in ("move_to", "move_end")
-            or (edit.get("op") == "move_begin" and ("T" in edit or "point" in edit)))
+            or (edit.get("op") == "move_begin" and any(k in edit for k in ("T", "point", "turn", "slide"))))
 
         def work():
             d.check_writable()
@@ -2116,7 +2116,10 @@ class _Server:
             rebuilt = d.session.submit_edit(tab, edit)
             d.seq += 1
             if moving:
-                after = _placements(d.session.outputs(tab))
+                out = d.session.outputs(tab)
+                after = _placements(out)
+                if edit.get("op") != "move_end" and getattr(out, "travel", None) is not None:
+                    reply["travel"] = float(out.travel)      # a typed amount: how much of it the mates allowed
                 changed = {k: T for k, T in after.items() if k not in before or not _same_placement(before[k], T)}
                 if changed or edit.get("op") != "move_end":      # a move_end that had nothing to finish says nothing
                     reply["placements"] = changed

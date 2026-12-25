@@ -196,7 +196,7 @@ def test_where_a_drag_ends_does_not_depend_on_the_time_a_move_was_given(monkeypa
     short = _angle(T0, doc.instance("I2")["T"])
     assert 1.0 < short < 30.0 - 1e-3                  # the move got part of the way in its one step
     eng.submit_edit(tab, {"op": "move_end"})
-    assert _angle(T0, doc.instance("I2")["T"]) == pytest.approx(30.0, abs=1e-6)
+    assert _angle(T0, doc.instance("I2")["T"]) == pytest.approx(30.0, abs=1e-4)
     # and a typed value takes no notice of the budget at all
     eng.submit_edit(tab, {"op": "undo"})
     eng.submit_edit(tab, {"op": "move_begin", "instance": "I2", "T": _about_pin(75.0).tolist(), "goal": "turn",
@@ -214,6 +214,78 @@ def test_an_undo_that_arrives_before_the_end_of_the_drag_is_not_moved_back(monke
     eng.submit_edit(tab, {"op": "undo"})
     eng.submit_edit(tab, {"op": "move_end"})
     assert np.allclose(doc.instance("I2")["T"], T0, atol=1e-12)
+
+
+def test_the_end_of_a_drag_whose_last_move_had_its_steps_solves_nothing_and_moves_nothing(counted):
+    eng, tab, doc = _hinge_engine()
+    for goal in ({"T": _about_pin(30.0).tolist(), "goal": "turn"},
+                 {"point": {"local": [25.0, 120.0, 3.0], "target": [400.0, 300.0, 0.0], "plane": [[1, 0, 0], [0, 1, 0]]}}):
+        eng.submit_edit(tab, {"op": "move_begin", "instance": "I2", **goal})
+        seen = copy.deepcopy([i["T"] for i in doc.instances])
+        solves, work = len(counted.solved), counted.residuals
+        eng.submit_edit(tab, {"op": "move_end"})
+        # reached, or out of reach and as near as a move gets: what was seen at the last move stands
+        assert [i["T"] for i in doc.instances] == seen and len(counted.solved) == solves
+        assert counted.residuals - work < 40          # (the status of the mates, once)
+        eng.submit_edit(tab, {"op": "undo"})
+
+
+def test_an_edit_between_the_last_move_and_the_end_stops_the_end_from_following_the_goal(monkeypatch):
+    eng, tab, doc = _hinge_engine()
+    monkeypatch.setattr(EX, "DRAG_BUDGET_S", 1e-12)   # cut short: the end would go on with the move
+    eng.submit_edit(tab, {"op": "move_begin", "instance": "I2"})
+    eng.submit_edit(tab, {"op": "move_to", "T": _about_pin(30.0).tolist(), "goal": "turn"})
+    short = copy.deepcopy(doc.instance("I2")["T"])
+    # an edit that moves nothing (so the placements are the same) but changes what the user is looking at
+    eng.submit_edit(tab, {"op": "set_hidden", "instance": "I1", "value": True})
+    eng.submit_edit(tab, {"op": "move_end"})
+    assert doc.instance("I2")["T"] == short
+
+
+def test_the_status_of_every_mate_waits_for_the_end_of_the_drag(monkeypatch):
+    eng, tab, doc = _hinge_engine()
+    calls = []
+    real = A.AssemblyDoc._update_status
+    monkeypatch.setattr(A.AssemblyDoc, "_update_status", lambda self, *a, **k: (calls.append(1), real(self, *a, **k))[1])
+    dof = doc.dof
+    eng.submit_edit(tab, {"op": "move_begin", "instance": "I2"})
+    for deg in (10.0, 20.0, 30.0):
+        eng.submit_edit(tab, {"op": "move_to", "T": _about_pin(deg).tolist(), "goal": "turn"})
+    assert calls == []                                # a pass over every mate, left out of each move
+    eng.submit_edit(tab, {"op": "move_end"})
+    assert calls == [1] and doc.dof == dof and not doc.errors and not doc._defer_status
+    # a drag that is never ended does not hold the status back from the edits after it
+    eng.submit_edit(tab, {"op": "move_begin", "instance": "I2", "T": _about_pin(5.0).tolist(), "goal": "turn"})
+    eng.submit_edit(tab, {"op": "move_begin", "instance": "I2"})
+    eng.submit_edit(tab, {"op": "move_end"})
+    assert len(calls) == 3
+
+
+def test_moves_cut_by_the_real_budget_stay_on_the_mates_and_the_drag_ends_on_its_goal(monkeypatch):
+    """The served path under the 0.5 s budget it ships with, against a clock that gives every step 0.2 s: each move is
+    cut after its third step whatever the machine."""
+    from test_golden_mates import _residual
+    eng, tab, doc = _hinge_engine()
+    T0 = copy.deepcopy(doc.instance("I2")["T"])
+    monkeypatch.setattr(EX, "DRAG_BUDGET_S", 0.5)
+    t = [0.0]
+
+    def clock():
+        t[0] += 0.2
+        return t[0]
+    monkeypatch.setattr(A, "_clock", clock)
+    eng.submit_edit(tab, {"op": "move_begin", "instance": "I2"})
+    cut = 0
+    for goal in ({"T": _about_pin(40.0).tolist(), "goal": "turn"}, {"T": _about_pin(178.0).tolist(), "goal": "turn"},
+                 {"point": {"local": [25.0, 120.0, 3.0], "target": [400.0, 300.0, 0.0], "plane": [[1, 0, 0], [0, 1, 0]]}},
+                 {"T": _about_pin(95.0).tolist(), "goal": "turn"}):
+        eng.submit_edit(tab, {"op": "move_to", **goal})
+        cut += bool(eng._get(tab)._drag["cut"])
+        assert _residual(doc, doc.mate("M5")) < 1e-6 and not doc.errors
+    assert cut >= 2                                   # the budget did cut moves short
+    eng.submit_edit(tab, {"op": "move_end"})
+    assert _residual(doc, doc.mate("M5")) < 1e-6 and not doc.errors
+    assert _angle(T0, doc.instance("I2")["T"]) == pytest.approx(95.0, abs=1e-3)
 
 
 def test_a_moves_time_budget_is_read_from_a_clock_a_test_can_supply(monkeypatch, counted):

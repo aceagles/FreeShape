@@ -119,14 +119,27 @@ export interface GizmoFrame {
 export type SolvedListener = (placements: Record<string, number[][]>, T: number[][], current: boolean) => void
 
 /** What sends a drag to the server: `AssemblyEdits.drag`. `move` keeps only the newest transform while one is in flight. */
+/** A typed value of a handle: `value` degrees about `axis` through `origin` (a turn), or mm along `axis` (a slide). */
+export interface TypedAmount {
+  kind: HandleKind
+  axis: V3
+  origin: V3
+  value: number
+}
+
 export interface DragSender {
   /** Edits are not allowed here (a read-only Document). */
   readonly disabled: boolean
   begin(instance: string): void
-  /** `T`: the 4 x 4 world motion applied to the placements `begin` remembered. */
-  /** `exact`: the whole motion in this one move (a typed value), solved to the end by the server. */
-  move(T: number[][], exact?: boolean): void
+  /**
+   * `T`: the 4 x 4 world motion applied to the placements `begin` remembered. With `amount` (a typed value) the server
+   * is sent that instead, as the signed amount it is: a matrix cannot say which way round a turn goes or how many turns
+   * it makes, and the Mate values count them.
+   */
+  move(T: number[][], how?: { amount?: TypedAmount }): void
   end(): Promise<void>
+  /** How much of the last move's `amount` the server says the mates allowed; null when it carried none or was not answered. */
+  travel(): number | null
   /** Hear the placements each answered move_to solved (null stops). */
   listen(onSolved: SolvedListener | null): void
 }
@@ -468,7 +481,7 @@ export const movable = (inst: InstanceEntry | undefined): inst is InstanceEntry 
 export class GizmoController implements HandleHandler {
   private outputs: AssemblyOutputs | null = null
   private sender: DragSender | null = null
-  private drag: { handle: HandleDrag; instance: string; from: PenPoint; moved: boolean } | null = null
+  private drag: { handle: HandleDrag; slot: GizmoSlot; instance: string; from: PenPoint; moved: boolean } | null = null
   /**
    * What the readout follows (FS-78): the placement the last drag began at and its handle's direction, so the value shown
    * is what the instance has done, not how far the pointer went. Kept until the server has answered the whole drag.
@@ -578,7 +591,7 @@ export class GizmoController implements HandleHandler {
     if (!ref) return false
     const slot = this.frame(inst).slots.find((x) => x.axis === ref.axis)
     if (!slot) return false
-    this.drag = { handle: new HandleDrag(this.view, slot, ref, p), instance: inst.id, from: p, moved: false }
+    this.drag = { handle: new HandleDrag(this.view, slot, ref, p), slot, instance: inst.id, from: p, moved: false }
     this.track = { instance: inst.id, handle: ref, start: this.poseT(inst).map((r) => [...r]), dir: slot.dir, at: slot.at, turned: 0, base: 0 }
     this.begun++
     this.live?.begin(inst.id)
@@ -590,9 +603,17 @@ export class GizmoController implements HandleHandler {
   move(p: PenPoint): void {
     const d = this.drag
     if (!d || !this.sender) return
-    // a press that stays within a tap's reach of where it landed is not a drag yet: nothing is sent for it (FS-78)
-    if (!d.moved && Math.hypot(p.x - d.from.x, p.y - d.from.y) <= TAP_SLOP) return
-    d.moved = true
+    if (!d.moved) {
+      // a press that stays within a tap's reach of where it landed is not a drag yet: nothing is sent for it (FS-78)
+      const gone = Math.hypot(p.x - d.from.x, p.y - d.from.y)
+      if (gone <= TAP_SLOP) return
+      // the drag is measured from where the pointer left that reach (on the line it took from the press), not from the
+      // press: the part does not jump by the slop when the drag starts, and a small nudge is as small as the pointer's
+      // travel from there
+      const k = TAP_SLOP / gone
+      d.handle = new HandleDrag(this.view, d.slot, d.handle.handle, { x: d.from.x + (p.x - d.from.x) * k, y: d.from.y + (p.y - d.from.y) * k })
+      d.moved = true
+    }
     const r = d.handle.at(p)
     // the pointer's value; with a live view `follow` puts what the instance has done in its place (in `refresh`)
     this.last = { instance: d.instance, handle: d.handle.handle, value: r.value }
@@ -638,24 +659,23 @@ export class GizmoController implements HandleHandler {
     if (!slot) return
     const diff = total - last.value
     const T = last.handle.kind === 'move' ? translationMotion(slot.dir, diff) : rotationMotion(slot.dir, (diff * Math.PI) / 180, slot.at)
-    // the value shown afterwards is what the instance did: the typed total where the mates let it go there
-    this.track = { instance: inst.id, handle: last.handle, start: this.poseT(inst).map((r) => [...r]), dir: slot.dir, at: slot.at, turned: 0, base: last.value }
+    this.track = null
     const mine = ++this.begun
     this.live?.begin(inst.id)
     this.live?.motion(inst.id, T)
     this.sender.begin(inst.id)
-    // exact: a typed value is one move, so the server solves it to the end, not in a drag's few steps
-    this.sender.move(T, true)
-    await this.sender.end().finally(() => {
+    // a typed value goes as the amount it is, in one move the server takes to the end the way round it was typed
+    const sender = this.sender
+    sender.move(T, { amount: { kind: last.handle.kind, axis: slot.dir, origin: slot.at, value: diff } })
+    await sender.end().finally(() => {
       if (mine !== this.begun) return
+      // the value shown afterwards is what the server says the instance did: the typed total, or less where a mate
+      // stopped it; unanswered (refused, or the link lost), the value stays what it was
+      const went = sender.travel()
+      if (went !== null) this.last = { ...last, value: last.value + went }
       this.refresh()
-      // a turn is read back the short way round; a typed turn that got there went the way it was typed
-      const got = this.last
-      if (got && last.handle.kind !== 'move' && Math.abs(Math.sin(((got.value - total) * Math.PI) / 360)) < 1e-4) this.last = { ...got, value: total }
-      this.track = null
       this.live?.done()
     })
-    if (!this.live) this.last = { ...last, value: total }
     this.refresh()
   }
 

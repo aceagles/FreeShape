@@ -112,10 +112,25 @@ def put_blobs(sink, blobs, tab):
 
 
 def _drag_goal(edit):
-    """The goal a move_to (or a move_begin that moves) carries, checked: ("point", local, target, P) or
-    ("T", M, turn). Raises EngineError for one that cannot be used; nothing is changed by looking."""
+    """The goal a move_to (or a move_begin that moves) carries, checked: ("point", local, target, P), ("T", M, turn)
+    or ("amount", turn, axis, origin, amount). Raises EngineError for one that cannot be used; nothing is changed by
+    looking."""
     if edit.get("exact") not in (None, True, False):
         raise EngineError("exact: true or false")
+    for key, amount in (("turn", "angle"), ("slide", "distance")):
+        if edit.get(key) is None:
+            continue
+        g, bad = edit[key], f"{key}: needs axis (3 numbers, not all zero){', origin (3 numbers)' * (key == 'turn')} and {amount}"
+        try:
+            axis = np.asarray(g["axis"], float)
+            origin = np.asarray(g["origin"], float) if key == "turn" else np.zeros(3)
+            value = float(g[amount])
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise EngineError(bad) from None
+        if axis.shape != (3,) or origin.shape != (3,) or not (np.all(np.isfinite(axis)) and np.all(np.isfinite(origin))
+                                                              and np.isfinite(value)) or np.linalg.norm(axis) < 1e-12:
+            raise EngineError(bad)
+        return "amount", key == "turn", axis / np.linalg.norm(axis), origin, value
     if edit.get("point") is not None:
         pt, bad = edit["point"], "point: needs local and target (3 numbers each), and plane (rows of 3) if given"
         try:
@@ -143,6 +158,7 @@ def _drag_goal(edit):
 # move, and the time they may take. Each move starts from the pose the move before reached, so a goal one move does
 # not get to is got to by the next; the sender keeps one move in flight, so a long one freezes the part on screen.
 DRAG_ITERS = 10
+MOVE_GOALS = ("T", "point", "turn", "slide")        # what a move_to carries, and a move_begin that moves
 
 
 def _drag_budget():
@@ -1247,6 +1263,7 @@ class AssemblyTab(_ConsumerTab):
         return out
 
     def apply(self, edit):
+        self._travel = None                 # (only the outputs after a move that carried an amount say how far it went)
         try:
             super().apply(edit)
         finally:
@@ -1342,12 +1359,16 @@ class AssemblyTab(_ConsumerTab):
                                  b=self._connector(m["b"]), params=plain(rest)))
         return AssemblyOutputs(tab=self.tab, kind=self.kind, name=str(doc.name), revision=self.revision,
                                errors=plain(dict(doc.errors)), consumes=self.consumes, parts=parts,
-                               instances=instances, mates=mates, dof=int(doc.dof))
+                               instances=instances, mates=mates, dof=int(doc.dof),
+                               travel=getattr(self, "_travel", None))
 
     # -- a drag by a Drag handle (I8.2): move_to is absolute against the placements move_begin remembered, so a
     # dropped (stale) move_to loses nothing; move_begin opens the one undo step and move_end closes it.
     def _drag_close(self):
         d, self._drag = getattr(self, "_drag", None), None
+        if self.doc._defer_status:
+            self.doc._defer_status = False
+            self.doc._update_status()           # the per-mate status and freedom count the drag's moves left out
         if d is not None and len(self.doc._undo) == d["undo_len"] and not any(
                 not np.allclose(i["T"], d["T"][i["id"]], atol=1e-9) for i in self.doc.instances if i["id"] in d["T"]):
             self.doc._undo.pop()                      # nothing moved (or the mates put everything back): no undo step
@@ -1357,9 +1378,10 @@ class AssemblyTab(_ConsumerTab):
         iid = self._instance(_need(edit, "instance"))
         # the first position, sent with the press (one round trip less): checked before the drag is opened, so one
         # that is refused leaves no drag open and no undo step behind
-        goal = _drag_goal(edit) if "T" in edit or "point" in edit else None
+        goal = _drag_goal(edit) if any(k in edit for k in MOVE_GOALS) else None
         self._drag_close()
         self.doc.checkpoint()
+        self.doc._defer_status = True               # the status of every mate is worked out once, when the drag ends
         self._drag = {"inst": iid, "undo_len": len(self.doc._undo),
                       "T": {i["id"]: copy.deepcopy(i["T"]) for i in self.doc.instances}}
         if goal is not None:
@@ -1377,16 +1399,40 @@ class AssemblyTab(_ConsumerTab):
         if d is None:
             raise EngineError("move_to without move_begin")
         goal = _drag_goal(edit)
-        exact = edit.get("exact") is True
-        AssemblyTab._follow(self, d, goal, exact)
-        d["goal"], d["exact"] = goal, exact
-        d["left"] = [copy.deepcopy(i["T"]) for i in self.doc.instances]
+        exact = edit.get("exact") is True or goal[0] == "amount"
+        self.doc._drag_cut = False
+        self._travel = AssemblyTab._follow(self, d, goal, exact)
+        # what move_end needs to know: the goal, whether the time budget cut it short, and the revision it was made at
+        d["goal"], d["cut"], d["rev"] = goal, bool(self.doc._drag_cut) and not exact, getattr(self, "revision", None)
         self.doc.notify()
 
-    def _follow(self, d, goal, exact):
-        """Take the open drag `d` towards `goal` (_drag_goal): a drag's few steps within its time, or exactly."""
+    def _follow(self, d, goal, exact, budget=False):
+        """Take the open drag `d` towards `goal` (_drag_goal): a drag's few steps within its time (`budget`: seconds,
+        None for no limit, False for DRAG_BUDGET_S), or exactly. Returns the amount done for a goal that is an
+        amount (a typed value), else None."""
         doc, iid = self.doc, d["inst"]
-        iters, budget = (EXACT_ITERS, None) if exact else (DRAG_ITERS, DRAG_BUDGET_S)
+        iters, budget = (EXACT_ITERS, None) if exact else (DRAG_ITERS, DRAG_BUDGET_S if budget is False else budget)
+        if goal[0] != "point" and "pts" not in d:
+            # the points that pin the pose down: the instance's middle (the point a slide carries) and its
+            # own X and Y from there, a part's size long (the directions a turn aims)
+            lo, hi = (np.asarray(v, float) for v in K.bbox(doc.world_shape(iid)))
+            Ti = np.linalg.inv(np.array(doc.instance(iid)["T"], float))
+            o = Ti[:3, :3] @ ((lo + hi) / 2) + Ti[:3, 3]
+            size = max(float(np.linalg.norm(hi - lo)) / 2, 1.0)
+            d["pts"] = [o, o + np.array([size, 0.0, 0.0]), o + np.array([0.0, size, 0.0])]
+        if goal[0] == "amount":
+            _, turn, axis, origin, amount = goal
+
+            def motion_at(a):
+                M = np.eye(4)
+                if turn:
+                    M[:3, :3] = A.rodrigues(axis * np.radians(a))
+                    M[:3, 3] = origin - M[:3, :3] @ origin
+                else:
+                    M[:3, 3] = axis * a
+                return M
+            T0s = {k: np.array(T, float) for k, T in d["T"].items()}
+            return doc.follow_amount(iid, motion_at, amount, T0s, d["pts"], turn, iters=iters)
         for _ in range(EXACT_ROUNDS if exact else 1):
             before = [copy.deepcopy(i["T"]) for i in doc.instances]
             if goal[0] == "point":
@@ -1399,26 +1445,20 @@ class AssemblyTab(_ConsumerTab):
             else:
                 _, M, turn = goal
                 T0s = {k: np.array(T, float) for k, T in d["T"].items()}
-                if "pts" not in d:
-                    # the points that pin the pose down: the instance's middle (the point a slide carries) and its
-                    # own X and Y from there, a part's size long (the directions a turn aims)
-                    lo, hi = (np.asarray(v, float) for v in K.bbox(doc.world_shape(iid)))
-                    Ti = np.linalg.inv(np.array(doc.instance(iid)["T"], float))
-                    o = Ti[:3, :3] @ ((lo + hi) / 2) + Ti[:3, 3]
-                    size = max(float(np.linalg.norm(hi - lo)) / 2, 1.0)
-                    d["pts"] = [o, o + np.array([size, 0.0, 0.0]), o + np.array([0.0, size, 0.0])]
                 doc.follow_motion(iid, M, T0s, d["pts"], turn=turn, iters=iters, budget=budget, fine=exact)
             if all(np.allclose(i["T"], T, atol=1e-10) for i, T in zip(doc.instances, before)):
                 break
+        return None
 
     def _move_end(self, edit):
-        """Close the drag. Its last move is finished first, exactly (a move takes only a few steps, within a time
-        limit): where a drag ends is where its last goal leads, whatever the moves before had time for."""
+        """Close the drag. A last move that its time budget cut short is given its steps first, without the budget, so
+        where a drag ends does not depend on how fast the machine was; a move that had its steps stands as it was
+        seen (nothing shifts on release, and the end costs no solve). Not when any edit came in between (an undo, a
+        limit set): the drag's goal is not followed under a state the user has changed since."""
         d = getattr(self, "_drag", None)
-        # (only from where that move left things: an undo that got in before the end is not moved back)
-        if (d is not None and d.get("goal") is not None and not d.get("exact")
-                and d.get("left") == [i["T"] for i in self.doc.instances]):
-            self._follow(d, d["goal"], True)
+        rev = getattr(self, "revision", None)
+        if d is not None and d.get("cut") and rev is not None and d.get("rev") is not None and rev == d["rev"] + 1:
+            self._follow(d, d["goal"], False, budget=None)
             self.doc.notify()
         self._drag_close()
 

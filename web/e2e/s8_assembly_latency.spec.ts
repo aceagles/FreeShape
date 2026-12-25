@@ -63,8 +63,16 @@ for (const latency of [0, 300, 1000]) {
       },
       { path: sweep.slice(0, 7), left: box.x, top: box.y, wait: 3 * latency + 1500 },
     )
-    // the leaf turned while the finger was down, all the way to where the finger stopped (cos 45)
-    expect(seen.down).toBeCloseTo(seen.start * Math.SQRT1_2, 3)
+    // the finger went 45 degrees round from the press; the turn is counted from where it left a tap's reach of the press
+    // (10 px along the circle), so the leaf turned somewhat less: by what the readout says
+    await expect(page.getByTestId('gizmo-label')).toHaveText(/^\d+(\.\d+)?°$/, { timeout: 20_000 })
+    const shown = parseFloat((await page.getByTestId('gizmo-label').textContent())!)
+    expect(shown).toBeGreaterThan(30)
+    expect(shown).toBeLessThan(45)
+    const c = Math.cos((shown * Math.PI) / 180)
+    const s = Math.sin((shown * Math.PI) / 180)
+    // the leaf turned while the finger was down, all the way to where the finger stopped
+    expect(seen.down).toBeCloseTo(seen.start * c, 3)
     // its first solved step came one answer after the first move, not two
     expect(seen.first).toBeGreaterThanOrEqual(0)
     expect(seen.first).toBeLessThan(latency + 700)
@@ -74,17 +82,15 @@ for (const latency of [0, 300, 1000]) {
     // one press that moved: move_begin with its first position, never a bare move_to before it, one move_end
     expect(ops[0]).toBe('move_begin')
     expect(ops.filter((o) => o === 'move_begin').length).toBe(1)
-    // released: exactly 45 degrees about the pin, the pose drawn at the last answer
+    // released: that angle about the pin, the pose drawn at the last answer (the readout has two decimals)
     const after = (await readAssembly(page)).placements[LEAF]!
-    const c = Math.SQRT1_2
     const turn = [
-      [c, -c, 0],
-      [c, c, 0],
+      [c, -s, 0],
+      [s, c, 0],
       [0, 0, 1],
     ]
     for (let i = 0; i < 3; i++)
-      for (let j = 0; j < 3; j++) expect(after[i]![j]!).toBeCloseTo([0, 1, 2].reduce((s, k) => s + turn[i]![k]! * before[k]![j]!, 0), 4)
-    await expect(page.getByTestId('gizmo-label')).toHaveText('45°', { timeout: 20_000 })
+      for (let j = 0; j < 3; j++) expect(after[i]![j]!).toBeCloseTo([0, 1, 2].reduce((sum, k) => sum + turn[i]![k]! * before[k]![j]!, 0), 3)
     // one undo: back where it started
     expect((await page.request.post(`/documents/${doc}/tabs/T2/edit`, { data: { op: 'undo' } })).ok()).toBe(true)
     await expect

@@ -56,6 +56,11 @@ for (const [name, middle, pinLocal] of [
       await expect(page.locator('[data-testid="gizmo"] [data-sweep="Z"]')).toHaveCount(1)
       // sweep[i] is the circle's point i / 48 of a turn on from the handle: drag the handle 6 of them on, 45 degrees
       const steps: PointerStep[] = [{ phase: 'down', kind, id: 5, x: sweep[0]!.x, y: sweep[0]!.y }]
+      // a drag is measured from where the pointer leaves a tap's reach of the press: straight out from the circle's centre
+      // first (the middle of two opposite points), which keeps the angle pressed, so the turn is counted from the handle
+      const centre = { x: (sweep[0]!.x + sweep[24]!.x) / 2, y: (sweep[0]!.y + sweep[24]!.y) / 2 }
+      const out = 12 / Math.hypot(sweep[0]!.x - centre.x, sweep[0]!.y - centre.y)
+      steps.push({ phase: 'move', kind, id: 5, x: sweep[0]!.x + (sweep[0]!.x - centre.x) * out, y: sweep[0]!.y + (sweep[0]!.y - centre.y) * out })
       for (let i = 1; i <= 6; i++) steps.push({ phase: 'move', kind, id: 5, x: sweep[i]!.x, y: sweep[i]!.y })
       steps.push({ phase: 'up', kind, id: 5, x: sweep[6]!.x, y: sweep[6]!.y })
       await sendPointer(page, steps)

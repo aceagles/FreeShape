@@ -118,13 +118,17 @@ ASSEMBLY_OPS = {
     "delete_mates": "ids",
     "solve": "",
     "refresh": "",
-    "move_begin": "instance: start a drag; remembers every placement and opens one undo step. With T or point, "
-                  "also the first move_to",
+    "move_begin": "instance: start a drag; remembers every placement and opens one undo step. With T, point, turn "
+                  "or slide, also the first move_to",
     "move_to": "T (4x4 world motion from the placements at move_begin; latest wins): the instance goes as near "
                "that pose as its mates allow, turning if T rotates and sliding if not (goal: 'turn' | 'slide' says "
                "which). Or point {local, target, plane?}: the instance's own point goes as near the world target. "
-               "exact: true (a typed value): solved until the pose stops changing, not in a drag's few steps",
-    "move_end": "finish the last move exactly, then close the drag (nothing moved: the undo step is dropped)",
+               "exact: true: solved until the pose stops changing, not in a drag's few steps. Or a typed value, "
+               "as the amount it is: turn {axis, origin, angle (degrees, signed, any number of turns)} or slide "
+               "{axis, distance}, from the placements at move_begin; a turn goes the way round the sign says, so "
+               "Mate values count it, and stops at a mate limit. The reply's travel is the amount done",
+    "move_end": "close the drag (nothing moved: the undo step is dropped); a last move its time budget cut short is "
+                "given its steps first",
     "add_mate": "mate (a whole mate dict, as a mate dialog's result gives it; its id must be free): one undo step",
     "replace_mate": "mate (a whole mate dict, matched by its id): one undo step",
     "undo": "", "redo": "",
@@ -361,6 +365,7 @@ class AssemblyOutputs(TabOutputs):
     instances: list = field(default_factory=list)      # [InstanceOut]
     mates: list = field(default_factory=list)          # [MateOut] -- the mate connectors live here
     dof: int = 0
+    travel: float | None = None    # how far the last move went, when it carried an amount (turn / slide); else None
 
 
 @dataclass

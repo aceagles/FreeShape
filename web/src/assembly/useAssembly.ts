@@ -5,7 +5,7 @@ import { useConnection, useRefetchOnRevision } from '../net/react'
 import { explainError, explainLoadError } from '../shell/errors'
 import { decodeOutputs, isAssembly } from '../wire'
 import type { AssemblyOutputs } from '../wire'
-import type { DragSender, SolvedListener } from './gizmo'
+import type { DragSender, SolvedListener, TypedAmount } from './gizmo'
 
 /** Fetch and decode an Assembly's outputs from `/documents/<document>/tabs/<tab>/outputs`; null when the tab is not an Assembly. */
 export async function fetchAssembly(document: string, tab: string, signal?: AbortSignal): Promise<AssemblyOutputs | null> {
@@ -147,9 +147,9 @@ export function makeDragSender(
 ): DragSender {
   interface Drag {
     instance: string
-    pending: number[][] | null
-    /** The move waiting is a typed value: the server solves it to the end. */
-    exact: boolean
+    pending: { T: number[][]; amount?: TypedAmount } | null
+    /** How much of the last move's typed amount the server said was done. */
+    travel: number | null
     /** The motion of the last move sent, for the placements move_end's reply brings. */
     sent: number[][] | null
     ok: boolean
@@ -175,15 +175,19 @@ export function makeDragSender(
       try {
         if (d.after) await d.after
         while (d.pending && d.ok) {
-          const T = d.pending
+          const { T, amount } = d.pending
           d.pending = null
+          // a typed value goes as the amount it is (a matrix cannot say which way round, or how many turns)
+          const goal = !amount ? { T } : amount.kind === 'move' ? { slide: { axis: amount.axis, distance: amount.value } } : { turn: { axis: amount.axis, origin: amount.origin, angle: amount.value } }
           // the first position goes with move_begin (FS-78): one round trip, not two, before the first solved step
           const first = !d.begun
-          const exact = d.exact ? { exact: true } : {}
           d.sent = T
-          await post(first ? { op: 'move_begin', instance: d.instance, T, ...exact } : { op: 'move_to', T, ...exact }).then(
+          d.travel = null
+          await post(first ? { op: 'move_begin', instance: d.instance, ...goal } : { op: 'move_to', ...goal }).then(
             (r) => {
               if (first) d.begun = true
+              const travel = (r as { travel?: unknown } | null)?.travel
+              if (typeof travel === 'number') d.travel = travel
               solved(d, r, T)
             },
             (e) => fail(d, e),
@@ -199,13 +203,12 @@ export function makeDragSender(
     disabled,
     begin(instance) {
       // nothing is sent until the pointer moves: a press that goes nowhere costs the server nothing
-      current = { instance, pending: null, exact: false, sent: null, ok: true, pumping: null, begun: false, after: ending }
+      current = { instance, pending: null, travel: null, sent: null, ok: true, pumping: null, begun: false, after: ending }
     },
-    move(T, exact = false) {
+    move(T, how) {
       const d = current
       if (!d) return
-      d.pending = T
-      d.exact = exact
+      d.pending = { T, ...how }
       void pump(d)
     },
     end() {
@@ -227,6 +230,9 @@ export function makeDragSender(
         if (ending === ended) ending = null
       })
       return ended
+    },
+    travel() {
+      return current?.travel ?? null
     },
     listen(onSolved) {
       listener = onSolved

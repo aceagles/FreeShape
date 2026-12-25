@@ -93,7 +93,7 @@ describe('the gizmo with a live view', () => {
       begin: () => void calls.push('send begin'),
       move: () => void calls.push('send move'),
       end: () => (calls.push('send end'), end.promise),
-      listen: () => {},
+      travel: () => null, listen: () => {},
     }
     let shape: GizmoShape | null = null
     const gizmo = new GizmoController(view, selection, (s) => (shape = s), live)
@@ -107,8 +107,9 @@ describe('the gizmo with a live view', () => {
     const x = r.shape()!.axes[0]!
     const from = x.move!
     const at = (k: number) => ({ x: from.x + x.dir!.x * 10 * k, y: from.y + x.dir!.y * 10 * k, pressure: 1, pointerId: 1 })
-    expect(r.gizmo.press(at(0), 'mouse')).toBe(true)
-    r.gizmo.move(at(1.5)) // (past a tap's reach of the press: a drag from here on)
+    // (pressed a tap's reach short of where the drag is counted from: a handle's drag is measured from where the pointer leaves that reach)
+    expect(r.gizmo.press(at(-1), 'mouse')).toBe(true)
+    r.gizmo.move(at(1.5))
     r.gizmo.move(at(2))
     expect(r.calls).toEqual(['begin I2', 'send begin', 'motion I2', 'send move', 'motion I2', 'send move'])
     // 20 px at 0.5 mm per px: the instance is drawn 10 mm along its X axis already
@@ -125,7 +126,7 @@ describe('the gizmo with a live view', () => {
     const before = r.shape()!.origin
     const x = r.shape()!.axes[0]!
     const from = x.move!
-    r.gizmo.press({ x: from.x, y: from.y, pressure: 1, pointerId: 1 }, 'mouse')
+    r.gizmo.press({ x: from.x - x.dir!.x * 10, y: from.y - x.dir!.y * 10, pressure: 1, pointerId: 1 }, 'mouse')
     r.gizmo.move({ x: from.x + x.dir!.x * 40, y: from.y + x.dir!.y * 40, pressure: 1, pointerId: 1 })
     const after = r.shape()!.origin
     expect(Math.hypot(after.x - before.x, after.y - before.y)).toBeCloseTo(40, 3)
@@ -226,7 +227,8 @@ describe('a drag of an instance its mates hold (FS-78)', () => {
     const dragArrow = async (axis: 0 | 2) => {
       const a = gizmo.current()!.axes[axis]!
       const at = (k: number) => ({ x: a.move!.x + a.dir!.x * 10 * k, y: a.move!.y + a.dir!.y * 10 * k, pressure: 1, pointerId: 1 })
-      expect(gizmo.press(at(0), 'pen')).toBe(true)
+      // (pressed a tap's reach short of where the drag is counted from: a handle's drag is measured from where the pointer leaves that reach)
+      expect(gizmo.press(at(-1), 'pen')).toBe(true)
       await flush()
       for (let k = 1; k <= 6; k++) {
         gizmo.move(at(k))
@@ -295,7 +297,7 @@ describe('a drag of an instance its mates hold (FS-78)', () => {
     const r = rig(null)
     const a = r.gizmo.current()!.axes[0]!
     const at = (k: number) => ({ x: a.move!.x + a.dir!.x * 10 * k, y: a.move!.y + a.dir!.y * 10 * k, pressure: 1, pointerId: 1 })
-    r.gizmo.press(at(0), 'touch')
+    r.gizmo.press(at(-1), 'touch')
     await flush()
     r.gizmo.move(at(2))
     close(r.drawn.at(-1)!, mul(translationMotion([1, 0, 0], 10), r.start))
@@ -310,7 +312,7 @@ describe('a drag of an instance its mates hold (FS-78)', () => {
     const r = rig(null)
     const a = r.gizmo.current()!.axes[0]!
     const at = (k: number) => ({ x: a.move!.x + a.dir!.x * 10 * k, y: a.move!.y + a.dir!.y * 10 * k, pressure: 1, pointerId: 1 })
-    r.gizmo.press(at(0), 'touch')
+    r.gizmo.press(at(-1), 'touch')
     await flush()
     r.gizmo.move(at(2))
     await flush()

@@ -2104,10 +2104,11 @@ class _Server:
 
     async def _edit(self, d, tab, edit, client, base, reply=None):
         """Apply one edit, record who made it, push `changed` (and `tabs` when states moved); the rebuilt ids.
-        `reply` (a dict, optional): for an Assembly's move_to (and a move_begin that moves) it gets "placements", {instance id: 4x4} of only the
-        instances the move changed (F17), so a drag can be drawn from the edit's answer without fetching the outputs."""
+        `reply` (a dict, optional): for an Assembly's move_to (and a move_begin that moves, and move_end, which finishes the last move) it gets
+        "placements", {instance id: 4x4} of only the instances the move changed (F17), so a drag can be drawn from the edit's answer without fetching the outputs."""
         moving = reply is not None and isinstance(edit, dict) and (
-            edit.get("op") == "move_to" or (edit.get("op") == "move_begin" and ("T" in edit or "point" in edit)))
+            edit.get("op") in ("move_to", "move_end")
+            or (edit.get("op") == "move_begin" and ("T" in edit or "point" in edit)))
 
         def work():
             d.check_writable()
@@ -2116,8 +2117,9 @@ class _Server:
             d.seq += 1
             if moving:
                 after = _placements(d.session.outputs(tab))
-                reply["placements"] = {k: T for k, T in after.items()
-                                       if k not in before or not _same_placement(before[k], T)}
+                changed = {k: T for k, T in after.items() if k not in before or not _same_placement(before[k], T)}
+                if changed or edit.get("op") != "move_end":      # a move_end that had nothing to finish says nothing
+                    reply["placements"] = changed
             return rebuilt, self._tab_view(d, rebuilt)
         try:
             rebuilt, tabs = await self._in_session(d, work)

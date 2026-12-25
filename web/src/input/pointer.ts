@@ -127,7 +127,7 @@ export const HOLD_SLOP = 10
 export const TWIST_DEAD_ZONE = (4.5 * Math.PI) / 180
 /** A tap is a touch that lasts less than this (ms) and moves no more than TAP_SLOP pixels: the one finger gesture that selects. */
 const TAP_TIME = 250
-const TAP_SLOP = 10
+export const TAP_SLOP = 10
 /** Two taps within this time (ms) and distance (px) make a double tap. */
 const DOUBLE_TAP_TIME = 400
 const DOUBLE_TAP_DISTANCE = 40

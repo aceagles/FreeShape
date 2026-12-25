@@ -1,6 +1,7 @@
 """FS-78: what a move of a drag costs the solver. A drag solves over the dragged part's own linkage only, an out-of-reach
 goal ends when no step along the mates promises anything, and a move_begin that cannot be used opens no drag. Work is
-counted in residual evaluations, which is what the time goes on, so the tests do not depend on the machine."""
+counted in residual evaluations, which is what the time goes on, so the tests do not depend on the machine: the tests
+run with no time budget (conftest), and the budget itself is tested against a clock the test supplies."""
 import copy
 import os
 from types import SimpleNamespace
@@ -163,3 +164,104 @@ def test_a_move_begin_whose_first_position_is_refused_opens_no_drag(bad):
     assert len(doc._undo) == undo
     with pytest.raises(EngineError, match="without move_begin"):
         eng.submit_edit(tab, {"op": "move_to", "T": np.eye(4).tolist()})
+
+
+def _hinge_engine():
+    eng = InProcessEngine()
+    tab = eng.open_tab(os.path.join(EXAMPLES_DIR, "hinge.fasm"))
+    return eng, tab, eng._get(tab).doc
+
+
+def _about_pin(deg):
+    a = np.radians(deg)
+    M = np.eye(4)
+    M[:2, :2] = [[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]]
+    o = np.array([15.0, 20.0, 10.0])
+    M[:3, 3] = o - M[:3, :3] @ o
+    return M
+
+
+def _angle(T0, T1):
+    R = np.array(T1, float)[:3, :3] @ np.array(T0, float)[:3, :3].T
+    return float(np.degrees(np.arctan2(R[1, 0], R[0, 0])))
+
+
+def test_where_a_drag_ends_does_not_depend_on_the_time_a_move_was_given(monkeypatch):
+    eng, tab, doc = _hinge_engine()
+    T0 = copy.deepcopy(doc.instance("I2")["T"])
+    # a budget that is spent after the first step of every move, as on a machine too slow for more
+    monkeypatch.setattr(EX, "DRAG_BUDGET_S", 1e-12)
+    eng.submit_edit(tab, {"op": "move_begin", "instance": "I2"})
+    eng.submit_edit(tab, {"op": "move_to", "T": _about_pin(30.0).tolist(), "goal": "turn"})
+    short = _angle(T0, doc.instance("I2")["T"])
+    assert 1.0 < short < 30.0 - 1e-3                  # the move got part of the way in its one step
+    eng.submit_edit(tab, {"op": "move_end"})
+    assert _angle(T0, doc.instance("I2")["T"]) == pytest.approx(30.0, abs=1e-6)
+    # and a typed value takes no notice of the budget at all
+    eng.submit_edit(tab, {"op": "undo"})
+    eng.submit_edit(tab, {"op": "move_begin", "instance": "I2", "T": _about_pin(75.0).tolist(), "goal": "turn",
+                          "exact": True})
+    assert _angle(T0, doc.instance("I2")["T"]) == pytest.approx(75.0, abs=1e-6)
+    eng.submit_edit(tab, {"op": "move_end"})
+
+
+def test_an_undo_that_arrives_before_the_end_of_the_drag_is_not_moved_back(monkeypatch):
+    eng, tab, doc = _hinge_engine()
+    T0 = copy.deepcopy(doc.instance("I2")["T"])
+    monkeypatch.setattr(EX, "DRAG_BUDGET_S", 1e-12)   # the move stops short, so its end would have something to finish
+    eng.submit_edit(tab, {"op": "move_begin", "instance": "I2"})
+    eng.submit_edit(tab, {"op": "move_to", "T": _about_pin(30.0).tolist(), "goal": "turn"})
+    eng.submit_edit(tab, {"op": "undo"})
+    eng.submit_edit(tab, {"op": "move_end"})
+    assert np.allclose(doc.instance("I2")["T"], T0, atol=1e-12)
+
+
+def test_a_moves_time_budget_is_read_from_a_clock_a_test_can_supply(monkeypatch, counted):
+    def turn(clock):
+        _eng, _tab, doc = _hinge_engine()
+        T0 = copy.deepcopy(doc.instance("I2")["T"])
+        monkeypatch.setattr(A, "_clock", clock)
+        doc.follow_motion("I2", _about_pin(30.0), {i["id"]: np.array(i["T"], float) for i in doc.instances},
+                          [np.array([25.0, 66.0, 3.0]), np.array([75.0, 66.0, 3.0]), np.array([25.0, 116.0, 3.0])],
+                          turn=True, iters=10, budget=0.5)
+        return _angle(T0, doc.instance("I2")["T"])
+    ticks = iter(range(10 ** 6))
+    slow = turn(lambda: float(next(ticks)))           # a second between any two readings: one step, then out of time
+    still = turn(lambda: 0.0)                         # no time passes: every step it wants
+    assert 1.0 < slow < 30.0 - 1e-3 and still == pytest.approx(30.0, abs=1e-6)
+
+
+def test_the_drag_budget_setting(monkeypatch):
+    for raw, want in (("0", None), ("none", None), ("", None), ("0.25", 0.25), ("nonsense", 0.5)):
+        monkeypatch.setenv("FREESHAPE_DRAG_BUDGET_S", raw)
+        assert EX._drag_budget() == want
+    monkeypatch.delenv("FREESHAPE_DRAG_BUDGET_S")
+    assert EX._drag_budget() == 0.5
+    assert EX.DRAG_BUDGET_S is None                   # the tests run without one (conftest)
+
+
+def test_a_typed_slide_lands_on_the_distance_typed():
+    a, m, ip, ipin = _slider_at(10.0)
+    a.set_fixed(ip, True)
+    z = np.asarray(a.world_frame(m["a"])["z"], float)
+    M = np.eye(4)
+    M[:3, 3] = z * 37.5
+    EX.AssemblyTab._move_to(SimpleNamespace(doc=a, _drag=_begin(a, ipin)),
+                            {"op": "move_to", "T": M.tolist(), "exact": True})
+    assert _measured(a, m)["tz"] == pytest.approx(47.5, abs=1e-7)
+    assert _residual(a, m) < 1e-7 and not a.errors
+
+
+def test_a_far_turn_is_aimed_at_through_the_orientations_on_the_way():
+    R0 = A.rodrigues(np.array([0.3, -0.2, 0.5]))
+    for axis in ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.6, 0.0, 0.8], [0.0, -1.0, 0.0]):
+        for deg in (30.0, 99.0, 101.0, 179.0, 180.0):
+            R1 = A.rodrigues(np.radians(deg) * np.array(axis)) @ R0
+            steps = A.turn_steps(R0, R1)
+            assert np.allclose(steps[-1], R1) and len(steps) == (1 if deg <= 100.0 else int(np.ceil(deg / 60.0)))
+            prev = R0
+            for R in steps:                           # each a proper rotation, no more than 60 degrees on
+                assert np.allclose(R @ R.T, np.eye(3), atol=1e-9)
+                gap = np.degrees(np.arccos(np.clip((np.trace(R @ prev.T) - 1) / 2, -1, 1)))
+                assert gap <= (100.0 if len(steps) == 1 else 60.0) + 1e-6
+                prev = R

@@ -133,7 +133,7 @@ export class AssemblyLoader {
  * Sends a drag as move_begin carrying its first transform (nothing is sent for a press that never moves), then move_to
  * for the newest transform only (a sample that arrives while one is in flight replaces the one waiting, which loses
  * nothing: move_to is absolute against the placements move_begin remembered), and move_end once the last move has been
- * answered. A refusal is shown once and ends the stream of moves. Each move's reply carries the placements its solve
+ * answered; move_end's reply carries where the drag ended. A refusal is shown once and ends the stream of moves. Each move's reply carries the placements its solve
  * changed (F17), handed to the listener with the motion it answered.
  *
  * Each drag keeps its own state, and its edits go out after the drag before it has sent its move_end (FS-78): a handle
@@ -148,6 +148,10 @@ export function makeDragSender(
   interface Drag {
     instance: string
     pending: number[][] | null
+    /** The move waiting is a typed value: the server solves it to the end. */
+    exact: boolean
+    /** The motion of the last move sent, for the placements move_end's reply brings. */
+    sent: number[][] | null
     ok: boolean
     pumping: Promise<void> | null
     /** move_begin is answered: the server has this drag open. */
@@ -175,7 +179,9 @@ export function makeDragSender(
           d.pending = null
           // the first position goes with move_begin (FS-78): one round trip, not two, before the first solved step
           const first = !d.begun
-          await post(first ? { op: 'move_begin', instance: d.instance, T } : { op: 'move_to', T }).then(
+          const exact = d.exact ? { exact: true } : {}
+          d.sent = T
+          await post(first ? { op: 'move_begin', instance: d.instance, T, ...exact } : { op: 'move_to', T, ...exact }).then(
             (r) => {
               if (first) d.begun = true
               solved(d, r, T)
@@ -193,12 +199,13 @@ export function makeDragSender(
     disabled,
     begin(instance) {
       // nothing is sent until the pointer moves: a press that goes nowhere costs the server nothing
-      current = { instance, pending: null, ok: true, pumping: null, begun: false, after: ending }
+      current = { instance, pending: null, exact: false, sent: null, ok: true, pumping: null, begun: false, after: ending }
     },
-    move(T) {
+    move(T, exact = false) {
       const d = current
       if (!d) return
       d.pending = T
+      d.exact = exact
       void pump(d)
     },
     end() {
@@ -206,7 +213,13 @@ export function makeDragSender(
       if (!d) return Promise.resolve()
       const ended = (async () => {
         await pump(d)
-        if (d.begun) await post({ op: 'move_end' }).catch(() => {})
+        // move_end finishes the last move exactly (a move takes a few steps, within a time limit): its reply is where
+        // the drag ended, drawn like a move's
+        if (d.begun)
+          await post({ op: 'move_end' }).then(
+            (r) => d.sent && solved(d, r, d.sent),
+            () => {},
+          )
         d.ok = false
       })()
       ending = ended

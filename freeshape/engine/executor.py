@@ -114,6 +114,8 @@ def put_blobs(sink, blobs, tab):
 def _drag_goal(edit):
     """The goal a move_to (or a move_begin that moves) carries, checked: ("point", local, target, P) or
     ("T", M, turn). Raises EngineError for one that cannot be used; nothing is changed by looking."""
+    if edit.get("exact") not in (None, True, False):
+        raise EngineError("exact: true or false")
     if edit.get("point") is not None:
         pt, bad = edit["point"], "point: needs local and target (3 numbers each), and plane (rows of 3) if given"
         try:
@@ -141,7 +143,23 @@ def _drag_goal(edit):
 # move, and the time they may take. Each move starts from the pose the move before reached, so a goal one move does
 # not get to is got to by the next; the sender keeps one move in flight, so a long one freezes the part on screen.
 DRAG_ITERS = 10
-DRAG_BUDGET_S = 0.5
+
+
+def _drag_budget():
+    """Seconds a move of a drag may take (FREESHAPE_DRAG_BUDGET_S; "0" or "none": no limit, as the tests run, so
+    that no pose they assert depends on how fast the machine is)."""
+    raw = os.environ.get("FREESHAPE_DRAG_BUDGET_S", "0.5").strip().lower()
+    try:
+        return float(raw) if raw not in ("", "none") and float(raw) > 0 else None
+    except ValueError:
+        return 0.5
+
+
+DRAG_BUDGET_S = _drag_budget()
+# A move marked exact (a typed value) and the end of a drag: the desktop's steps for a typed value, no time limit, and
+# again until the pose stops changing, so where a drag ends never depends on the budget.
+EXACT_ITERS = 40
+EXACT_ROUNDS = 6
 _FREEDOMS_FAILED: set = set()      # (exception type, file, line) instance_freedoms failed at, already logged
 
 class _Collect:
@@ -1353,35 +1371,55 @@ class AssemblyTab(_ConsumerTab):
         and follow_point). T: a 4x4 world motion, a turn when it rotates and a slide when it does not ("goal":
         "turn" | "slide" says which outright). Or point: {"local": the grabbed point in the instance's own
         space, "target": the world point it should reach, "plane": two world directions the miss is measured
-        along, e.g. the view's right and up; without it, all three}."""
+        along, e.g. the view's right and up; without it, all three}. exact (a typed value): solved until the pose
+        stops changing, with no time limit; a move without it takes a drag's few steps, and move_end finishes it."""
         d = getattr(self, "_drag", None)
         if d is None:
             raise EngineError("move_to without move_begin")
         goal = _drag_goal(edit)
+        exact = edit.get("exact") is True
+        AssemblyTab._follow(self, d, goal, exact)
+        d["goal"], d["exact"] = goal, exact
+        d["left"] = [copy.deepcopy(i["T"]) for i in self.doc.instances]
+        self.doc.notify()
+
+    def _follow(self, d, goal, exact):
+        """Take the open drag `d` towards `goal` (_drag_goal): a drag's few steps within its time, or exactly."""
         doc, iid = self.doc, d["inst"]
-        if goal[0] == "point":
-            _, local, target, P = goal
-            if not any(doc.instance(i).get("fixed") for i in doc.moves_with(iid)):
-                for i in doc.instances:               # the free set slides from where it started: absolute
-                    if i["id"] in d["T"]:
-                        i["T"] = copy.deepcopy(d["T"][i["id"]])
-            doc.follow_point(iid, local, target, P, iters=DRAG_ITERS, budget=DRAG_BUDGET_S)
-            doc.notify()
-            return
-        _, M, turn = goal
-        T0s = {k: np.array(T, float) for k, T in d["T"].items()}
-        if "pts" not in d:
-            # the points that pin the pose down: the instance's middle (the point a slide carries) and its own X
-            # and Y from there, a part's size long (the directions a turn aims)
-            lo, hi = (np.asarray(v, float) for v in K.bbox(doc.world_shape(iid)))
-            Ti = np.linalg.inv(np.array(doc.instance(iid)["T"], float))
-            o = Ti[:3, :3] @ ((lo + hi) / 2) + Ti[:3, 3]
-            size = max(float(np.linalg.norm(hi - lo)) / 2, 1.0)
-            d["pts"] = [o, o + np.array([size, 0.0, 0.0]), o + np.array([0.0, size, 0.0])]
-        doc.follow_motion(iid, M, T0s, d["pts"], turn=turn, iters=DRAG_ITERS, budget=DRAG_BUDGET_S)
-        doc.notify()
+        iters, budget = (EXACT_ITERS, None) if exact else (DRAG_ITERS, DRAG_BUDGET_S)
+        for _ in range(EXACT_ROUNDS if exact else 1):
+            before = [copy.deepcopy(i["T"]) for i in doc.instances]
+            if goal[0] == "point":
+                _, local, target, P = goal
+                if not any(doc.instance(i).get("fixed") for i in doc.moves_with(iid)):
+                    for i in doc.instances:               # the free set slides from where it started: absolute
+                        if i["id"] in d["T"]:
+                            i["T"] = copy.deepcopy(d["T"][i["id"]])
+                doc.follow_point(iid, local, target, P, iters=iters, budget=budget, fine=exact)
+            else:
+                _, M, turn = goal
+                T0s = {k: np.array(T, float) for k, T in d["T"].items()}
+                if "pts" not in d:
+                    # the points that pin the pose down: the instance's middle (the point a slide carries) and its
+                    # own X and Y from there, a part's size long (the directions a turn aims)
+                    lo, hi = (np.asarray(v, float) for v in K.bbox(doc.world_shape(iid)))
+                    Ti = np.linalg.inv(np.array(doc.instance(iid)["T"], float))
+                    o = Ti[:3, :3] @ ((lo + hi) / 2) + Ti[:3, 3]
+                    size = max(float(np.linalg.norm(hi - lo)) / 2, 1.0)
+                    d["pts"] = [o, o + np.array([size, 0.0, 0.0]), o + np.array([0.0, size, 0.0])]
+                doc.follow_motion(iid, M, T0s, d["pts"], turn=turn, iters=iters, budget=budget, fine=exact)
+            if all(np.allclose(i["T"], T, atol=1e-10) for i, T in zip(doc.instances, before)):
+                break
 
     def _move_end(self, edit):
+        """Close the drag. Its last move is finished first, exactly (a move takes only a few steps, within a time
+        limit): where a drag ends is where its last goal leads, whatever the moves before had time for."""
+        d = getattr(self, "_drag", None)
+        # (only from where that move left things: an undo that got in before the end is not moved back)
+        if (d is not None and d.get("goal") is not None and not d.get("exact")
+                and d.get("left") == [i["T"] for i in self.doc.instances]):
+            self._follow(d, d["goal"], True)
+            self.doc.notify()
         self._drag_close()
 
     # -- mates from a mate dialog (I10.5): the edits its accept sends, checked here because any client may send them

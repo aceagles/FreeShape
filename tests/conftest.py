@@ -20,6 +20,12 @@ Helpers here are importable from test modules (`from conftest import ...`): pyte
 """
 from __future__ import annotations
 
+import os as _os
+
+# A drag's moves have a time budget when served (freeshape/engine/executor.py). Tests run without it, in the worker
+# processes they start too, so that no pose a test asserts depends on how fast or how loaded the machine is.
+_os.environ.setdefault("FREESHAPE_DRAG_BUDGET_S", "0")
+
 import importlib.metadata
 import json
 import math

@@ -1,4 +1,4 @@
-import type { HandleHandler, PenPoint } from '../input/pointer'
+import { TAP_SLOP, type HandleHandler, type PenPoint } from '../input/pointer'
 import type { SelectionStore } from '../selection/store'
 import type { AssemblyOutputs, InstanceEntry, InstanceFree, Part } from '../wire'
 import type { ViewCamera } from '../viewport/camera'
@@ -124,7 +124,8 @@ export interface DragSender {
   readonly disabled: boolean
   begin(instance: string): void
   /** `T`: the 4 x 4 world motion applied to the placements `begin` remembered. */
-  move(T: number[][]): void
+  /** `exact`: the whole motion in this one move (a typed value), solved to the end by the server. */
+  move(T: number[][], exact?: boolean): void
   end(): Promise<void>
   /** Hear the placements each answered move_to solved (null stops). */
   listen(onSolved: SolvedListener | null): void
@@ -589,6 +590,8 @@ export class GizmoController implements HandleHandler {
   move(p: PenPoint): void {
     const d = this.drag
     if (!d || !this.sender) return
+    // a press that stays within a tap's reach of where it landed is not a drag yet: nothing is sent for it (FS-78)
+    if (!d.moved && Math.hypot(p.x - d.from.x, p.y - d.from.y) <= TAP_SLOP) return
     d.moved = true
     const r = d.handle.at(p)
     // the pointer's value; with a live view `follow` puts what the instance has done in its place (in `refresh`)
@@ -600,9 +603,8 @@ export class GizmoController implements HandleHandler {
   }
 
   release(p: PenPoint): void {
-    // a handle pressed and let go where it was pressed never moved: nothing is sent for it, not even where it lifted
-    const d = this.drag
-    if (!d || d.moved || p.x !== d.from.x || p.y !== d.from.y) this.move(p)
+    // a handle tapped (pressed and let go within a tap's reach) never moved: `move` sends nothing for where it lifted
+    this.move(p)
     this.finish()
   }
 
@@ -642,10 +644,14 @@ export class GizmoController implements HandleHandler {
     this.live?.begin(inst.id)
     this.live?.motion(inst.id, T)
     this.sender.begin(inst.id)
-    this.sender.move(T)
+    // exact: a typed value is one move, so the server solves it to the end, not in a drag's few steps
+    this.sender.move(T, true)
     await this.sender.end().finally(() => {
       if (mine !== this.begun) return
       this.refresh()
+      // a turn is read back the short way round; a typed turn that got there went the way it was typed
+      const got = this.last
+      if (got && last.handle.kind !== 'move' && Math.abs(Math.sin(((got.value - total) * Math.PI) / 360)) < 1e-4) this.last = { ...got, value: total }
       this.track = null
       this.live?.done()
     })

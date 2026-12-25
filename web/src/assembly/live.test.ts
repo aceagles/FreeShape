@@ -108,7 +108,7 @@ describe('the gizmo with a live view', () => {
     const from = x.move!
     const at = (k: number) => ({ x: from.x + x.dir!.x * 10 * k, y: from.y + x.dir!.y * 10 * k, pressure: 1, pointerId: 1 })
     expect(r.gizmo.press(at(0), 'mouse')).toBe(true)
-    r.gizmo.move(at(1))
+    r.gizmo.move(at(1.5)) // (past a tap's reach of the press: a drag from here on)
     r.gizmo.move(at(2))
     expect(r.calls).toEqual(['begin I2', 'send begin', 'motion I2', 'send move', 'motion I2', 'send move'])
     // 20 px at 0.5 mm per px: the instance is drawn 10 mm along its X axis already

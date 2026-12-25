@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { PointerModule } from '../input/pointer'
+import { PointerModule, TAP_SLOP } from '../input/pointer'
 import { SelectionStore } from '../selection/store'
 import { STANDARD_VIEWS, ViewCamera } from '../viewport/camera'
 import { decodeOutputs, isAssembly } from '../wire'
@@ -242,15 +242,66 @@ describe('a tap on a handle (FS-78)', () => {
     r.gizmo.release(at)
     await new Promise((res) => setTimeout(res, 0))
     expect(posted).toEqual([])
-    // and one that moved, however little, is sent whole
+    // a finger that drifts while it taps (within the pointer's tap slop) is still a tap: the part does not move by the drift
+    for (const [dx, dy] of [[1, 0], [0, -4], [6, 6], [TAP_SLOP, 0]] as const) {
+      expect(r.gizmo.press(at, 'touch')).toBe(true)
+      r.gizmo.move({ ...at, x: at.x + dx / 2, y: at.y + dy / 2 })
+      r.gizmo.release({ ...at, x: at.x + dx, y: at.y + dy })
+      await new Promise((res) => setTimeout(res, 0))
+      expect(posted).toEqual([])
+    }
+    // past the slop it is a drag, sent whole, measured from where it was pressed
     expect(r.gizmo.press(at, 'touch')).toBe(true)
-    r.gizmo.release({ ...at, x: at.x + 1 })
+    r.gizmo.release({ ...at, x: at.x + TAP_SLOP + 2 })
     await new Promise((res) => setTimeout(res, 0))
     expect(posted.map((e) => e['op'])).toEqual(['move_begin', 'move_end'])
+    // and once it is a drag, coming back near the press point is a move like any other
+    posted.length = 0
+    expect(r.gizmo.press(at, 'touch')).toBe(true)
+    r.gizmo.move({ ...at, x: at.x + 40 })
+    r.gizmo.release({ ...at, x: at.x + 2 })
+    await new Promise((res) => setTimeout(res, 0))
+    expect(posted.map((e) => e['op'])).toEqual(['move_begin', 'move_to', 'move_end'])
+  })
+
+  it('a typed value is marked exact, so the server solves it to the end in its one move', async () => {
+    const r = rig('I2')
+    const posted: Record<string, unknown>[] = []
+    r.gizmo.setSender(makeDragSender(async (edit) => void posted.push(edit), () => {}, false))
+    const ring = r.gizmo.current()!.axes.find((a) => a.turn)!
+    const at = { x: ring.turn!.x, y: ring.turn!.y, pressure: 1, pointerId: 1 }
+    r.gizmo.press(at, 'touch')
+    r.gizmo.release({ ...at, x: at.x + 30, y: at.y + 30 })
+    await new Promise((res) => setTimeout(res, 0))
+    expect(posted.every((e) => !('exact' in e))).toBe(true)
+    posted.length = 0
+    await r.gizmo.typed(180)
+    expect(posted.map((e) => [e['op'], e['exact']])).toEqual([['move_begin', true], ['move_end', undefined]])
   })
 })
 
 describe('the drag sender', () => {
+  it("hands the listener move_end's reply: where the drag ended, with the motion of its last move", async () => {
+    const replies: Record<string, unknown> = {
+      move_begin: { placements: { I2: [[1]] } },
+      move_to: { placements: { I2: [[2]] } },
+      move_end: { placements: { I2: [[3]] } },
+    }
+    const s = makeDragSender(async (edit) => replies[edit['op'] as string], () => {}, false)
+    const heard: unknown[] = []
+    s.listen((placements, T, current) => heard.push([placements, T, current]))
+    s.begin('I2')
+    s.move([[10]])
+    await new Promise((r) => setTimeout(r, 0))
+    s.move([[20]])
+    await s.end()
+    expect(heard).toEqual([
+      [{ I2: [[1]] }, [[10]], true],
+      [{ I2: [[2]] }, [[20]], true],
+      [{ I2: [[3]] }, [[20]], true],
+    ])
+  })
+
   it('sends only the latest move_to while one is in flight, then move_end after the last answer', async () => {
     const posted: Record<string, unknown>[] = []
     const gates: (() => void)[] = []

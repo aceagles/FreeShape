@@ -114,9 +114,15 @@ def test_a_grabbed_point_goes_as_near_its_target_as_the_pin_allows(tmp_path):
             return PIN_O + scale * (np.cos(a) * r + np.sin(a) * np.cross(PIN_Z, r)) + (p0 - PIN_O) @ PIN_Z * PIN_Z
         point = {"local": grab.tolist(), "plane": [[1, 0, 0], [0, 1, 0]]}
         got = h.edit({"op": "move_begin", "instance": ARM, "point": {**point, "target": at(90, 2).tolist()}})
-        T1 = np.array(got["placements"][ARM], float)        # the press carries the first goal and is answered
+        assert ARM in got["placements"]                     # the press carries the first goal and is answered
+        # a move takes a drag's few steps; move_end finishes it, and its reply (or the outputs) is where it ended
+        T1 = np.array({ARM: _arm(h), **h.edit({"op": "move_end"}).get("placements", {})}[ARM], float)
+        assert np.allclose(T1, _arm(h), atol=1e-12)
         # the point is on the line from the pin to the target, at its own radius: the arm turned a quarter
-        assert np.allclose(T1[:3, :3] @ grab + T1[:3, 3], at(90, 1), atol=1e-2)
+        assert np.allclose(T1[:3, :3] @ grab + T1[:3, 3], at(90, 1), atol=1e-3)
+        h.edit({"op": "undo"})
+        assert np.allclose(_arm(h), T0, atol=1e-9)
+        h.edit({"op": "move_begin", "instance": ARM})
         # a target it can reach is reached
         got = h.edit({"op": "move_to", "point": {**point, "target": at(30, 1).tolist()}})
         T2 = np.array(got["placements"][ARM], float)
@@ -137,7 +143,10 @@ def test_move_begin_with_the_first_position_answers_like_a_move_to(tmp_path):
         got = h.edit({"op": "move_begin", "instance": ARM, "T": _handle(T0, "ring", 2, 20.0).tolist(), "goal": "turn"})
         assert set(got["placements"]) == {ARM}
         assert np.allclose(np.array(got["placements"][ARM]), _arm(h), atol=1e-12)
-        assert "placements" not in h.edit({"op": "move_end"})
+        # move_end finishes the move (here by less than can be seen) and says what that changed
+        end = h.edit({"op": "move_end"})
+        assert np.allclose(np.array(end.get("placements", {ARM: _arm(h)})[ARM]), _arm(h), atol=1e-12)
+        assert np.allclose(_arm(h), np.array(got["placements"][ARM]), atol=1e-4)
         assert "placements" not in h.edit({"op": "move_begin", "instance": ARM})      # the old press, still taken
         h.edit({"op": "move_end"})
         h.edit({"op": "undo"})
@@ -158,5 +167,56 @@ def test_an_unmated_instance_goes_exactly_where_it_is_moved(tmp_path):
             h.edit({"op": "move_end"})
             assert np.allclose(np.array(got["placements"][ARM]), M @ T0, atol=1e-9)
             h.edit({"op": "undo"})
+    finally:
+        h.close()
+
+
+def _turned(T0, T1):
+    """Degrees the arm has turned about the pin from T0 to T1, in (-180, 180]; the pin must not have moved."""
+    R = T1[:3, :3] @ T0[:3, :3].T
+    assert abs(R[2, 2] - 1) < 1e-9
+    assert np.allclose(T1[:3, :3] @ np.linalg.inv(T0)[:3, :3] @ (PIN_O - T0[:3, 3]) + T1[:3, 3], PIN_O, atol=1e-6)
+    return float(np.degrees(np.arctan2(R[1, 0], R[0, 0])))
+
+
+def _apart(a, b):
+    """Degrees between two angles, the short way round."""
+    return abs((a - b + 180.0) % 360.0 - 180.0)
+
+
+def test_a_typed_turn_lands_on_the_angle_typed_whatever_it_is(tmp_path):
+    h = _Hinge(tmp_path)
+    try:
+        T0 = _arm(h)
+        # a typed value is one move and the end of the drag: half a turn (no small turn brings it nearer), either
+        # side of it, a full turn and more
+        for deg in (90.0, 170.0, 179.0, 180.0, 181.0, 270.0, 360.0, 540.0, -179.5):
+            got = h.edit({"op": "move_begin", "instance": ARM, "T": _handle(T0, "ring", 2, deg).tolist(), "exact": True})
+            h.edit({"op": "move_end"})
+            T1 = _arm(h)
+            assert _apart(_turned(T0, T1), deg) < 1e-4, deg
+            if _apart(deg, 0.0) > 1e-6:
+                assert np.allclose(np.array(got["placements"][ARM]), T1, atol=1e-9)
+                h.edit({"op": "undo"})
+            assert np.allclose(_arm(h), T0, atol=1e-9)
+        status, _ = h.request("POST", f"{h.tab}/edit", {"op": "move_begin", "instance": ARM, "T": np.eye(4).tolist(),
+                                                        "exact": "yes"})
+        assert status == 400
+    finally:
+        h.close()
+
+
+def test_a_drag_move_that_asks_for_half_a_turn_at_once_turns_and_its_end_is_exact(tmp_path):
+    h = _Hinge(tmp_path)
+    try:
+        T0 = _arm(h)
+        for deg in (180.0, 178.0, 140.0):                 # a fast flick of the ring: one move, far round
+            h.edit({"op": "move_begin", "instance": ARM})
+            got = h.edit({"op": "move_to", "T": _handle(T0, "ring", 2, deg).tolist()})
+            assert _apart(_turned(T0, np.array(got["placements"][ARM], float)), deg) < 5.0, deg
+            h.edit({"op": "move_end"})
+            assert _apart(_turned(T0, _arm(h)), deg) < 1e-4, deg
+            h.edit({"op": "undo"})
+            assert np.allclose(_arm(h), T0, atol=1e-9)
     finally:
         h.close()

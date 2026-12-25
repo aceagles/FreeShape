@@ -231,6 +231,23 @@ def translation(v):
     return M
 
 
+def turn_steps(R0, R1, direct=np.radians(100.0), step=np.radians(60.0)):
+    """The orientations to aim at in turn to get from R0 to R1: R1 alone when it is within `direct` of R0, else
+    ones no more than `step` apart on the shortest turn between them, R1 last."""
+    rel = R1 @ R0.T
+    angle = float(np.arccos(np.clip((np.trace(rel) - 1.0) / 2.0, -1.0, 1.0)))
+    if angle <= direct:
+        return [R1]
+    if np.pi - angle > 1e-6:
+        axis = np.array([rel[2, 1] - rel[1, 2], rel[0, 2] - rel[2, 0], rel[1, 0] - rel[0, 1]]) / (2.0 * np.sin(angle))
+    else:                               # half a turn: either way round is as short; the axis is all rel + I has
+        B = (rel + np.eye(3)) / 2.0
+        k = int(np.argmax(np.diag(B)))
+        axis = B[:, k] / np.linalg.norm(B[:, k])
+    n = int(np.ceil(angle / step))
+    return [rodrigues(axis * angle * k / n) @ R0 for k in range(1, n)] + [R1]
+
+
 def orthonormalize(M):
     """Remove numerical drift from a rigid transform."""
     M = np.array(M, float)
@@ -680,6 +697,9 @@ def capture_context(asm, iid):
                            "T": (inv @ asm.T(nid)).tolist()})
     solved = not any(v.startswith("Can't be solved") for v in asm.errors.values())
     return {"assembly": asm.uid, "instance": iid, "solved": solved, "neighbours": neighbours}
+
+
+_clock = time.perf_counter      # what a drag's time budget is read from (solve(budget=...)); a test puts its own here
 
 
 class AssemblyDoc:
@@ -2417,11 +2437,13 @@ class AssemblyDoc:
                 grew = True
         return [m for m in mates if m["id"] in taken]
 
-    def solve(self, drag=None, iters=40, keep=None, budget=None):
+    def solve(self, drag=None, iters=40, keep=None, budget=None, fine=False):
         """Satisfy the mates by moving free instances as little as possible.
         drag: {"inst", "local" point, "target" world point, "P" 2x3 screen-plane projector} — the dragged part
         follows the target as far as the mates allow. keep: an instance that should not move if avoidable.
         budget: seconds a drag's steps may take; when they run out the best pose so far stands (it is on the mates).
+        fine: a drag's steps go on until they gain nothing a float can show (the end of a drag, a typed value); without
+        it they stop once a step gains too little to see.
         Mates that can't hold together with the earlier ones are left out (and shown red), like Onshape."""
         self._rel_filter = None
         for k in [k for k, v in self.errors.items() if v.startswith("Can't be solved")]:
@@ -2435,7 +2457,7 @@ class AssemblyDoc:
             live = self._drag_scope([m for m in mates if m["id"] not in self._conflicts], drag["inst"])
             self._rel_filter = {r["id"] for r in self.relations if r["id"] not in self._conflicts}
             try:
-                self._solve_core(live, drag, iters, keep, budget)
+                self._solve_core(live, drag, iters, keep, budget, fine)
                 self._update_mate_values(live)
                 self._enforce_limits(live, iters, keep, drag)      # limit rounds use the same relation set
             finally:
@@ -2508,7 +2530,7 @@ class AssemblyDoc:
                 return group
             group = more
 
-    def follow_motion(self, iid, M, T0s, local_pts, exact=False, turn=False, iters=None, budget=None):
+    def follow_motion(self, iid, M, T0s, local_pts, exact=False, turn=False, iters=None, budget=None, fine=False):
         """Move instance `iid` by the world motion M (from the poses T0s), as far as its mates allow:
         a part with no mates, or a mated group with nothing fixed, moves exactly (the whole group together);
         otherwise the solver moves it within its mates' freedom, towards the pose M asks for.
@@ -2525,16 +2547,24 @@ class AssemblyDoc:
                 if i["id"] in T0s:
                     i["T"] = np.asarray(T0s[i["id"]], float).tolist()
         o = np.asarray(local_pts[0], float)
+        iters = iters or (40 if exact else 10)
         if turn:
             # turning: aim for the new orientation and let the mates decide where the part sits
-            # (a hinged part turns about its hinge, wherever the triad is)
-            dirs = [(lp - o, (M @ T0)[:3, :3] @ (lp - o)) for lp in map(np.asarray, local_pts[1:])]
-            drag = {"inst": iid, "dirs": dirs}
+            # (a hinged part turns about its hinge, wherever the triad is). An orientation far from the one the part
+            # has is reached through ones on the way: half a turn off, no small turn brings the goal nearer, and a
+            # solve that goes by what a small step gains would stay where it is
+            arms = [np.asarray(lp, float) - o for lp in local_pts[1:]]
+            now = np.array(self.instance(iid)["T"], float)[:3, :3]
+            started = _clock()
+            for R in turn_steps(now, (M @ T0)[:3, :3]):
+                # one budget for the whole move: a step on the way gets what is left of it (and always one step)
+                left = None if budget is None else max(budget - (_clock() - started), 0.0)
+                self.solve(drag={"inst": iid, "dirs": [(v, R @ v) for v in arms]}, iters=iters, budget=left, fine=fine)
         else:
             drag = {"inst": iid, "points": [(o, (M @ T0 @ np.append(o, 1.0))[:3])]}
-        self.solve(drag=drag, iters=iters or (40 if exact else 10), budget=budget)
+            self.solve(drag=drag, iters=iters, budget=budget, fine=fine)
 
-    def follow_point(self, iid, local, target, P, iters=8, budget=None):
+    def follow_point(self, iid, local, target, P, iters=8, budget=None, fine=False):
         """Bring the part-space point `local` of instance `iid` to the world point `target`, as seen in the
         plane the two rows of P span (a view plane), as far as its mates allow. With nothing fixed in its mated
         set the whole set slides together, like Onshape: the mates between them stay as they are and nothing
@@ -2548,7 +2578,8 @@ class AssemblyDoc:
                 Ti[:3, 3] += delta
                 self.instance(i)["T"] = Ti.tolist()
         else:
-            self.solve(drag={"inst": iid, "local": local, "target": target, "P": P}, iters=iters, budget=budget)
+            self.solve(drag={"inst": iid, "local": local, "target": target, "P": P}, iters=iters, budget=budget,
+                       fine=fine)
 
     def instance_freedoms(self):
         """What the mates leave each instance free to do, at the placements as they are (FS-78): the Browser client lays
@@ -2706,7 +2737,7 @@ class AssemblyDoc:
                 result[iid] = {"turn": turns, "slide": slides}
         return result
 
-    def _solve_core(self, mates, drag, iters, keep, budget=None):
+    def _solve_core(self, mates, drag, iters, keep, budget=None, fine=False):
         """One least-squares solve over the given mates. Returns the ids of mates left unsatisfied."""
         # a group is one body: its members share one set of six variables, and one fixed member fixes all
         gkey = {iid: g["id"] for g in self.groups for iid in g["instances"]}
@@ -2830,14 +2861,18 @@ class AssemblyDoc:
                     best, best_e = trial, e
             cur = best
         if drag is not None:
-            started = time.perf_counter()
+            started = _clock()
             start = 1.0                 # the part of a full step tried first: less after a step that overshot
+            # when to stop: the goal reached (of the size L), a step that promises too little of the miss, and one
+            # that gained too little of it. `fine` goes on to what a float can show, short of taking rounding in the
+            # promise for something to gain (a pull square to the only way a part can go must leave it where it is)
+            reached, promised, gained = (1e-10, 1e-11, 1e-12) if fine else (1e-6, 1e-7, 1e-5)
             for _it in range(iters):
-                if budget is not None and _it and time.perf_counter() - started > budget:
+                if budget is not None and _it and _clock() - started > budget:
                     break               # out of time for this move: the pose so far is on the mates, and the best yet
                 rd = drag_res(cur)
                 ed = float(np.linalg.norm(rd))
-                if ed < 1e-6 * L:
+                if ed < reached * L:
                     break
                 rm = mfun(cur)
                 if len(rm):
@@ -2855,7 +2890,7 @@ class AssemblyDoc:
                 mx = float(np.max(np.abs(full))) if len(full) else 0.0
                 part = 1.0 if mx <= 0.5 * L else 0.5 * L / mx          # how much of the full step the clamp left
                 gain = lambda a: ed - float(np.linalg.norm(rd + a * part * (Jd @ z)))    # what a straight line promises
-                if gain(1.0) < 1e-7 * ed:
+                if gain(1.0) < promised * ed:
                     break       # as near as the mates allow: no step along them promises anything
                 alpha, ok = start, False
                 for _ls in range(6):
@@ -2873,7 +2908,7 @@ class AssemblyDoc:
                 # and the half step then lands where the full one swung past
                 kept = (ed - e1) / max(gain(alpha), 1e-300)
                 start = max(alpha * 0.5, 1.0 / 16) if kept < 0.25 else min(1.0, alpha * 2) if kept > 0.75 else alpha
-                if ed - e1 < 1e-5 * ed and kept >= 0.25:
+                if ed - e1 < gained * ed and kept >= 0.25:
                     break       # nothing more to gain worth a step
         for key in free:
             for iid in members[key]:

@@ -37,6 +37,8 @@ MAX_STEP_CONSTRAINTS = 64       # constraints one add message may attach
 MAX_EXPR = 200                  # characters of an expression a dimension or fillet may take
 MAX_IDS = 1000                  # ids one delete or construction message may name
 MAX_PATTERN_COUNT = 500         # instances one linear or circular pattern may make (the desktop has no limit)
+MAX_TEXT = 200                  # characters one text entity may hold
+MAX_FONT = 100                  # characters of a font family name
 MAX_COORD = 1e9                 # largest absolute coordinate a pick may give (mm)
 
 SHAPES = {                      # shape -> number of picks, in the order the desktop's tool is clicked
@@ -47,7 +49,12 @@ SHAPES = {                      # shape -> number of picks, in the order the des
     "circle": 1,                # centre, plus "radius"                (sketch_ops.circle)
     "arc3": 3,                  # start, end, a point the arc passes   (sketch_ops.arc3)
     "arc_center": 3,            # centre, start, end direction, plus "sweep" (sketch_ops.arc_center)
+    "polygon": 2,               # centre, corner, plus "sides" and "mode"  (sketch_ops.polygon)
+    "slot": 2,                  # the two end centres, plus "width"        (sketch_ops.slot)
+    "ellipse": 2,               # centre, major-axis end, plus "minor"    (Sketch.add_ellipse)
+    "spline": (2, 200),         # 2 to 200 picks (a range), plus "closed"  (Sketch.add_spline)
 }
+POLYGON_MODES = ("inscribed", "circumscribed")
 
 # The constraints an add message may attach: type -> the accepted ref kinds, one tuple per accepted form.
 #   P  a point id                    L  a line             R  a circle or an arc
@@ -117,6 +124,29 @@ def _ids(value, at):
     return list(dict.fromkeys(value))
 
 
+_FONTS: list | None = None
+
+
+def font_families() -> list:
+    """The font families the server can draw, sorted, from OpenCascade's font manager. Read once and kept."""
+    global _FONTS
+    if _FONTS is None:
+        from OCP.Font import Font_FontMgr
+        names = {f.FontName().ToCString() for f in list(Font_FontMgr.GetInstance_s().GetAvailableFonts())}
+        _FONTS = sorted(names, key=str.casefold)
+    return list(_FONTS)
+
+
+def font_used(font, bold=False, italic=False) -> str:
+    """The family OpenCascade draws `font` with: itself when installed, else the fallback it picks."""
+    from OCP.Font import Font_FontMgr, Font_FontAspect, Font_StrictLevel_Any
+    from OCP.TCollection import TCollection_AsciiString
+    aspect = (Font_FontAspect.Font_FA_BoldItalic if bold and italic else Font_FontAspect.Font_FA_Bold if bold else
+              Font_FontAspect.Font_FA_Italic if italic else Font_FontAspect.Font_FA_Regular)
+    got = Font_FontMgr.GetInstance_s().FindFont(TCollection_AsciiString(str(font)), Font_StrictLevel_Any, aspect)
+    return got.FontName().ToCString() if got is not None else str(font)
+
+
 def status_of(sk: Sketch):
     """The solve status of `sk` (after `sk.solve()`), per item, as the desktop colours it:
         {"ok": every constraint met, "dof": degrees of freedom left,
@@ -174,9 +204,26 @@ class SketchSession:
     def view(self):
         """{"document", "tab", "feature", "name", "plane", "sketch": {points, entities, constraints}, "status",
         "can_undo", "can_redo"}."""
-        return {"document": self.document, "tab": self.tab, "feature": self.feature, "name": self.name,
-                "plane": copy.deepcopy(self.plane), "sketch": self.sk.to_dict(), "status": self._status,
-                "can_undo": bool(self.undo_stack), "can_redo": bool(self.redo_stack)}
+        out = {"document": self.document, "tab": self.tab, "feature": self.feature, "name": self.name,
+               "plane": copy.deepcopy(self.plane), "sketch": self.sk.to_dict(), "status": self._status,
+               "can_undo": bool(self.undo_stack), "can_redo": bool(self.redo_stack)}
+        outlines = self._text_outlines()
+        if outlines:
+            out["outlines"] = outlines
+        return out
+
+    def _text_outlines(self):
+        """{text entity id: [outline, ...]}, each outline a list of [u, v] (Sketch.polylines). Only when the sketch has
+        text. Text a font cannot draw has an empty list."""
+        out = {}
+        for eid, e in self.sk.entities.items():
+            if e["type"] == "text":
+                try:
+                    out[eid] = [[[round(float(x), 5), round(float(y), 5)] for x, y in loop]
+                                for loop in self.sk.polylines(eid)]
+                except Exception:                                # noqa: BLE001  (a font that cannot be drawn)
+                    out[eid] = []
+        return out
 
     def params(self):
         """The sketch feature's params to store at commit: {"plane", "sketch"}."""
@@ -231,6 +278,9 @@ class SketchSession:
             {"shape": one of SHAPES, "picks": [pick, ...] (as many as SHAPES says, in that order),
              "construction": bool (default false), "radius": number (circle only), "sweep": number (arc_center
              only: below 0 the pen went clockwise and the ends swap; default 1),
+             "sides": whole number 3 to sketch_ops.POLYGON_MAX_SIDES and "mode": "inscribed" (default) or
+             "circumscribed" (polygon only), "width": number > 0 (slot only), "minor": number > 0 (ellipse only,
+             the minor radius), "closed": bool (spline only, default false; a spline takes 2 to 200 picks),
              "constraints": [{"type", "refs": [ref, ...], "value"?}, ...] (optional, at most 64)}
         A pick is [u, v] (a new point there, sketch coordinates) or {"at": [u, v], "point": id} (that existing
         point is used; "origin" is the sketch origin). A constraint's ref is an id already in the sketch or a
@@ -239,14 +289,22 @@ class SketchSession:
         old one (the desktop's snap), so the shape shares that point; every other constraint is added as given.
         Returns {"points": [point id per pick], "entities": [entity ids the builder returned]}: rect four lines
         from the first corner round, center_rect those and the helper diagonal, circle/arc/line one id, point the
-        point entity's id."""
-        _only(body, {"shape", "picks", "construction", "radius", "sweep", "constraints"}, "add")
+        point entity's id; polygon the n lines in order round from the corner, then its construction circle; slot
+        the top line, bottom line, the arc at pick 0, the arc at pick 1, then the construction centre line; ellipse
+        and spline one id."""
+        _only(body, {"shape", "picks", "construction", "radius", "sweep", "sides", "mode", "width", "minor",
+                     "closed", "constraints"}, "add")
         shape = body.get("shape")
         if shape not in SHAPES:
             raise SketchError(f"add.shape: must be one of {', '.join(SHAPES)}")
         picks = body.get("picks")
-        if not isinstance(picks, list) or len(picks) != SHAPES[shape]:
-            raise SketchError(f"add.picks: a {shape} takes {SHAPES[shape]} pick(s)")
+        need = SHAPES[shape]
+        if isinstance(need, tuple):
+            ok = isinstance(picks, list) and need[0] <= len(picks) <= need[1]
+            if not ok:
+                raise SketchError(f"add.picks: a {shape} takes {need[0]} to {need[1]} picks")
+        elif not isinstance(picks, list) or len(picks) != need:
+            raise SketchError(f"add.picks: a {shape} takes {need} pick(s)")
         parsed = [self._parse_pick(p, f"add.picks[{i}]") for i, p in enumerate(picks)]
         cons = body.get("construction", False)
         if not isinstance(cons, bool):
@@ -260,12 +318,41 @@ class SketchSession:
             sweep = _finite(body.get("sweep", 1.0), "add.sweep")
         elif "sweep" in body:
             raise SketchError("add.sweep: only arc_center takes a sweep")
+        extra = {}
+        if shape == "polygon":
+            sides = body.get("sides")
+            lo, hi = OPS.POLYGON_MIN_SIDES, OPS.POLYGON_MAX_SIDES
+            if isinstance(sides, bool) or not isinstance(sides, int) or not lo <= sides <= hi:
+                raise SketchError(f"add.sides: must be a whole number from {lo} to {hi}")
+            mode = body.get("mode", "inscribed")
+            if mode not in POLYGON_MODES:
+                raise SketchError("add.mode: must be inscribed or circumscribed")
+            extra = {"sides": sides, "mode": mode}
+        else:
+            for f in ("sides", "mode"):
+                if f in body:
+                    raise SketchError(f"add.{f}: only a polygon takes {f}")
+        if shape == "slot":
+            extra = {"width": _finite(body.get("width"), "add.width", positive=True)}
+        elif "width" in body:
+            raise SketchError("add.width: only a slot takes a width")
+        if shape == "ellipse":
+            extra = {"minor": _finite(body.get("minor"), "add.minor", positive=True)}
+        elif "minor" in body:
+            raise SketchError("add.minor: only an ellipse takes a minor radius")
+        if shape == "spline":
+            closed = body.get("closed", False)
+            if not isinstance(closed, bool):
+                raise SketchError("add.closed: must be true or false")
+            extra = {"closed": closed}
+        elif "closed" in body:
+            raise SketchError("add.closed: only a spline takes closed")
         wanted = body.get("constraints", [])
         if not isinstance(wanted, list) or len(wanted) > MAX_STEP_CONSTRAINTS:
             raise SketchError(f"add.constraints: must be a list of at most {MAX_STEP_CONSTRAINTS}")
         for i, c in enumerate(wanted):
             _only(c, {"type", "refs", "value"}, f"add.constraints[{i}]")
-        return self._step(lambda: self._add(shape, parsed, cons, radius, sweep, wanted))
+        return self._step(lambda: self._add(shape, parsed, cons, radius, sweep, wanted, extra))
 
     def _parse_pick(self, p, at):
         if isinstance(p, dict):
@@ -277,7 +364,7 @@ class SketchSession:
             return uv, pid
         return _uv(p, at), None
 
-    def _add(self, shape, parsed, cons, radius, sweep, wanted):
+    def _add(self, shape, parsed, cons, radius, sweep, wanted, extra=None):
         sk = self.sk
         got = [None] * len(parsed)            # point id per pick
         new = set()                           # point ids this step made
@@ -310,8 +397,22 @@ class SketchSession:
             ents = [OPS.circle(sk, src(0), radius, cons)]
         elif shape == "arc3":
             ents = [OPS.arc3(sk, src(0), src(1), src(2), cons)]
-        else:
+        elif shape == "arc_center":
             ents = [OPS.arc_center(sk, src(0), src(1), src(2), sweep, cons)]
+        elif shape == "polygon":
+            lines, circ = OPS.polygon(sk, parsed[0][0], parsed[1][0], extra["sides"], extra["mode"], cons,
+                                      centre_pid=src(0)[1]())
+            ents = lines + [circ]
+        elif shape == "slot":
+            ents = OPS.slot(sk, parsed[0][0], parsed[1][0], extra["width"], cons,
+                            a_pid=src(0)[1](), b_pid=src(1)[1]())
+        elif shape == "ellipse":
+            c, a = src(0)[1](), src(1)[1]()
+            if float(math.dist(sk.points[c], sk.points[a])) < OPS.TOL:
+                raise SketchError("The ellipse's major axis end is at its centre")
+            ents = [sk.add_ellipse(c, a, extra["minor"], cons)]
+        else:
+            ents = [sk.add_spline([src(i)[1]() for i in range(len(parsed))], extra["closed"], cons)]
         for i in range(len(got)):              # a pick a builder never asked for (none today) still gets its point
             if got[i] is None:
                 src(i)[1]()
@@ -637,6 +738,117 @@ class SketchSession:
         uv = _uv(body.get("at"), "trim.at")
         out = {}
         self._step(lambda: out.update(OPS.trim(self.sk, eid, uv)))
+        return out
+
+    def offset(self, body):
+        """{"entity": an entity's id, "distance": number or expression, "both"?: bool}: offset the chain holding the
+        entity as the desktop's Offset tool does (sketch_ops.offset), held by one offset dimension. Positive is outward
+        on a closed chain; both also offsets the other way. One step. Returns {"made": [ids], "constraint": the
+        offset dimension's id}."""
+        _only(body, {"entity", "distance", "both"}, "offset")
+        eid = body.get("entity")
+        if not isinstance(eid, str) or eid not in self.sk.entities:
+            raise SketchError("offset.entity: not an entity of the sketch")
+        dist = self._number(body.get("distance"), "offset.distance", positive=False)
+        both = body.get("both", False)
+        if not isinstance(both, bool):
+            raise SketchError("offset.both: must be true or false")
+        out = {}
+
+        def change():
+            out["made"] = OPS.offset(self.sk, eid, dist, both)
+            out["constraint"] = next(c["id"] for c in reversed(self.sk.constraints) if c["type"] == "offset")
+        self._step(change)
+        return out
+
+    def extend(self, body):
+        """{"line": a line's id, "end": "p1" | "p2"}: lengthen that end of the line to the nearest crossing beyond it
+        (sketch_ops.extend). One step. Returns {"point", "target", "from", "to"}. A line with nothing to reach is an
+        error and the sketch stays as it was."""
+        _only(body, {"line", "end"}, "extend")
+        lid = body.get("line")
+        e = self.sk.entities.get(lid) if isinstance(lid, str) else None
+        if e is None or e["type"] != "line":
+            raise SketchError("extend.line: not a line of the sketch")
+        end = body.get("end")
+        if end not in ("p1", "p2"):
+            raise SketchError("extend.end: must be p1 or p2")
+        out = {}
+
+        def change():
+            got = OPS.extend(self.sk, lid, end)
+            if got is None:
+                raise SketchError("extend: nothing lies beyond that end to reach")
+            out.update(got)
+        self._step(change)
+        return out
+
+    TEXT_FIELDS = {"text", "size", "font", "bold", "italic", "angle"}
+
+    def _text_values(self, body, at, need_text):
+        """The checked text fields of `body` that are present: text (1 to MAX_TEXT characters), size (> 0), font (a
+        family name), bold, italic (bool), angle (degrees)."""
+        vals = {}
+        if "text" in body or need_text:
+            t = body.get("text")
+            if not isinstance(t, str) or not 1 <= len(t) <= MAX_TEXT:
+                raise SketchError(f"{at}.text: must be text of 1 to {MAX_TEXT} characters")
+            vals["text"] = t
+        if "size" in body:
+            vals["size"] = _finite(body["size"], f"{at}.size", positive=True)
+        if "font" in body:
+            f = body["font"]
+            if not isinstance(f, str) or not 1 <= len(f) <= MAX_FONT or not f.isprintable():
+                raise SketchError(f"{at}.font: must be a font family name of 1 to {MAX_FONT} characters")
+            vals["font"] = f
+        for k in ("bold", "italic"):
+            if k in body:
+                if not isinstance(body[k], bool):
+                    raise SketchError(f"{at}.{k}: must be true or false")
+                vals[k] = body[k]
+        if "angle" in body:
+            vals["angle"] = _finite(body["angle"], f"{at}.angle")
+        return vals
+
+    def _text_reply(self, eid):
+        e = self.sk.entities[eid]
+        used = font_used(e["font"], e["bold"], e["italic"])
+        return {"entity": eid, "point": e["p"], "font": e["font"], "used": used,
+                "fallback": used.casefold() != str(e["font"]).casefold()}
+
+    def add_text(self, body):
+        """{"at": [u, v], "text": 1 to MAX_TEXT characters, "size"?: mm > 0 (default 10), "font"?: family (default
+        "Arial"), "bold"?, "italic"?: bool, "angle"?: degrees}: add a text with its bottom-left at `at` (a new point
+        there), as one step. A font the server does not have draws with the fallback OpenCascade picks. Returns
+        {"entity", "point", "font": as asked, "used": the family drawn, "fallback": bool}."""
+        _only(body, {"at"} | self.TEXT_FIELDS, "add_text")
+        uv = _uv(body.get("at"), "add_text.at")
+        vals = self._text_values(body, "add_text", True)
+        out = {}
+
+        def change():
+            eid = self.sk.add_text(self.sk.add_point(*uv), **vals)
+            out.update(self._text_reply(eid))
+        self._step(change)
+        return out
+
+    def set_text(self, body):
+        """{"entity": a text's id, plus any of "text", "size", "font", "bold", "italic", "angle" as add_text takes
+        them}: change those fields of the text, as one step. Returns as add_text."""
+        _only(body, {"entity"} | self.TEXT_FIELDS, "set_text")
+        eid = body.get("entity")
+        e = self.sk.entities.get(eid) if isinstance(eid, str) else None
+        if e is None or e["type"] != "text":
+            raise SketchError("set_text.entity: not a text of the sketch")
+        vals = self._text_values(body, "set_text", False)
+        if not vals:
+            raise SketchError("set_text: give at least one of text, size, font, bold, italic, angle")
+        out = {}
+
+        def change():
+            self.sk.entities[eid].update(vals)
+            out.update(self._text_reply(eid))
+        self._step(change)
         return out
 
     USE_EDGE_FIELDS = {"pick", "construction"}

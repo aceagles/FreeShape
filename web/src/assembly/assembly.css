@@ -11,6 +11,7 @@
 }
 .instance-actions {
   display: flex;
+  gap: var(--sp-8);
   padding: var(--sp-4) var(--sp-14) var(--sp-8);
 }
 .instance-delete {
@@ -26,6 +27,24 @@
   color: var(--c-danger);
   font: inherit;
   cursor: pointer;
+}
+.instance-edit {
+  box-sizing: border-box;
+  min-height: var(--touch);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-8);
+  padding: 0 var(--sp-14);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: var(--c-white);
+  color: var(--c-ink);
+  font: inherit;
+  cursor: pointer;
+}
+.instance-edit:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 .instance-delete:disabled {
   opacity: 0.35;
@@ -69,8 +88,12 @@
 }
 /* Desktop mode deletes with the Delete key (I9.6) or this small button in the Instances title row (card F18); the
    panel has no Delete block under the list */
-.shell[data-mode='desktop'] .panel-header .instance-delete-icon {
+.shell[data-mode='desktop'] .panel-header .instance-delete-icon,
+.shell[data-mode='desktop'] .panel-header .instance-edit-icon {
   color: var(--d-eye-ink);
+}
+.shell[data-mode='desktop'] .panel-header .instance-edit-icon:not(:disabled):hover {
+  color: var(--c-ink);
 }
 .shell[data-mode='desktop'] .panel-header .instance-delete-icon:not(:disabled):hover {
   color: var(--c-danger);

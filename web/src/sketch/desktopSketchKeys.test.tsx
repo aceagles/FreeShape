@@ -79,7 +79,7 @@ function rig(mode: 'desktop' | 'tablet' = 'desktop'): Rig {
   return { store, constraints, dimension, sent, say, key, left, closed }
 }
 
-const TOOLS: Record<string, string> = { L: 'line', G: 'rectangle', R: 'center_rectangle', C: 'circle', A: 'arc', D: 'dimension', S: 'select', P: 'point', U: 'use_edge' }
+const TOOLS: Record<string, string> = { L: 'line', G: 'rectangle', R: 'center_rectangle', C: 'circle', A: 'arc', D: 'dimension', S: 'select', P: 'point', U: 'use_edge', O: 'offset' }
 const CONSTRAINTS: Record<string, string> = { I: 'coincident', H: 'horizontal', V: 'vertical', E: 'equal', T: 'tangent' }
 
 describe('the tool keys', () => {
@@ -104,7 +104,7 @@ describe('the tool keys', () => {
 
   it('none chooses a tool in Tablet mode', () => {
     const r = rig('tablet')
-    for (const chord of [...Object.keys(TOOLS), ...Object.keys(CONSTRAINTS), 'Q', 'O']) {
+    for (const chord of [...Object.keys(TOOLS), ...Object.keys(CONSTRAINTS), 'Q']) {
       const e = r.key(chord)
       expect(e.defaultPrevented, chord).toBe(false)
     }
@@ -149,15 +149,12 @@ describe('the tool keys', () => {
     expect(r.store.getState().tool).toBe('select')
   })
 
-  it('O shows the hint Desktop only for now, changes no tool, and the hint goes with the next tool', () => {
+  it('a tool key for a tool the client lacks shows the hint Desktop only for now, and the hint goes with the next tool', () => {
     const r = rig()
     r.key('L')
     const view = render(<SketchChip store={r.store} />, { wrapper: ModeProvider })
-    expect(r.key('O').defaultPrevented).toBe(true)
-    expect(r.store.getState().tool).toBe('line')
-    expect(r.store.getState().notice).toBe('Desktop only for now')
+    act(() => r.store.showNotice('Desktop only for now'))
     expect(screen.getByTestId('sketch-notice').textContent).toBe('Desktop only for now')
-    expect(r.sent.filter((m) => m['type'] !== 'sketch.fits')).toEqual([])
     r.key('C')
     expect(r.store.getState().notice).toBeNull()
     view.unmount()

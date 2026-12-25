@@ -32,6 +32,8 @@ Routes (an exact table; no part of a request is ever joined to a file path):
     GET  <file of the client>   a file of the built client, looked up in a table of the files found under
                                 freeshape/static/app/ (see `_client_files`); a path not in the table is 404
     GET  /health                {"ok", "version", "qt_imported", "qt_modules"}
+    GET  /fonts                 {"fonts": [family, ...]}  the font families a sketch text can be drawn in (OpenCascade's font
+                                manager, read once); needs no session
     GET  /documents             {"documents": [{id, name, modified, holder, open, missing}]}  (ids from the registry)
     POST /documents             body {"name"}; makes a Document folder under the root, reply 201 {id, name}
                                 With --hosted (I1.9) these are database rows: GET lists the Documents not deleted that the
@@ -80,6 +82,8 @@ Routes (an exact table; no part of a request is ever joined to a file path):
                                 (I11.13; see "Export roots" below); reply 201 {"root", "name", "bytes", "replaced",
                                 "skipped"}; 404 unknown root, 409 name taken, 413, 507
     GET  /documents/<id>/tabs/<tab>/assembly/types   mate and relation types of an Assembly tab (I9.5; see "Assembly types")
+    GET  /documents/<id>/tabs/<tab>/assembly/standard-parts   the Standard part types installed Plugins offer (I2.6;
+                                see "Standard parts")
     POST /documents/<id>/tabs/<tab>/features/<fid>/dialog        open a feature dialog (I5.3; see "Dialogs" below)
     POST /documents/<id>/tabs/<tab>/features/dialog              open a dialog for a NEW feature (I6.1; "Dialogs")
     GET  /documents/<id>/tabs/<tab>/features/types[?picks=<JSON>]  feature types, label, standard, can_start (I6.1)
@@ -89,6 +93,9 @@ Routes (an exact table; no part of a request is ever joined to a file path):
     POST /documents/<id>/tabs/<tab>/mates/dialog                 open a mate dialog on an Assembly (I10.5; see
                                 "Mate dialogs" below)
     POST /documents/<id>/tabs/<tab>/mates/dialog/<did>/update|accept|cancel
+    POST /documents/<id>/tabs/<tab>/relations/dialog             open a relation dialog on an Assembly (I2.4; see
+                                "Relation dialogs" below)
+    POST /documents/<id>/tabs/<tab>/relations/dialog/<did>/update|accept|cancel
     POST /documents/<id>/save                  body: {} ; reply {"saved": [ids]}. Every sketch open on the Document
                                 is committed into its tab first and stays open (FS-78); an autosave that still holds a
                                 gone client's sketch is rewritten, not removed
@@ -195,6 +202,21 @@ freeshape/assembly.py: 200 {"document", "tab", "mates": [{"id", "label", "help",
 names of the Mate values the type has, translations tx, ty, tz in mm and rotations rz in degrees, [] for fastened
 and ball); the relations are RELATION_TYPES in its order. A query: no X-Client-Id, allowed read-only. A tab that is
 not an Assembly is a 400 naming its kind.
+
+Standard parts (I2.6). GET .../tabs/<tab>/assembly/standard-parts answers what the Standard parts pane lists, read
+from the Plugin registry (freeshape/pyfeature): 200 {"document", "tab", "types": [{"type": "sp:<plugin>/<part>",
+"label", "category", "plugin", "defaults": the type's default params, "sizes": [{"size", "lengths": [mm, ...] ([] for
+a type without a length), "default_length": mm or None}]}]}, sorted by category then label. Sizes are the type's
+`sizes()` in its order; lengths are `lengths(size)` with the type's default params (standard_insert's rule, so the
+tapping screw lists its default standard's lengths). The engine's `insert_standard` edit inserts them and
+`plan_standard` plans a hole insert. A query: no X-Client-Id, allowed read-only. A tab that is not an Assembly is a
+400 naming its kind.
+POST .../tabs/<tab>/assembly/standard-plan (I2.8) is `plan_standard` over HTTP, for the pane's "Onto holes" summary: body
+{"type": "sp:<plugin>/<part>", "picks": [{"instance", "kind": "face" | "edge", "index" (1-based), "point"?: [x, y, z]}],
+"params"?: {...}}; reply 200 {"document", "tab", "revision", "type", "groups": [{"size", "targets": [{"instance", "edge"
+(1-based), "diameter" (mm), "centre": [x, y, z]}], "lengths": [mm, ...], "default_length": mm or None}], "unmatched":
+[target, ...]}. Both lists are empty when no pick finds a hole. A query: nothing changes, allowed read-only; 400 for a bad
+body, an uninstalled type, a pick naming an instance or element the tab does not have, or a tab that is not an Assembly.
 
 Refs (I4.3, freeshape/picking.py). A pick in the Browser client's viewport is turned into the stored reference a
 feature's params hold (an Element name plus a geometric signature), by the same code the desktop uses. It is a
@@ -349,7 +371,11 @@ revision, undo step or dirty flag; a read-only Document may open and update one)
            "values": [{"dof": "rz" | "tz" | "tx" | "ty", "label", "value", "unit": "°" | "mm"}], the mate's Mate
                      values as previewed (empty for fastened and ball),
            "error": null, or the message of a pick the update refused, else the previewed mate's solver error,
-           "dof": the previewed Assembly's degrees of freedom}
+           "dof": the previewed Assembly's degrees of freedom,
+           "limits": [{"dof", "label", "unit", "min", "max"}] one per free degree of freedom of the type (same order
+                     as "values"; min / max null for no bound, degrees or mm),
+           "limit_failed": bool (the limits could not be met with the other mates), "limits_active": bool (the preview
+                     ended with a limit held), "limit_holds": {dof: the bound it is held at}}
           side = {"instance", "kind": "face" | "edge" | "connector" | "named" | ..., "index": the 1-based element
                   index (null for a connector), "connector": the connector's id (null for a face or edge),
                   "what": "circular edge", "flat face", ..., "world": {"o", "z", "x"} the connector frame placed by
@@ -360,17 +386,56 @@ revision, undo step or dirty flag; a read-only Document may open and update one)
           (a Part Studio's published mate connector or a Standard part's named one, I10.3), through named_connector.
   update  POST .../mates/dialog/<did>/update  body any of {"type", "name": text, "a": side pick or null (clears it),
           "b": the same, "flip": bool, "offset": number (mm), "angle": number (degrees), "turn90": true (the angle
-          goes up 90 degrees, modulo 360, after any "angle")}, applied in that order. 200 {"dialog", "document",
+          goes up 90 degrees, modulo 360, after any "angle"), and, for each free degree of freedom <dof> of the type
+          ("rz", "tz", "tx", "ty"), "limit.<dof>.min" and "limit.<dof>.max": a number (degrees or mm, as set_limits
+          stores it) or null for no bound; both null removes the limit; an end not named keeps its stored value; they
+          are applied last, against the type the update leaves}, applied in that order. 200 {"dialog", "document",
           "tab", "revision", ...the view}. A pick that cannot be used, or a side on the instance the other side is
           on ("Pick the second connector on a different part."), leaves that side as it was and its message is the
           reply's "error"; a new mate whose name is still a default one is renamed with its type. An unknown key or
-          a value of the wrong type is a 400 naming it and nothing is applied.
+          a value of the wrong type is a 400 naming it and nothing is applied; so is a limit key for a freedom the
+          type does not have, or a minimum above its maximum. Changing the type drops the limits of freedoms the new
+          type lacks.
   accept  POST .../mates/dialog/<did>/accept  body {}; sends add_mate (new) or replace_mate (edited; it keeps its
           id), one undo step, closes the dialog, 200 {"rebuilt", "revision", "mate": its id}, and the `changed` push.
           A side still empty is a 400 "Pick a mate connector on each of the two parts first." and the dialog stays
-          open; 423 on a read-only Document. Limits are not edited here: an edited mate keeps the limits its type
-          still has. Rename, suppress and delete of mates are the edit route's rename, set_suppressed, delete_mates.
+          open; 423 on a read-only Document. The mate is stored with the limits the dialog holds (those of freedoms
+          its type has). Rename, suppress and delete of mates are the edit route's rename, set_suppressed, delete_mates.
   cancel  POST .../mates/dialog/<did>/cancel  body {}; closes it, changes nothing, 200 {"cancelled": true}.
+
+Relation dialogs (I2.4, freeshape/relation_session.py, the desktop's RelationDialog). A relation dialog adds a relation
+(assembly.RELATION_TYPES: "gear", "rack_pinion", "screw", "linear") to an Assembly tab or edits one. X-Client-Id,
+ownership, expiry and the limits (counted together with the feature and mate dialogs) are as for "Mate dialogs", and so
+is where the session lives (contract.Engine.relation_dialog_open / _update / _result / _close). Every reply but cancel's
+is a preview: the session adds the relation as accept would (phase captured at the current Mate values, so nothing
+moves) on the committed Assembly, solves, reads and puts it back. Bodies take no unknown field.
+  open    POST .../tabs/<tab>/relations/dialog  body {"type": a relation type} for a new relation, or {"relation":
+          relation id} to edit a stored one. 201 {"dialog": did, "document", "tab", "revision", ...the view below}.
+          An Assembly with no mate that has a freedom is a 400 "Add a mate before adding a relation"; so is an unknown
+          type or relation, or a tab that is not an Assembly.
+  view    {"relation": id (a new relation's is taken at open), "new": bool, "type", "name", "ratio": number in the
+           type's unit, "ratio_unit": "turns/turn" | "mm/mm" | "mm/rev", "reverse": bool, "same_mate": bool (a screw:
+           one mate field, mate_a, fills both sides), "mate_a", "mate_b": mate id or null, "dof_a", "dof_b": the
+           freedom used on that side ("rz", "tz", ...; the first of the kind the type needs unless chosen) or null,
+           "freedoms": {"a", "b": [{"dof", "label", "unit"}]} the chosen mate's freedoms of the kind that side
+           needs, "offered": {"a", "b": [{"mate", "name", "type"}]} the mates each side can take (a gear side: a
+           mate with a rotation; a rack and pinion's a: a rotation, b: a translation; a screw: a mate with both,
+           i.e. a cylindrical one),
+           "placements": {instance id: 4x4 nested lists}, "error": null, or why the relation cannot be stored yet
+           (the Assembly's `_check_relation` message) or the solver's message for it, "dof": the previewed degrees
+           of freedom}
+  update  POST .../relations/dialog/<did>/update  body any of {"type", "name": text, "mate_a": mate id or null
+          (clears it), "mate_b": the same, "dof_a", "dof_b": a freedom of the chosen mate (for a mate with several
+          of the kind), "ratio": a non-zero number in the type's unit, "reverse": bool}, applied in that order. 200
+          {"dialog", "document", "tab", "revision", ...the view}. A mate with no freedom of the kind its side needs
+          is a 400 naming the key ("mate_a: Slider 1 (slider) lacks a rotation freedom, which a Gear relation needs here") and
+          nothing is applied; so is an unknown key or a value of the wrong type. Changing the type clears a side
+          whose mate no longer fits; a new relation whose name is still a default one is renamed with its type.
+  accept  POST .../relations/dialog/<did>/accept  body {}; sends add_relation (new) or replace_relation (edited; it
+          keeps its id), one undo step, closes the dialog, 200 {"rebuilt", "revision", "relation": its id}, and the
+          `changed` push. A side still empty, or a relation the Assembly refuses, is a 400 and the dialog stays open;
+          423 on a read-only Document.
+  cancel  POST .../relations/dialog/<did>/cancel  body {}; closes it, changes nothing, 200 {"cancelled": true}.
 
 The live channel (I1.5). `GET /ws?client=<id>` (the id is 8..64 of letters, digits, `_`, `-`; the server makes one
 when it is missing) upgrades after the same Host and Origin checks as every route. `&document=<id>` subscribes to
@@ -441,11 +506,15 @@ Each refusal is one line in the server log, "sketch refused: tab <tab> sketch <f
                 is, so a pick from an older list would name another edge, or none. The sketch, its undo stack and a
                 drag in progress are untouched. When the engine cannot give the frame any more (the sketch's plane
                 or feature is gone) nothing is sent, the server logs it, and the session keeps what it had.
-  sketch.add    {"type": "sketch.add", "shape", "picks", "construction"?, "radius"?, "sweep"?, "constraints"?}
+  sketch.add    {"type": "sketch.add", "shape", "picks", "construction"?, "radius"?, "sweep"?, "sides"?, "mode"?,
+                "width"?, "minor"?, "closed"?, "constraints"?}
                 shape "point" (1 pick), "line" (start, end), "rect" (corner, opposite corner), "center_rect" (centre,
                 corner), "circle" (centre, and "radius"), "arc3" (start, end, a point it passes through: a clockwise
                 pick swaps the ends), "arc_center" (centre, start, end direction, and "sweep": below 0 the pen went
-                clockwise), each built by freeshape.sketch_ops. A pick is [u, v] (a new point, sketch coordinates)
+                clockwise), "polygon" (centre, corner, and "sides" 3 to 30, "mode" "inscribed" or "circumscribed"),
+                "slot" (the two end centres, and "width"), "ellipse" (centre, major-axis end, and "minor", the minor
+                radius), "spline" (2 to 200 picks, and "closed"); each field is refused on the other shapes. Built
+                by freeshape.sketch_ops. A pick is [u, v] (a new point, sketch coordinates)
                 or {"at": [u, v], "point": id} (that existing point). constraints [{"type", "refs", "value"?}] (at
                 most 64) are attached in the same step: a ref is an id in the sketch, "$p<i>" (the point of pick i)
                 or "$e<i>" (entity i of "made"); a coincident between a new point and an old one merges them.
@@ -454,7 +523,9 @@ Each refusal is one line in the server log, "sketch refused: tab <tab> sketch <f
   sketch.undo, sketch.redo  {"type": ...}  inside the session; nothing to undo or redo is an error
                 Each of these four answers {"type": "sketch.changed", "document", "tab", "feature", "name", "plane",
                 "sketch", "status", "can_undo", "can_redo"}, the whole sketch after the step's solve; sketch.add adds
-                "made": {"points": [point id per pick], "entities": [ids the builder returned]}.
+                "made": {"points": [point id per pick], "entities": [ids the builder returned]}: for a polygon the lines
+                round from the corner then its construction circle; a slot top line, bottom line, arc at pick 0, arc
+                at pick 1, construction centre line; an ellipse or spline one id.
   sketch.state  {"type": "sketch.state"}  answers {"type": "sketch.state"} with the fields of sketch.opened, the
                 frame, edges and revision as the newest sketch.frame gave them (a client that reconnected asks for it).
   sketch.commit {"type": "sketch.commit"}  writes the sketch through the normal edit path: replace_feature (an
@@ -528,6 +599,18 @@ dimension as its "expr", as the desktop does.
   sketch.trim   {"type": "sketch.trim", "entity": an entity's id, "at": [u, v]}  remove the piece under `at` as the
                 desktop's Trim tool (sketch_ops.trim): a line is cut back to its neighbouring crossings with other lines,
                 circles and arcs; a circle or arc goes whole. made {"removed": id, "made": [ids of the lines left]}.
+  sketch.offset {"type": "sketch.offset", "entity": an entity's id, "distance": number or expression, "both"?: bool}
+                offset the chain holding the entity (sketch_ops.offset), held by one offset dimension; positive is outward
+                on a closed chain, both also goes the other way. made {"made": [ids], "constraint": the offset dimension}.
+  sketch.extend {"type": "sketch.extend", "line": a line's id, "end": "p1" | "p2"}  lengthen that end to the nearest
+                crossing beyond it (sketch_ops.extend). made {"point", "target", "from", "to"}. Nothing to reach is an error.
+  sketch.text   {"type": "sketch.text", "at": [u, v], "text": 1 to 200 characters, "size"?: mm > 0 (default 10), "font"?:
+                family (default "Arial"), "bold"?, "italic"?: bool, "angle"?: degrees}  add a text with its bottom-left at
+                `at` (SketchSession.add_text). Longer text is refused. made {"entity", "point", "font": as asked, "used": the
+                family drawn, "fallback": true when the font is not installed and another is drawn}. Every sketch state
+                (sketch.changed, sketch.state) carries "outlines": {text id: [[[u, v], ...], ...]} while the sketch holds text.
+  sketch.text.set {"type": "sketch.text.set", "entity": a text's id, and any of "text", "size", "font", "bold", "italic",
+                "angle" as sketch.text takes them}  change those fields of the text. made as sketch.text.
   sketch.use_edge {"type": "sketch.use_edge", "pick": {"part", "index"}: an `edges[].pick` of sketch.opened or of
                 the newest sketch.frame, "construction"?: bool (default true), "revision"?: the `revision` that came
                 with that edge list}  With "revision", a pick whose list is older than the tab is refused (an error
@@ -669,7 +752,8 @@ def split_key(key):
 _TAB_PATH = re.compile(r"^/tabs/([A-Za-z0-9_-]{1,64})/(outputs|mesh\.json|edit)$")
 _DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})"
                        r"(?:/(open|close|take-over|save|tabs|recover|discard-autosave|archive|rename|shares)"
-                       r"|/tabs/([A-Za-z0-9_-]{1,64})(?:/(outputs|mesh\.json|edit|rename|refs|measure|assembly/types))?)$")
+                       r"|/tabs/([A-Za-z0-9_-]{1,64})(?:/(outputs|mesh\.json|edit|rename|refs|measure|assembly/types"
+                       r"|assembly/standard-parts|assembly/standard-plan))?)$")
 _DOC_VERBS = {"open": "POST", "close": "POST", "take-over": "POST", "save": "POST", "tabs": "GET", "recover": "POST",
               "discard-autosave": "POST", "archive": "GET", "rename": "POST", "shares": "GET"}
 _HOSTED_DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})$")       # DELETE, hosted mode only (I1.9)
@@ -679,14 +763,18 @@ _DIALOG_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/tabs/([A-Za-z0-9_-
                           r"|/dialog/([0-9a-f]{16})/(update|accept|cancel|preview|base|calibrate))$")
 _MATE_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/tabs/([A-Za-z0-9_-]{1,64})/mates/dialog"
                         r"(?:/([0-9a-f]{16})/(update|accept|cancel))?$")
+_RELATION_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/tabs/([A-Za-z0-9_-]{1,64})/relations/dialog"
+                            r"(?:/([0-9a-f]{16})/(update|accept|cancel))?$")
 MAX_PICKS_QUERY = 8000          # longest query string of GET .../features/types
 MAX_DIALOGS = 8                 # open dialogs one client may hold (feature and mate dialogs together)
 MATE_UPDATE_KEYS = ("type", "name", "a", "b", "flip", "offset", "angle", "turn90")
+RELATION_UPDATE_KEYS = ("type", "name", "mate_a", "mate_b", "dof_a", "dof_b", "ratio", "reverse")
+MATE_LIMIT_KEY = re.compile(r"^limit\.[a-z]+\.(min|max)$")   # an update's limit keys; parse_changes checks the freedom
 MAX_DIALOGS_TOTAL = 256         # and all clients together
 _FIXED = {"/health": ("GET",), "/tabs": ("GET",), "/save": ("POST",)}
 _EDGE_METHODS = {"outputs": "GET", "mesh.json": "GET", "edit": "POST", "rename": "POST", "refs": "POST",
                  "measure": "POST",
-                 "assembly/types": "GET"}
+                 "assembly/types": "GET", "assembly/standard-parts": "GET", "assembly/standard-plan": "POST"}
 # I2.3: under --hosted, the access.check action of every route `_respond` resolves with a Document id. A route that
 # carries a Document id and is not listed here is refused (fail closed); tests/test_hosted_access.py walks the route
 # tables and fails when one is missing.
@@ -694,6 +782,7 @@ _DOC_ACTIONS = {
     "open": "view", "close": "view", "tabs": "view", "archive": "view", "outputs": "view", "mesh.json": "view",
     "refs": "view", "measure": "view", "assembly/types": "view", "export": "view", "images.get": "view",
     "drawing.svg": "view", "drawing.dxf": "view", "drawing.pdf": "view",     # I4.10, I4.11: a download, as export is
+    "assembly/standard-parts": "view", "assembly/standard-plan": "view",     # I2.6, I2.8: queries, allowed read-only
     "take-over": "edit", "save": "edit", "recover": "edit", "discard-autosave": "edit", "rename": "edit",
     "tabs.add": "edit", "tab": "edit", "edit": "edit", "import": "edit", "images.upload": "edit",
     "export.save": "edit",
@@ -884,6 +973,33 @@ def mesh_document(out):
 
 
 _ORIGIN_RE = re.compile(r"https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?::([0-9]{1,5}))?")
+
+
+def standard_catalogue():
+    """The Standard part types of the installed Plugins, as GET .../assembly/standard-parts lists them (see "Standard
+    parts" in the module docstring): read from the Plugin registry, sorted by category then label."""
+    from . import pyfeature
+    from . import standard_insert as SI
+    out = []
+    for type_id, cls, info in pyfeature.standard_parts():
+        part = cls()
+        try:
+            defaults = dict(part.default_params())
+        except Exception:                               # noqa: BLE001 -- a Plugin's fault lists the type without them
+            defaults = {}
+        try:
+            sizes = [str(s) for s in part.sizes()]
+        except Exception:                               # noqa: BLE001
+            sizes = []
+        rows = []
+        for size in sizes:
+            lengths = SI._lengths(part, size, defaults)
+            rows.append({"size": size, "lengths": lengths,
+                         "default_length": SI._default_length(lengths, SI._nominal_diameter(part, size))})
+        out.append({"type": type_id, "label": cls.label, "category": cls.category or "Other",
+                    "plugin": info.id if info else "", "defaults": defaults, "sizes": rows})
+    out.sort(key=lambda t: (t["category"], t["label"]))
+    return out
 
 
 def parse_allow_origin(value):
@@ -1902,6 +2018,8 @@ class _Server:
         """`(route, doc_id, tab, wanted method)` for a raw path, or None. The Document-keyed routes always match
         on the Document id in the path; the un-prefixed ones (`/tabs`, `/tabs/<id>/...`, `/save`) match only on a
         single-Document server and carry doc_id None (the caller fills in the one Document)."""
+        if path == "/fonts":
+            return "/fonts", None, None, "GET"
         if path == "/documents":
             return "documents", None, None, None             # GET lists, POST creates
         if path == "/documents/archive":
@@ -1909,6 +2027,9 @@ class _Server:
         m = _MATE_PATH.match(path)
         if m is not None:
             return "mates." + (m.group(4) or "open"), m.group(1), m.group(2), "POST"
+        m = _RELATION_PATH.match(path)
+        if m is not None:
+            return "relations." + (m.group(4) or "open"), m.group(1), m.group(2), "POST"
         m = _IMPORT_PATH.match(path)
         if m is not None:
             return "import", m.group(1), m.group(2), "POST"  # the body is the file's bytes, not JSON
@@ -2233,6 +2354,9 @@ class _Server:
                                     "admin": me.email.strip().lower() in self.hosted.admins})
         if route == "diagnostics.drag":
             return await self._drag_samples(body)
+        if route == "/fonts":                                    # the font manager is read once; no session needed
+            from .sketch_session import font_families
+            return self._json(200, {"fonts": await self._off_loop(font_families)})
         if route == "documents.list":
             if self.hosted is not None:
                 return self._json(200, {"documents": await self._off_loop(self._list_hosted, _PERSON.get())})
@@ -2298,10 +2422,16 @@ class _Server:
             return await self._drawing_export(d, tab, route[8:])
         if route == "assembly/types":
             return await self._assembly_types(d, tab)
+        if route == "assembly/standard-parts":
+            return await self._standard_parts(d, tab)
+        if route == "assembly/standard-plan":
+            return await self._standard_plan(d, tab, body)
         if route.startswith("dialog."):
             return await self._dialog(d, tab, route[7:], body, request)
         if route.startswith("mates."):
             return await self._mate_dialog(d, tab, route[6:], body, request)
+        if route.startswith("relations."):
+            return await self._relation_dialog(d, tab, route[10:], body, request)
         if route == "tab":
             return await self._delete_tab(d, tab)
         if route == "outputs":
@@ -3474,6 +3604,9 @@ class _Server:
             mates = (self.clients.get(client).data or {}).get("mate_dialogs") or {}
             for did in [k for k, (doc, _) in mates.items() if doc == doc_id]:
                 del mates[did]
+            rels = (self.clients.get(client).data or {}).get("relation_dialogs") or {}
+            for did in [k for k, (doc, _) in rels.items() if doc == doc_id]:
+                del rels[did]
             images = (self.clients.get(client).data or {}).get("images") or {}
             for k in [k for k in images if k[0] == doc_id]:        # I12.2: the uploads' record goes with the Document
                 del images[k]
@@ -3492,7 +3625,8 @@ class _Server:
         """Feature and mate dialogs open for `client`, or for every client when None."""
         def of(c):
             data = self.clients.get(c).data or {}
-            return len(data.get("dialogs") or {}) + len(data.get("mate_dialogs") or {})
+            return (len(data.get("dialogs") or {}) + len(data.get("mate_dialogs") or {})
+                    + len(data.get("relation_dialogs") or {}))
         return of(client) if client is not None else sum(of(c) for c in self.clients.ids())
 
     async def _close_mates(self, items):
@@ -3506,11 +3640,74 @@ class _Server:
             except Exception:                                    # noqa: BLE001  (the tab or its worker went away)
                 pass
 
+    # ------------------------------------------------------------------ relation dialogs (I2.4)
+    def _client_relation_dialogs(self, client, make=False):
+        """The client's {dialog id: (Document id, tab id)} table of relation dialogs (the dialogs live in the Assembly
+        tab's engine worker, freeshape/relation_session.py), or None. `make` as in `_client_dialogs`."""
+        entry = self.clients.get(client)
+        if entry is None and make:
+            self._client_dialogs(client, make=True)
+            entry = self.clients.get(client)
+        return None if entry is None else entry.data.setdefault("relation_dialogs", {})
+
+    async def _close_relations(self, items):
+        """Tell the workers to forget relation dialogs [(Document id, tab, dialog id)]."""
+        for doc_id, tab, did in items:
+            d = self.docs.get(doc_id)
+            if d is None:
+                continue
+            try:
+                await self._in_session(d, lambda: d.session.close_relation_dialog(tab, did))
+            except Exception:                                    # noqa: BLE001  (the tab or its worker went away)
+                pass
+
+    async def _relation_dialog(self, d, tab, verb, body, request):
+        """The relation dialog routes; see "Relation dialogs" in the module docstring."""
+        client = self._dialog_client(request)
+        allowed = {"open": ("type", "relation"), "update": RELATION_UPDATE_KEYS}.get(verb, ())
+        extra = sorted(str(k) for k in body if k not in allowed)
+        if extra:
+            return self._fail(400, f"{extra[0][:40]}: unknown field")
+        if verb == "open":
+            if "relation" in body and "type" in body:
+                return self._fail(400, "relation: give either a relation to edit or a type, not both")
+            table = self._client_relation_dialogs(client, make=True)
+            if self._open_dialog_count(client) >= MAX_DIALOGS:
+                return self._fail(409, f"a client may hold at most {MAX_DIALOGS} open dialogs")
+            if self._open_dialog_count() >= MAX_DIALOGS_TOTAL:
+                return self._fail(409, "too many open dialogs")
+
+            def work():
+                did, got = d.session.open_relation_dialog(tab, body.get("type"), body.get("relation"))
+                return did, got, d.revisions.get(tab)
+            did, got, revision = await self._in_session(d, work)
+            table[did] = (d.id, tab)
+            return self._json(201, {"dialog": did, "document": d.id, "tab": tab, "revision": revision, **got})
+        did = _RELATION_PATH.match(request.raw_path.split("?", 1)[0]).group(3)
+        table = self._client_relation_dialogs(client)
+        if table is None or table.get(did) != (d.id, tab):
+            return self._fail(404, "not found")                  # another client's dialog is not found either
+        if verb == "update":
+            got = await self._in_session(d, lambda: (d.session.update_relation_dialog(tab, did, body),
+                                                     d.revisions.get(tab)))
+            return self._json(200, {"dialog": did, "document": d.id, "tab": tab, "revision": got[1], **got[0]})
+        if verb == "cancel":
+            table.pop(did, None)
+            await self._close_relations([(d.id, tab, did)])
+            return self._json(200, {"cancelled": True})
+        edit = await self._in_session(d, lambda: d.session.relation_dialog_edit(tab, did))       # accept
+        rebuilt = await self._edit(d, tab, edit, client, None)
+        table.pop(did, None)
+        await self._close_relations([(d.id, tab, did)])
+        return self._json(200, {"rebuilt": rebuilt, "revision": d.revisions.get(tab),
+                                "relation": edit["relation"]["id"]})
+
     async def _mate_dialog(self, d, tab, verb, body, request):
         """The mate dialog routes; see "Mate dialogs" in the module docstring."""
         client = self._dialog_client(request)
         allowed = {"open": ("type", "picks", "mate"), "update": MATE_UPDATE_KEYS}.get(verb, ())
-        extra = sorted(str(k) for k in body if k not in allowed)
+        extra = sorted(str(k) for k in body if k not in allowed
+                       and not (verb == "update" and MATE_LIMIT_KEY.match(str(k))))
         if extra:
             return self._fail(400, f"{extra[0][:40]}: unknown field")
         if verb == "open":
@@ -3732,6 +3929,33 @@ class _Server:
                  for t, (label, tip) in ASM.MATE_TYPES.items()]
         relations = [{"id": t, "label": spec["label"], "help": spec["help"]} for t, spec in ASM.RELATION_TYPES.items()]
         return self._json(200, {"document": d.id, "tab": tab, "mates": mates, "relations": relations})
+
+    async def _standard_parts(self, d, tab):
+        """GET .../tabs/<tab>/assembly/standard-parts: the Standard part types of the installed Plugins (see "Standard
+        parts" in the module docstring). 400 for a tab that is not an Assembly."""
+        kind = await self._in_session(d, lambda: next((t["kind"] for t in d.session.tabs() if t["id"] == tab), None))
+        if kind != "assembly":
+            return self._fail(400, f"tab {tab!r} is a {kind}, not an assembly")
+        return self._json(200, {"document": d.id, "tab": tab, "types": standard_catalogue()})
+
+    async def _standard_plan(self, d, tab, body):
+        """POST .../tabs/<tab>/assembly/standard-plan {"type", "picks": [{instance, kind, index, point?}], "params"?}: what
+        `insert_standard` would do with those hole picks (see "Standard parts" in the module docstring). A query: no
+        edit, no revision, allowed on a read-only Document. 400 for a bad body, a type that is not installed, a bad pick
+        or a tab that is not an Assembly."""
+        extra = sorted(str(k) for k in body if k not in ("type", "picks", "params"))
+        if extra:
+            return self._fail(400, f"{extra[0][:40]}: unknown field")
+        type_id, picks, params = body.get("type"), body.get("picks"), body.get("params")
+        if not isinstance(type_id, str) or not type_id:
+            return self._fail(400, "type: must be a Standard part type id")
+        if not isinstance(picks, list):
+            return self._fail(400, "picks: must be a list")
+        if params is not None and not isinstance(params, dict):
+            return self._fail(400, "params: must be an object")
+        plan, revision = await self._in_session(
+            d, lambda: (d.session.plan_standard(tab, type_id, picks, params), d.revisions.get(tab)))
+        return self._json(200, {"document": d.id, "tab": tab, "revision": revision, **plan})
 
     async def _rename_tab(self, d, tab, body):
         """POST /documents/<id>/tabs/<tab>/rename {"name": ...}: 200 {"tab": <tab>, "tabs": [...]}."""
@@ -3974,6 +4198,9 @@ class _Server:
             mates = (entry.data or {}).pop("mate_dialogs", None) or {}
             if mates:
                 self._spawn(self._close_mates([(doc, tab, did) for did, (doc, tab) in mates.items()]))
+            rels = (entry.data or {}).pop("relation_dialogs", None) or {}
+            if rels:
+                self._spawn(self._close_relations([(doc, tab, did) for did, (doc, tab) in rels.items()]))
             sk = (entry.data or {}).pop("sketch", None)
             if sk is not None:
                 self._spawn(self._keep_expired(sk))
@@ -4067,13 +4294,18 @@ class _Server:
     MAX_SKETCHES = 64                                            # sketch sessions open on this server at once
 
     _SKETCH_FIELDS = {"sketch.open": {"tab", "feature", "plane"},
-                      "sketch.add": {"shape", "picks", "construction", "radius", "sweep", "constraints"},
+                      "sketch.add": {"shape", "picks", "construction", "radius", "sweep", "sides", "mode", "width",
+                                     "minor", "closed", "constraints"},
                       "sketch.delete": {"ids"}, "sketch.construction": {"ids", "value"},
                       "sketch.undo": set(), "sketch.redo": set(), "sketch.state": set(), "sketch.commit": set(),
                       "sketch.cancel": set(), "sketch.constrain": {"tool", "picks"}, "sketch.unconstrain": {"constraint"},
                       "sketch.fits": {"selection"}, "sketch.dimension": {"picks", "pos", "kind", "value"},
                       "sketch.dimension.set": {"constraint", "value", "pos"}, "sketch.fillet": {"point", "radius"},
-                      "sketch.trim": {"entity", "at"}, "sketch.use_edge": {"pick", "construction", "revision"},
+                      "sketch.trim": {"entity", "at"},
+                      "sketch.offset": {"entity", "distance", "both"}, "sketch.extend": {"line", "end"},
+                      "sketch.text": {"at", "text", "size", "font", "bold", "italic", "angle"},
+                      "sketch.text.set": {"entity", "text", "size", "font", "bold", "italic", "angle"},
+                      "sketch.use_edge": {"pick", "construction", "revision"},
                       "sketch.mirror": {"ids", "line", "preview"},
                       "sketch.linear_pattern": {"ids", "line", "at", "count", "spacing", "floor", "preview"},
                       "sketch.circular_pattern": {"ids", "centre", "count", "angle", "preview"},
@@ -4158,6 +4390,12 @@ class _Server:
                     made = sk.fillet(body)
                 elif kind == "sketch.trim":
                     made = sk.trim(body)
+                elif kind in ("sketch.offset", "sketch.extend"):
+                    made = getattr(sk, kind[7:])(body)
+                elif kind == "sketch.text":
+                    made = sk.add_text(body)
+                elif kind == "sketch.text.set":
+                    made = sk.set_text(body)
                 elif kind == "sketch.use_edge":
                     made = sk.use_edge(body, got)
                 elif kind in ("sketch.mirror", "sketch.linear_pattern", "sketch.circular_pattern"):

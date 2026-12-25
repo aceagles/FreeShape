@@ -143,6 +143,13 @@ test('pick an edge, tap Fillet, enter 2 mm, Accept: the face count rises', async
 })
 
 test('a tool the client cannot draw is disabled and shows its note', async ({ page }) => {
+  // every feature type has a standard dialog since I3.13 (Fill was the last hand-built one), so the types route is made to
+  // report Chamfer as one the client cannot draw: what is checked is how the strip shows such a tool
+  await page.route(/\/features\/types/, async (route) => {
+    const res = await route.fetch()
+    const body = (await res.json()) as { types: Array<{ type: string; standard: boolean }> }
+    await route.fulfill({ response: res, json: { ...body, types: body.types.map((t) => (t.type === 'chamfer' ? { ...t, standard: false } : t)) } })
+  })
   await open(page, true)
   await group(page, 'Modify').click()
   const list = page.getByRole('menu', { name: 'Modify' })

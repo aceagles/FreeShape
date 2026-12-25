@@ -113,6 +113,22 @@ ASSEMBLY_OPS = {
                             "(AssemblyDoc.add_instance_origin_connector), one undo step. An instance that already "
                             "has one gets nothing new (the desktop's rule: no undo step either). Refused, changing "
                             "nothing, for an unknown instance",
+    # I2.6 (one block): Standard parts (freeshape/standard_insert.py)
+    "insert_standard": "type (a Standard part type id, \"sp:<plugin>/<part>\"), params (optional: the type's params; with "
+                       "no hole picked they must name a size, and a length when the type has lengths), quantity "
+                       "(optional, default 1: free instances only), picks (optional: [{instance, kind: face | edge, "
+                       "index (1-based), point (optional world [x, y, z])}], hole edges or faces), lengths (optional "
+                       "{size: mm}; default: params' length for params' size, else the plan's default length). With "
+                       "picks that find a hole the type fits: one instance per hole, each with one fastened Mate to it "
+                       "(standard_insert.plan_insert, apply_insert); otherwise `quantity` free instances beside what is "
+                       "there (standard_insert.insert_free). One undo step. Refused, changing nothing, for a type that "
+                       "is not installed, bad params, length or quantity, or a malformed pick",
+    # I2.8 (one block): edit a Standard part instance
+    "set_standard_params": "ids (Standard part instances), params (the changes: {size, length, ...} as the type takes them): "
+                           "AssemblyDoc.set_standard_params, one undo step. The part is rebuilt, its named connector "
+                           "frames are re-derived and the Mates on it stay (they hold the connector names). Refused, "
+                           "changing nothing, for an instance that is not a Standard part, a value the type refuses "
+                           "(a size it does not have, a length the size does not come in) or empty params",
     "rename": "id (instance or mate), name",
     "delete_instances": "ids",
     "delete_mates": "ids",
@@ -121,6 +137,15 @@ ASSEMBLY_OPS = {
     "move_begin": "instance: start a drag; remembers every placement and opens one undo step",
     "move_to": "T (4x4 world motion applied to the placements at move_begin; latest wins), then solve",
     "move_end": "close the drag (nothing moved: the undo step is dropped)",
+    # I2.3 (one block): relations between two mate freedoms (AssemblyDoc.add_relation and its siblings)
+    "add_relation": "relation (a whole relation dict {id, type, a: {mate, dof}, b: {mate, dof}, ratio, reverse, "
+                    "suppressed, name}; its id must be free): one undo step; the phase is captured from the current "
+                    "mate values, so nothing moves. Refused, changing nothing, where AssemblyDoc._check_relation "
+                    "refuses: an unknown type, a mate it does not have, a freedom the mate lacks or of the wrong kind "
+                    "for the type, the same freedom twice, a zero ratio",
+    "replace_relation": "relation (a whole relation dict, matched by its id): one undo step, refused as add_relation is",
+    "set_relation_suppressed": "relation (an id), value: one undo step; unsuppressing recaptures the phase",
+    "delete_relation": "relation (an id): one undo step",
     "add_mate": "mate (a whole mate dict, as a mate dialog's result gives it; its id must be free): one undo step",
     "replace_mate": "mate (a whole mate dict, matched by its id): one undo step",
     "undo": "", "redo": "",
@@ -280,6 +305,20 @@ class MateOut:
     params: dict             # flip, offset, angle ... (whatever else the mate stores)
 
 
+@dataclass
+class RelationOut:
+    """One relation of an Assembly (I2.3): what ties a freedom of one mate to a freedom of another."""
+    id: str
+    name: str
+    type: str                # "linear" | "gear" | "rack_pinion" | "screw" (assembly.RELATION_TYPES)
+    a: dict                  # {"mate": mate id, "dof": freedom name}
+    b: dict
+    ratio: float             # in the type's unit (RELATION_TYPES[type]["ratio_unit"])
+    reverse: bool
+    suppressed: bool
+    error: str | None        # the solver's message for this relation, None when it holds
+
+
 # -- I10.3: the mate connectors an instance offers (block 1 of 1 in this file; the other piece is
 #    InstanceOut.connectors, the last field of InstanceOut below) --
 @dataclass
@@ -407,6 +446,7 @@ class AssemblyOutputs(TabOutputs):
     parts: dict = field(default_factory=dict)          # hash -> PartOut, shared by instances of one part
     instances: list = field(default_factory=list)      # [InstanceOut]
     mates: list = field(default_factory=list)          # [MateOut] -- the mate connectors live here
+    relations: list = field(default_factory=list)      # [RelationOut] (I2.3); absent in an older payload: from_wire gives []
     dof: int = 0
 
 
@@ -699,6 +739,48 @@ class Engine(abc.ABC):
     @abc.abstractmethod
     def mate_dialog_close(self, tab, dialog) -> None:
         """Forget the mate dialog (nothing changes; a dialog that is not open is no error)."""
+
+    # ------------------------------------------------------------------ relation dialogs (I2.4, freeshape/relation_session.py)
+    @abc.abstractmethod
+    def relation_dialog_open(self, tab, dialog, spec) -> dict:
+        """Open a relation dialog `dialog` (an id the caller picks) on an Assembly tab: a RelationSession kept in the
+        tab (in its worker for the process executor) until `relation_dialog_close`. `spec` is {"type": a relation
+        type} for a new relation, or {"relation": id} for a stored one. A QUERY for the tab: no edit, no revision, no
+        undo step; the session previews and puts the Assembly back (RelationSession.preview_detached). Returns
+        `relation_dialog_update`'s answer. EngineError for an Assembly with no mate, an unknown type or relation, an
+        id already open, or a tab that is not an Assembly."""
+
+    @abc.abstractmethod
+    def relation_dialog_update(self, tab, dialog, changes) -> dict:
+        """Apply `changes` (relation_session.parse_changes's output) to the open relation dialog and preview it. A
+        QUERY. Returns {**RelationSession.view(), "placements": {instance id: 4x4} as previewed, "error": why the
+        relation can't be stored or the solver's message for it, else None, "dof": the previewed degrees of
+        freedom}. EngineError naming the key for a mate that does not fit its side (nothing is applied), or for a
+        dialog that is not open."""
+
+    @abc.abstractmethod
+    def relation_dialog_result(self, tab, dialog) -> dict:
+        """The edit that accepts the open relation dialog: {"op": "add_relation" | "replace_relation", "relation":
+        the relation}. A QUERY: the dialog stays open (the caller submits the edit, then closes it). EngineError
+        while a side is empty or the relation is one `_check_relation` refuses, or for a dialog that is not open, or
+        an edited relation that is gone."""
+
+    @abc.abstractmethod
+    def relation_dialog_close(self, tab, dialog) -> None:
+        """Forget the relation dialog (nothing changes; a dialog that is not open is no error)."""
+
+    # ------------------------------------------------------------------ Standard parts (I2.6, freeshape/standard_insert.py)
+    @abc.abstractmethod
+    def plan_standard(self, tab, type, picks, params=None) -> dict:
+        """What `insert_standard` would do with these picks (standard_insert.plan_insert), for the pane's summary. A
+        QUERY: nothing changes. `type` and `picks` as the edit takes them; `params` the type's extra params (e.g.
+        standard, point), which select the lengths. Returns
+            {"type": type, "groups": [{"size", "targets": [target, ...], "lengths": [mm, ...], "default_length": mm or
+             None}, ...], "unmatched": [target, ...]},
+        a target being {"instance", "edge" (1-based), "diameter" (mm), "centre" (world [x, y, z])}. Both lists are
+        empty when no pick finds a hole: the edit then inserts free instances. BadPick for a malformed pick or one
+        naming an instance the tab does not have; EngineError for a type that is not installed or a tab that is not
+        an Assembly."""
 
     # ------------------------------------------------------------------ the Link graph
     def rebuild_dependents(self, tab) -> list:

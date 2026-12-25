@@ -5,8 +5,8 @@ import type { P } from '../layout'
 import type { SketchStore } from '../store'
 import { sketchColor } from '../svg'
 import type { Uv } from '../wire'
-import { addBody, degenerate, isDrawTool, PICKS, rubberBand } from './shapes'
-import type { DrawTool, Pick } from './shapes'
+import { addBody, degenerate, isDrawTool, picksNeeded, rubberBand, SPLINE_MIN_CLOSED, SPLINE_MIN_POINTS } from './shapes'
+import type { DrawTool, Pick, ShapeExtra } from './shapes'
 import { snapAim } from './snap'
 import type { Aim, SnapContext } from './snap'
 
@@ -47,6 +47,11 @@ const HINT: Record<DrawTool, string> = {
   center_rectangle: 'Centre rectangle: place the centre, then a corner. Tap Center rectangle again to stop.',
   circle: 'Circle: place the centre, then a point on the circle.',
   arc: 'Arc: place the start, the end, then a point on the arc.',
+  arc_center: 'Center arc: place the centre and the start, then turn the pen round the centre to the end.',
+  polygon: 'Polygon: place the centre, then a corner. Set the sides in the panel.',
+  slot: 'Slot: place the two end centres, then lift the pen as far from the line as the slot is wide, or type the width in the panel.',
+  ellipse: 'Ellipse: place the centre and the end of the major axis, then lift the pen as far from the axis as the minor radius, or type it in the panel.',
+  spline: 'Spline: place the points the curve passes through. Tap the last point or Finish to stop; tap the first point to close it.',
   point: 'Point: place a point.',
 }
 
@@ -71,7 +76,11 @@ export class DrawTools {
   private lastMarkup = ''
   /** The kind of pointer that last Aimed, for the hint's words. */
   private lastKind: PickPointer = 'pen'
+  /** A centre arc's sweep: the pen's signed travel (radians) round the centre since the start was placed, and the angle it last Aimed at. */
+  private turn = 0
+  private turnAt: number | null = null
   private readonly off: () => void
+  private readonly offHooks: () => void
 
   constructor(
     private readonly host: DrawHost,
@@ -82,11 +91,13 @@ export class DrawTools {
     this.layer.dataset['testid'] = 'sketch-aim-layer'
     host.overlayParent.append(this.layer)
     this.off = store.subscribe(() => this.onStore())
+    this.offHooks = store.setShapeHooks({ finish: () => this.stopShape(), undoPoint: () => this.undoPoint() })
     this.onStore()
   }
 
   dispose(): void {
     this.off()
+    this.offHooks()
     this.layer.remove()
   }
 
@@ -114,6 +125,8 @@ export class DrawTools {
   private reset(): void {
     this.picks = []
     this.aim = null
+    this.turnAt = null
+    this.turn = 0
     this.store.setDrawing(0)
     this.host.requestRender()
   }
@@ -152,7 +165,31 @@ export class DrawTools {
 
   /** A finger taps: with a drawing tool on it places nothing, but a tap on the last point ends the shape there. */
   tap(x: number, y: number): void {
-    if (this.active && this.onLastPoint(x, y, 'touch')) this.endShape()
+    if (this.active && this.onLastPoint(x, y, 'touch')) this.stopShape()
+  }
+
+  /** Whether a pointer at (x, y) is on the first point of a spline that has enough points to close into a loop. */
+  private onFirstPoint(x: number, y: number, kind: PickPointer): boolean {
+    const first = this.picks[0]
+    const ctx = first && this.tool === 'spline' && this.picks.length >= SPLINE_MIN_CLOSED ? this.host.context(kind) : null
+    if (!first || !ctx) return false
+    const at = ctx.toView(first.uv)
+    return Math.hypot(at.x - x, at.y - y) <= LAST_POINT_REACH[kind]
+  }
+
+  /** "Stop here": a spline with two points or more is sent open (the curve so far); any other shape in progress is dropped. */
+  private stopShape(): void {
+    if (this.tool === 'spline' && this.picks.length >= SPLINE_MIN_POINTS) this.finish('spline', this.picks, false)
+    else this.endShape()
+  }
+
+  /** Undo inside the spline tool: the last point placed goes. False when there is none to take back (the sketch's own undo runs then). */
+  private undoPoint(): boolean {
+    if (!this.active || this.tool !== 'spline' || this.picks.length === 0) return false
+    this.picks = this.picks.slice(0, -1)
+    this.store.setDrawing(this.picks.length)
+    this.host.requestRender()
+    return true
   }
 
   private anchor(): Uv | null {
@@ -163,8 +200,33 @@ export class DrawTools {
     const ctx = this.host.context(kind)
     this.lastKind = kind
     this.aim = ctx ? snapAim(ctx, p.x, p.y, this.anchor()) : null
+    if (this.aim) this.follow(this.aim.uv)
     this.host.requestRender()
     return this.aim
+  }
+
+  /** A centre arc's turn follows the pen: each Aim adds the (shorter way round) angle since the one before, so a pen that goes more than half way round, either way, keeps its direction. */
+  private follow(uv: Uv): void {
+    const picks = this.picks
+    if (this.tool !== 'arc_center' || picks.length !== 2) return
+    const c = picks[0]!.uv
+    const at = Math.atan2(uv[1] - c[1], uv[0] - c[0])
+    if (this.turnAt === null) {
+      const s = picks[1]!.uv
+      this.turnAt = Math.atan2(s[1] - c[1], s[0] - c[0])
+    }
+    if (Math.hypot(uv[0] - c[0], uv[1] - c[1]) < 1e-9) return
+    let d = at - this.turnAt
+    d -= 2 * Math.PI * Math.round(d / (2 * Math.PI))
+    this.turn += d
+    this.turnAt = at
+  }
+
+  private extra(): ShapeExtra {
+    const { polygon, dims } = this.store.getState()
+    const aim = this.aim
+    const closing = this.tool === 'spline' && aim !== null && this.onFirstPoint(aim.at.x, aim.at.y, this.lastKind)
+    return { polygon, turn: this.turn, fixed: this.tool === 'slot' ? dims.width : this.tool === 'ellipse' ? dims.minor : null, closed: closing }
   }
 
   private dropAim(): void {
@@ -180,7 +242,8 @@ export class DrawTools {
   private commitAt(p: PenPoint, kind: PickPointer): void {
     if (this.outside(p)) return this.dropAim()
     // a click or lift on the last point placed stops the shape there, as a double click does; nothing is added
-    if (this.onLastPoint(p.x, p.y, kind)) return this.endShape()
+    if (this.onLastPoint(p.x, p.y, kind)) return this.stopShape()
+    if (this.onFirstPoint(p.x, p.y, kind)) return this.finish('spline', this.picks, true)
     const aim = this.aimAt(p, kind)
     this.aim = null
     this.host.requestRender()
@@ -191,8 +254,10 @@ export class DrawTools {
     const tool = this.tool
     if (degenerate(tool, this.picks, pick.uv)) return
     const picks = [...this.picks, pick]
-    if (picks.length < PICKS[tool]) {
+    if (picks.length < picksNeeded(tool, this.extra().fixed)) {
       this.picks = picks
+      this.turnAt = null
+      this.turn = 0
       this.store.setDrawing(picks.length)
       this.host.requestRender()
       return
@@ -200,15 +265,18 @@ export class DrawTools {
     this.finish(tool, picks)
   }
 
-  private finish(tool: DrawTool, picks: Pick[]): void {
+  private finish(tool: DrawTool, picks: Pick[], closed = false): void {
     const end = picks[picks.length - 1]!
+    const extra = { ...this.extra(), closed }
+    this.turnAt = null
+    this.turn = 0
     this.sent++
     // construction mode (F20): the shape is made construction in the same message, so it is one undo step
     const construction = this.store.getState().construction && tool !== 'point'
     // the next start of a chain: where this line ended, the point the server makes for it. A line that closed on a point ends the chain.
     const next: Pick | null = tool === 'line' && end.snap?.kind !== 'point' ? { uv: end.uv, snap: null } : null
     const job = async (): Promise<void> => {
-      const made = await this.store.add(addBody(tool, picks, construction))
+      const made = await this.store.add(addBody(tool, picks, construction, extra))
       if (next && made) next.point = made.points[1]
     }
     this.queue = this.queue.then(job, job)
@@ -251,7 +319,7 @@ export class DrawTools {
           const g = ctx.toView(aim.guide)
           out += `<path data-kind="guide" d="M${n(g.x)} ${n(g.y)}L${n(aim.at.x)} ${n(aim.at.y)}" fill="none" stroke="${sketchColor.aimed}" stroke-width="1.5" stroke-dasharray="2 5" stroke-linecap="round"/>`
         }
-        for (const poly of rubberBand(tool, this.picks, aim.uv)) out += `<g data-kind="band"${cons ? ' data-construction=""' : ''}>${line(poly.map((u) => ctx.toView(u)), cons ? '8 6' : '6 4')}</g>`
+        for (const poly of rubberBand(tool, this.picks, aim.uv, this.extra())) out += `<g data-kind="band"${cons ? ' data-construction=""' : ''}>${line(poly.map((u) => ctx.toView(u)), cons ? '8 6' : '6 4')}</g>`
         const text = aim.snap ? SNAP_TEXT[aim.snap.kind] : aim.infer ? INFER_TEXT[aim.infer] : ''
         const ring = aim.snap ? sketchColor.aimed : aim.infer ? sketchColor.aimed : color.accent
         const { x, y } = aim.at

@@ -213,6 +213,111 @@ describe('the other drawing tools', () => {
   })
 })
 
+describe('the centre arc and polygon tools', () => {
+  const C: [number, number] = [10, 30]
+  const S: [number, number] = [15, 30]
+  /** The pen goes down at the first angle and moves round the centre through the others, lifting at the last. */
+  const turnThrough = (degrees: number[]) => {
+    const at = (a: number) => r.at([C[0] + 8 * Math.cos((a * Math.PI) / 180), C[1] + 8 * Math.sin((a * Math.PI) / 180)])
+    r.pen('pointerdown', at(degrees[0]!))
+    for (const a of degrees.slice(1)) r.pen('pointermove', at(a))
+    r.pen('pointerup', at(degrees[degrees.length - 1]!))
+  }
+
+  it('the Center arc tool sends the centre, the start and the end with the pen\'s counterclockwise turn as the sweep', async () => {
+    r.store.chooseTool('arc_center')
+    r.stroke(r.at(C))
+    r.stroke(r.at(S))
+    expect(r.mode.report()!.draw.picks).toHaveLength(2)
+    // 300 degrees round, past half way: the arc is the long way
+    turnThrough([60, 120, 180, 240, 300])
+    await r.flush()
+    expect(r.adds()).toHaveLength(1)
+    const m = r.adds()[0]!
+    expect(m['shape']).toBe('arc_center')
+    const picks = m['picks'] as number[][]
+    close(picks[0]!, C)
+    close(picks[1]!, S)
+    expect(m['sweep'] as number).toBeCloseTo((300 * Math.PI) / 180, 1)
+  })
+
+  it('a pen that turns clockwise sends a sweep below zero', async () => {
+    r.store.chooseTool('arc_center')
+    r.stroke(r.at(C))
+    r.stroke(r.at(S))
+    turnThrough([-60, -120, -170])
+    await r.flush()
+    expect(r.adds()[0]!['sweep'] as number).toBeLessThan(-2.5)
+  })
+
+  it('the Polygon tool sends its centre and corner with the sides and mode of the panel', async () => {
+    r.store.chooseTool('polygon')
+    r.stroke(r.at(C))
+    r.stroke(r.at(S))
+    await r.flush()
+    expect(r.adds()[0]).toMatchObject({ shape: 'polygon', sides: 6, mode: 'inscribed' })
+    r.store.setPolygon({ sides: 5, mode: 'circumscribed' })
+    r.stroke(r.at(C))
+    r.stroke(r.at(S))
+    await r.flush()
+    expect(r.adds()[1]).toMatchObject({ shape: 'polygon', sides: 5, mode: 'circumscribed' })
+    expect((r.adds()[1]!['picks'] as number[][]).length).toBe(2)
+  })
+
+  it('shows the polygon\'s outline as the band once the centre is placed', () => {
+    r.store.chooseTool('polygon')
+    r.stroke(r.at(C))
+    r.pen('pointerdown', r.at(S))
+    r.mode.update()
+    expect(r.parent.querySelectorAll('[data-kind="band"]').length).toBe(1)
+  })
+})
+
+describe('the slot and ellipse tools', () => {
+  const A2: [number, number] = [10, 30]
+  const B2: [number, number] = [20, 30]
+  it('a slot takes two centres and a third point whose distance from the line is half the width', async () => {
+    r.store.chooseTool('slot')
+    r.stroke(r.at(A2))
+    r.stroke(r.at(B2))
+    expect(r.adds()).toHaveLength(0)
+    r.stroke(r.at([15, 33]))
+    await r.flush()
+    expect(r.adds()).toHaveLength(1)
+    const m = r.adds()[0]!
+    expect(m['shape']).toBe('slot')
+    expect((m['picks'] as number[][]).length).toBe(2)
+    expect(m['width'] as number).toBeGreaterThan(4) // twice the pen's distance from the line (3 units there)
+  })
+  it('an ellipse takes the centre, the major end and a minor radius from the third point', async () => {
+    r.store.chooseTool('ellipse')
+    r.stroke(r.at(A2))
+    r.stroke(r.at(B2))
+    r.stroke(r.at([15, 27]))
+    await r.flush()
+    const m = r.adds()[0]!
+    expect(m['shape']).toBe('ellipse')
+    expect(m['minor'] as number).toBeGreaterThan(2)
+  })
+  it('a width set on the pad ends the slot at its second centre', async () => {
+    r.store.setDims({ width: 4 })
+    r.store.chooseTool('slot')
+    r.stroke(r.at(A2))
+    r.stroke(r.at(B2))
+    await r.flush()
+    expect(r.adds()).toHaveLength(1)
+    expect(r.adds()[0]).toMatchObject({ shape: 'slot', width: 4 })
+  })
+  it('shows the outline as the band once both centres are placed', () => {
+    r.store.chooseTool('slot')
+    r.stroke(r.at(A2))
+    r.stroke(r.at(B2))
+    r.pen('pointerdown', r.at([15, 33]))
+    r.mode.update()
+    expect(r.parent.querySelectorAll('[data-kind="band"]').length).toBe(2)
+  })
+})
+
 // F13: a line chain ends the way the desktop sketcher ends it (freeshape/ui/sketcher.py: escape, double_click, _draw_click)
 describe('ending a shape without adding it', () => {
   const mouse = (type: 'pointerdown' | 'pointermove' | 'pointerup', p: { x: number; y: number }, button = 0) =>
@@ -360,5 +465,85 @@ describe('ending a shape without adding it', () => {
     resume()
     key('Escape')
     expect(picks()).toBe(0)
+  })
+})
+
+describe('the spline tool', () => {
+  const PTS: [number, number][] = [[6, 38], [16, 42], [26, 38], [36, 42], [44, 40]]
+  beforeEach(() => r.store.chooseTool('spline'))
+  const place = (n: number) => PTS.slice(0, n).forEach((p) => r.stroke(r.at(p)))
+
+  it('each commit adds a point and nothing is sent until the spline is finished', () => {
+    place(4)
+    expect(r.mode.report()!.draw.picks).toHaveLength(4)
+    expect(r.adds()).toHaveLength(0)
+    expect(r.store.getState().drawing).toBe(4)
+  })
+
+  it('Finish sends an open spline through the points placed', async () => {
+    place(5)
+    r.store.finishShape()
+    await r.flush()
+    expect(r.adds()).toHaveLength(1)
+    const m = r.adds()[0]!
+    expect(m['shape']).toBe('spline')
+    expect(m['closed']).toBeUndefined()
+    const picks = m['picks'] as number[][]
+    expect(picks).toHaveLength(5)
+    close(picks[0]!, PTS[0]!)
+    close(picks[4]!, PTS[4]!)
+    expect(r.mode.report()!.draw.picks).toHaveLength(0)
+  })
+
+  it('a second commit on the last point also finishes it open', async () => {
+    place(4)
+    r.stroke(r.at(PTS[3]!))
+    await r.flush()
+    expect(r.adds()).toHaveLength(1)
+    expect((r.adds()[0]!['picks'] as number[][]).length).toBe(4)
+    expect(r.adds()[0]!['closed']).toBeUndefined()
+  })
+
+  it('a commit on the first point closes it', async () => {
+    place(5)
+    r.stroke(r.at(PTS[0]!))
+    await r.flush()
+    expect(r.adds()).toHaveLength(1)
+    const m = r.adds()[0]!
+    expect(m['shape']).toBe('spline')
+    expect(m['closed']).toBe(true)
+    expect((m['picks'] as number[][]).length).toBe(5)
+  })
+
+  it('a commit on the first point with only two points places a third instead of closing', () => {
+    place(2)
+    r.stroke(r.at(PTS[0]!))
+    expect(r.adds()).toHaveLength(0)
+  })
+
+  it('Finish with one point sends nothing and drops it', async () => {
+    place(1)
+    r.store.finishShape()
+    await r.flush()
+    expect(r.adds()).toHaveLength(0)
+    expect(r.mode.report()!.draw.picks).toHaveLength(0)
+  })
+
+  it('undo takes back the last point; with none left it is the sketch\'s own undo', () => {
+    place(3)
+    r.store.undo()
+    expect(r.mode.report()!.draw.picks).toHaveLength(2)
+    expect(r.store.getState().drawing).toBe(2)
+    r.store.undo()
+    r.store.undo()
+    expect(r.mode.report()!.draw.picks).toHaveLength(0)
+    expect(r.sent.some((m) => m['type'] === 'sketch.undo')).toBe(false) // the fixture sketch has nothing to undo
+  })
+
+  it('shows the curve through the points and the aim as the band', () => {
+    place(3)
+    r.pen('pointerdown', r.at(PTS[3]!))
+    r.mode.update()
+    expect(r.parent.querySelectorAll('[data-kind="band"]').length).toBe(1)
   })
 })

@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test'
 import { openApp } from './support/app.ts'
 import { dropFixture, FIXTURE, makeFixture } from './support/create.ts'
+import { addFill, makeHoleFixture } from './support/fill.ts'
 import { closeAll, discardAutosaveOf, holdLockClosed, idOf, releaseLock } from './support/docs.ts'
 import { longPressTab } from './support/tabs.ts'
 import { dragRollbackTo, featureMenu, featureRow, longPressFeature } from './support/features.ts'
@@ -11,9 +12,10 @@ import { canvasCentre, fingerDrag, fingerTap, penStroke, sendPointer, twoFingers
 import type { PointerStep } from './support/pointer.ts'
 import { chooseWithRing, place, regionSpot, screenFor } from './support/draw.ts'
 import { openNewSketch, openSketchFeature, screenOf, settledSketch, uvAt } from './support/sketch.ts'
-import { settled } from './support/viewport.ts'
+import { readViewport, settled } from './support/viewport.ts'
 import { CONFIG_FIXTURE, CONFIG_TABLE_FIXTURE, dropConfigFixture, dropConfigTableFixture, makeConfigFixture, makeConfigTableFixture } from './support/configs.ts'
 import { gizmoOf, openAssemblyTab, readAssembly, settledAssembly } from './support/assembly.ts'
+import { dropStandardFixture, makeStandardFixture, openPlateAssembly, openScrewPane, pickBothRims } from './support/standard.ts'
 
 /**
  * The states `sh scripts/web/shots.sh` captures: a name and the steps that reach the state from a fresh page.
@@ -4048,3 +4050,373 @@ shots.push(
     after: (page) => closeAll(page.request),
   },
 )
+
+/** Opens a new Assembly tab in the Hinge Document, its Insert panel and the Standard parts pane (card I2.7). */
+async function standardPane(page: Page, desktop: boolean, listOpen: boolean): Promise<void> {
+  await openApp(page, { document: 'Hinge', model: false })
+  await page.getByRole('button', { name: 'Add tab' }).click()
+  await page.getByRole('menuitem', { name: desktop ? /^Create Assembly/ : /^Assembly$/ }).click()
+  await page.getByTestId('instance-list').waitFor({ state: 'attached' })
+  if (desktop) await page.keyboard.press('i')
+  else await page.locator('[data-strip="assembly"] [data-tool="insert"]').click()
+  await page.locator('[data-insert-source="Standard parts"]').click()
+  await page.getByTestId('standard-pane').waitFor()
+  await page.locator('[data-std-type="sp:fasteners/iso4762"]').click()
+  await page.locator('[data-std-field="size"]').click()
+  await page.locator('[data-std-option="M5"]').click()
+  if (listOpen) await page.locator('[data-std-field="size"]').click()
+}
+
+shots.push(
+  { name: 'standard-pane-tablet', mock: null, steps: (page) => standardPane(page, false, false), after: (page) => closeAll(page.request) },
+  { name: 'standard-sizes-tablet', mock: null, steps: (page) => standardPane(page, false, true), after: (page) => closeAll(page.request) },
+  { name: 'standard-pane', mock: null, mode: 'desktop', steps: (page) => standardPane(page, true, false), after: (page) => closeAll(page.request) },
+  { name: 'standard-sizes', mock: null, mode: 'desktop', steps: (page) => standardPane(page, true, true), after: (page) => closeAll(page.request) },
+)
+
+/** I3.3: a new sketch on Top with `tool` chosen from the Draw group of the tablet strip. */
+async function drawingWith(page: Page, tool: RegExp): Promise<void> {
+  await openApp(page)
+  await openNewSketch(page, 'Top')
+  await page.locator('.tool-strip').getByRole('button', { name: /^Draw/ }).click()
+  await page.getByRole('menu', { name: 'Draw' }).getByRole('menuitem', { name: tool }).click()
+  await page.getByTestId('aim-hint').waitFor()
+}
+
+shots.push(
+  {
+    name: 'sketch-polygon-panel',
+    mock: 'dialog', // the Polygon tool on a new sketch, its centre placed and the pen down for the corner: the Sides and Mode panel in the dialog area, the six sided outline as the band
+    steps: async (page) => {
+      await drawingWith(page, /^Polygon/)
+      await place(page, await screenFor(page, -18, -8))
+      const corner = await screenFor(page, -11, -8)
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 10, x: corner.x - 12, y: corner.y },
+        { phase: 'move', kind: 'pen', id: 10, ...corner }, // a move after the press, so a held pen does not open the radial menu
+      ])
+      await page.locator('[data-kind="band"]').waitFor({ state: 'attached' })
+      await page.getByTestId('polygon-panel').waitFor()
+    },
+    after: closeAllDiscard,
+  },
+  {
+    name: 'sketch-polygon-pad',
+    mock: 'dialog', // the same, with Sides tapped: the number on the pad, the polygon's panel above it
+    steps: async (page) => {
+      await drawingWith(page, /^Polygon/)
+      await page.getByTestId('polygon-panel').getByRole('button', { name: /^Sides/ }).click()
+      await page.getByTestId('pad').waitFor()
+    },
+    after: closeAllDiscard,
+  },
+  {
+    name: 'sketch-arc-center-aim',
+    mock: 'sketch', // the Center arc tool with its centre and start placed and the pen down a third of the way round: the spokes and the arc the pen has swept
+    steps: async (page) => {
+      await drawingWith(page, /^Center arc/)
+      await place(page, await screenFor(page, -30, 10))
+      await place(page, await screenFor(page, -24, 10))
+      const at = (a: number) => screenFor(page, -30 + 6 * Math.cos((a * Math.PI) / 180), 10 + 6 * Math.sin((a * Math.PI) / 180))
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 10, ...(await at(40)) },
+        { phase: 'move', kind: 'pen', id: 10, ...(await at(80)) },
+        { phase: 'move', kind: 'pen', id: 10, ...(await at(120)) },
+      ])
+      await page.locator('[data-kind="band"]').first().waitFor({ state: 'attached' })
+    },
+    after: closeAllDiscard,
+  },
+)
+
+// I2.2: the mate dialog with Limits on (Tablet mode), then with a bound set that the preview holds
+const limitStates = async (page: Page, held: boolean) => {
+  const m = await import('./support/mates.ts')
+  await m.hingeWithoutMates(page, 'edit')
+  await page.locator('[data-group="mate"]').click({ position: { x: 20, y: 20 } })
+  await page.getByRole('menuitem', { name: /Revolute/ }).click()
+  await m.pickBothHoles(page)
+  await page.getByTestId('mate-values').waitFor()
+  await m.mateDialog(page).getByTestId('mate-limits').click()
+  await m.mateDialog(page).getByTestId('mate-limit-rows').waitFor()
+  if (held) {
+    await m.mateDialog(page).getByRole('button', { name: /^Rotation min, .*Tap to edit on the pad/ }).click()
+    for (const k of ['2', '0', 'Enter']) await page.getByTestId('pad').getByRole('button', { name: new RegExp(`^${k}$`) }).click()
+    await page.getByTestId('mate-limit-held').waitFor()
+  }
+  await settledAssembly(page)
+  // the rows sit below the fold of the dialog area: scroll the last one into view
+  await m.mateDialog(page).locator('[data-limit]').last().scrollIntoViewIfNeeded()
+}
+shots.push(
+  { name: 'mate-dialog-limits', mock: 'dialog', steps: (page) => limitStates(page, false), after: closeAllDiscard },
+  { name: 'mate-dialog-limit-held', mock: 'dialog', steps: (page) => limitStates(page, true), after: closeAllDiscard },
+)
+
+/** The bracket with a Split by two planes (Front keeps one side, Right keeps both) added by an edit, its dialog open (card I3.12). */
+async function splitTwoTools(page: Page): Promise<void> {
+  await openApp(page)
+  const doc = await idOf(page.request, 'Bracket')
+  const part = (await readViewport(page)).visiblePartIds[0]!
+  const tools = [
+    { kind: 'plane', ref: { kind: 'std', name: 'Front' }, both: false, flip: false },
+    { kind: 'plane', ref: { kind: 'std', name: 'Right' }, both: true, flip: false },
+  ]
+  const split = { id: 'F90', type: 'split', name: 'Split 1', suppressed: false, params: { parts: [part], tools, keep_tools: false } }
+  const res = await page.request.post(`/documents/${doc}/tabs/T1/edit`, { data: { op: 'add_feature', feature: split } })
+  if (!res.ok()) throw new Error(`add the Split failed: ${res.status()}`)
+  await featureRow(page, /^Split 1/).waitFor()
+  await featureMenu(page, /^Split 1/, 'Edit')
+  await page.getByRole('dialog').getByTestId('dialog-form').waitFor()
+  await settled(page)
+}
+
+shots.push({
+  name: 'split-two-tools',
+  mock: 'dialog',
+  steps: splitTwoTools,
+  after: (page) => closeAll(page.request),
+})
+
+
+// I2.5: the relation dialog and the relations in the Mates list, on a new Assembly tab of the hinge's three parts with two Revolute mates
+shots.push(
+  {
+    // Tablet mode, a Gear dialog over the left column, nothing picked yet: the First field is active and offers both mates
+    name: 'relation-dialog-empty',
+    mock: 'dialog',
+    steps: async (page) => {
+      const r = await import('./support/relations.ts')
+      await r.twoRevolutes(page)
+      await page.locator('[data-group="relation"]').click({ position: { x: 20, y: 20 } })
+      await page.getByRole('menuitem', { name: /Gear/ }).click()
+      await r.relationDialog(page).waitFor()
+      await page.locator('[data-testid="sel-a"][data-active]').waitFor()
+      await settledAssembly(page)
+    },
+    after: closeAllDiscard,
+  },
+  {
+    // Tablet mode, both mates chosen: the ratio on the pad's field, Reverse on
+    name: 'relation-dialog',
+    mock: 'dialog',
+    steps: async (page) => {
+      const r = await import('./support/relations.ts')
+      const twin = await r.twoRevolutes(page)
+      await page.locator('[data-group="relation"]').click({ position: { x: 20, y: 20 } })
+      await page.getByRole('menuitem', { name: /Gear/ }).click()
+      await r.relationDialog(page).locator(`[data-offered-mate="${twin.mates[0]}"]`).click()
+      await r.relationDialog(page).locator(`[data-offered-mate="${twin.mates[1]}"]`).click()
+      await r.relationDialog(page).getByRole('button', { name: /Reverse/ }).click()
+      await r.relationDialog(page).getByRole('button', { name: /^Ratio/ }).click()
+      await page.getByTestId('pad').waitFor()
+      await settledAssembly(page)
+    },
+    after: closeAllDiscard,
+  },
+  {
+    // Tablet mode, the Mates list with a Gear listed under its first mate, one suppressed Gear under the second
+    name: 'relation-list',
+    mock: 'browsing',
+    steps: async (page) => {
+      const r = await import('./support/relations.ts')
+      const twin = await r.twoRevolutes(page)
+      for (const [id, name, a, b, ratio, suppressed] of [['R_1', 'Gear 1', twin.mates[0], twin.mates[1], 2, false], ['R_2', 'Gear 2', twin.mates[1], twin.mates[0], 0.5, true]] as const) {
+        const edit = { op: 'add_relation', relation: { id, type: 'gear', name, a: { mate: a, dof: 'rz' }, b: { mate: b, dof: 'rz' }, ratio, reverse: false, suppressed } }
+        await page.request.post(`/documents/${twin.doc}/tabs/${twin.tab}/edit`, { data: edit })
+      }
+      await page.locator('[data-relation-row]').nth(1).waitFor()
+      await settledAssembly(page)
+    },
+    after: closeAllDiscard,
+  },
+  {
+    // Desktop mode, the Gear dialog floating at (12, 12) with both mates and a ratio of 2, beside the desktop program's feature dialog (it has no relation dialog shot)
+    name: 'desktop-relation-dialog',
+    mode: 'desktop',
+    desktop: 'desktop-dialog',
+    steps: async (page) => {
+      const r = await import('./support/relations.ts')
+      const twin = await r.twoRevolutes(page)
+      await page.locator('.desktop-toolbar [data-tool="r_gear"]').click()
+      await r.relationDialog(page).locator(`[data-offered-mate="${twin.mates[0]}"]`).click()
+      await r.relationDialog(page).locator(`[data-offered-mate="${twin.mates[1]}"]`).click()
+      const ratio = r.relationDialog(page).getByRole('textbox', { name: 'Ratio' })
+      await ratio.fill('2')
+      await ratio.press('Tab')
+      await settledAssembly(page)
+    },
+    after: closeAllDiscard,
+  },
+  {
+    // Desktop mode, the Mates list with a Gear under its first mate and a right-click menu on it
+    name: 'desktop-relation-list',
+    mode: 'desktop',
+    desktop: 'desktop-assembly',
+    steps: async (page) => {
+      const r = await import('./support/relations.ts')
+      const twin = await r.twoRevolutes(page)
+      const edit = { op: 'add_relation', relation: { id: 'R_gear', type: 'gear', name: 'Gear 1', a: { mate: twin.mates[0], dof: 'rz' }, b: { mate: twin.mates[1], dof: 'rz' }, ratio: 2, reverse: false, suppressed: false } }
+      await page.request.post(`/documents/${twin.doc}/tabs/${twin.tab}/edit`, { data: edit })
+      await page.locator('[data-relation-row]').first().click({ button: 'right' })
+      await page.getByRole('menuitem', { name: 'Rename…' }).waitFor()
+      await settledAssembly(page)
+    },
+    after: closeAllDiscard,
+  },
+)
+
+
+shots.push(
+  {
+    name: 'sketch-slot-aim',
+    mock: 'dialog', // the Slot tool with both end centres placed and the pen down 3 mm off their line: the stadium outline as the band, the Width panel in the dialog area
+    steps: async (page) => {
+      await drawingWith(page, /^Slot/)
+      await place(page, await screenFor(page, -30, 10))
+      await place(page, await screenFor(page, -18, 10))
+      const edge = await screenFor(page, -24, 13)
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 10, x: edge.x - 12, y: edge.y },
+        { phase: 'move', kind: 'pen', id: 10, ...edge },
+      ])
+      await page.locator('[data-kind="band"]').first().waitFor({ state: 'attached' })
+      await page.getByTestId('shape-value-panel').waitFor()
+    },
+    after: closeAllDiscard,
+  },
+  {
+    name: 'sketch-ellipse-aim',
+    mock: 'dialog', // the Ellipse tool with the centre and the major end placed and the pen down 4 mm off the axis: the outline and the axis as the band, the Minor radius panel
+    steps: async (page) => {
+      await drawingWith(page, /^Ellipse/)
+      await place(page, await screenFor(page, -30, 10))
+      await place(page, await screenFor(page, -16, 10))
+      const edge = await screenFor(page, -30, 14)
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 10, x: edge.x - 12, y: edge.y },
+        { phase: 'move', kind: 'pen', id: 10, ...edge },
+      ])
+      await page.locator('[data-kind="band"]').first().waitFor({ state: 'attached' })
+      await page.getByTestId('shape-value-panel').waitFor()
+    },
+    after: closeAllDiscard,
+  },
+)
+
+/** The plate with two holes in its Assembly, the Standard parts pane on the screw with Onto holes on and both rims picked (card I2.8); `insert` then inserts and leaves the panel. */
+async function standardOntoHoles(page: Page, desktop: boolean, then: 'summary' | 'edit'): Promise<void> {
+  await makeStandardFixture(page.request)
+  await openPlateAssembly(page)
+  await openScrewPane(page, desktop)
+  await page.locator('[data-std-onto]').click()
+  await pickBothRims(page)
+  await page.getByTestId('standard-summary').filter({ hasText: '2 holes' }).waitFor()
+  if (then === 'summary') return
+  await page.locator('[data-std-insert]').click()
+  await page.locator('[data-instance-row]').nth(2).waitFor()
+  if (desktop) await page.keyboard.press('i')
+  else await page.locator('[data-strip="assembly"] [data-tool="insert"]').click()
+  await page.locator('[data-instance="I2"]').click()
+  await page.locator('[data-std-edit]').click()
+  await page.getByTestId('standard-edit').waitFor()
+  await page.locator('[data-std-field="length"]').click()
+}
+
+shots.push(
+  { name: 'standard-onto-holes-tablet', mock: null, steps: (page) => standardOntoHoles(page, false, 'summary'), after: (page) => dropStandardFixture(page.request) },
+  { name: 'standard-edit-tablet', mock: null, steps: (page) => standardOntoHoles(page, false, 'edit'), after: (page) => dropStandardFixture(page.request) },
+  { name: 'standard-onto-holes', mock: null, mode: 'desktop', steps: (page) => standardOntoHoles(page, true, 'summary'), after: (page) => dropStandardFixture(page.request) },
+  { name: 'standard-edit', mock: null, mode: 'desktop', steps: (page) => standardOntoHoles(page, true, 'edit'), after: (page) => dropStandardFixture(page.request) },
+)
+
+
+/** A block with a rectangular hole and a Fill over the four edges of its top, the first tangent, its dialog open (card I3.13). */
+async function fillFourEdges(page: Page): Promise<void> {
+  await makeHoleFixture(page.request)
+  await openApp(page, { document: FIXTURE })
+  await addFill(page, { tangent: 0 })
+  await featureRow(page, /^Fill 1/).waitFor()
+  await featureMenu(page, /^Fill 1/, 'Edit')
+  await page.getByRole('dialog').getByTestId('dialog-form').waitFor()
+  await settled(page)
+}
+
+shots.push({
+  name: 'fill-continuity-rows',
+  mock: 'dialog',
+  steps: fillFourEdges,
+  after: (page) => dropFixture(page.request),
+})
+
+
+shots.push(
+  {
+    name: 'sketch-spline-progress',
+    mock: 'dialog', // the Spline tool with four points placed and the pen down on a fifth: the curve through them as the band, the panel with the point count and Finish
+    steps: async (page) => {
+      await drawingWith(page, /^Spline/)
+      for (const [u, v] of [[-30, 10], [-22, 16], [-14, 8], [-6, 16]]) await place(page, await screenFor(page, u!, v!))
+      const aim = await screenFor(page, 2, 8)
+      await sendPointer(page, [
+        { phase: 'down', kind: 'pen', id: 10, x: aim.x - 12, y: aim.y },
+        { phase: 'move', kind: 'pen', id: 10, ...aim },
+      ])
+      await page.locator('[data-kind="band"]').first().waitFor({ state: 'attached' })
+      await page.getByTestId('spline-panel').waitFor()
+    },
+    after: closeAllDiscard,
+  },
+)
+
+
+/** A 24 x 14 rectangle on a new sketch, Offset chosen and one side picked: the chain, the copy at 5 mm, the Drag handle and the Distance pad (card I3.6). */
+async function offsetPicked(page: Page, both: boolean): Promise<void> {
+  await openApp(page)
+  await openNewSketch(page, 'Top')
+  const strip = page.locator('.tool-strip')
+  await strip.getByRole('button', { name: /^Draw/ }).click()
+  await page.getByRole('menu', { name: 'Draw' }).getByRole('menuitem', { name: /^Rectangle/ }).click()
+  await place(page, await screenFor(page, -26, -8))
+  await place(page, await screenFor(page, 2, 8))
+  await strip.getByRole('button', { name: /^Draw/ }).click()
+  await page.getByRole('menu', { name: 'Draw' }).getByRole('menuitem', { name: /^Offset/ }).click()
+  await place(page, await screenFor(page, -12, -8))
+  await page.getByRole('dialog', { name: 'Offset' }).waitFor()
+  if (both) {
+    await page.getByRole('switch', { name: 'Both sides' }).click()
+    await page.keyboard.type('4')
+  }
+  await page.locator('g[data-preview="offset"] path[data-part="copies"]').waitFor({ state: 'attached' })
+}
+
+shots.push(
+  { name: 'sketch-offset-distance', mock: 'dialog', steps: (page) => offsetPicked(page, false), after: closeAllDiscard },
+  { name: 'sketch-offset-both-sides', mock: 'dialog', steps: (page) => offsetPicked(page, true), after: closeAllDiscard },
+)
+
+/** Two lines, the horizontal one short of the vertical one, Extend on and the pen aimed near the horizontal line's right end (card I3.7). */
+async function extendAimed(page: Page): Promise<void> {
+  await openApp(page)
+  await openNewSketch(page, 'Top')
+  const strip = page.locator('.tool-strip')
+  const choose = async (name: RegExp) => {
+    await strip.getByRole('button', { name: /^Draw/ }).click()
+    await page.getByRole('menu', { name: 'Draw' }).getByRole('menuitem', { name }).click()
+  }
+  await choose(/^Line$/)
+  await place(page, await screenFor(page, 0, -10))
+  await place(page, await screenFor(page, 0, 10))
+  await page.keyboard.press('Escape')
+  await place(page, await screenFor(page, -30, 0))
+  await place(page, await screenFor(page, -12, 0))
+  await choose(/^Extend/)
+  const near = await screenFor(page, -15, 0)
+  await sendPointer(page, [
+    { phase: 'down', kind: 'pen', id: 10, ...near },
+    { phase: 'move', kind: 'pen', id: 10, ...near },
+  ])
+  await page.locator('g[data-preview="extend"]').waitFor({ state: 'attached' })
+}
+
+shots.push({ name: 'sketch-extend-aim', mock: 'dialog', steps: extendAimed, after: closeAllDiscard })

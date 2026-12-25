@@ -25,6 +25,8 @@ VALUE_LABELS = {"rz": "Rotation", "tz": "Slide", "tx": "Slide X", "ty": "Slide Y
 
 OPTIONS = ("type", "name", "flip", "offset", "angle", "turn90", "a", "b")   # what an update may set, applied in order
 MAX_NAME = 200
+LIMIT_DOFS = ("rz", "tx", "ty", "tz")                 # every freedom a limit key may name; the type narrows it
+LIMIT_KEY = re.compile(r"^limit\.([a-z]+)\.(min|max)$")
 
 
 class MateSessionError(Exception):
@@ -101,6 +103,7 @@ class MateSession:
         if t not in A.MATE_TYPES:
             raise MateSessionError(f"type: not a mate type ({', '.join(A.MATE_TYPES)})")
         self.mate["type"] = t
+        self.prune_limits()
         if rename and self.is_new:
             m = _DEFAULT.match(str(self.mate.get("name") or ""))
             if m is not None and m.group(1) in [v[0] for v in A.MATE_TYPES.values()]:
@@ -169,6 +172,7 @@ class MateSession:
     def apply(self, changes):
         """Apply an update (`parse_changes`'s output) in OPTIONS order. A refused pick leaves its side as it was;
         the first refusal's message is returned (None when none was refused)."""
+        limits = self._limit_changes(changes)
         refused = None
         for key in OPTIONS:
             if key not in changes:
@@ -195,7 +199,44 @@ class MateSession:
                 if key == "type":
                     raise
                 refused = refused or str(e)
+        for dof, (lo, hi) in limits.items():
+            self._store_limit(dof, lo, hi)
         return refused
+
+    def _limit_changes(self, changes):
+        """The `limit.<dof>.min|max` keys of `changes` as {dof: (lo, hi)} (the stored bound where a key is absent),
+        checked against the type the mate has once `changes` is applied. MateSessionError naming the key for a
+        freedom that type lacks or a minimum above its maximum; nothing has been changed by then."""
+        mtype = changes.get("type", self.mate["type"])
+        dofs = A.MATE_VALUE_DOFS.get(mtype, ())
+        keep = self.mate.get("limits") or {} if mtype == self.mate["type"] else {}
+        out = {}
+        for key, v in changes.items():
+            m = LIMIT_KEY.match(key)
+            if m is None:
+                continue
+            dof, end = m.groups()
+            if dof not in dofs:
+                have = ", ".join(dofs) if dofs else "none"
+                raise MateSessionError(f"{key}: a {mtype} mate has no freedom {dof!r} (it has {have})")
+            lo, hi = out.get(dof) or tuple(keep.get(dof) or (None, None))
+            out[dof] = (v, hi) if end == "min" else (lo, v)
+        for dof, (lo, hi) in out.items():
+            if lo is not None and hi is not None and lo > hi:
+                raise MateSessionError(f"limit.{dof}.min: {lo:g} is above limit.{dof}.max {hi:g}")
+        return out
+
+    def _store_limit(self, dof, lo, hi):
+        """Write one freedom's limit as `AssemblyDoc.set_limits` does: [lo, hi], gone when both ends are None."""
+        limits = dict(self.mate.get("limits") or {})
+        if lo is None and hi is None:
+            limits.pop(dof, None)
+        else:
+            limits[dof] = [lo, hi]
+        if limits:
+            self.mate["limits"] = limits
+        else:
+            self.mate.pop("limits", None)
 
     # ------------------------------------------------------------------ preview
     def complete(self):
@@ -231,12 +272,22 @@ class MateSession:
         return [{"dof": d, "label": VALUE_LABELS.get(d, d), "value": float(vals.get(d, 0.0)), "unit": value_unit(d)}
                 for d in A.MATE_VALUE_DOFS.get(src["type"], ())]
 
-    _STATUS = ("errors", "dof", "_conflicts", "_limit_failed", "_limits_active", "_limit_holds")
+    def limit_status(self):
+        """The previewed Assembly's limit state for this mate: {"limit_failed": the limits could not be met with the
+        other mates, "limits_active": the solve ended with a limit held, "limit_holds": {dof: the bound it is held
+        at}}. Read while the preview is in place (`preview_detached`)."""
+        doc, mid = self.doc, self.mate["id"]
+        holds = (getattr(doc, "_limit_holds_last", None) or {}).get(mid) or {}
+        return {"limit_failed": mid in (getattr(doc, "_limit_failed", None) or ()),
+                "limits_active": bool(getattr(doc, "_limits_active", False)),
+                "limit_holds": {str(d): float(b) for d, b in holds.items()}}
+
+    _STATUS = ("errors", "dof", "_conflicts", "_limit_failed", "_limits_active", "_limit_holds", "_limit_holds_last")
 
     def preview_detached(self):
         """Preview on the Assembly as it is now and put it back exactly. Returns {"placements": {instance id: 4x4},
         "values": `values()`, "error": the mate's error or None, "dof": the previewed degrees of freedom, "a", "b":
-        `side_view` with the frames placed as previewed}."""
+        `side_view` with the frames placed as previewed, and `limit_status()`}."""
         doc = self.doc
         status = {k: copy.deepcopy(getattr(doc, k)) for k in self._STATUS if hasattr(doc, k)}
         self.backup()
@@ -245,7 +296,7 @@ class MateSession:
             out = {"placements": {str(i["id"]): [[float(x) for x in row] for row in doc.T(i["id"])]
                                   for i in doc.instances},
                    "values": self.values(), "error": err or None, "dof": int(doc.dof),
-                   "a": self.side_view("a"), "b": self.side_view("b")}
+                   "a": self.side_view("a"), "b": self.side_view("b"), **self.limit_status()}
         finally:
             self.restore()
             for k, v in status.items():
@@ -298,7 +349,19 @@ class MateSession:
         m = self.mate
         return {"mate": str(m["id"]), "new": self.is_new, "type": m["type"], "name": str(m.get("name", "")),
                 "flip": bool(m.get("flip")), "offset": float(m.get("offset", 0.0) or 0.0),
-                "angle": float(m.get("angle", 0.0) or 0.0), "a": self.side_view("a"), "b": self.side_view("b")}
+                "angle": float(m.get("angle", 0.0) or 0.0), "a": self.side_view("a"), "b": self.side_view("b"),
+                "limits": self.limits()}
+
+    def limits(self):
+        """[{"dof", "label", "unit", "min", "max"}] for each freedom of the mate's type, in MATE_VALUE_DOFS order;
+        min and max are the limit's ends (None for no bound)."""
+        lim = self.mate.get("limits") or {}
+        out = []
+        for d in A.MATE_VALUE_DOFS.get(self.mate["type"], ()):
+            lo, hi = lim.get(d) or (None, None)
+            out.append({"dof": d, "label": VALUE_LABELS.get(d, d), "unit": value_unit(d),
+                        "min": None if lo is None else float(lo), "max": None if hi is None else float(hi)})
+        return out
 
 
 # =========================================================================== checking a request
@@ -342,12 +405,18 @@ def _side(key, v):
     return {"instance": inst, "kind": kind, "index": index - 1, "point": point}
 
 
+def _limit_key(key):
+    m = LIMIT_KEY.match(key) if isinstance(key, str) else None
+    return m is not None and m.group(1) in LIMIT_DOFS
+
+
 def parse_changes(body):
     """An update body checked and made plain: {key: value} for the OPTIONS keys it names. Raises ValueError naming
-    the field for an unknown key or a value of the wrong type. A side's 1-based index comes back 0-based."""
+    the field for an unknown key or a value of the wrong type (`limit.<dof>.min|max` take a number, in the freedom's
+    unit, or None; whether the type has that freedom is `apply`'s check). A side's 1-based index comes back 0-based."""
     if not isinstance(body, dict):
         raise ValueError("an update is an object")
-    extra = sorted(str(k) for k in body if k not in OPTIONS)
+    extra = sorted(str(k) for k in body if k not in OPTIONS and not _limit_key(k))
     if extra:
         raise ValueError(f"{extra[0][:40]}: unknown field")
     out = {}
@@ -366,6 +435,8 @@ def parse_changes(body):
             out[key] = v
         elif key in ("offset", "angle"):
             out[key] = _number(key, v)
+        elif _limit_key(key):
+            out[key] = None if v is None else _number(key, v)
         else:
             out[key] = _side(key, v)
     return out

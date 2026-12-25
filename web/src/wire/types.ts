@@ -321,6 +321,8 @@ export interface InstanceEntry {
   readonly color: readonly number[]
   /** The mate connectors the instance's part offers, placed by `T` (an older payload has none). */
   readonly connectors: readonly InstanceConnector[]
+  /** A Standard part instance (its source is `kind: "standard"`): the type id and its params ("size", "length", ...); absent for any other. */
+  readonly standard?: { readonly type: string; readonly params: Readonly<Record<string, unknown>> }
 }
 
 /** One mate of an Assembly, as the read-only list shows it. */
@@ -336,6 +338,29 @@ export interface MateEntry {
   readonly ends: readonly [Frame | null, Frame | null]
 }
 
+/** One side of a relation: a freedom (`dof`, e.g. "rz", "tz") of a mate (`mate`, a `MateEntry.id`). */
+export interface RelationEnd {
+  readonly mate: string
+  readonly dof: string
+}
+
+/** One relation of an Assembly: ties a freedom of one mate to a freedom of another (engine ops add_relation,
+ * replace_relation, set_relation_suppressed, delete_relation). */
+export interface RelationEntry {
+  readonly id: string
+  readonly name: string
+  /** "linear" | "gear" | "rack_pinion" | "screw". */
+  readonly type: string
+  readonly a: RelationEnd
+  readonly b: RelationEnd
+  /** In the type's own unit (mm/mm, turns/turn or mm/rev). */
+  readonly ratio: number
+  readonly reverse: boolean
+  readonly suppressed: boolean
+  /** The solver's message for this relation; null when it holds. */
+  readonly error: string | null
+}
+
 /** An Assembly's outputs. Indices in `parts` (Element names, faces, edges, vertices) are 0-based like a Part Studio's. */
 export interface AssemblyOutputs {
   readonly kind: 'assembly'
@@ -349,6 +374,8 @@ export interface AssemblyOutputs {
   readonly parts: Readonly<Record<string, Part>>
   readonly instances: readonly InstanceEntry[]
   readonly mates: readonly MateEntry[]
+  /** The relations between mate freedoms (an older payload has none). */
+  readonly relations: readonly RelationEntry[]
   /** Degrees of freedom left after solving. */
   readonly dof: number
 }

@@ -92,11 +92,17 @@ export interface AssemblyToolbarEnv {
   mateOff: string | null
   /** Open the mate dialog for a type, or change the type of the one that is open (card I10.6). */
   startMate: (type: string) => void
+  /** The type of the relation dialog that is open (it shows pressed), or null. */
+  relationType: string | null
+  /** Why a relation tool is off now (no mate with a freedom, another dialog open, a read-only Document), or null when they are on. */
+  relationOff: string | null
+  /** Open the relation dialog for a type, or change the type of the one that is open (card I2.5). */
+  startRelation: (type: string) => void
 }
 
 /**
  * The Assembly toolbar's buttons the client can do: Undo, Redo, Insert, Fix, Move, Export, Fit and Iso (Iso has a place in the Desktop row
- * only), and the eight mate types, which open the mate dialog (card I10.6). Anything else of the row is not
+ * only), and the eight mate types, which open the mate dialog (card I10.6), and the four relation types, which open the relation dialog (card I2.5). Anything else of the row is not
  * here, so the row disables it as "Desktop only for now". Both modes use the same commands.
  */
 export function assemblyCommands(env: AssemblyToolbarEnv): Record<string, ToolbarCommand> {
@@ -109,7 +115,7 @@ export function assemblyCommands(env: AssemblyToolbarEnv): Record<string, Toolba
     fit: { run: () => env.view('fit') },
     iso: { run: () => env.view('iso') },
     export: { run: env.openExport },
-    insert: { run: env.toggleInsert, enabled: !env.readOnly && env.mateType === null, pressed: env.insertOpen, note: off },
+    insert: { run: env.toggleInsert, enabled: !env.readOnly && env.mateType === null && env.relationType === null, pressed: env.insertOpen, note: off },
     asm_fix: {
       enabled: !env.readOnly,
       note: off,
@@ -143,6 +149,17 @@ export function assemblyCommands(env: AssemblyToolbarEnv): Record<string, Toolba
       note: env.mateOff ?? undefined,
       label: info === undefined ? undefined : `${info.label} mate`,
       tip: info === undefined ? undefined : `${info.label} mate — ${info.help}`,
+    }
+  }
+  for (const id of RELATION_IDS) {
+    const info = named.get(`r_${id}`)
+    out[`r_${id}`] = {
+      run: () => env.startRelation(id),
+      enabled: env.relationOff === null,
+      pressed: env.relationType === id,
+      note: env.relationOff ?? undefined,
+      label: info === undefined ? undefined : `${info.label} relation`,
+      tip: info === undefined ? undefined : `${info.label} relation — ${info.help}`,
     }
   }
   return out

@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { decodeOutputs, decodeWire, elementName, faceOfTriangle, isStudio, WireError } from './index'
-import type { ElementKind, StudioOutputs } from './index'
+import type { AssemblyOutputs, ElementKind, StudioOutputs } from './index'
 
 const dir = new URL('../../fixtures/', import.meta.url)
 const bytes = readFileSync(new URL('bracket.outputs.fsw', dir))
@@ -418,5 +418,68 @@ describe('a Part Studio whose parts share one name map (an imported STEP of two 
     expect(parts).toHaveLength(2)
     expect(parts[1]!.names).toBe(parts[0]!.names)
     expect(parts[1]!.mesh).not.toBe(parts[0]!.mesh)
+  })
+})
+
+describe('the relations of an Assembly (I2.3)', () => {
+  const asm = readFileSync(new URL('hinge.assembly.fsw', dir))
+
+  /** The hinge Assembly fixture's header rewritten by `edit`, the buffers untouched. */
+  function rewritten(edit: (f: Record<string, unknown>) => void): AssemblyOutputs {
+    const view = new DataView(asm.buffer, asm.byteOffset, asm.byteLength)
+    const hlen = view.getUint32(4, true)
+    const header = JSON.parse(new TextDecoder().decode(asm.subarray(8, 8 + hlen)))
+    edit(header.root.f)
+    const text = new TextEncoder().encode(JSON.stringify(header))
+    const headerLen = text.length + ((8 - ((8 + text.length) % 8)) % 8)
+    const start = 8 + hlen + ((8 - ((8 + hlen) % 8)) % 8)
+    const buffers = asm.subarray(start)
+    const out = new Uint8Array(8 + headerLen + buffers.length)
+    out.set(asm.subarray(0, 4))
+    new DataView(out.buffer).setUint32(4, headerLen, true)
+    out.set(text, 8)
+    out.fill(0x20, 8 + text.length, 8 + headerLen)
+    out.set(buffers, 8 + headerLen)
+    return decodeOutputs(out) as AssemblyOutputs
+  }
+
+  it('decodes a relation: id, type, both mate freedoms, ratio, flags and error', () => {
+    const out = rewritten((f) => {
+      f['relations'] = [
+        {
+          $: 'dc',
+          t: 'RelationOut',
+          f: {
+            id: 'R1',
+            name: 'Gear 1',
+            type: 'gear',
+            a: { mate: 'M4', dof: 'rz' },
+            b: { mate: 'M5', dof: 'rz' },
+            ratio: -2.5,
+            reverse: true,
+            suppressed: false,
+            error: "Can't be solved together",
+          },
+        },
+      ]
+    })
+    expect(out.relations).toEqual([
+      {
+        id: 'R1',
+        name: 'Gear 1',
+        type: 'gear',
+        a: { mate: 'M4', dof: 'rz' },
+        b: { mate: 'M5', dof: 'rz' },
+        ratio: -2.5,
+        reverse: true,
+        suppressed: false,
+        error: "Can't be solved together",
+      },
+    ])
+  })
+
+  it('gives [] for an older payload and for an Assembly with no relations', () => {
+    expect(rewritten((f) => delete f['relations']).relations).toEqual([])
+    expect(rewritten(() => undefined).relations).toEqual([])
   })
 })

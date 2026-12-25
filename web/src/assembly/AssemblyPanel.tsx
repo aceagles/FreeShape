@@ -8,11 +8,12 @@ import type { Anchor } from '../shell/Popover'
 import { useMenuPress } from '../shell/rightClick'
 import { size } from '../theme/tokens'
 import { cssColor } from '../features/partPalette'
-import type { AssemblyOutputs, InstanceConnector, InstanceEntry, MateEntry } from '../wire'
+import type { AssemblyOutputs, InstanceConnector, InstanceEntry, MateEntry, RelationEntry } from '../wire'
 import type { AssemblyEdits } from './useAssembly'
 import { useRowEye } from '../features/useRowEye'
 import '../features/features.css'
 import './assembly.css'
+import './relations.css'
 
 /** What a mate row does (card I10.6): the double click and the Tablet popover; the Desktop menu is the shell's (`onContext`). */
 export interface MateRowActions {
@@ -20,6 +21,14 @@ export interface MateRowActions {
   rename: (mate: MateEntry) => void
   setSuppressed: (mate: MateEntry, suppressed: boolean) => void
   remove: (mate: MateEntry) => void
+}
+
+/** What a relation row does (card I2.5): the double click and the Tablet popover; the Desktop menu is the shell's (`onContext`). */
+export interface RelationRowActions {
+  edit: (relation: RelationEntry) => void
+  rename: (relation: RelationEntry) => void
+  setSuppressed: (relation: RelationEntry, suppressed: boolean) => void
+  remove: (relation: RelationEntry) => void
 }
 
 interface Props {
@@ -35,14 +44,20 @@ interface Props {
   edits: AssemblyEdits
   /** Edit, Rename, Suppress and Delete of a mate; without it the Mates list is read-only. */
   mates?: MateRowActions
+  /** Edit, Rename, Suppress and Delete of a relation, listed under its first mate; without it the relations are read-only. */
+  relations?: RelationRowActions
+  /** A click on a mate row while a relation is being made: the mate goes to the dialog's active field. Without it a click does nothing. */
+  onMate?: (mate: MateEntry) => void
   onSelect: (instance: InstanceEntry) => void
+  /** Edit of the selected Standard part instance (card I2.8): its size and length. Without it the panel offers no Edit. */
+  onEditStandard?: (instance: InstanceEntry) => void
   /**
    * A mate connector row under an instance (FS-78, as the desktop's Instances list): while a mate is being made the
    * connector is one end of it, else its instance is selected. Without it a connector row selects its instance.
    */
   onConnector?: (instance: InstanceEntry, connector: InstanceConnector) => void
   /** Desktop mode: a right click on an instance row or a mate row (x, y: where, in window coordinates); the shell opens the menu. */
-  onContext?: (target: { kind: 'instance'; instance: InstanceEntry } | { kind: 'mate'; mate: MateEntry }, x: number, y: number) => void
+  onContext?: (target: { kind: 'instance'; instance: InstanceEntry } | { kind: 'mate'; mate: MateEntry } | { kind: 'relation'; relation: RelationEntry }, x: number, y: number) => void
   onCollapsedChange: (collapsed: boolean) => void
 }
 
@@ -128,17 +143,36 @@ function InstanceRow({ inst, error, selected, edits, caret, onSelect, onMenu, on
   )
 }
 
-function MateRow({ mate, names, error, canEdit, onEdit, onMenu, onContext }: { mate: MateEntry; names: ReadonlyMap<string, string>; error: string | undefined; canEdit: boolean; onEdit: () => void; onMenu: (el: HTMLElement) => void; onContext: (x: number, y: number) => void }) {
+function MateRow({ mate, names, error, canEdit, onEdit, onPick, onMenu, onContext }: { mate: MateEntry; names: ReadonlyMap<string, string>; error: string | undefined; canEdit: boolean; onEdit: () => void; onPick?: () => void; onMenu: (el: HTMLElement) => void; onContext: (x: number, y: number) => void }) {
   // Tablet mode: a long press opens the popover; Desktop mode: a right click opens the context menu (the shell's) and a double click edits
   const press = useMenuPress(canEdit, onMenu, onContext)
   const detail = `${typeLabel(mate.type)}: ${names.get(mate.a) ?? mate.a} and ${names.get(mate.b) ?? mate.b}${mate.suppressed ? ', suppressed' : ''}`
   // Desktop mode shows the name alone (assembly.css); the type and the instances are the row's tooltip there
   return (
-    <li className="mate-row" data-mate-row={mate.id} data-state={error !== undefined ? 'failed' : mate.suppressed ? 'suppressed' : undefined} title={detail} aria-haspopup={canEdit ? 'menu' : undefined} {...press} onDoubleClick={() => canEdit && onEdit()}>
+    <li className="mate-row" data-mate-row={mate.id} data-state={error !== undefined ? 'failed' : mate.suppressed ? 'suppressed' : undefined} title={detail} aria-haspopup={canEdit ? 'menu' : undefined} data-pickable={onPick ? '' : undefined} {...press} onClick={onPick} onDoubleClick={() => canEdit && onEdit()}>
       <span className="row-text">
         <span className="row-name">{mate.name}</span>
         <span className="row-message mate-detail">{detail}</span>
         {error !== undefined && <span className="row-message mate-error">{error}</span>}
+      </span>
+    </li>
+  )
+}
+
+const RELATION_TYPE: Readonly<Record<string, string>> = { linear: 'Linear', gear: 'Gear', rack_pinion: 'Rack and pinion', screw: 'Screw' }
+
+/** A relation under its first mate: its name, and its type, its two mates and its ratio as the row's tooltip. */
+function RelationRow({ relation, names, error, canEdit, onEdit, onMenu, onContext }: { relation: RelationEntry; names: ReadonlyMap<string, string>; error: string | undefined; canEdit: boolean; onEdit: () => void; onMenu: (el: HTMLElement) => void; onContext: (x: number, y: number) => void }) {
+  const press = useMenuPress(canEdit, onMenu, onContext)
+  const mates = relation.a.mate === relation.b.mate ? names.get(relation.a.mate) : `${names.get(relation.a.mate) ?? relation.a.mate} and ${names.get(relation.b.mate) ?? relation.b.mate}`
+  const detail = `${RELATION_TYPE[relation.type] ?? typeLabel(relation.type)}: ${mates ?? relation.a.mate}, ratio ${relation.ratio}${relation.reverse ? ', reversed' : ''}${relation.suppressed ? ', suppressed' : ''}`
+  const message = error ?? relation.error ?? undefined
+  return (
+    <li className="relation-row" data-relation-row={relation.id} data-state={message !== undefined ? 'failed' : relation.suppressed ? 'suppressed' : undefined} title={detail} aria-haspopup={canEdit ? 'menu' : undefined} {...press} onDoubleClick={() => canEdit && onEdit()}>
+      <span className="row-text">
+        <span className="row-name">{relation.name}</span>
+        <span className="row-message mate-detail">{detail}</span>
+        {message !== undefined && <span className="row-message mate-error">{message}</span>}
       </span>
     </li>
   )
@@ -151,12 +185,13 @@ function MateRow({ mate, names, error, canEdit, onEdit, onMenu, onContext }: { m
  * Desktop mode (card F18), as the desktop's panel: "Instances (n)" is the title row itself, Delete is a small icon in it
  * (and the Delete key), and a mate row shows its name only.
  */
-export function AssemblyPanel({ collapsed, locked, outputs, failed = false, selected, edits, mates, onSelect, onConnector, onContext, onCollapsedChange }: Props) {
+export function AssemblyPanel({ collapsed, locked, outputs, failed = false, selected, edits, mates, relations, onMate, onSelect, onEditStandard, onConnector, onContext, onCollapsedChange }: Props) {
   const [deleting, setDeleting] = useState<InstanceEntry | null>(null)
   // the instances whose mate connectors are listed under them (FS-78); all shut at first, as on the desktop
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set())
   const [menu, setMenu] = useState<{ instance: InstanceEntry; anchor: Anchor } | null>(null)
   const [mateMenu, setMateMenu] = useState<{ mate: MateEntry; anchor: Anchor } | null>(null)
+  const [relationMenu, setRelationMenu] = useState<{ relation: RelationEntry; anchor: Anchor } | null>(null)
   const desktop = useMode() === 'desktop'
   if (collapsed) {
     return (
@@ -169,13 +204,20 @@ export function AssemblyPanel({ collapsed, locked, outputs, failed = false, sele
   }
   const run = (action: () => void) => {
     setMateMenu(null)
+    setRelationMenu(null)
     action()
   }
   const names = new Map(outputs?.instances.map((i) => [i.id, i.name]) ?? [])
   const errors = outputs?.errors ?? {}
+  const mateNames = new Map(outputs?.mates.map((m) => [m.id, m.name]) ?? [])
   const canDelete = outputs !== null && selected !== null && !edits.disabled
   const askDelete = () => setDeleting(outputs?.instances.find((i) => i.id === selected) ?? null)
+  const standard = onEditStandard !== undefined && canDelete ? outputs?.instances.find((i) => i.id === selected && i.standard !== undefined) : undefined
+  const editLabel = standard === undefined ? '' : `Edit Standard part ${standard.name}`
   const deleteLabel = `Delete ${(selected !== null && names.get(selected)) || selected}`
+  const relationRow = (r: RelationEntry) => (
+    <RelationRow key={r.id} relation={r} names={mateNames} error={errors[r.id]} canEdit={relations !== undefined && !edits.disabled} onEdit={() => relations?.edit(r)} onMenu={(el) => setRelationMenu({ relation: r, anchor: anchorOf(el) })} onContext={(x, y) => onContext?.({ kind: 'relation', relation: r }, x, y)} />
+  )
   const carets = outputs?.instances.some((i) => i.connectors.length > 0) ?? false
   const toggle = (id: string) =>
     setOpened((was) => {
@@ -192,6 +234,11 @@ export function AssemblyPanel({ collapsed, locked, outputs, failed = false, sele
           </div>
         ) : (
           <div className="panel-title">Assembly</div>
+        )}
+        {desktop && standard !== undefined && (
+          <button type="button" className="icon-button instance-edit-icon" aria-label={editLabel} title="Edit Standard part" data-std-edit="" disabled={edits.busy} onClick={() => onEditStandard?.(standard)}>
+            <Icon d={paths.sketch} />
+          </button>
         )}
         {desktop && canDelete && (
           <button type="button" className="icon-button instance-delete-icon" aria-label={deleteLabel} title="Delete (Del)" disabled={edits.busy} onClick={askDelete}>
@@ -227,6 +274,12 @@ export function AssemblyPanel({ collapsed, locked, outputs, failed = false, sele
             </ul>
             {!desktop && canDelete && (
               <div className="instance-actions">
+                {standard !== undefined && (
+                  <button type="button" className="instance-edit" data-std-edit="" aria-label={editLabel} disabled={edits.busy} onClick={() => onEditStandard?.(standard)}>
+                    <Icon d={paths.sketch} px={size.iconSmall} />
+                    Edit
+                  </button>
+                )}
                 <button
                   type="button"
                   className="instance-delete"
@@ -244,7 +297,10 @@ export function AssemblyPanel({ collapsed, locked, outputs, failed = false, sele
             </div>
             <ul className="parts-list" aria-labelledby="mates-heading" data-testid="mate-list">
               {outputs.mates.map((m) => (
-                <MateRow key={m.id} mate={m} names={names} error={errors[m.id]} canEdit={mates !== undefined && !edits.disabled} onEdit={() => mates?.edit(m)} onMenu={(el) => setMateMenu({ mate: m, anchor: anchorOf(el) })} onContext={(x, y) => onContext?.({ kind: 'mate', mate: m }, x, y)} />
+                <Fragment key={m.id}>
+                  <MateRow mate={m} names={names} error={errors[m.id]} canEdit={mates !== undefined && !edits.disabled} onEdit={() => mates?.edit(m)} onPick={onMate && (() => onMate(m))} onMenu={(el) => setMateMenu({ mate: m, anchor: anchorOf(el) })} onContext={(x, y) => onContext?.({ kind: 'mate', mate: m }, x, y)} />
+                  {outputs.relations.filter((r) => r.a.mate === m.id).map((r) => relationRow(r))}
+                </Fragment>
               ))}
             </ul>
           </>
@@ -270,6 +326,14 @@ export function AssemblyPanel({ collapsed, locked, outputs, failed = false, sele
           <PopoverItem label="Rename…" icon={<Icon d={paths.tab} />} disabled={edits.busy} onClick={() => run(() => mates.rename(mateMenu.mate))} />
           <PopoverItem label={mateMenu.mate.suppressed ? 'Unsuppress' : 'Suppress'} icon={<Icon d={mateMenu.mate.suppressed ? paths.eye : paths.eyeOff} />} disabled={edits.busy} onClick={() => run(() => mates.setSuppressed(mateMenu.mate, !mateMenu.mate.suppressed))} />
           <PopoverItem label="Delete" icon={<Icon d={paths.trash} />} danger disabled={edits.busy} onClick={() => run(() => mates.remove(mateMenu.mate))} />
+        </Popover>
+      )}
+      {relationMenu && relations && (
+        <Popover anchor={relationMenu.anchor} label={`${relationMenu.relation.name} menu`} onClose={() => setRelationMenu(null)}>
+          <PopoverItem label="Edit…" icon={<Icon d={paths.sketch} />} disabled={edits.busy} onClick={() => run(() => relations.edit(relationMenu.relation))} />
+          <PopoverItem label="Rename…" icon={<Icon d={paths.tab} />} disabled={edits.busy} onClick={() => run(() => relations.rename(relationMenu.relation))} />
+          <PopoverItem label={relationMenu.relation.suppressed ? 'Unsuppress' : 'Suppress'} icon={<Icon d={relationMenu.relation.suppressed ? paths.eye : paths.eyeOff} />} disabled={edits.busy} onClick={() => run(() => relations.setSuppressed(relationMenu.relation, !relationMenu.relation.suppressed))} />
+          <PopoverItem label="Delete" icon={<Icon d={paths.trash} />} danger disabled={edits.busy} onClick={() => run(() => relations.remove(relationMenu.relation))} />
         </Popover>
       )}
       {deleting && (

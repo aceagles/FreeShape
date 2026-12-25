@@ -35,7 +35,7 @@ test('a Revolute between the Base plate\'s and the Arm\'s pin edges: the preview
   await expect.poll(async () => JSON.stringify((await readAssembly(page)).placements['I2'])).not.toBe(JSON.stringify(before))
   await expect.poll(async () => (await readAssembly(page)).mateEnds).toBe(2)
   await expect(dialog(page).getByTestId('mate-values')).toContainText('Value')
-  await expect(dialog(page).getByTestId('mate-limits')).toBeDisabled()
+  await expect(dialog(page).getByTestId('mate-limits')).toBeEnabled()
   await expect(dialog(page).getByTestId('mate-error')).toHaveCount(0)
   // nothing is stored until Accept
   await expect(mateRows(page)).toHaveCount(0)

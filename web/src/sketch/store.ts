@@ -3,7 +3,8 @@ import type { LiveDrag } from './drag'
 import type { SketchHit } from './pick'
 import type { PickPointer } from '../viewport/pick'
 import { constructionPlan, deletionIds } from './select'
-import { isDrawTool } from './tools/shapes'
+import { isDrawTool, POLYGON_DEFAULT, SHAPE_DIMS_DEFAULT } from './tools/shapes'
+import type { PolygonSettings, ShapeDims } from './tools/shapes'
 import { parseSketchFrame, parseSketchView } from './wire'
 import type { SketchFrame, SketchView, Uv } from './wire'
 
@@ -39,7 +40,24 @@ export interface SketchPointerTool {
 }
 
 /** What the Trim, Use edge and copy tools show for the Aim: the piece of a line a Trim would remove, the model edge a Use would bring in, or the copies a Mirror would make (each an outline). All in sketch coordinates. */
-export type SketchPreview = { kind: 'trim'; from: Uv; to: Uv } | { kind: 'edge'; points: readonly Uv[] } | { kind: 'copies'; outlines: readonly (readonly Uv[])[] }
+export type SketchPreview =
+  | { kind: 'trim'; from: Uv; to: Uv }
+  | { kind: 'edge'; points: readonly Uv[] }
+  /** Extend (I3.7): the stretch of a line next to the end that would move. */
+  | { kind: 'extend'; points: readonly Uv[] }
+  | { kind: 'copies'; outlines: readonly (readonly Uv[])[] }
+  /** Offset (I3.6): the chain a pick would offset (highlighted) and the copies it would make (dashed). */
+  | { kind: 'offset'; chain: readonly (readonly Uv[])[]; copies: readonly (readonly Uv[])[] }
+
+/** The Drag handle of the Offset tool (I3.6): the pointer module asks where it is and tells it where it is dragged. */
+export interface OffsetHandleSource {
+  /** Where the handle sits, in sketch coordinates; null when Offset has nothing picked. */
+  mark(): Uv | null
+  /** The handle is dragged to this sketch point. */
+  dragTo(uv: Uv): void
+  /** The handle was let go (or the drag cancelled). */
+  dragEnd(): void
+}
 
 export interface SketchState {
   /** No sketch is open. */
@@ -80,6 +98,10 @@ export interface SketchState {
    * dimensions stay. A view option of this client, never part of the Document: it outlives the sketch and is stored on the device.
    */
   showConstraints: boolean
+  /** The Polygon tool's sides and mode, set on its panel; kept from one sketch to the next, as a drawing tool's panel is on the desktop. */
+  polygon: PolygonSettings
+  /** The Slot's width and the Ellipse's minor radius when set on the pad; kept like the polygon's settings. */
+  dims: ShapeDims
 }
 
 /** What a `sketch.add` made: the ids of the point of each pick and of the entities. */
@@ -88,7 +110,7 @@ export interface Made {
   entities: string[]
 }
 
-const CLOSED: SketchState = { open: false, opening: false, view: null, nav: '2d', selected: [], aimed: null, multi: false, error: null, faceSeq: 0, openSeq: 0, committed: null, tool: 'select', toolSeq: 0, picking: false, drawing: 0, live: null, preview: null, construction: false, notice: null, showConstraints: true }
+const CLOSED: SketchState = { open: false, opening: false, view: null, nav: '2d', selected: [], aimed: null, multi: false, error: null, faceSeq: 0, openSeq: 0, committed: null, tool: 'select', toolSeq: 0, picking: false, drawing: 0, live: null, preview: null, construction: false, notice: null, showConstraints: true, polygon: POLYGON_DEFAULT, dims: SHAPE_DIMS_DEFAULT }
 
 /** localStorage key holding Show constraints on this device ('0' is off; anything else, or nothing, is on). */
 export const SHOW_CONSTRAINTS_KEY = 'freeshape.sketch.constraints'
@@ -149,6 +171,8 @@ export class SketchStore {
   private frame: SketchFrame | null = null
   /** The tool that takes Commits first, if one is on (set by the tool itself). */
   pointerTool: SketchPointerTool | null = null
+  /** The Offset tool's Drag handle, while the tool is attached (set by the tool itself). */
+  offsetHandle: OffsetHandleSource | null = null
   /** More tools that take Commits and Aims first (Trim, Fillet and Use edge, I7.12); each takes them only while it is the tool on. */
   private readonly extraTools = new Set<SketchPointerTool>()
   /** The `sketch.add` messages sent and not yet answered, oldest first. The server answers a client's messages in order. */
@@ -232,11 +256,35 @@ export class SketchStore {
   cancel(): void {
     if (this.state.open) this.transport.send({ type: 'sketch.cancel' })
   }
+  /** What the drawing tools offer a spline in progress: stop it where it is, and take back its last point. Set by DrawTools while it is mounted; returns the way to unset them. */
+  private shapeHooks: { finish: () => void; undoPoint: () => boolean } | null = null
+  setShapeHooks(hooks: { finish: () => void; undoPoint: () => boolean }): () => void {
+    this.shapeHooks = hooks
+    return () => {
+      if (this.shapeHooks === hooks) this.shapeHooks = null
+    }
+  }
+  /** Finish the spline in progress as an open spline (the panel's Finish). */
+  finishShape(): void {
+    this.shapeHooks?.finish()
+  }
+  /** Undo: inside a spline in progress it takes back the last point; otherwise it is the sketch's own undo step. */
   undo(): void {
+    if (this.state.open && this.state.tool === 'spline' && this.state.drawing > 0 && this.shapeHooks?.undoPoint()) return
     if (this.state.open && this.state.view?.canUndo) this.transport.send({ type: 'sketch.undo' })
   }
   redo(): void {
     if (this.state.open && this.state.view?.canRedo) this.transport.send({ type: 'sketch.redo' })
+  }
+  /** Change the polygon's sides or mode; the next polygon drawn takes them. */
+  setPolygon(patch: Partial<PolygonSettings>): void {
+    const polygon = { ...this.state.polygon, ...patch }
+    if (polygon.sides !== this.state.polygon.sides || polygon.mode !== this.state.polygon.mode) this.set({ polygon })
+  }
+  /** Set or clear (null) the Slot's width or the Ellipse's minor radius; the next slot or ellipse takes it. */
+  setDims(patch: Partial<ShapeDims>): void {
+    const dims = { ...this.state.dims, ...patch }
+    if (dims.width !== this.state.dims.width || dims.minor !== this.state.dims.minor) this.set({ dims })
   }
   /** Drop the refusal on show (a tool that shows it itself, as the Dimension pad does). */
   clearError(): void {
@@ -473,12 +521,12 @@ export class SketchStore {
       case 'sketch.committed':
         this.frame = null
         this.settleAdds(null, true)
-        this.set({ ...CLOSED, showConstraints: this.state.showConstraints, openSeq: this.state.openSeq, faceSeq: this.state.faceSeq, committed: typeof m['revision'] === 'number' ? m['revision'] : null })
+        this.set({ ...CLOSED, showConstraints: this.state.showConstraints, polygon: this.state.polygon, dims: this.state.dims, openSeq: this.state.openSeq, faceSeq: this.state.faceSeq, committed: typeof m['revision'] === 'number' ? m['revision'] : null })
         return
       case 'sketch.cancelled':
         this.frame = null
         this.settleAdds(null, true)
-        this.set({ ...CLOSED, showConstraints: this.state.showConstraints, openSeq: this.state.openSeq, faceSeq: this.state.faceSeq })
+        this.set({ ...CLOSED, showConstraints: this.state.showConstraints, polygon: this.state.polygon, dims: this.state.dims, openSeq: this.state.openSeq, faceSeq: this.state.faceSeq })
         return
       case 'error':
         if (m['for'] === 'sketch.add') this.settleAdds(null)

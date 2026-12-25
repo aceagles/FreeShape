@@ -73,6 +73,7 @@ from . import dialog_schema as DSC
 from . import features as F
 from . import picking as PK
 from . import mate_session as MS
+from . import relation_session as RS
 from .expr import ExprError, fmt, has_vars, parse_number
 from . import tabkinds as TK
 from .docstore import ChainedBlobs, HeldBlobs
@@ -145,7 +146,7 @@ class FeatureDialog:
     rejected input, else absent) and {key: {"value"}} for the other single-value rows. `fields()` is {key: [item]}
     for the selection rows; an item is {"ok": true, "kind", "ref", "name"}, as the refs route answers."""
 
-    def __init__(self, tab, feature, variables, defaults, fields=None, extra=None, context=None, owners=None):
+    def __init__(self, tab, feature, variables, defaults, fields=None, extra=None, context=None, owners=None, sketches=None):
         """`feature` without an "id" is a NEW feature (I6.1, create mode): `fid` is None, the engine gives it its id
         when it is added, and a preview asks for a new feature. `fields` ({key: [(kind, ref)]}) and `extra` (params)
         are what the picks it was started with chose (apply_preselection). `context` (a Derived, I10.2) is a
@@ -174,9 +175,13 @@ class FeatureDialog:
             DSC.fields_to_params(self.type, self._field_dict(), p)
         self.texts = {}                                    # key -> text of a number field, as typed
         self.errors = {}                                   # key -> why the last input to it was refused
-        self.specs = {s["key"]: s for s in DSC._schema_for(self.type, p) if s.get("key")}
+        self.specs = {}
+        self._read_specs()
         self.preview = None      # the newest preview answered (I5.4): {"n", "data": wire bytes or None, "error"}
         self.owners = owners if self.type == "mate_connector" else None      # I10.4: (parts, sketches) of the model
+        self.sketches = sketches if self.type == "hole" else None      # I3.11: (id, name, from circles) the Sketch row lists
+        if self.sketches is not None:
+            DSC.hole_default_sketch(p, self.sketches, self.is_new)
         self.context = context if self.type in ("derived", "variable_studio_ref") else None
         self.derived = None      # the DerivedContext the rows show (I10.2); read again when the source changes
         self.note = None         # the Derived's note after an untick (None: the standing note)
@@ -188,14 +193,30 @@ class FeatureDialog:
                 DSC.vsref_default(p, self.derived)         # the desktop's Variable Studio combo picks its first tab
                 self.derived = self.context(p)
 
+    def _read_specs(self):
+        """The rows by key. A Split's tool rows (I3.12) and a Fill's edge rows (I3.13) follow its tools and edges, so
+        this is read again when they change."""
+        schema = DSC._schema_for(self.type, self.params)
+        if self.type == "split":
+            schema = DSC.split_schema(schema, self.params)
+        if self.type == "fill":
+            schema = DSC.fill_schema(schema, self.params)
+        self.specs = {s["key"]: s for s in schema if s.get("key")}
+
     # ---------------------------------------------------------------- reading
     def description(self):
+        if self.type == "split":
+            return DSC.split_describe(self.params)
+        if self.type == "fill":
+            return DSC.fill_describe(self.params)
         if self.derived is not None and self.type == "variable_studio_ref":
             return DSC.vsref_describe(self.params, self.derived)
         if self.derived is not None:
             return DSC.derived_describe(self.params, self.derived, self.note)
         if self.owners is not None:
             return DSC.mate_describe(self.params, DSC.mate_owner_options(self.params, *self.owners))
+        if self.sketches is not None:
+            return DSC.hole_describe(self.params, self.sketches)
         return DSC.describe(self.type, self.params)
 
     def values(self):
@@ -211,7 +232,18 @@ class FeatureDialog:
             if kind == "owner_part" and self.owners is not None:           # I10.4: a choice in the server's dialog
                 out[key] = {"value": DSC.mate_owner_value(self.params, DSC.mate_owner_options(self.params, *self.owners))}
                 continue
+            if kind == "sketch_choice" and self.sketches is not None:         # I3.11: a choice in the server's dialog
+                out[key] = {"value": DSC.hole_sketch_value(self.params, self.sketches)}
+                continue
             if kind not in ("num", "choice", "ops", "check", "text"):
+                continue
+            if self.type == "split" and DSC.split_tool_of(key):          # I3.12: a tool's tick
+                if DSC.split_value(key, self.params) is not None:
+                    out[key] = {"value": DSC.split_value(key, self.params)}
+                continue
+            if self.type == "fill" and DSC.fill_edge_of(key):            # I3.13: an edge's continuity
+                if DSC.fill_value(key, self.params) is not None:
+                    out[key] = {"value": DSC.fill_value(key, self.params)}
                 continue
             raw = self.params.get(key)
             if kind == "num":
@@ -270,6 +302,10 @@ class FeatureDialog:
         for key, value in changes.items():
             at = f"values.{str(key)[:40]}"
             spec = self.specs.get(key)
+            if spec is None and self.type == "split" and re.fullmatch(r"tool\d+_arrow", str(key)):
+                if isinstance(value, bool) or not isinstance(value, (int, float)):     # I3.12: a keep-side arrow's length
+                    raise SessionError(f"{at}: must be a number")
+                continue
             if spec is None:
                 raise SessionError(f"{at}: no such field")
             kind = spec["t"]
@@ -290,6 +326,9 @@ class FeatureDialog:
                     raise SessionError(f"{at}: must be text of at most {MAX_DIALOG_TEXT} characters")
             elif kind == "owner_part" and self.owners is not None:        # I10.4
                 if not isinstance(value, str) or value not in [o[0] for o in DSC.mate_owner_options(self.params, *self.owners)]:
+                    raise SessionError(f"{at}: not one of the options")
+            elif kind == "sketch_choice" and self.sketches is not None:     # I3.11
+                if not isinstance(value, str) or value not in [o[0] for o in DSC.hole_sketch_options(self.sketches)]:
                     raise SessionError(f"{at}: not one of the options")
             elif kind == "sel":
                 if spec.get("number"):
@@ -371,10 +410,19 @@ class FeatureDialog:
         for key, value in parsed.items():
             spec = self.specs[key]
             self.errors.pop(key, None)
+            if self.type == "split" and DSC.split_tool_of(key):          # I3.12: a tool's tick
+                DSC.split_set(key, value, self.params)
+                self._read_specs()
+                continue
+            if self.type == "fill" and DSC.fill_edge_of(key):            # I3.13: an edge's continuity
+                DSC.fill_set(key, value, self.params)
+                continue
             if spec["t"] == "sel":
                 was = list(self.fields_.get(key, []))
                 self.fields_[key] = value
                 DSC.fields_to_params(self.type, self._field_dict(), self.params)
+                if self.type in ("split", "fill"):
+                    self._read_specs()                                # the tools or edges changed: their rows follow
                 stamp = getattr(value, "stamp", None)
                 if self.type == "mate_connector" and key == "element" and value and (stamp or list(value) != was):
                     # I10.4: the stamp of the pick (or none: a stale click and X reference belong to the old element)
@@ -382,6 +430,9 @@ class FeatureDialog:
                 continue
             if spec["t"] == "owner_part" and self.owners is not None:     # I10.4
                 DSC.mate_set_owner(value, self.params)
+                continue
+            if spec["t"] == "sketch_choice" and self.sketches is not None:   # I3.11
+                DSC.hole_set_sketch(value, self.params, self.sketches, self.is_new)
                 continue
             if spec["t"] == "num":
                 try:
@@ -728,6 +779,19 @@ class DocumentSession:
         except EngineError as e:
             raise SessionError(f"tab {tab!r}: {e}") from e
 
+    def plan_standard(self, tab, type_id, picks, params=None):
+        """What inserting the Standard part `type_id` onto the picked hole edges or faces would do (`engine.Engine.plan_standard`,
+        I2.8): {"type", "groups": [{"size", "targets", "lengths", "default_length"}], "unmatched": [...]}. A query: it
+        changes nothing. Raises SessionError for an unknown tab, a tab that is not an Assembly, a type that is not installed or a
+        pick that is malformed or names an instance or element the tab does not have ("picks[1].index: ...")."""
+        self._need_open(tab)
+        try:
+            return self._retry(tab, lambda: self._eng.plan_standard(tab, type_id, picks, params))
+        except BadPick as e:
+            raise SessionError(str(e)) from e
+        except EngineError as e:
+            raise SessionError(f"tab {tab!r}: {e}") from e
+
     def export(self, tab, fmt, parts=None, options=None):
         """The tab as it is now (unsaved edits included) as STEP or STL: {"data": bytes, "skipped": [part names left
         out]} (`engine.Engine.export`). A query: nothing changes. Raises SessionError for an unknown tab, an unknown part
@@ -748,7 +812,8 @@ class DocumentSession:
             raise SessionError(f"tab {tab!r}: {e}") from e
         return FeatureDialog(tab, got["feature"], got["variables"], got.get("defaults"),
                              context=self._derived_context(tab, fid, got["feature"]["type"]),
-                             owners=self._mate_owners(tab, fid, got["feature"]["type"]))
+                             owners=self._mate_owners(tab, fid, got["feature"]["type"]),
+                             sketches=self._hole_sketches(tab, fid, got["feature"]["type"]))
 
     def start_dialog(self, tab, ftype, picks=(), image=None):
         """A FeatureDialog in create mode for a new feature of `ftype` at the rollback position, its selection
@@ -766,7 +831,8 @@ class DocumentSession:
         dialog = FeatureDialog(tab, got["feature"], got["variables"], got.get("defaults"),
                                {k: [tuple(i) for i in v] for k, v in got["fields"].items()}, got["params"],
                                context=self._derived_context(tab, None, got["feature"]["type"]),
-                               owners=self._mate_owners(tab, None, got["feature"]["type"]))
+                               owners=self._mate_owners(tab, None, got["feature"]["type"]),
+                               sketches=self._hole_sketches(tab, None, got["feature"]["type"]))
         if image is not None:
             dialog.set_image(image["blob"], image["filename"], image["width"], image["height"])
         return dialog
@@ -801,6 +867,23 @@ class DocumentSession:
         except (EngineError, SessionError):
             return [], []
         return [(p.id, p.name) for p in base.parts], [(s.id, s.name) for s in base.sketches]
+
+    def _hole_sketches(self, tab, fid, ftype):
+        """For a Hole dialog (I3.11), [(sketch id, name, sizes from circles)] of the sketches before the feature that
+        hold a point or a circle, in the model's order (the desktop's Sketch row); None for any other type. A model that
+        cannot be read lists none."""
+        if ftype != "hole":
+            return None
+        try:
+            base = self._retry(tab, lambda: self._eng.base_outputs(tab, fid))
+        except (EngineError, SessionError):
+            return []
+        out = []
+        for s in base.sketches:
+            has, circles = DSC.hole_sketch_info(s.sketch)
+            if has:
+                out.append((s.id, s.name, circles))
+        return out
 
     def _derived_context(self, tab, fid, ftype):
         """For a Derived dialog on `tab` (the feature `fid`, None for a new one), a callable params ->
@@ -1370,6 +1453,43 @@ class DocumentSession:
         rebuilt = self.submit_edit(tab, self.mate_dialog_edit(tab, dialog))
         self.close_mate_dialog(tab, dialog)
         return rebuilt
+
+    # ------------------------------------------------------------------ relation dialogs (I2.4)
+    def open_relation_dialog(self, tab, rtype=None, relation=None):
+        """Open a relation dialog on an Assembly tab, for a new relation of `rtype` or for the stored relation of id
+        `relation`. A query: nothing changes. Returns (dialog id, the engine's answer, see
+        contract.Engine.relation_dialog_update). SessionError for a malformed request, an unknown type or relation,
+        an Assembly with no mate, or a tab that is not an Assembly."""
+        import secrets
+        if relation is not None:
+            if not isinstance(relation, str) or not 1 <= len(relation) <= 64:
+                raise SessionError("relation: must be a relation id")
+            spec = {"relation": relation}
+        else:
+            if rtype not in RS.A.RELATION_TYPES:
+                raise SessionError(f"type: not a relation type ({', '.join(RS.A.RELATION_TYPES)})")
+            spec = {"type": rtype}
+        did = secrets.token_hex(8)
+        return did, self._mate_call(tab, lambda: self._eng.relation_dialog_open(tab, did, spec))
+
+    def update_relation_dialog(self, tab, dialog, changes):
+        """Apply an update body (see relation_session.parse_changes) to an open relation dialog and preview it. A
+        query. SessionError for a malformed body (naming the field), a mate that does not fit its side, or a dialog
+        that is not open; nothing is applied then."""
+        try:
+            parsed = RS.parse_changes(changes)
+        except ValueError as e:
+            raise SessionError(str(e)) from e
+        return self._mate_call(tab, lambda: self._eng.relation_dialog_update(tab, dialog, parsed))
+
+    def relation_dialog_edit(self, tab, dialog):
+        """The edit that accepts an open relation dialog ({"op": "add_relation" | "replace_relation", "relation"});
+        the dialog stays open."""
+        return self._mate_call(tab, lambda: self._eng.relation_dialog_result(tab, dialog))
+
+    def close_relation_dialog(self, tab, dialog):
+        """Forget a relation dialog (cancel, or after its accept). Nothing changes."""
+        self._mate_call(tab, lambda: self._eng.relation_dialog_close(tab, dialog))
 
     # ------------------------------------------------------------------ sketch sessions (I7.3)
     def sketch_feature(self, tab, fid):

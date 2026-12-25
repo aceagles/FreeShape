@@ -27,7 +27,7 @@ from .. import features as F
 from ..document import PartStudioDoc
 from ..variable_studio import VariableStudioDoc
 from .contract import (ASSEMBLY_OPS, BadPick, DRAWING_OPS, STUDIO_OPS, VARIABLES_OPS, AssemblyOutputs, ConnectorOut,
-                       DrawingOutputs, Engine, EngineError, InstanceConnectorOut, InstanceOut, MateOut, StudioOutputs,
+                       DrawingOutputs, Engine, EngineError, InstanceConnectorOut, InstanceOut, MateOut, RelationOut, StudioOutputs,
                        VariablesOutputs, plain)
 from .encode import Encoder, connector_out, element_names, feature_list, mesh_out, sketch_out
 from .inputs import CrossTabInputs
@@ -41,6 +41,7 @@ from ..sketch import Sketch
 from .. import links
 from .. import mate_session as MS
 from ..sources import as_resolver
+from .. import relation_session as RS
 from .. import tabkinds as TK
 
 KINDS = TK.KINDS            # the registered tab kinds (freeshape/tabkinds.py), a live view
@@ -226,6 +227,12 @@ class _Tab:
 
     def mate_dialog(self, verb, dialog, arg=None):
         raise EngineError(f"only an Assembly has mates (this tab is a {self.kind})")
+
+    def relation_dialog(self, verb, dialog, arg=None):
+        raise EngineError(f"only an Assembly has relations (this tab is a {self.kind})")
+
+    def plan_standard(self, type_id, picks, params=None):
+        raise EngineError(f"only an Assembly holds Standard parts (this tab is a {self.kind})")
 
     def export(self, fmt, parts, options):
         raise EngineError(f"a {self.kind} tab cannot be exported to STEP or STL")
@@ -1223,6 +1230,127 @@ class AssemblyTab(_ConsumerTab):
             raise EngineError("name must be text of 1 to 200 characters")
         self.doc.add_instance_origin_connector(self._instance(_need(edit, "instance")), name.strip() if name else None)
 
+    # -- I2.6 (one block): Standard parts, freeshape/standard_insert.py
+    def _standard_picks(self, picks):
+        """The edit's hole picks ([{instance, kind, index (1-based), point?}]) as standard_insert takes them
+        ({inst, kind, index (0-based), click}). BadPick naming the pick for a malformed one, or one naming an instance
+        without a part or an element past the end."""
+        if picks is None:
+            return []
+        if not isinstance(picks, list) or len(picks) > PK.MAX_PICKS:
+            raise BadPick(f"picks: must be a list of at most {PK.MAX_PICKS} face or edge picks")
+        out = []
+        for n, p in enumerate(picks):
+            where = f"picks[{n}]"
+            if not isinstance(p, dict):
+                raise BadPick(f"{where}: must be an object")
+            iid, kind, index, point = p.get("instance"), p.get("kind"), p.get("index"), p.get("point")
+            part = self.doc.parts.get(iid) if isinstance(iid, str) else None
+            if part is None or self.doc.instance(iid) is None:
+                raise BadPick(f"{where}.instance: no instance {iid!r} with a part in this tab")
+            if kind not in ("face", "edge"):
+                raise BadPick(f"{where}.kind: must be \"face\" or \"edge\"")
+            count = len(K.faces(part.shape) if kind == "face" else K.edges(part.shape))
+            if isinstance(index, bool) or not isinstance(index, int) or not 1 <= index <= count:
+                raise BadPick(f"{where}.index: must be a whole number from 1 to {count} (the instance's {kind}s)")
+            if point is not None:
+                if (not isinstance(point, (list, tuple)) or len(point) != 3
+                        or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and np.isfinite(v)
+                                   for v in point)):
+                    raise BadPick(f"{where}.point: must be [x, y, z], three numbers")
+                point = [float(v) for v in point]
+            out.append({"inst": iid, "kind": kind, "index": index - 1, "click": point})
+        return out
+
+    @staticmethod
+    def _standard_cls(type_id):
+        from ..pyfeature import registry
+        cls = registry.standard_part(type_id)
+        if cls is None:
+            raise EngineError(f"no Standard part {type_id!r} is installed")
+        return cls
+
+    @staticmethod
+    def _standard_params(params):
+        if params is None:
+            return {}
+        if not isinstance(params, dict):
+            raise EngineError("params must be an object")
+        return copy.deepcopy(params)
+
+    def _plan(self, type_id, picks, base):
+        from .. import standard_insert as SI
+        try:
+            return SI.plan_insert(self.doc, type_id, picks, base)
+        except K.KernelError as e:
+            raise EngineError(str(e)) from e
+
+    def _insert_standard(self, edit):
+        """Standard parts (the desktop's Standard parts pane runs the same code): with picks that find holes the type
+        fits, one instance and one fastened Mate per hole (standard_insert.plan_insert, apply_insert); otherwise
+        `quantity` free instances (standard_insert.insert_free). One undo step; a refusal changes nothing."""
+        from .. import standard_insert as SI
+        type_id = _need(edit, "type")
+        self._standard_cls(type_id)
+        params = self._standard_params(edit.get("params"))
+        picks = self._standard_picks(edit.get("picks"))
+        lengths = edit.get("lengths")
+        if lengths is not None and not isinstance(lengths, dict):
+            raise EngineError("lengths must be an object {size: length}")
+        try:
+            if picks:
+                base = {k: v for k, v in params.items() if k not in ("size", "length")}
+                plan = self._plan(type_id, picks, base)
+                if plan["groups"]:
+                    by_size = dict(lengths or {})
+                    if not by_size and params.get("size") is not None and params.get("length") is not None:
+                        by_size = {params["size"]: params["length"]}
+                    SI.apply_insert(self.doc, plan, by_size, base)
+                    return
+            quantity = edit.get("quantity", 1)
+            if isinstance(quantity, bool):
+                raise EngineError(f"Quantity must be a whole number of at least 1, not {quantity!r}")
+            SI.insert_free(self.doc, type_id, params, quantity)
+        except K.KernelError as e:
+            raise EngineError(str(e)) from e
+
+    def _set_standard_params(self, edit):
+        """Change Standard part instances' params (AssemblyDoc.set_standard_params, which the desktop's Standard parts
+        dialog runs): one undo step. All or nothing: when any instance refuses, the ones that took it are put back."""
+        ids = _need(edit, "ids")
+        if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids):
+            raise EngineError("ids must be a list of instance ids")
+        changes = _need(edit, "params")
+        if not isinstance(changes, dict) or not changes:
+            raise EngineError("params must be an object with at least one param")
+        res = self.doc.set_standard_params(ids, copy.deepcopy(changes))
+        if res["rejected"]:
+            if res["changed"]:
+                self.doc.undo()
+                self.doc._redo.clear()
+            iid, why = next(iter(res["rejected"].items()))
+            inst = self.doc.instance(iid)
+            raise EngineError(f"{inst['name'] if inst else iid}: {why}")
+
+    def plan_standard(self, type_id, picks, params=None):
+        """`Engine.plan_standard`: standard_insert.plan_insert on the tab as it is, its targets in the edit's terms
+        (instance ids, 1-based edge indices). Changes nothing."""
+        self._standard_cls(type_id)
+        params = self._standard_params(params)
+        picks = self._standard_picks(picks)
+        self.sync()
+        base = {k: v for k, v in params.items() if k not in ("size", "length")}
+        plan = self._plan(type_id, picks, base) if picks else {"type": type_id, "groups": [], "unmatched": []}
+
+        def target(t):
+            return {"instance": str(t["inst"]), "edge": int(t["edge"]) + 1, "diameter": float(t["diameter"]),
+                    "centre": [float(v) for v in t["centre"]]}
+        return {"type": type_id,
+                "groups": [{"size": str(g["size"]), "targets": [target(t) for t in g["targets"]],
+                            "lengths": plain(list(g["lengths"])), "default_length": plain(g["default_length"])}
+                           for g in plan["groups"]],
+                "unmatched": [target(t) for t in plan["unmatched"]]}
+
     def _rename(self, edit):
         oid = _need(edit, "id")
         if self.doc.instance(oid) is None and self.doc.mate(oid) is None:
@@ -1406,9 +1534,15 @@ class AssemblyTab(_ConsumerTab):
             mates.append(MateOut(id=str(m["id"]), name=str(m.get("name", "")), type=str(m.get("type")),
                                  suppressed=bool(m.get("suppressed")), a=self._connector(m["a"]),
                                  b=self._connector(m["b"]), params=plain(rest)))
+        relations = [RelationOut(id=str(r["id"]), name=str(r.get("name", "")), type=str(r.get("type")),
+                                 a=plain({k: r["a"][k] for k in ("mate", "dof")}),
+                                 b=plain({k: r["b"][k] for k in ("mate", "dof")}),
+                                 ratio=float(r.get("ratio", 1.0)), reverse=bool(r.get("reverse")),
+                                 suppressed=bool(r.get("suppressed")), error=doc.errors.get(r["id"]))
+                     for r in doc.relations]
         return AssemblyOutputs(tab=self.tab, kind=self.kind, name=str(doc.name), revision=self.revision,
                                errors=plain(dict(doc.errors)), consumes=self.consumes, parts=parts,
-                               instances=instances, mates=mates, dof=int(doc.dof))
+                               instances=instances, mates=mates, relations=relations, dof=int(doc.dof))
 
     # -- a drag by a Drag handle (I8.2): move_to is absolute against the placements move_begin remembered, so a
     # dropped (stale) move_to loses nothing; move_begin opens the one undo step and move_end closes it.
@@ -1473,6 +1607,46 @@ class AssemblyTab(_ConsumerTab):
         self._mate(m["id"])
         self.doc.replace_mate(m)
 
+    # -- I2.3: relations (one block; the other piece is the `relations` keyword in outputs above)
+    def _checked_relation(self, edit):
+        r = _need(edit, "relation")
+        if not isinstance(r, dict) or not isinstance(r.get("id"), str) or r.get("type") not in A.RELATION_TYPES:
+            raise EngineError("relation: must be a relation dict with an id and a relation type")
+        r = copy.deepcopy(r)
+        spec = A.RELATION_TYPES[r["type"]]
+        r.setdefault("name", spec["label"])
+        r.setdefault("ratio", 1.0)
+        r.setdefault("reverse", False)
+        r.setdefault("phase", 0.0)
+        r["suppressed"] = bool(r.get("suppressed", False))
+        try:
+            self.doc._check_relation(r)
+        except (ValueError, TypeError, KeyError) as e:
+            raise EngineError(f"relation: {e}") from e
+        return r
+
+    def _relation(self, rid):
+        if not isinstance(rid, str) or self.doc.relation(rid) is None:
+            raise EngineError(f"no relation {rid!r} in “{self.doc.name}”")
+        return rid
+
+    def _add_relation(self, edit):
+        r = self._checked_relation(edit)
+        if self.doc.relation(r["id"]) is not None:
+            raise EngineError(f"relation.id: {r['id']!r} is in use")
+        self.doc.add_relation(r)
+
+    def _replace_relation(self, edit):
+        r = self._checked_relation(edit)
+        self._relation(r["id"])
+        self.doc.replace_relation(r)
+
+    def _set_relation_suppressed(self, edit):
+        self.doc.set_relation_suppressed(self._relation(_need(edit, "relation")), bool(_need(edit, "value")))
+
+    def _delete_relation(self, edit):
+        self.doc.delete_relation(self._relation(_need(edit, "relation")))
+
     # -- mate dialog sessions (I10.5): {dialog id: MateSession}, kept here, never in the saved data
     def mate_dialog(self, verb, dialog, arg=None):
         sessions = self.__dict__.setdefault("mate_sessions", {})
@@ -1511,6 +1685,41 @@ class AssemblyTab(_ConsumerTab):
                 raise EngineError(str(e)) from e
             return {"op": "add_mate" if s.is_new else "replace_mate", "mate": plain(m)}
         raise EngineError(f"unknown mate dialog request {verb!r}")
+
+    # -- relation dialog sessions (I2.4): {dialog id: RelationSession}, kept here, never in the saved data
+    def relation_dialog(self, verb, dialog, arg=None):
+        sessions = self.__dict__.setdefault("relation_sessions", {})
+        if verb == "close":
+            sessions.pop(dialog, None)
+            return None
+        self.sync()
+        if verb == "open":
+            if dialog in sessions:
+                raise EngineError(f"relation dialog {dialog!r} is already open")
+            try:
+                s = RS.RelationSession.start(self.doc, arg.get("type"), arg.get("relation"))
+            except RS.RelationSessionError as e:
+                raise EngineError(str(e)) from e
+            sessions[dialog] = s
+            return {**s.view(), **s.preview_detached()}
+        s = sessions.get(dialog)
+        if s is None:
+            raise EngineError(f"no relation dialog {dialog!r} on this tab")
+        if verb == "update":
+            try:
+                s.apply(arg)
+            except RS.RelationSessionError as e:
+                raise EngineError(str(e)) from e
+            return {**s.view(), **s.preview_detached()}
+        if verb == "result":
+            if not s.is_new and self.doc.relation(s.rel["id"]) is None:
+                raise EngineError(f"the relation {s.rel.get('name')!r} was deleted")
+            try:
+                r = s.result()
+            except RS.RelationSessionError as e:
+                raise EngineError(str(e)) from e
+            return {"op": "add_relation" if s.is_new else "replace_relation", "relation": plain(r)}
+        raise EngineError(f"unknown relation dialog request {verb!r}")
 
 
 class DrawingTab(_ConsumerTab):
@@ -2136,6 +2345,21 @@ class InProcessEngine(Engine):
 
     def mate_dialog_close(self, tab, dialog):
         return self._get(tab).mate_dialog("close", dialog)
+
+    def relation_dialog_open(self, tab, dialog, spec):
+        return self._get(tab).relation_dialog("open", dialog, spec)
+
+    def relation_dialog_update(self, tab, dialog, changes):
+        return self._get(tab).relation_dialog("update", dialog, changes)
+
+    def relation_dialog_result(self, tab, dialog):
+        return self._get(tab).relation_dialog("result", dialog)
+
+    def relation_dialog_close(self, tab, dialog):
+        return self._get(tab).relation_dialog("close", dialog)
+
+    def plan_standard(self, tab, type, picks, params=None):
+        return self._get(tab).plan_standard(type, picks, params)
 
     def start_feature(self, tab, type, picks):
         return self._get(tab).start_feature(type, picks)

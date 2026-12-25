@@ -118,7 +118,11 @@ it('Desktop: the mates are on, named and tipped by the server\'s words (I10.6), 
     expect(desk(`m_${m}`).title).toContain(`${MATES.find((x) => x[0] === m)![1]} help`)
   }
   expect(desk('m_revolute').title).toContain('Shift+R')
-  for (const id of ['r_gear', 'group', 'interference', 'linear_pattern', 'circular_pattern', 'bom', 'explode', 'section']) {
+  // the relations (I2.5) are on while the Assembly has a mate, and named and tipped by the server's words
+  for (const r of RELATION_IDS) expect(desk(`r_${r}`).disabled).toBe(false)
+  expect(desk('r_gear').getAttribute('aria-label')).toBe('Gear relation')
+  expect(desk('r_gear').title).toBe('Gear relation — h')
+  for (const id of ['group', 'interference', 'linear_pattern', 'circular_pattern', 'bom', 'explode', 'section']) {
     expect(desk(id).disabled).toBe(true)
     expect(desk(id).title).toBe('Desktop only for now')
   }
@@ -171,7 +175,7 @@ it('Tablet: the Assembly tab has the assembly strip, and a Part Studio tab keeps
   store.stop()
 })
 
-it('Tablet: the Mate group lists the eight types from the route, all on; Insert is on and the relations are the desktop\'s', async () => {
+it('Tablet: the Mate group lists the eight types from the route, all on; Insert and the relations are on', async () => {
   const { store } = await open('tablet')
   expect(strip('insert').disabled).toBe(false)
   const group = document.querySelector('[data-group="mate"]') as HTMLButtonElement
@@ -182,6 +186,17 @@ it('Tablet: the Mate group lists the eight types from the route, all on; Insert 
   expect(list.querySelectorAll('.group-note').length).toBe(0)
   expect(list.querySelectorAll('[aria-disabled]').length).toBe(0)
   expect(list.querySelector('.pin-button')).toBeNull()
+  store.stop()
+})
+
+it('Tablet: the Relation group lists the four types from the route, all on (I2.5)', async () => {
+  const { store } = await open('tablet')
+  const group = document.querySelector('[data-group="relation"]') as HTMLButtonElement
+  expect(group.disabled).toBe(false)
+  fireEvent.click(group, { detail: 0 })
+  const list = await screen.findByRole('menu', { name: 'Relation' })
+  expect([...list.querySelectorAll('.group-name')].map((e) => e.textContent)).toEqual(['Linear', 'Gear', 'Rack and pinion', 'Screw'])
+  expect(list.querySelectorAll('[aria-disabled]').length).toBe(0)
   store.stop()
 })
 

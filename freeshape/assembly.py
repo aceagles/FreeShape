@@ -727,6 +727,7 @@ class AssemblyDoc:
         self._limit_failed: set = set()          # mates whose limits the last enforcement could not meet
         self._limits_active = False              # the last static solve ended with a limit held
         self._limit_holds: dict = {}             # mate id -> {dof: bound}; active limits, set only inside a solve
+        self._limit_holds_last: dict = {}        # the holds the last static solve ended with, kept for readers
         self.dof = 0
         self._undo: list[str] = []
         self._animate = None                     # snapshot taken by begin_animate, in memory only
@@ -1844,6 +1845,7 @@ class AssemblyDoc:
         rounds solve without it, so an active limit stops the drive. Returns the holds that ended active,
         {mate id: {dof: bound}}."""
         self._limit_failed = set()
+        self._limit_holds_last = {}
         limited = sum(len(m.get("limits") or {}) for m in mates)
         if not limited:
             return {}
@@ -1873,6 +1875,7 @@ class AssemblyDoc:
         finally:
             self._limit_holds = {}
             self._drive = drive
+        self._limit_holds_last = {k: dict(v) for k, v in holds.items()}
         return holds
 
     def add_mate(self, m, checkpoint=True):

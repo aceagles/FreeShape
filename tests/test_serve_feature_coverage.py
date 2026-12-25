@@ -222,6 +222,10 @@ def part_item(pid):
     return {"kind": "part", "ref": pid}
 
 
+def part_item_pick(pid):
+    return {"part": pid, "kind": "part"}
+
+
 def feature_item(fid):
     return {"kind": "feature", "ref": fid}
 
@@ -354,6 +358,14 @@ def case_mate_connector(s):
     assert c.name == "Top pin" and c.part == pid and near(c.frame["o"][2], 20)     # on the top face, owned by the box
 
 
+def case_hole(s):
+    pid = s.box()
+    s.sketch("S2", lambda sk: sk.add_point_entity(sk.add_point(10, 0)))
+    s.drive("hole", None, {"sketch": "S2", "standard": "custom", "diameter": 6, "end": "through"})
+    (p,) = s.outputs().parts
+    assert near(s.volume(p), BOX - math.pi * 3 ** 2 * 20) and p.id == pid          # a 6 mm hole through the 20 mm box
+
+
 def case_draft(s):
     pid = s.box()
     side = s.face(pid, (1, 0, 0))
@@ -407,6 +419,22 @@ def case_delete_part(s):
     s.drive("delete_part", [{"part": b, "kind": "part"}])
     (p,) = s.outputs().parts
     assert p.id == a and near(s.volume(p), BOX)
+
+
+def case_split(s):
+    pid = s.box()
+    s.drive("split", [part_item_pick(pid)], {}, {"tools": [{"kind": "plane", "ref": {"kind": "std", "name": "Right"}}]})
+    assert len(s.outputs().parts) == 2 and near(s.total(), BOX)            # a plane through the middle: two halves
+
+
+def case_fill(s):
+    pid = s.box()
+    s.drive("delete_face", [pick(pid, "face", s.face(pid, Z))], {"mode": "open"})       # a box open at the top
+    rim = [s.item(pick(pid, "edge", i), ["edge"]) for i in s.edges_where(pid, (1, 0, 0), lambda c: c[2] > 19)
+           + s.edges_where(pid, (0, 1, 0), lambda c: c[2] > 19)]
+    assert len(rim) == 4
+    s.drive("fill", None, {}, {"edges": rim})
+    assert len(s.outputs().parts) == 2 and near(s.total(), 0)               # the open box and a flat face over it: no volume
 
 
 def case_move(s):

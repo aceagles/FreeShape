@@ -53,6 +53,8 @@ export interface Glyph {
 export interface DrawStats {
   lines: number
   circles: number
+  ellipses: number
+  splines: number
   arcs: number
   points: number
   dashed: number
@@ -124,7 +126,7 @@ function ellipsePoints(c: Uv, a: Uv, r: number): Uv[] {
 }
 
 /** A smooth curve through the points (Catmull-Rom): near the kernel's spline, not the same curve. */
-function splinePoints(pts: Uv[], closed: boolean): Uv[] {
+export function splinePoints(pts: Uv[], closed: boolean): Uv[] {
   if (pts.length < 3) return pts
   const n = pts.length
   const at = (i: number): Uv => (closed ? pts[((i % n) + n) % n]! : pts[Math.max(0, Math.min(n - 1, i))]!)
@@ -376,6 +378,8 @@ export function drawSketch(data: SketchData, status: SketchStatus): SketchDrawin
     stats: {
       lines: count('line'),
       circles: count('circle'),
+      ellipses: count('ellipse'),
+      splines: count('spline'),
       arcs: count('arc'),
       points: count('point'),
       dashed: strokes.filter((s) => s.construction).length,

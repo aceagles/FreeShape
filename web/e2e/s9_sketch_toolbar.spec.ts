@@ -37,8 +37,8 @@ test('a sketch on Top: the toolbar has the desktop row, Line draws with mouse cl
   const line = bar(page).getByRole('button', { name: 'Line', exact: true })
   await expect(line).toHaveAttribute('title', 'Line (L)')
   await expect(bar(page).getByRole('button', { name: 'Select', exact: true })).toHaveAttribute('aria-pressed', 'true')
-  await expect(bar(page).getByRole('button', { name: 'Polygon' })).toBeDisabled()
-  await expect(bar(page).getByRole('button', { name: 'Polygon' })).toHaveAttribute('title', 'Desktop only for now')
+  await expect(bar(page).getByRole('button', { name: 'Text', exact: true })).toBeDisabled()
+  await expect(bar(page).getByRole('button', { name: 'Text', exact: true })).toHaveAttribute('title', 'Desktop only for now')
 
   // the pinned right end is whole: Normal to, Fit and Finish sketch sit inside the window
   for (const name of ['Normal to', 'Zoom to fit', 'Finish sketch']) {

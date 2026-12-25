@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import type { Page } from '@playwright/test'
 import { expect, test } from '@playwright/test'
 import { openApp } from './support/app.ts'
@@ -13,6 +14,9 @@ import { settled } from './support/viewport.ts'
 // letters from the outlines the server sends with the sketch; a Commit on a text (its box picks it) edits it with sketch.text.set; and
 // the text's region is extruded like any other. A new sketch on Top, never committed but in the last test, so the spec shares the
 // served copy with the other p3 specs. Tablet mode (1024 x 768, pen).
+
+/** A 20 mm square of four lines, as a DXF file (card I3.10). */
+const SQUARE_DXF = resolve(import.meta.dirname, 'fixtures/square.dxf')
 
 test.afterEach(async ({ page }) => closeAll(page.request))
 
@@ -201,4 +205,22 @@ test('an Extrude of the text region builds a solid', async ({ page }) => {
   const parts = await measureTab(page.request, 'Bracket')
   const smallest = Math.min(...parts.map((p) => p.volume))
   expect(smallest).toBeGreaterThan(1)
+})
+
+test('Insert DXF/SVG on the strip: the device picks fixtures/square.dxf and the sketch gets 4 lines and one region as one step', async ({ page }) => {
+  const w = wire(page)
+  await openApp(page)
+  await openNewSketch(page, 'Top')
+  expect((await settledSketch(page)).stats.lines).toBe(0)
+  await page.locator('.tool-strip').getByRole('button', { name: /^Draw/ }).click()
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('menu', { name: 'Draw' }).getByRole('menuitem', { name: /^Insert DXF/ }).click()])
+  await chooser.setFiles(SQUARE_DXF)
+  await expect.poll(async () => (await settledSketch(page)).stats.lines).toBe(4)
+  const s = await settledSketch(page)
+  expect(s.stats.regions).toBe(1)
+  expect(w.got.filter((m) => m['type'] === 'sketch.changed' && (m['made'] as { entities?: string[] } | undefined)?.entities?.length === 4)).toHaveLength(1)
+  // one undo step takes the whole square away
+  await page.getByRole('button', { name: 'Undo', exact: true }).tap()
+  await expect.poll(async () => (await settledSketch(page)).stats.lines).toBe(0)
+  await page.getByTestId('sketch-cancel').click()
 })

@@ -853,6 +853,65 @@ class SketchSession:
 
     USE_EDGE_FIELDS = {"pick", "construction"}
 
+    IMPORT_KINDS = (".dxf", ".svg")
+
+    def import_file(self, name, data, scale=1.0, origin=None):
+        """Insert the curves of a DXF or SVG file into the sketch as one step (the desktop's Insert DXF/SVG, through
+        sketchimport). `name` is shown and decides the reader by its extension: only what follows its last `/` or `\\`
+        is used, and nothing is opened by name; `data` is the file's bytes. `scale` > 0 multiplies the file's
+        millimetres; `origin` (u, v) puts the centre of the curves' box there, None keeps the file's own origin.
+        A file that is neither readable nor of a kind we read, or that gives no curve, is a SketchError and the
+        sketch stays as it was. Returns {"name", "entities": [ids], "made", "input", "dropped_short",
+        "dropped_duplicate", "open_ends", "bbox", "skipped"}."""
+        from . import sketchimport as SI
+        base = "".join(ch for ch in str(name).replace("\\", "/").rsplit("/", 1)[-1] if ch.isprintable())[:100]
+        ext = base[base.rfind("."):].lower() if "." in base else ""
+        if ext not in self.IMPORT_KINDS:
+            raise SketchError("import: the file must be a DXF or an SVG (a name ending in .dxf or .svg)")
+        scale = self._number(scale, "import.scale")
+        if origin is not None:
+            origin = _uv(origin, "import.at")
+        try:
+            if ext == ".dxf":
+                from . import dxfimport
+                try:
+                    text = data.decode("utf-8")
+                except UnicodeDecodeError:
+                    text = data.decode("cp1252", "replace")
+                if "\n" not in text and "\r" not in text:
+                    raise ValueError("Not a readable DXF file")
+                prims, rep = dxfimport.read(text)
+            else:
+                from . import svgimport
+                prims, rep = svgimport.read(data)
+        except SketchError:
+            raise
+        except (ValueError, RuntimeError) as e:
+            raise SketchError(f"import: {e}") from None
+        if not prims:
+            raise SketchError("import: the file has no curve to add")
+        out = {"name": base}
+
+        def change():
+            ids, got = SI.insert(self.sk, prims, scale=scale, origin=origin or (0, 0), use_file_origin=origin is None)
+            if not ids:
+                raise SketchError("import: the file has no curve to add")
+            out.update({"entities": list(ids), "made": got["made"], "input": got["input"],
+                        "dropped_short": got["dropped_short"], "dropped_duplicate": got["dropped_duplicate"],
+                        "open_ends": len(got["open_ends"]), "bbox": got["bbox"], "skipped": rep.get("skipped", {})})
+        self._step(change)
+        return self._json_safe(out)
+
+    @staticmethod
+    def _json_safe(x):
+        if isinstance(x, dict):
+            return {str(k): SketchSession._json_safe(v) for k, v in x.items()}
+        if isinstance(x, (list, tuple)):
+            return [SketchSession._json_safe(v) for v in x]
+        if hasattr(x, "tolist"):
+            return x.tolist()
+        return x
+
     def use_edge_pick(self, body):
         """Check a sketch.use_edge body, as far as this session can, and give the edge pick to ask the engine's
         project_edge about: {"pick": {"part": id, "index": 1-based, "kind"?: "edge", "want"?: ["edge"]} (an

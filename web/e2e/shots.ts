@@ -4132,3 +4132,20 @@ shots.push(
   { name: 'sketch-text-dialog', mock: 'dialog', steps: (page) => textPlaced(page, false), after: closeAllDiscard },
   { name: 'sketch-text-drawn', mock: 'sketch', steps: (page) => textPlaced(page, true), after: closeAllDiscard },
 )
+
+/** The Draw list with Insert DXF/SVG as its 21st row (card I3.10), and the sketch after fixtures/square.dxf was inserted from the picker. */
+async function insertDxf(page: Page, inserted: boolean): Promise<void> {
+  await openApp(page)
+  await openNewSketch(page, 'Top')
+  await page.locator('.tool-strip').getByRole('button', { name: /^Draw/ }).click()
+  if (!inserted) return
+  const { resolve } = await import('node:path')
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('menu', { name: 'Draw' }).getByRole('menuitem', { name: /^Insert DXF/ }).click()])
+  await chooser.setFiles(resolve(import.meta.dirname, 'fixtures/square.dxf'))
+  await page.waitForFunction(() => (window.__freeshapeViewport?.sketch?.stats.lines ?? 0) === 4)
+}
+
+shots.push(
+  { name: 'sketch-insert-menu', mock: 'sketch', steps: (page) => insertDxf(page, false), after: closeAllDiscard },
+  { name: 'sketch-insert-dxf', mock: 'sketch', steps: (page) => insertDxf(page, true), after: closeAllDiscard },
+)

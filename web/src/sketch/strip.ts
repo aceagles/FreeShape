@@ -14,7 +14,7 @@ const t = (id: string, label: string): ToolDef => ({ id, label, icon: id })
  */
 export const SKETCH_STRIP: readonly StripDef[] = [
   { kind: 'tool', tool: t('select', 'Select') },
-  { kind: 'group', key: 'draw', name: 'Draw', gap: space.s10, tools: [t('line', 'Line'), t('rectangle', 'Rectangle'), t('center_rectangle', 'Center rectangle'), t('circle', 'Circle'), t('polygon', 'Polygon'), t('arc', 'Arc'), t('arc_center', 'Center arc'), t('slot', 'Slot'), t('ellipse', 'Ellipse'), t('spline', 'Spline'), t('text', 'Text'), t('point', 'Point'), t('trim', 'Trim'), t('corner_fillet', 'Corner fillet'), t('use_edge', 'Use edge'), t('extend', 'Extend'), t('offset', 'Offset'), { ...t('sk_mirror', 'Mirror'), icon: 'mirror' }, { ...t('sk_lpattern', 'Linear pattern'), icon: 'linear_pattern' }, { ...t('sk_cpattern', 'Circular pattern'), icon: 'circular_pattern' }] },
+  { kind: 'group', key: 'draw', name: 'Draw', gap: space.s10, tools: [t('line', 'Line'), t('rectangle', 'Rectangle'), t('center_rectangle', 'Center rectangle'), t('circle', 'Circle'), t('polygon', 'Polygon'), t('arc', 'Arc'), t('arc_center', 'Center arc'), t('slot', 'Slot'), t('ellipse', 'Ellipse'), t('spline', 'Spline'), t('text', 'Text'), t('point', 'Point'), t('trim', 'Trim'), t('corner_fillet', 'Corner fillet'), t('use_edge', 'Use edge'), t('extend', 'Extend'), t('offset', 'Offset'), { ...t('sk_mirror', 'Mirror'), icon: 'mirror' }, { ...t('sk_lpattern', 'Linear pattern'), icon: 'linear_pattern' }, { ...t('sk_cpattern', 'Circular pattern'), icon: 'circular_pattern' }, { ...t('insert_file', 'Insert DXF/SVG'), icon: 'import' }] },
   { kind: 'tool', tool: t('dimension', 'Dimension') },
   {
     kind: 'group',
@@ -41,7 +41,7 @@ export const SKETCH_STRIP: readonly StripDef[] = [
 ]
 
 /** The tools whose cards are done: Select picks and selects in the view (I7.7); the drawing tools place points (I7.8); Dimension is I7.11; Construct and Delete act on the selection (I7.9). Every other button waits for its card and stays dimmed. */
-const WIRED: ReadonlySet<string> = new Set(['select', 'dimension', 'line', 'rectangle', 'center_rectangle', 'circle', 'polygon', 'arc', 'arc_center', 'slot', 'ellipse', 'spline', 'text', 'point', 'construct', 'delete', 'trim', 'corner_fillet', 'use_edge', 'extend', 'offset', 'sk_mirror', 'sk_lpattern', 'sk_cpattern'])
+const WIRED: ReadonlySet<string> = new Set(['select', 'dimension', 'line', 'rectangle', 'center_rectangle', 'circle', 'polygon', 'arc', 'arc_center', 'slot', 'ellipse', 'spline', 'text', 'point', 'construct', 'delete', 'trim', 'corner_fillet', 'use_edge', 'extend', 'offset', 'sk_mirror', 'sk_lpattern', 'sk_cpattern', 'insert_file'])
 
 /** The strip button that is lit for a tool: the tool's own (the Center rectangle has its own row, as on the Desktop toolbar). */
 export const stripActive = (tool: string): string => tool
@@ -141,6 +141,8 @@ export interface SketchRowContext {
   onNormalTo: () => void
   onFit: () => void
   onFinish: () => void
+  /** Insert DXF/SVG: the device's file picker (a command, not a tool: nothing stays chosen). */
+  onInsertFile: () => void
 }
 
 /** The tools of the sketch row the client has: the ones the server and the sketch store do (sketch/store.ts, constraints.ts). */
@@ -159,6 +161,7 @@ export function sketchRowCommands(c: SketchRowContext): Record<string, ToolbarCo
   out.construct = { run: c.onConstruct, pressed: c.constructing }
   out.normal_to = { run: c.onNormalTo }
   out.fit = { run: c.onFit }
+  out.insert_file = { run: c.onInsertFile }
   out.finish = { run: c.onFinish }
   return out
 }

@@ -68,6 +68,7 @@ import { OffsetTools } from '../sketch/tools/offset'
 import { OffsetDock, OffsetHint } from '../sketch/OffsetPad'
 import { ExtendTools } from '../sketch/tools/extend'
 import { ExtendHint } from '../sketch/ExtendHint'
+import { useSketchImport } from '../sketch/useSketchImport'
 import { TextTools } from '../sketch/tools/text'
 import { TextDock, TextHint } from '../sketch/TextDialog'
 import { constructionPressed, SketchStore } from '../sketch/store'
@@ -862,6 +863,8 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     configs: { run: () => currentTab !== null && setConfiguring(currentTab), enabled: configurable },
   }
   // the Desktop sketch toolbar: what a tool button does is what the tablet strip's does (a Constrain tool is tool-first)
+  // Insert DXF/SVG (card I3.10): the device's picker, then the file goes to the open sketch
+  const sketchImport = useSketchImport(sketchHere && !readOnly && doc !== null && currentTab !== null ? { document: doc.id, tab: currentTab, client } : null)
   const askCancelSketch = () => (sketch.view?.canUndo ? setModal({ kind: 'discard' }) : sketchStore.cancel())
   const constructing = constructionPressed(sketch)
   const sketchCommands = sketchRowCommands({
@@ -882,6 +885,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
     onNormalTo: () => sketchStore.normalTo(),
     onFit: () => void runViewCommand('fit'),
     onFinish: () => sketchStore.commit(),
+    onInsertFile: () => sketchImport.pick(),
   })
   const visibilityKeys = visibilityCommands({
     tabKind,
@@ -1185,6 +1189,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
               // Delete and Construct act on the selection and change no tool; a Constrain tool acts on it at once when it fits,
               // and otherwise waits for picks with Select on (the desktop's flow)
               if (id === 'delete' || id === 'construct') return runSketchTool(sketchStore, id)
+              if (id === 'insert_file') return sketchImport.pick()
               if (isConstrainTool(id) && constraints.getState().picking === id) return constraints.leave()
               sketchStore.chooseTool(isConstrainTool(id) ? 'select' : id)
               if (isConstrainTool(id)) constraints.choose(id)
@@ -1534,6 +1539,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
         {archiveDownload.element}
         {archiveOpen.element}
         {canvasImage.element}
+        {sketchImport.element}
         {modal?.kind === 'leave' && (
           <ConfirmDialog
             title={`Save changes to "${name}"?`}

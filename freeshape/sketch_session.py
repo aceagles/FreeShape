@@ -197,6 +197,13 @@ class SketchSession:
         """Whether the sketch lies on another plane than at the open (set_plane, or an undo across one)."""
         return self.plane != self.opened_plane
 
+    def stored_as(self, feature, stored):
+        """A save wrote the sketch as feature `feature` (its dict `stored`) and the session goes on editing it: the
+        plane it is stored on is the plane "at the open" from here on, so `frame_ref` asks by id only while the
+        sketch still lies there."""
+        self.feature, self.stored = feature, stored
+        self.opened_plane = copy.deepcopy((stored.get("params") or {}).get("plane"))
+
     def frame_ref(self):
         """What to ask the engine's sketch_frame for: a stored sketch by its feature id (its plane as built, the
         model before it), unless it was moved since; a new or a moved sketch by its plane reference."""

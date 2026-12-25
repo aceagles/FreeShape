@@ -3427,9 +3427,24 @@ class _Server:
         d = self.docs.get(sk.document)
         if d is None:
             raise SketchError("the sketch's Document is not open")
-        frame, revision = await self._in_session(
-            d, lambda: (d.session.sketch_frame(sk.tab, sk.frame_ref()), d.revisions.get(sk.tab)))
-        self._take_frame(sk, frame, revision)
+        def ask():
+            with sk.lock:
+                on, ref = sk.plane, sk.frame_ref()
+            return d.session.sketch_frame(sk.tab, ref), d.revisions.get(sk.tab), on
+        try:
+            frame, revision, on = await self._in_session(d, ask)
+        except Exception:
+            # no frame for the plane that came back: the undo (or redo) is taken back, so the session, and the client
+            # that gets only the error, stay on the plane whose frame they hold
+            with sk.lock:
+                if sk.plane != was[0] and sk.drag is None and not sk.committing:
+                    try:
+                        sk.redo() if kind == "sketch.undo" else sk.undo()
+                    except SketchError:
+                        pass
+            raise
+        # a frame for a plane the sketch has left again (another socket) is dropped; that change brings its own
+        self._take_frame(sk, frame, revision, plane=on)
         return {"type": "sketch.state", **await self._off_loop(self._sketch_full, sk)}
 
     async def _sketch_replane(self, sk, body):
@@ -3525,11 +3540,13 @@ class _Server:
             return {**sk.view(), "frame": sk.frame, "edges": sk.edges, "revision": sk.frame_revision}
 
     @classmethod
-    def _take_frame(cls, sk, frame, revision, first=None):
+    def _take_frame(cls, sk, frame, revision, first=None, plane=None):
         """Give sketch `sk` what the engine's sketch_frame answered at tab revision `revision`: the plane's frame,
         the model edges a pick names, and the variables an expression may use. All three depend on the model.
         `first()` runs under the session's lock just before (sketch.plane sets the plane there, so no reader sees
-        the new plane with the old frame); when it raises, nothing is taken."""
+        the new plane with the old frame); when it raises, nothing is taken. `plane` is the session's plane when the
+        frame was asked for: if the sketch has moved since (sketch.plane, or an undo across one, while the engine
+        worked), the frame is another plane's and is dropped. Returns whether it was taken."""
         took = {k: [float(x) for x in frame[k]] for k in ("origin", "xdir", "ydir", "normal")}
         edges = cls._json_plain(frame["edges"])
         variables = {k: v for k, v in dict(frame.get("variables") or {}).items()
@@ -3537,7 +3554,10 @@ class _Server:
         with sk.lock:
             if first is not None:
                 first()
+            if plane is not None and plane != sk.plane:
+                return False
             sk.frame, sk.edges, sk.variables, sk.frame_revision = took, edges, variables, revision
+        return True
 
     async def _refresh_sketch_frames(self, d, rebuilt, only=None):
         """FS-78. The tabs `rebuilt` of Document `d` have a new revision: every sketch open on one of them gets the
@@ -3558,11 +3578,16 @@ class _Server:
 
             def work(sk=sk):
                 # a stored sketch is asked for by its id (its plane as built), unless sketch.plane moved it since
-                frame = d.session.sketch_frame(sk.tab, sk.frame_ref())
-                return frame, d.revisions.get(sk.tab)
+                with sk.lock:
+                    on, ref = sk.plane, sk.frame_ref()
+                return d.session.sketch_frame(sk.tab, ref), d.revisions.get(sk.tab), on
             try:
-                frame, revision = await self._in_session(d, work)
-                self._take_frame(sk, frame, revision)
+                for _ in range(3):                               # the sketch moved while the engine worked: ask again
+                    frame, revision, on = await self._in_session(d, work)
+                    if self._take_frame(sk, frame, revision, plane=on):
+                        break
+                else:
+                    continue
             except Exception as e:                               # noqa: BLE001  (the edit itself is done and answered)
                 _log(f"sketch frame not refreshed: tab {_clean(str(sk.tab), 64)} sketch "
                      f"{_clean(str(sk.feature or sk.name), 64)}: {type(e).__name__}: {_clean(str(e), 300)}")
@@ -3716,7 +3741,7 @@ class _Server:
                 if fid is not None:
                     stored = await self._in_session(d, lambda: d.session.sketch_feature(sk.tab, fid))
                     with sk.lock:
-                        sk.feature, sk.stored = fid, stored
+                        sk.stored_as(fid, stored)
                 await self._refresh_sketch_frames(d, [sk.tab], only=sk)     # the commit rebuilt what follows it
             except DocumentLocked:
                 raise

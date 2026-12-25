@@ -290,3 +290,110 @@ def test_only_a_default_plane_is_taken(root):
             assert state["plane"] == op["plane"] and state["can_undo"] is False
             await ws.close()
     _run(go())
+
+
+# ---------------------------------------------------------------------------------------------- review of c4e7b2b
+
+def test_after_a_save_the_stored_plane_is_the_one_the_frame_is_asked_by_id_for(root):
+    """New sketch on Top, a line, Front, Save (the sketch is now a feature stored on Front), back to Top. Top is the
+    plane the sketch was opened on, and the frame used to be asked for by feature id again: the Front frame, under
+    a sketch that says Top. Seen at Redo, and at the next rebuild's sketch.frame."""
+    r = root()
+    _open_doc(r)
+
+    async def go():
+        async with aiohttp.ClientSession() as s:
+            ws = await _connect(s, r, A)
+            other = await _connect(s, r, B)
+            op = await _ask(ws, {"type": "sketch.open", "document": r.doc, "tab": "T1", "plane": TOP})
+            await _ask(ws, {"type": "sketch.add", "shape": "line", "picks": [[200.0, 200.0], [230.0, 210.0]]})
+            front = await _ask(ws, {"type": "sketch.plane", "plane": FRONT})
+            async with s.post(f"{r.base}/documents/{r.doc}/save", json={}, headers={"X-Client": A}) as resp:
+                assert resp.status == 200, await resp.text()
+            at_save = await _next(ws, "sketch.frame")                    # the save's own push: on Front, as stored
+            assert at_save["frame"]["normal"] == front["frame"]["normal"]
+            saved = await _ask(ws, {"type": "sketch.state"})
+            assert saved["feature"] is not None and saved["plane"] == FRONT
+            top = await _ask(ws, {"type": "sketch.plane", "plane": TOP})
+            assert top["frame"]["normal"] == op["frame"]["normal"]
+            back = await _ask(ws, {"type": "sketch.undo"})
+            assert back["plane"] == FRONT and back["frame"]["normal"] == front["frame"]["normal"]
+            again = await _ask(ws, {"type": "sketch.redo"})
+            assert again["plane"] == TOP and again["frame"]["normal"] == op["frame"]["normal"], again["frame"]
+            # and a rebuild by another client pushes the Top frame, not the stored sketch's
+            done = await _ask(other, {"type": "edit", "document": r.doc, "tab": "T1",
+                                      "edit": {"op": "delete_features", "ids": LATE}, "base": None})
+            assert done["type"] == "edited", done
+            pushed = await _next(ws, "sketch.frame")
+            assert pushed["frame"]["normal"] == op["frame"]["normal"], pushed["frame"]
+            await ws.close()
+            await other.close()
+    _run(go())
+
+
+def test_a_stored_sketch_moved_saved_and_moved_back_gets_its_first_planes_frame(root):
+    r = root()
+    _open_doc(r)
+
+    async def go():
+        async with aiohttp.ClientSession() as s:
+            ws = await _connect(s, r, A)
+            op = await _ask(ws, {"type": "sketch.open", "document": r.doc, "tab": "T1", "feature": "F1"})
+            await _ask(ws, {"type": "sketch.plane", "plane": RIGHT})
+            async with s.post(f"{r.base}/documents/{r.doc}/save", json={}, headers={"X-Client": A}) as resp:
+                assert resp.status == 200, await resp.text()
+            home = await _ask(ws, {"type": "sketch.plane", "plane": op["plane"]})
+            assert home["type"] == "sketch.state" and home["frame"]["normal"] == op["frame"]["normal"]
+            await _ask(ws, {"type": "sketch.undo"})
+            again = await _ask(ws, {"type": "sketch.redo"})
+            assert again["plane"] == op["plane"] and again["frame"]["normal"] == op["frame"]["normal"], again["frame"]
+            await ws.close()
+    _run(go())
+
+
+def test_a_frame_asked_for_before_the_sketch_moved_is_dropped():
+    """A rebuild asks the engine for the frame of Top; sketch.plane moves the sketch to Front meanwhile; the Top
+    frame must not land on the session afterwards."""
+    from freeshape import serve as SV
+    from freeshape.sketch_session import SketchSession
+    top = {"origin": [0, 0, 0], "xdir": [1, 0, 0], "ydir": [0, 1, 0], "normal": [0, 0, 1], "edges": []}
+    front = {"origin": [0, 0, 0], "xdir": [1, 0, 0], "ydir": [0, 0, 1], "normal": [0, -1, 0], "edges": []}
+    sk = SketchSession("D1", "T1", None, TOP, None, name="Sketch 1")
+    assert SV._Server._take_frame(sk, top, 1, plane=TOP) is True
+    assert SV._Server._take_frame(sk, front, 1, first=lambda: sk.set_plane(FRONT)) is True
+    assert SV._Server._take_frame(sk, top, 2, plane=TOP) is False                # asked for while still on Top
+    assert sk.frame["normal"] == [0.0, -1.0, 0.0] and sk.frame_revision == 1
+    assert SV._Server._take_frame(sk, front, 2, plane=FRONT) is True and sk.frame_revision == 2
+
+
+def test_an_undo_across_a_plane_change_is_taken_back_when_its_frame_cannot_be_read(root, monkeypatch):
+    """The client gets only the error, so the session must stay where the client thinks it is: on Front, with the
+    plane change still the step to undo."""
+    from freeshape import session as SE
+    r = root()
+    _open_doc(r)
+    fail = []
+    real = SE.DocumentSession.sketch_frame
+
+    def sketch_frame(self, tab, plane):
+        if fail:
+            raise SE.SessionError("tab 'T1': the engine is away")
+        return real(self, tab, plane)
+    monkeypatch.setattr(SE.DocumentSession, "sketch_frame", sketch_frame)
+
+    async def go():
+        async with aiohttp.ClientSession() as s:
+            ws = await _connect(s, r)
+            await _ask(ws, {"type": "sketch.open", "document": r.doc, "tab": "T1", "plane": TOP})
+            front = await _ask(ws, {"type": "sketch.plane", "plane": FRONT})
+            fail.append(1)
+            got = await _ask(ws, {"type": "sketch.undo"})
+            assert got["type"] == "error" and got["for"] == "sketch.undo", got
+            fail.clear()
+            state = await _ask(ws, {"type": "sketch.state"})
+            assert state["plane"] == FRONT and state["frame"] == front["frame"]
+            assert state["can_undo"] is True and state["can_redo"] is False
+            back = await _ask(ws, {"type": "sketch.undo"})
+            assert back["type"] == "sketch.state" and back["plane"] == TOP
+            await ws.close()
+    _run(go())

@@ -142,11 +142,12 @@ describe('Desktop mode', () => {
     store.stop()
   })
 
-  it('Shift+S with Top selected opens a sketch on it', async () => {
+  it('Shift+S with Front selected opens a sketch on it, not on the plane a sketch starts on with nothing selected', async () => {
+    window.localStorage.clear()
     const { store, sock } = await shell()
-    act(() => selection().set([planeItem('Top')]))
+    act(() => selection().set([planeItem('Front')]))
     key('Shift+S')
-    expect(sock.sent.at(-1)).toEqual({ type: 'sketch.open', document: 'd', tab: 'T1', plane: { kind: 'std', name: 'Top' } })
+    expect(sock.sent.at(-1)).toEqual({ type: 'sketch.open', document: 'd', tab: 'T1', plane: { kind: 'std', name: 'Front' } })
     store.stop()
   })
 

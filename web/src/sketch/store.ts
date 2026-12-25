@@ -2,7 +2,7 @@ import { SketchDrag } from './drag'
 import type { LiveDrag } from './drag'
 import type { SketchHit } from './pick'
 import type { PickPointer } from '../viewport/pick'
-import { rememberPlane, stdPlaneOf } from './plane'
+import { rememberPlane, samePlane, stdPlaneOf } from './plane'
 import type { PlaneName } from './plane'
 import { constructionPlan, deletionIds } from './select'
 import { isDrawTool } from './tools/shapes'
@@ -113,6 +113,10 @@ function storedShowConstraints(): boolean {
     return true
   }
 }
+
+/** Whether the item a hit names is still in the sketch. */
+const alive = (view: SketchView, h: SketchHit): boolean =>
+  h.kind === 'point' ? h.id in view.sketch.points : h.kind === 'entity' ? h.id in view.sketch.entities : view.sketch.constraints.some((c) => c.id === h.id)
 
 const same = (a: SketchHit | null, b: SketchHit | null): boolean => a === b || (a !== null && b !== null && a.kind === b.kind && a.id === b.id)
 
@@ -252,7 +256,8 @@ export class SketchStore {
   }
   /**
    * Move the open sketch to a default plane (FS-78). What is drawn keeps its sketch coordinates and so goes with the plane.
-   * The answer is a `sketch.state` with the new plane and its frame; a refusal (the sketch uses a model edge) shows as any other.
+   * It is one step of the session: Undo puts the plane back, and Cancel asks before it drops it. The answer is a `sketch.state`
+   * with the new plane and its frame; a refusal (the sketch uses a model edge) shows as any other.
    */
   setPlane(name: PlaneName): void {
     if (!this.state.open || !this.state.view || stdPlaneOf(this.state.view.plane) === name) return
@@ -451,9 +456,10 @@ export class SketchStore {
         if (!view) return
         this.frame = { frame: view.frame, edges: view.edges, revision: view.revision }
         const fresh = !this.state.open
-        // FS-78: the sketch moved to another plane (`setPlane`). The view faces and fits it as it does a sketch just opened,
-        // and a shape in progress starts over; the selection, the tool and the mode stay.
-        const moved = !fresh && JSON.stringify(view.plane) !== JSON.stringify(this.state.view?.plane ?? null)
+        // FS-78: the sketch moved to another plane (`setPlane`, or an undo or redo across one: the plane change is a step of
+        // the session, and the server answers each with the whole state). The view faces and fits it as it does a sketch
+        // just opened, and a shape in progress starts over; the tool and the mode stay.
+        const moved = !fresh && !samePlane(view.plane, this.state.view?.plane ?? null)
         // a new sketch on a default plane is where the next new sketch starts
         const std = view.feature === null ? stdPlaneOf(view.plane) : null
         if (std !== null && (fresh || moved)) rememberPlane(std)
@@ -464,6 +470,8 @@ export class SketchStore {
           error: null,
           live: null,
           ...(fresh ? { nav: '2d' as const, selected: [], aimed: null, multi: false, openSeq: this.state.openSeq + 1, faceSeq: this.state.faceSeq + 1, committed: null } : {}),
+          // an undo may have removed what was selected
+          ...(fresh ? {} : { selected: this.state.selected.filter((h) => alive(view, h)) }),
           ...(moved ? { aimed: null, preview: null, openSeq: this.state.openSeq + 1, faceSeq: this.state.faceSeq + 1 } : {}),
         })
         return
@@ -486,9 +494,7 @@ export class SketchStore {
         const view = parseSketchView(m, this.frame ?? undefined)
         if (!view || !this.state.open) return
         // an item the step removed is no longer selected
-        const alive = (h: SketchHit) =>
-          h.kind === 'point' ? h.id in view.sketch.points : h.kind === 'entity' ? h.id in view.sketch.entities : view.sketch.constraints.some((c) => c.id === h.id)
-        this.set({ view, error: null, selected: this.state.selected.filter(alive), aimed: null, live: null, preview: null })
+        this.set({ view, error: null, selected: this.state.selected.filter((h) => alive(view, h)), aimed: null, live: null, preview: null })
         const made = m['made']
         if (typeof made === 'object' && made !== null) {
           const o = made as Record<string, unknown>

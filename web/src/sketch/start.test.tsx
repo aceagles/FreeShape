@@ -141,6 +141,28 @@ it('a stored sketch opened for an edit does not change where new sketches start,
   store.stop()
 })
 
+it('Cancel after only a plane change asks before it drops it: the change is a step of the sketch (FS-78)', async () => {
+  const { store, sock } = await shell()
+  fireEvent.click(sketchTool())
+  await opened(sock, { plane: std('Top'), frame: TOP_FRAME })
+  fireEvent.click(planeRadio('Front'))
+  // the server's answer to sketch.plane: the plane moved and there is a step to undo
+  sock.say({ ...openedMessage(), type: 'sketch.state', document: 'd', tab: 'T1', plane: std('Front'), frame: FRONT, can_undo: true })
+  await waitFor(() => expect(checked()).toEqual(['Front']))
+  const before = sock.sent.length
+  fireEvent.click(screen.getByTestId('sketch-cancel'))
+  await screen.findByRole('dialog', { name: 'Discard this sketch?' })
+  expect(sock.sent.length).toBe(before)
+  // Undo takes the plane change back: the server answers with the whole state, on Top again
+  fireEvent.click(screen.getByRole('button', { name: 'Keep sketching' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+  expect(sock.sent.at(-1)).toEqual({ type: 'sketch.undo' })
+  sock.say({ ...openedMessage(), type: 'sketch.state', document: 'd', tab: 'T1', plane: std('Top'), frame: TOP_FRAME, can_undo: false, can_redo: true })
+  await waitFor(() => expect(checked()).toEqual(['Top']))
+  await waitFor(() => expect(window.__freeshapeViewport?.sketch?.tilt).toBeLessThan(1e-6))
+  store.stop()
+})
+
 it('a plane change the server refuses is said in the sketch, and the plane stays (FS-78)', async () => {
   const { store, sock } = await shell()
   fireEvent.click(sketchTool())

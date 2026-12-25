@@ -14,9 +14,21 @@ export function stdPlaneOf(plane: unknown): PlaneName | null {
   return p['kind'] === 'std' && isPlaneName(p['name']) ? p['name'] : null
 }
 
+/** Whether two plane references are the same reference, whatever order their keys came in. */
+export function samePlane(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (Array.isArray(a) !== Array.isArray(b)) return false
+  const x = a as Record<string, unknown>
+  const y = b as Record<string, unknown>
+  const keys = Object.keys(x)
+  return keys.length === Object.keys(y).length && keys.every((k) => k in y && samePlane(x[k], y[k]))
+}
+
 /**
  * The plane a new sketch starts on when nothing is selected (FS-78): the default plane the last new sketch on this device
- * was on, else Top (the first of the three, and the ground plane of the view the app opens in). The sketch's plane
+ * was on (however it got there: started with nothing selected, started on that plane selected, or moved with the selector),
+ * else Top (the first of the three, and the ground plane of the view the app opens in). The sketch's plane
  * selector changes it afterwards, so a wrong guess costs one tap.
  */
 export function startPlane(): PlaneName {

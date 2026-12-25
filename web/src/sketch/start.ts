@@ -3,8 +3,6 @@ import { fetchRefs } from '../dialog/selectionFields'
 import { DEFAULT_PLANE_NAMES, startPlane } from './plane'
 import type { SketchStore } from './store'
 
-export { DEFAULT_PLANE_NAMES }
-
 /**
  * Where the selection says a new sketch goes: a plane (a default plane or one of the studio's) as a sketch's `plane` param
  * stores it, or a planar face (the refs route turns it into the plane reference). Null when the selection is not exactly one

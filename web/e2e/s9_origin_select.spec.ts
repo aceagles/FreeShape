@@ -17,6 +17,8 @@ const selected = async (page: Page) => (await readViewport(page)).selection.item
 
 test('a click on the Top row selects the Top plane and Shift+S opens a sketch on it', async ({ page }) => {
   await openApp(page)
+  // with nothing selected a sketch would start on Right here (the plane kept from the last new sketch): Top comes from the selection
+  await page.evaluate(() => window.localStorage.setItem('freeshape.sketch.plane', 'Right'))
   expect(await page.getByTestId('shell').getAttribute('data-mode')).toBe('desktop')
   await originRow(page, 'Top').click()
   await expect.poll(() => selected(page)).toEqual(['plane:Top'])

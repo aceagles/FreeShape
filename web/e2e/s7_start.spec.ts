@@ -108,6 +108,18 @@ test('the plane selector moves an open sketch from Top to Front with what is dra
   })
   expect((await settledSketch(page)).stats.lines).toBe(4)
   await page.screenshot({ path: info.outputPath('plane-selector-front.png') })
+  // the plane change is a step: Undo takes it back and leaves the rectangle, Redo makes it again
+  await page.getByRole('button', { name: 'Undo', exact: true }).tap()
+  await expect(plane(page, 'Top')).toHaveAttribute('aria-checked', 'true')
+  await page.waitForFunction(() => {
+    const v = window.__freeshapeViewport
+    return v?.sketch != null && v.sketch.tilt < 1e-3 && Math.abs(v.camera.back[2]) > 0.999
+  })
+  expect((await settledSketch(page)).stats.lines).toBe(4)
+  await page.getByRole('button', { name: 'Redo', exact: true }).tap()
+  await expect(plane(page, 'Front')).toHaveAttribute('aria-checked', 'true')
+  await page.waitForFunction(() => Math.abs(window.__freeshapeViewport?.camera.back[1] ?? 0) > 0.999)
+  expect((await settledSketch(page)).stats.lines).toBe(4)
   const name = (await page.getByTestId('sketch-status').locator('.sketch-name').textContent())!
 
   const rev = (await readViewport(page)).revision!
@@ -161,6 +173,8 @@ test('Edit on a sketch feature opens it; Cancel asks before it drops a change, a
 
 test('with the Top plane selected, Sketch opens on it without asking', async ({ page }) => {
   await openApp(page)
+  // with nothing selected a sketch would start on Front here (the plane kept from the last new sketch): Top comes from the selection
+  await page.evaluate(() => window.localStorage.setItem('freeshape.sketch.plane', 'Front'))
   // a plane is picked where the pen finds one and no face or edge is: scan the view for a plane pick
   const cam = (await settled(page)).camera
   const grid: Spot[] = []

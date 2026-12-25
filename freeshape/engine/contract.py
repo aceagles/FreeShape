@@ -216,6 +216,9 @@ class SketchOut:
     outlines: list = field(default_factory=list)      # regions[i]'s outline in the plane's (u, v): outer loop, then
     #                                                   its holes, each a list of [u, v] (kernel.region_outline); what a
     #                                                   viewer draws and picks. Derived from the sketch, so not hashed
+    text_outlines: dict = field(default_factory=dict)  # {text entity id: [outline, ...]}, each a list of [u, v] (Sketch.
+    #                                                   polylines): the letters' curves, which a viewer draws as it draws
+    #                                                   the sketch's other curves. Derived, so not hashed (I3.14)
 
 
 @dataclass

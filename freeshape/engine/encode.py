@@ -251,8 +251,16 @@ def sketch_out(fid, name, result) -> SketchOut:
             outlines.append(K.region_outline(pl, f))
         except Exception:
             outlines.append([])                     # a viewer falls back to its own outline for this region
+    text_outlines = {}
+    if hasattr(result.sketch, "polylines"):
+        for eid, e in result.sketch.entities.items():
+            if e.get("type") == "text":
+                try:
+                    text_outlines[str(eid)] = [[[float(p[0]), float(p[1])] for p in loop] for loop in result.sketch.polylines(eid)]
+                except Exception:                   # noqa: BLE001 -- a viewer draws the letters' regions without the curves
+                    pass
     return SketchOut(id=str(fid), name=str(name), plane=plane, sketch=plain(sk), regions=regions,
-                     names=names, region_names=region_names, hash=digest, outlines=outlines)
+                     names=names, region_names=region_names, hash=digest, outlines=outlines, text_outlines=text_outlines)
 
 
 def connector_out(fid, entry) -> MateConnectorOut:

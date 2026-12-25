@@ -178,6 +178,11 @@ test('an Extrude of the text region builds a solid', async ({ page }) => {
   await expect(page.locator('[data-strip="feature"]')).toBeVisible({ timeout: 20_000 })
   await expect(page.locator('.panel-row[data-feature]', { hasText: /Sketch/ }).last()).toBeVisible()
 
+  // the closed sketch draws the letters' curves as it draws its other curves (card I3.14): at least an F and an S outline
+  await expect
+    .poll(() => page.evaluate((t) => window.__freeshapeViewport!.sketchCurveScreens().filter((c) => c.id.startsWith(`${t}:`)).length, id!))
+    .toBeGreaterThanOrEqual(2)
+
   // a spot of the view that the pen picks as a region of the letters: a grid over the text's box
   const cam = (await settled(page)).camera
   const spots = []

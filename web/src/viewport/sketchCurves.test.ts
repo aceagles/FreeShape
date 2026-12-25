@@ -89,6 +89,16 @@ describe('what is built of one sketch', () => {
     expect(curvesOfSketch(sketch('S1', { points: { origin: [0, 0] }, entities: {}, constraints: [] }))).toBeNull()
   })
 
+  it('a text draws its letters as closed curves from the outlines the server sent, and nothing when it sent none (I3.14)', () => {
+    const data = { points: { origin: [0, 0], a: [2, 3] }, entities: { t1: { type: 'text', p: 'a', text: 'I', size: 10 } }, constraints: [] }
+    const letters = { t1: [[[2, 3], [4, 3], [4, 13], [2, 13]], [[6, 3], [7, 3], [7, 4]]] as ReadonlyArray<readonly [number, number]>[] }
+    const c = curvesOfSketch({ ...sketch('S1', data), textOutlines: letters })!
+    // two closed loops: four sides and three, two points each, on the plane z = 5
+    expect(c.ordinary.segments.length).toBe((4 + 3) * 6)
+    expect(Array.from(c.ordinary.segments.slice(0, 6))).toEqual([2, 3, 5, 4, 3, 5])
+    expect(curvesOfSketch(sketch('S1', data))).toBeNull()
+  })
+
   it('follows the sketch plane: x along the plane x, y along normal cross x', () => {
     const sk = { ...sketch('S1', { points: { a: [1, 2], b: [3, 2] }, entities: { l: { type: 'line', p1: 'a', p2: 'b' } }, constraints: [] }), plane: { origin: [10, 0, 0], xdir: [0, 1, 0], normal: [1, 0, 0] } } as Sketch
     expect(Array.from(curvesOfSketch(sk)!.ordinary.segments)).toEqual([10, 1, 2, 10, 3, 2])

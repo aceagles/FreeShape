@@ -91,6 +91,8 @@ test('offsetting a rectangle by 2 on the pad adds 4 lines, a region and an offse
   await expect.poll(() => stat(page)).toEqual({ lines: before.lines + 4, regions: before.regions + 1 })
   // the one offset dimension that holds the copy to the rectangle is 2
   await expect.poll(() => offsetValues(w.got)).toEqual([2])
+  // and the sketch draws it as a label, "2 mm", beside the copy (card I3.14)
+  await expect(page.locator('g[data-kind="dimension"] text', { hasText: '2 mm' })).toHaveCount(1)
   // the pad is gone and the tool stays on for the next pick
   await expect(page.getByTestId('pad')).toHaveCount(0)
   await expect(page.getByTestId('offset-hint')).toBeVisible()

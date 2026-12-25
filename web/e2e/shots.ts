@@ -4149,3 +4149,28 @@ shots.push(
   { name: 'sketch-insert-menu', mock: 'sketch', steps: (page) => insertDxf(page, false), after: closeAllDiscard },
   { name: 'sketch-insert-dxf', mock: 'sketch', steps: (page) => insertDxf(page, true), after: closeAllDiscard },
 )
+
+shots.push(
+  {
+    name: 'sketch-offset-dimension',
+    mock: 'sketch', // the rectangle's offset made at 2 mm: the copy and the offset dimension's label (gate I3.14)
+    steps: async (page) => {
+      await offsetPicked(page, false)
+      await page.keyboard.type('2')
+      await page.keyboard.press('Enter')
+      await page.locator('g[data-kind="dimension"] text', { hasText: '2 mm' }).waitFor({ state: 'attached' })
+    },
+    after: closeAllDiscard,
+  },
+  {
+    name: 'sketch-text-closed',
+    mock: 'browsing', // the sketch with its text finished: the Part Studio view draws the letters' curves (gate I3.14)
+    steps: async (page) => {
+      await textPlaced(page, true)
+      await page.getByTestId('sketch-done').click()
+      await page.locator('[data-strip="feature"]').waitFor()
+      await page.waitForFunction(() => (window.__freeshapeViewport?.sketchCurveScreens().length ?? 0) > 4)
+    },
+    after: closeAllDiscard,
+  },
+)

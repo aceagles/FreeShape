@@ -83,3 +83,18 @@ def test_edit_that_changes_nothing_published_keeps_the_digest(engine, tmp_path):
     engine.submit_edit(tab, {"op": "replace_feature", "feature": f})
     engine.outputs(tab)
     assert _digest(engine, tab) == before
+
+
+def test_a_sketch_with_text_publishes_the_letters_curves(engine, tmp_path):
+    """I3.14: the closed sketch's view draws the text's curves, so the output carries them (derived, not hashed)."""
+    doc = Document()
+    s1 = sketch_feature(doc, lambda s: (rect_lines(s, 0, 0, 40, 20), s.add_text(s.add_point(2, 25), "FS", size=10)))
+    plain = sketch_feature(doc, lambda s: rect_lines(s, 100, 0, 5, 5))
+    path = str(tmp_path / "text.fshape")
+    doc.save(path)
+    out = engine.outputs(engine.open_tab(path))
+    by = {s.id: s for s in out.sketches}
+    (eid,) = by[s1].text_outlines
+    loops = by[s1].text_outlines[eid]
+    assert len(loops) >= 10 and all(len(piece) >= 2 and len(piece[0]) == 2 for piece in loops)      # the letters' edges, as the session sends them
+    assert by[plain].text_outlines == {}

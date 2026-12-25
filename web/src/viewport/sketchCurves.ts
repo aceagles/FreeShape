@@ -81,7 +81,10 @@ export function curvesOfSketch(sk: Sketch): SketchCurves | null {
   const helpers = helperIds(data)
   const lists = { ordinary: { segments: [] as number[], dots: [] as number[] }, construction: { segments: [] as number[], dots: [] as number[] } }
   const marks: CurveMark[] = []
-  for (const s of drawSketch(data, NO_STATUS).strokes) {
+  const drawn = drawSketch(data, NO_STATUS, sk.textOutlines ?? {})
+  // a text's letters are closed loops drawn as the other curves are (card I3.14)
+  const letters = drawn.texts.flatMap((t) => t.loops.map((pts, i) => ({ id: `${t.id}:${i}`, kind: 'line' as const, pts, closed: true, construction: t.construction })))
+  for (const s of [...drawn.strokes, ...letters]) {
     if (helpers.has(s.id) || s.pts.length === 0) continue
     const into = s.construction ? lists.construction : lists.ordinary
     if (s.kind === 'point') {

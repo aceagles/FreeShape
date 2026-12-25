@@ -203,6 +203,20 @@ function sketch(x: unknown, where: string): Sketch {
               }),
             ),
           ),
+    textOutlines:
+      f['text_outlines'] === undefined
+        ? {}
+        : Object.fromEntries(
+            Object.entries(record(f['text_outlines'], `${where}.text_outlines`)).map(([id, loops]) => [
+              id,
+              list(loops, `${where}.text_outlines.${id}`).map((l, j) =>
+                list(l, `${where}.text_outlines.${id}[${j}]`).map((p, k): readonly [number, number] => {
+                  const uv = list(p, `${where}.text_outlines.${id}[${j}][${k}]`)
+                  return [num(uv[0], `${where}.text_outlines.${id}[${j}][${k}]`), num(uv[1], `${where}.text_outlines.${id}[${j}][${k}]`)]
+                }),
+              ),
+            ]),
+          ),
   }
 }
 

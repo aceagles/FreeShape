@@ -85,7 +85,7 @@ export interface SketchDrawing {
   stats: DrawStats
 }
 
-const DIMENSION_TYPES = new Set(['distance', 'hdistance', 'vdistance', 'radius', 'diameter', 'angle'])
+const DIMENSION_TYPES = new Set(['distance', 'hdistance', 'vdistance', 'radius', 'diameter', 'angle', 'offset'])
 /** Constraints with no glyph: the points they join are drawn already. */
 const NO_GLYPH = new Set(['coincident', 'point_on', 'offset', ...DIMENSION_TYPES])
 
@@ -278,10 +278,40 @@ function foot(p: Uv, a: Uv, b: Uv): Uv {
   return [a[0] + d[0] * t, a[1] + d[1] * t]
 }
 
+/** The radius of a circle or an arc entity, else null. */
+function radiusOf(id: string, data: SketchData): { centre: Uv; r: number } | null {
+  const e = data.entities[id]
+  const centre = e?.c ? data.points[e.c] : undefined
+  if (!e || !centre) return null
+  if (e.type === 'arc') return { centre, r: len(sub(data.points[e.p1 ?? ''] ?? centre, centre)) }
+  return e.type === 'circle' && e.r !== undefined ? { centre, r: e.r } : null
+}
+
+/**
+ * An offset dimension (its refs are [new, source, new, source, ...], the first pair leading) is drawn as the gap it holds: from
+ * the middle of the source line straight to the new line, or along a ray from the centre across the source circle or arc and
+ * the new one.
+ */
+function offsetDim(c: SketchConstraint, data: SketchData, ok: boolean, v: number): Dim | null {
+  const [fresh, source] = [c.refs[0] ?? '', c.refs[1] ?? '']
+  const text = `${formatValue(v)} mm`
+  const src = lineEnds(source, data)
+  const now = lineEnds(fresh, data)
+  if (src && now) {
+    const mid: Uv = [(src[0][0] + src[1][0]) / 2, (src[0][1] + src[1][1]) / 2]
+    return { id: c.id, kind: 'length', a: mid, b: foot(mid, now[0], now[1]), text, ok }
+  }
+  const rs = radiusOf(source, data)
+  const rn = radiusOf(fresh, data)
+  if (!rs || !rn) return null
+  return { id: c.id, kind: 'length', a: [rs.centre[0] + rs.r, rs.centre[1]], b: [rn.centre[0] + rn.r, rn.centre[1]], text, ok }
+}
+
 function dimOf(c: SketchConstraint, data: SketchData, ok: boolean): Dim | null {
   const v = c.value
   if (v === undefined || !DIMENSION_TYPES.has(c.type)) return null
   const refs = c.refs
+  if (c.type === 'offset') return offsetDim(c, data, ok, v)
   if (c.type === 'distance' || c.type === 'hdistance' || c.type === 'vdistance') {
     let a: Uv | null = null
     let b: Uv | null = null

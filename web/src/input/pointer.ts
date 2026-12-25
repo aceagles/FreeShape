@@ -35,6 +35,22 @@ export interface BoxDrag {
 
 /** A left drag in Desktop mode turns into a selection box once it has moved more than this (|dx| + |dy|, pixels; the desktop's `_moved`). */
 export const BOX_SLOP = 3
+/**
+ * A pen press turns into a selection box once it is this far from where it went down (pixels, straight line). More than
+ * HOLD_SLOP, so a press still being timed for a hold never becomes a box, and more than the 6 px that starts a sketch
+ * drag: a pen that only settles onto its target after touching down stays an Aim.
+ */
+export const PEN_BOX_SLOP = 12
+/**
+ * A pen's box whose diagonal is under this (pixels) is small: while it is, the item under the pen keeps its Aim highlight,
+ * and a lift over an item Commits on that item as a plain Aim does, with no box selection. It keeps hold and steer: the
+ * pen lands beside a target, steers onto it and lifts. The diagonal is how far the pen is from where it went down, the
+ * same measure as the slop. The value is a first guess and has not been tried with a real Pencil.
+ */
+export const PEN_BOX_SMALL = 40
+
+/** Whether a pen's box is small (see PEN_BOX_SMALL). */
+export const isSmallBox = (b: BoxDrag): boolean => Math.hypot(b.x1 - b.x0, b.y1 - b.y0) < PEN_BOX_SMALL
 
 /**
  * What a later card does with the pen: it Aims while the pen is down and Commits on release. The pointer module
@@ -49,13 +65,19 @@ export interface PenHandler {
   /** The mouse's right button was pressed and released without moving (a right click, not an orbit); only the mouse handler is asked. */
   secondary?(p: PenPoint): void
   /**
-   * Desktop mode, the mouse only: the left button went down and has moved past BOX_SLOP. Return true to draw a selection
-   * box (the module then sends `boxMove` for every move and `boxEnd` or `boxCancel`, and no more `aim` or `commit` for this
-   * press); false, or no method, keeps the press an Aim that Commits on release, as before.
+   * The mouse's left button (Desktop mode only) went down and has moved past BOX_SLOP, or the pen (both modes) went down
+   * and has moved past PEN_BOX_SLOP; `origin` is where it went down. Return true to draw a selection box (the module
+   * then sends `boxMove` for every move and `boxEnd` or `boxCancel`, and no more `aim` or `commit` for this press);
+   * false, or no method, keeps the press an Aim that Commits on release, as before. The pen's handler refuses a press
+   * that began on an item, so an Aim that starts on geometry is never a box. While the pen's box is small (`isSmallBox`)
+   * its handler keeps the Aim on the item under the pen (`x1`, `y1`), and a lift there Commits on that item instead.
    */
-  boxStart?(p: PenPoint): boolean
+  boxStart?(p: PenPoint, origin: { x: number; y: number }): boolean
   boxMove?(box: BoxDrag): void
-  /** The button was released: select what the box holds; `additive` when Shift or Ctrl was held at the release. */
+  /**
+   * The button was released or the pen lifted: select what the box holds. `additive` when Shift or Ctrl was held at a
+   * mouse release; the pen always sends false, and its handler adds by Multi mode instead.
+   */
   boxEnd?(box: BoxDrag, additive: boolean): void
   boxCancel?(): void
   /**
@@ -158,7 +180,7 @@ const wrap = (a: number): number => (a > Math.PI ? a - 2 * Math.PI : a < -Math.P
  * The one place that listens to Pointer Events on the view. It tells pen, finger and mouse apart by pointerType.
  * Fingers navigate (one orbits, two pan, zoom and roll, a double tap fits); the mouse navigates Onshape style
  * (right drag orbits, middle drag pans, the wheel zooms at the cursor); the pen never navigates and goes to the
- * pen handler. Every pointer down is captured, because WebKit captures a finger implicitly but not the pen.
+ * pen handler: it Aims and Commits on release, and a drag that began on empty space draws a selection box (FS-78). Every pointer down is captured, because WebKit captures a finger implicitly but not the pen.
  * Nothing else adds pointer, touch or mouse listeners to the canvas. The browser's own long-press (selection, callout,
  * context menu) is kept off by `src/input/surface.ts` and the touch-action rules in shell.css.
  */
@@ -194,6 +216,8 @@ export class PointerModule {
   private desktopMode = false
   /** The mouse's left press in Desktop mode: where it went down, whether it became a box, or was refused one. */
   private leftPress: { x: number; y: number; box: boolean; refused: boolean; double?: boolean } | null = null
+  /** The pen's press: where it went down, whether it became a box, was refused one, or had its box cancelled by Escape (`dead`: it does nothing more). */
+  private penPress: { x: number; y: number; box: boolean; refused: boolean; dead: boolean } | null = null
   /** The last plain left click of the mouse in Desktop mode (where and when it was released), for a double click. */
   private lastClick: { x: number; y: number; t: number } | null = null
   private cursorAt: ((p: { x: number; y: number } | null) => void) | null = null
@@ -213,7 +237,38 @@ export class PointerModule {
   }
 
   setPenHandler(handler: PenHandler | null): void {
+    this.cancelPenBox()
     this.pen = handler
+  }
+
+  /**
+   * Ends a box the pen is drawing, with the handler that started it, and makes the rest of that press do nothing. Call it
+   * before anything puts another handler in the pen's slot: the box is the old handler's to take away, and its lift
+   * must not reach the new one.
+   */
+  private cancelPenBox(): void {
+    const press = this.penPress
+    if (!press?.box) return
+    press.box = false
+    press.dead = true
+    window.removeEventListener('keydown', this.onBoxKey, true)
+    this.pen?.boxCancel?.()
+  }
+
+  /**
+   * The pen draws a box. A finger that lands meanwhile does nothing while it stays down (no navigation, no tap, no hold
+   * menu, no Drag handle), and a finger that was already navigating stops (`quietTouches`). A finger that already held
+   * a Drag handle or the hold menu when the box opened keeps it: `handleId` and `held` are left alone.
+   */
+  private get penBoxOpen(): boolean {
+    return this.penPress?.box === true
+  }
+
+  /** A box has just opened: a finger already down stops navigating, is no longer a tap, and is no longer timed for a hold. */
+  private quietTouches(): void {
+    this.tapping = null
+    if (this.holding?.kind === 'touch') this.clearHold()
+    if (this.touches.size > 0) this.mode = { kind: 'settling' }
   }
 
   /** The mouse Aims by hovering (and while the left button is down), and Commits when the left button is released. */
@@ -288,6 +343,8 @@ export class PointerModule {
    * off with null. A slot that something else took meanwhile is left as that one has it.
    */
   setRulerMode(handlers: RulerHandlers | null): void {
+    // the pen's slot changes hands either way: a box open in it goes first, with the handler that drew it
+    this.cancelPenBox()
     const was = this.ruled
     this.ruled = null
     if (was) {
@@ -319,6 +376,7 @@ export class PointerModule {
     el.removeEventListener('pointercancel', this.onCancel)
     el.removeEventListener('pointerleave', this.onLeave)
     el.removeEventListener('wheel', this.onWheel)
+    window.removeEventListener('keydown', this.onBoxKey, true)
   }
 
   private local(e: PointerEvent | WheelEvent): Touch {
@@ -356,6 +414,12 @@ export class PointerModule {
       this.swallowed.add(e.pointerId)
       return
     }
+    // a finger (or the palm) that lands while the pen draws a box does nothing, for as long as it stays down: the box's hit
+    // test at the lift reads the camera, and a tap's selection would be overwritten by it
+    if (e.pointerType === 'touch' && this.penBoxOpen) {
+      this.swallowed.add(e.pointerId)
+      return
+    }
     // a Drag handle comes first; a second finger is a pinch, never a handle
     const free = e.pointerType === 'touch' ? this.touches.size === 0 : e.pointerType === 'mouse' ? e.button === 0 && this.mouseId === null && this.mouseSelectId === null : this.penId === null
     if (free && this.handleId === null && this.handle?.press(this.penPoint(e), e.pointerType === 'pen' ? 'pen' : e.pointerType === 'mouse' ? 'mouse' : 'touch')) {
@@ -365,6 +429,7 @@ export class PointerModule {
     if (e.pointerType === 'pen') {
       if (this.penId !== null) return
       this.penId = e.pointerId
+      this.penPress = { x: p.x, y: p.y, box: false, refused: false, dead: false }
       this.pen?.aim(this.penPoint(e))
       this.startHold(e, 'pen', p)
       return
@@ -442,7 +507,7 @@ export class PointerModule {
       return
     }
     if (e.pointerType === 'pen') {
-      if (this.penId === e.pointerId) this.pen?.aim(this.penPoint(e))
+      if (this.penId === e.pointerId) this.penDrag(this.penPoint(e))
       return
     }
     const p = this.local(e)
@@ -467,11 +532,43 @@ export class PointerModule {
   private leftDrag(press: NonNullable<PointerModule['leftPress']>, p: PenPoint): void {
     if (press.double) return
     if (!press.box && !press.refused && Math.abs(p.x - press.x) + Math.abs(p.y - press.y) > BOX_SLOP) {
-      if (this.mousePick?.boxStart?.(p)) press.box = true
+      if (this.mousePick?.boxStart?.(p, { x: press.x, y: press.y })) press.box = true
       else press.refused = true
     }
     if (press.box) this.mousePick?.boxMove?.({ x0: press.x, y0: press.y, x1: p.x, y1: p.y })
     else this.mousePick?.aim(p)
+  }
+
+  /** The pen, down and moving: an Aim until it is PEN_BOX_SLOP from its press, then a box if the handler takes one. */
+  private penDrag(p: PenPoint): void {
+    const press = this.penPress
+    if (press?.dead) return
+    if (press && !press.box && !press.refused && Math.hypot(p.x - press.x, p.y - press.y) > PEN_BOX_SLOP) {
+      if (this.pen?.boxStart?.(p, { x: press.x, y: press.y })) {
+        press.box = true
+        this.quietTouches()
+        window.addEventListener('keydown', this.onBoxKey, true)
+      } else press.refused = true
+    }
+    if (press?.box) this.pen?.boxMove?.({ x0: press.x, y0: press.y, x1: p.x, y1: p.y })
+    else this.pen?.aim(p)
+  }
+
+  /** The pen's press is over: what it was, with the box's Escape listener gone. */
+  private endPenPress(): PointerModule['penPress'] {
+    const press = this.penPress
+    this.penPress = null
+    window.removeEventListener('keydown', this.onBoxKey, true)
+    return press
+  }
+
+  /** Escape while the pen draws a box: the box goes, nothing is selected, and the rest of this press does nothing. The key goes no further. */
+  private readonly onBoxKey = (e: KeyboardEvent): void => {
+    const press = this.penPress
+    if (e.key !== 'Escape' || !press?.box) return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    this.cancelPenBox()
   }
 
   private drag(m: Mode, p: Touch): void {
@@ -510,8 +607,10 @@ export class PointerModule {
     if (this.holding?.id === e.pointerId) this.clearHold()
     if (this.held === e.pointerId) {
       this.held = null
-      if (e.pointerType === 'pen') this.penId = null
-      else this.touches.delete(e.pointerId)
+      if (e.pointerType === 'pen') {
+        this.penId = null
+        this.endPenPress()
+      } else this.touches.delete(e.pointerId)
       this.hold?.release(this.penPoint(e))
       if (e.pointerType !== 'pen') this.afterTouchLeft()
       return
@@ -524,7 +623,11 @@ export class PointerModule {
     if (e.pointerType === 'pen') {
       if (this.penId !== e.pointerId) return
       this.penId = null
-      this.pen?.commit(this.penPoint(e))
+      const press = this.endPenPress()
+      const pt = this.penPoint(e)
+      if (press?.dead) this.pen?.cancel()
+      else if (press?.box) this.pen?.boxEnd?.({ x0: press.x, y0: press.y, x1: pt.x, y1: pt.y }, false)
+      else this.pen?.commit(pt)
       return
     }
     if (e.pointerType === 'mouse') {
@@ -580,8 +683,10 @@ export class PointerModule {
     if (this.holding?.id === e.pointerId) this.clearHold()
     if (this.held === e.pointerId) {
       this.held = null
-      if (e.pointerType === 'pen') this.penId = null
-      else {
+      if (e.pointerType === 'pen') {
+        this.penId = null
+        this.endPenPress()
+      } else {
         this.touches.delete(e.pointerId)
         this.afterTouchLeft()
       }
@@ -596,6 +701,7 @@ export class PointerModule {
     if (e.pointerType === 'pen') {
       if (this.penId !== e.pointerId) return
       this.penId = null
+      if (this.endPenPress()?.box) this.pen?.boxCancel?.()
       this.pen?.cancel()
       return
     }

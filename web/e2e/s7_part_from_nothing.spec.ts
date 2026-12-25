@@ -133,9 +133,8 @@ test('from the home screen to a filleted solid: create, sketch with the pen, dim
   expect(tabs.tabs).toHaveLength(1)
   const tab = tabs.tabs[0]!.id
 
-  // a sketch on the Top plane, asked for because nothing is selected
+  // a sketch on the Top plane: where a new sketch starts when nothing is selected
   await page.locator('[data-tool="sketch"]').click()
-  await page.getByRole('dialog', { name: 'Sketch on which plane?' }).getByRole('button', { name: 'Top', exact: true }).click()
   await expect(page.locator('[data-strip="sketch"]')).toBeVisible({ timeout: 20_000 })
   await page.waitForFunction(() => (window.__freeshapeViewport?.sketch?.paints ?? 0) > 0)
 

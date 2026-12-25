@@ -11,22 +11,25 @@ import { settledSketch } from './support/sketch.ts'
 import { readViewport, settled } from './support/viewport.ts'
 
 // Slice S7, starting a sketch, editing one and using its regions (card I7.13) against `freeshape serve`: the Sketch tool with
-// nothing selected asks for a plane; a rectangle is drawn with the pen; Done returns to the Part Studio, where a pen Commit
+// nothing selected opens on Top, with Top, Front and Right offered under the view cube (FS-78); a rectangle is drawn with the pen; Done returns to the Part Studio, where a pen Commit
 // inside the new region selects it and Extrude takes it. Edit on a sketch feature opens it, and Cancel asks before it drops changes.
 
 test.afterEach(async ({ page }) => closeAll(page.request))
 
 const features = (page: Page) => page.locator('.panel-row[data-feature]')
+/** The open sketch's plane selector, under the view cube (FS-78). */
+const planes = (page: Page) => page.getByRole('radiogroup', { name: 'Sketch plane' })
+const plane = (page: Page, name: string) => planes(page).getByRole('radio', { name, exact: true })
 
-test('Sketch with nothing selected asks for a plane; draw, Done, pick the region with the pen, and Extrude takes it', async ({ page }) => {
+test('Sketch with nothing selected opens on Top without asking; draw, Done, pick the region with the pen, and Extrude takes it', async ({ page }) => {
   await openApp(page)
   await expect.poll(() => features(page).count()).toBeGreaterThan(0)
   const before = await features(page).count()
   await page.locator('[data-tool="sketch"]').click()
-  const ask = page.getByRole('dialog', { name: 'Sketch on which plane?' })
-  await expect(ask.getByRole('button')).toHaveText(['Cancel', 'Top', 'Front', 'Right'])
-  await ask.getByRole('button', { name: 'Top', exact: true }).click()
   await expect(page.locator('[data-strip="sketch"]')).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(planes(page).getByRole('radio')).toHaveText(['Top', 'Front', 'Right'])
+  await expect(plane(page, 'Top')).toHaveAttribute('aria-checked', 'true')
   await page.waitForFunction(() => (window.__freeshapeViewport?.sketch?.paints ?? 0) > 0)
   // a rectangle clear of the bracket (the Bracket lies at x 0 to 60), so nothing hides its region afterwards
   await chooseWithRing(page, 'rectangle')
@@ -66,6 +69,79 @@ test('Sketch with nothing selected asks for a plane; draw, Done, pick the region
   await expect(features(page)).toHaveCount(before + 2)
 })
 
+// FS-78: the plane is chosen after the sketch has started, not before. The rectangle is drawn on Top, the selector moves the
+// sketch to Front with it, and Done stores the sketch there.
+test('the plane selector moves an open sketch from Top to Front with what is drawn, by finger, and Done stores it there', async ({ page }, info) => {
+  await openApp(page)
+  await expect.poll(() => features(page).count()).toBeGreaterThan(0)
+  const before = await features(page).count()
+  await page.locator('[data-tool="sketch"]').tap()
+  await expect(page.locator('[data-strip="sketch"]')).toBeVisible({ timeout: 20_000 })
+  await page.waitForFunction(() => (window.__freeshapeViewport?.sketch?.tilt ?? 1) < 1e-3)
+  expect(Math.abs((await settled(page)).camera.back[2])).toBeGreaterThan(0.999)
+  await chooseWithRing(page, 'rectangle')
+  await place(page, await screenFor(page, -30, -10))
+  await place(page, await screenFor(page, -10, 10))
+  await expect.poll(async () => (await settledSketch(page)).stats.lines).toBe(4)
+
+  // the selector is under Show constraints, inside the view, clear of the chips; a finger can hit each plane
+  await page.screenshot({ path: info.outputPath('plane-selector-top.png') })
+  const group = (await planes(page).boundingBox())!
+  const shown = (await page.getByTestId('show-constraints').boundingBox())!
+  const chip = (await page.getByTestId('sketch-status').boundingBox())!
+  expect(group.y).toBeGreaterThanOrEqual(shown.y + shown.height)
+  expect(group.x).toBeGreaterThanOrEqual(chip.x + chip.width)
+  expect(group.x + group.width).toBeLessThanOrEqual(1024)
+  for (const n of ['Top', 'Front', 'Right']) {
+    const b = (await plane(page, n).boundingBox())!
+    expect(b.height).toBeGreaterThanOrEqual(44)
+    expect(b.width).toBeGreaterThanOrEqual(44)
+  }
+
+  await plane(page, 'Front').tap()
+  await expect(plane(page, 'Front')).toHaveAttribute('aria-checked', 'true')
+  await expect(plane(page, 'Top')).toHaveAttribute('aria-checked', 'false')
+  // the view turns square to Front (it looks along y), and the rectangle came with the sketch
+  await page.waitForFunction(() => {
+    const v = window.__freeshapeViewport
+    return v?.sketch != null && v.sketch.tilt < 1e-3 && Math.abs(v.camera.back[1]) > 0.999
+  })
+  expect((await settledSketch(page)).stats.lines).toBe(4)
+  await page.screenshot({ path: info.outputPath('plane-selector-front.png') })
+  // the plane change is a step: Undo takes it back and leaves the rectangle, Redo makes it again
+  await page.getByRole('button', { name: 'Undo', exact: true }).tap()
+  await expect(plane(page, 'Top')).toHaveAttribute('aria-checked', 'true')
+  await page.waitForFunction(() => {
+    const v = window.__freeshapeViewport
+    return v?.sketch != null && v.sketch.tilt < 1e-3 && Math.abs(v.camera.back[2]) > 0.999
+  })
+  expect((await settledSketch(page)).stats.lines).toBe(4)
+  await page.getByRole('button', { name: 'Redo', exact: true }).tap()
+  await expect(plane(page, 'Front')).toHaveAttribute('aria-checked', 'true')
+  await page.waitForFunction(() => Math.abs(window.__freeshapeViewport?.camera.back[1] ?? 0) > 0.999)
+  expect((await settledSketch(page)).stats.lines).toBe(4)
+  const name = (await page.getByTestId('sketch-status').locator('.sketch-name').textContent())!
+
+  const rev = (await readViewport(page)).revision!
+  await page.getByTestId('sketch-done').click()
+  await expect(page.locator('[data-strip="feature"]')).toBeVisible({ timeout: 20_000 })
+  await page.waitForFunction((r) => (window.__freeshapeViewport?.revision ?? 0) > r, rev)
+  await expect(features(page)).toHaveCount(before + 1)
+  // stored on Front: opened again, the sketch says so
+  await featureMenu(page, name, 'Edit')
+  await expect(page.locator('[data-strip="sketch"]')).toBeVisible({ timeout: 20_000 })
+  await expect(plane(page, 'Front')).toHaveAttribute('aria-checked', 'true')
+  await page.getByTestId('sketch-cancel').click()
+  await expect(page.locator('[data-strip="feature"]')).toBeVisible()
+
+  // and the next new sketch starts where this one ended up
+  await page.locator('[data-tool="sketch"]').tap()
+  await expect(page.locator('[data-strip="sketch"]')).toBeVisible({ timeout: 20_000 })
+  await expect(plane(page, 'Front')).toHaveAttribute('aria-checked', 'true')
+  await page.getByTestId('sketch-cancel').click()
+  await expect(page.locator('[data-strip="feature"]')).toBeVisible()
+})
+
 test('Edit on a sketch feature opens it; Cancel asks before it drops a change, and Done returns to the Part Studio', async ({ page }) => {
   await openApp(page)
   await featureMenu(page, 'Bracket profile', 'Edit')
@@ -97,6 +173,8 @@ test('Edit on a sketch feature opens it; Cancel asks before it drops a change, a
 
 test('with the Top plane selected, Sketch opens on it without asking', async ({ page }) => {
   await openApp(page)
+  // with nothing selected a sketch would start on Front here (the plane kept from the last new sketch): Top comes from the selection
+  await page.evaluate(() => window.localStorage.setItem('freeshape.sketch.plane', 'Front'))
   // a plane is picked where the pen finds one and no face or edge is: scan the view for a plane pick
   const cam = (await settled(page)).camera
   const grid: Spot[] = []
@@ -108,7 +186,7 @@ test('with the Top plane selected, Sketch opens on it without asking', async ({ 
   await expect(page.getByTestId('selection-count')).toHaveText('1 plane')
   await page.locator('[data-tool="sketch"]').click()
   await expect(page.locator('[data-strip="sketch"]')).toBeVisible({ timeout: 20_000 })
-  await expect(page.getByRole('dialog', { name: 'Sketch on which plane?' })).toHaveCount(0)
+  await expect(plane(page, 'Top')).toHaveAttribute('aria-checked', 'true')
   // the view is square to the Top plane: it looks along z
   await page.waitForFunction(() => (window.__freeshapeViewport?.sketch?.tilt ?? 1) < 1e-3)
   const back = (await settled(page)).camera.back

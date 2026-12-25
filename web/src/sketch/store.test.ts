@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { samePlane } from './plane'
 import { SketchStore, selectionText, statusText } from './store'
 import type { SketchTransport } from './store'
 import { openedMessage, rectAndCircle, statusOf, TILTED } from './testFixture'
@@ -175,4 +176,38 @@ it('a frame message with no sketch open is ignored', () => {
   r.say({ type: 'sketch.frame', document: 'd1', tab: 't1', feature: null, frame: TILTED, edges: [], revision: 2 })
   expect(r.store.getState().open).toBe(false)
   expect(r.store.getState().view).toBeNull()
+})
+
+// FS-78: the plane change is a step of the session, so it also arrives through Undo and Redo, as a whole `sketch.state`
+it('a plane change that arrives through undo is followed: the view faces the plane again, and what the undo removed is not selected', () => {
+  const r = rig()
+  r.store.open({ document: 'd1', tab: 't1', plane: { kind: 'std', name: 'Front' } })
+  r.say(openedMessage())
+  r.store.select({ kind: 'entity', id: 'e5' })
+  const before = r.store.getState()
+  const data = rectAndCircle()
+  delete data.entities['e5']
+  r.say({ ...openedMessage(data, TILTED), type: 'sketch.state', plane: { kind: 'std', name: 'Top' }, can_redo: true })
+  const s = r.store.getState()
+  expect(s.view!.plane).toEqual({ kind: 'std', name: 'Top' })
+  expect(s.view!.frame).toEqual(TILTED)
+  expect(s.openSeq).toBe(before.openSeq + 1)
+  expect(s.faceSeq).toBe(before.faceSeq + 1)
+  expect(s.selected).toEqual([])
+  expect(s.view!.canRedo).toBe(true)
+})
+
+it('the same plane with its keys in another order is not a plane change', () => {
+  expect(samePlane({ kind: 'std', name: 'Top' }, { name: 'Top', kind: 'std' })).toBe(true)
+  expect(samePlane({ kind: 'std', name: 'Top' }, { kind: 'std', name: 'Front' })).toBe(false)
+  expect(samePlane({ kind: 'face', face: { part: 'F2/1', name: 'Face4' }, origin: [1, 2, 3] }, { origin: [1, 2, 3], face: { name: 'Face4', part: 'F2/1' }, kind: 'face' })).toBe(true)
+  expect(samePlane({ kind: 'face', origin: [1, 2, 3] }, { kind: 'face', origin: [1, 2, 4] })).toBe(false)
+  expect(samePlane(null, { kind: 'std', name: 'Top' })).toBe(false)
+  const r = rig()
+  r.store.open({ document: 'd1', tab: 't1', plane: { kind: 'std', name: 'Front' } })
+  r.say(openedMessage())
+  const before = r.store.getState()
+  r.say({ ...openedMessage(), type: 'sketch.state', plane: { name: 'Front', kind: 'std' } })
+  expect(r.store.getState().openSeq).toBe(before.openSeq)
+  expect(r.store.getState().faceSeq).toBe(before.faceSeq)
 })

@@ -68,7 +68,7 @@ import { featureDialogKeys } from '../dialog/FeatureDialog'
 import { desktopCommands } from './desktopKeys'
 import { ConstraintStore, isConstrainTool } from '../sketch/constraints'
 import type { SketchTarget } from '../sketch/store'
-import { DiscardSketch, PlaneChooser } from '../sketch/StartDialogs'
+import { DiscardSketch } from '../sketch/StartDialogs'
 import { startSketch } from '../sketch/start'
 import { DESKTOP_SKETCH_TOOLBAR, runSketchTool, SKETCH_STRIP, sketchRowCommands, sketchToolState, stripActive } from '../sketch/strip'
 import { StudioViewport } from '../viewport/StudioViewport'
@@ -137,7 +137,6 @@ type Modal =
   | { kind: 'delete'; tab: TabInfo }
   | { kind: 'leave'; next?: { id: string; name: string } }
   | { kind: 'takeover' }
-  | { kind: 'plane' }
   | { kind: 'shortcuts' }
   | { kind: 'discard' }
   | { kind: 'message'; title: string; text: string }
@@ -450,14 +449,14 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
   const canvasImage = useCanvasImage(doc !== null && currentTab !== null && tabKind === 'studio' && !readOnly ? { document: doc.id, tab: currentTab, client } : null, (up) => {
     if (!startToolRef.current('canvas', undefined, { blob: up.blob, filename: up.filename })) failText('Canvas', 'Another dialog is open. Finish or cancel it, then add the image again.')
   })
-  // the Sketch tool: a new sketch on the selected plane or face, else ask for a plane
+  // the Sketch tool: a new sketch on the selected plane or face, else on the default plane (FS-78: the sketch chip's plane
+  // selector changes it afterwards; nothing is asked first)
   const beginSketch = useCallback(
-    (plane?: string, onItems?: typeof picked.items) => {
+    (onItems?: typeof picked.items) => {
       if (currentTab === null || docId.current === null || tabKind !== 'studio' || readOnly) return
       const target = { document: docId.current, tab: currentTab }
-      if (plane !== undefined) return void sketchStore.open({ ...target, plane: { kind: 'std', name: plane } })
       startSketch({ ...target, store: sketchStore, items: onItems ?? picked.items }).then(
-        (r) => (r === 'choose' ? setModal({ kind: 'plane' }) : r === null ? selection.clear() : failText('Could not start the sketch', r)),
+        (r) => (r === null ? selection.clear() : failText('Could not start the sketch', r)),
         (e) => fail('Could not start the sketch', e),
       )
     },
@@ -916,7 +915,7 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
         partCount: studio.parts.length,
         readOnly,
         actions: {
-          newSketch: hit === null ? undefined : () => beginSketch(undefined, [itemOf(hit)]),
+          newSketch: hit === null ? undefined : () => beginSketch([itemOf(hit)]),
           normalTo: hit === null ? undefined : () => void viewOnScreen()?.normalKey?.(itemOf(hit)),
           setPartsHidden: (list, hidden) => void sendEach(list.map((p) => ({ op: 'set_part_override', part: p, hidden })), hidden ? 'Could not hide the parts' : 'Could not show the parts'),
           isolate: (list) => void tabView.toggleIsolate(list),
@@ -1401,15 +1400,6 @@ function ShellBody({ store, documentId, version, onLeave }: ShellProps) {
               void save().then((ok) => {
                 if (ok) void leave(false, modal.next)
               })
-            }}
-            onCancel={closeModal}
-          />
-        )}
-        {modal?.kind === 'plane' && (
-          <PlaneChooser
-            onPlane={(n) => {
-              setModal(null)
-              beginSketch(n)
             }}
             onCancel={closeModal}
           />

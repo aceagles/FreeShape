@@ -277,7 +277,6 @@ const penTap = async (page: Page, at: Point) => {
 /** One part in Tablet mode: the sketch drawn with the pen (rectangle, circle), Done, the region tapped with the pen, Extrude from the Create group. */
 async function makePartTablet(page: Page, o: typeof PLATE & { centre?: number }, n: number): Promise<void> {
   await page.locator('[data-tool="sketch"]').click()
-  await page.getByRole('dialog', { name: 'Sketch on which plane?' }).getByRole('button', { name: 'Top', exact: true }).click()
   await expect(page.locator('[data-strip="sketch"]')).toBeVisible({ timeout: 20_000 })
   await page.waitForFunction(() => (window.__freeshapeViewport?.sketch?.paints ?? 0) > 0)
   await chooseWithRing(page, 'rectangle')

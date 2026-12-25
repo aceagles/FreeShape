@@ -1197,6 +1197,10 @@ class AssemblyTab(_ConsumerTab):
         self.sync()
         doc, enc = self.doc, self.engine.encoder
         parts, instances, mates = {}, [], []
+        try:
+            freedoms = doc.instance_freedoms()
+        except Exception:                                    # noqa: BLE001  (the handles fall back to the part's axes)
+            freedoms = {}
         for inst in doc.instances:
             p = doc.parts.get(inst["id"])
             key = None
@@ -1219,7 +1223,7 @@ class AssemblyTab(_ConsumerTab):
                 T=[[float(x) for x in row] for row in doc.T(inst["id"])], hidden=bool(inst.get("hidden")),
                 fixed=bool(inst.get("fixed")), color=tuple(float(c) for c in doc.instance_color(inst)),
                 source=plain(copy.deepcopy(inst.get("source") or {})),
-                connectors=self._instance_connectors(inst["id"])))
+                connectors=self._instance_connectors(inst["id"]), free=plain(freedoms.get(inst["id"]))))
         for m in doc.mates:
             rest = {k: v for k, v in m.items() if k not in ("id", "name", "type", "suppressed", "a", "b")}
             mates.append(MateOut(id=str(m["id"]), name=str(m.get("name", "")), type=str(m.get("type")),

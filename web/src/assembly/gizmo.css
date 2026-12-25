@@ -34,6 +34,17 @@
   cursor: pointer;
   touch-action: manipulation;
 }
+.gizmo-note {
+  position: absolute;
+  transform: translateY(-50%);
+  margin: 0;
+  padding: 2px var(--sp-6, 6px);
+  border-radius: 6px;
+  background: var(--c-white);
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
 .gizmo-pad-error {
   margin: var(--sp-6) 0 0;
   color: var(--c-danger);

@@ -10,6 +10,7 @@ import type {
   FeatureEntry,
   FolderEntry,
   InstanceEntry,
+  InstanceFree,
   Manipulator,
   Frame,
   InstanceConnector,
@@ -371,7 +372,29 @@ function instance(x: unknown, where: string): InstanceEntry {
     color: numbers(f['color'], `${where}.color`),
     // an older payload has none
     connectors: f['connectors'] === undefined ? [] : list(f['connectors'], `${where}.connectors`).map((c, i) => instanceConnector(c, `${where}.connectors[${i}]`)),
+    free: instanceFree(f['free']),
   }
+}
+
+/** `InstanceOut.free`: null for an older payload, for none, and for one that is not as the contract says (the handles then use the part's axes). */
+function instanceFree(x: unknown): InstanceFree | null {
+  if (x === null || x === undefined || typeof x !== 'object') return null
+  const f = x as Record<string, unknown>
+  const v3 = (v: unknown): Vec3 | null => (Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number' && Number.isFinite(n)) ? (v as unknown as Vec3) : null)
+  const turn: { axis: Vec3; origin: Vec3 }[] = []
+  const slide: { axis: Vec3 }[] = []
+  for (const t of Array.isArray(f['turn']) ? (f['turn'] as Record<string, unknown>[]) : []) {
+    const axis = v3(t?.['axis'])
+    const origin = v3(t?.['origin'])
+    if (!axis || !origin) return null
+    turn.push({ axis, origin })
+  }
+  for (const s of Array.isArray(f['slide']) ? (f['slide'] as Record<string, unknown>[]) : []) {
+    const axis = v3(s?.['axis'])
+    if (!axis) return null
+    slide.push({ axis })
+  }
+  return { turn, slide }
 }
 
 function mate(x: unknown, where: string): MateEntry {

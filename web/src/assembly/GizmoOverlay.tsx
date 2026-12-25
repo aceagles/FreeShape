@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { NumberPad, PadField } from '../pad/NumberPad'
 import { usePadEditor } from '../pad/usePadEditor'
 import { AXIS_NAMES, HANDLE_R, RING_R, padText, parseTyped, readoutText } from './gizmo'
+import type { Pt } from './gizmo'
 import type { AxisShape, GizmoShape, HandleKind, HandleRef } from './gizmo'
 import './gizmo.css'
 
@@ -12,7 +13,7 @@ const same = (a: HandleRef | null, b: HandleRef): boolean => a !== null && a.kin
 function Arrow({ shape, axis }: { shape: GizmoShape; axis: AxisShape }) {
   if (!axis.tip || !axis.dir) return null
   const { tip, dir } = axis
-  const o = shape.origin
+  const o = axis.from ?? shape.origin
   const nx = -dir.y
   const ny = dir.x
   const head = `${tip.x + dir.x * 2},${tip.y + dir.y * 2} ${tip.x - dir.x * HEAD + nx * 6},${tip.y - dir.y * HEAD + ny * 6} ${tip.x - dir.x * HEAD - nx * 6},${tip.y - dir.y * HEAD - ny * 6}`
@@ -20,6 +21,18 @@ function Arrow({ shape, axis }: { shape: GizmoShape; axis: AxisShape }) {
     <g data-axis={AXIS_NAMES[axis.axis]}>
       <line x1={o.x} y1={o.y} x2={tip.x} y2={tip.y} stroke={axis.colour} strokeWidth={3} strokeLinecap="round" />
       <polygon points={head} fill={axis.colour} stroke={axis.colour} strokeWidth={1.5} strokeLinejoin="round" />
+    </g>
+  )
+}
+
+/** The circle an instance sweeps about an axis its mates leave it free to turn on (FS-78): where the part will go, so it is drawn boldly. */
+function Sweep({ axis }: { axis: AxisShape }) {
+  if (!axis.sweep) return null
+  const points = axis.sweep.map((p: Pt) => `${p.x},${p.y}`).join(' ')
+  return (
+    <g data-sweep={AXIS_NAMES[axis.axis]}>
+      <polyline points={points} fill="none" stroke="#ffffff" strokeWidth={6} strokeLinejoin="round" opacity={0.85} />
+      <polyline points={points} fill="none" stroke={axis.colour} strokeWidth={3} strokeLinejoin="round" />
     </g>
   )
 }
@@ -80,18 +93,24 @@ export function GizmoOverlay({ shape, onLabel }: { shape: GizmoShape | null; onL
         {shape.axes.map((a) => (
           <Arrow key={`a${a.axis}`} shape={shape} axis={a} />
         ))}
-        {shape.axes.map((a) =>
-          a.move && a.turn && a.dir ? (
-            <g key={`h${a.axis}`}>
-              <Handle at={a.turn} dir={a.dir} r={RING_R} kind="turn" active={same(shape.active, { kind: 'turn', axis: a.axis })} colour={a.colour} name={AXIS_NAMES[a.axis]} />
-              <Handle at={a.move} dir={a.dir} r={HANDLE_R} kind="move" active={same(shape.active, { kind: 'move', axis: a.axis })} colour={a.colour} name={AXIS_NAMES[a.axis]} />
-            </g>
-          ) : null,
-        )}
+        {shape.axes.map((a) => (
+          <Sweep key={`s${a.axis}`} axis={a} />
+        ))}
+        {shape.axes.map((a) => (
+          <g key={`h${a.axis}`}>
+            {a.turn && <Handle at={a.turn} dir={a.dir ?? { x: 1, y: 0 }} r={a.sweep ? HANDLE_R : RING_R} kind="turn" active={same(shape.active, { kind: 'turn', axis: a.axis })} colour={a.colour} name={AXIS_NAMES[a.axis]} />}
+            {a.move && a.dir && <Handle at={a.move} dir={a.dir} r={HANDLE_R} kind="move" active={same(shape.active, { kind: 'move', axis: a.axis })} colour={a.colour} name={AXIS_NAMES[a.axis]} />}
+          </g>
+        ))}
         <circle cx={shape.origin.x} cy={shape.origin.y} r={5} fill="#ffffff" stroke="#3b4250" strokeWidth={2} />
       </svg>
+      {shape.held && (
+        <p className="gizmo-note" data-testid="gizmo-held" style={{ left: shape.origin.x + 12, top: shape.origin.y }}>
+          Held by its mates
+        </p>
+      )}
       {label && (
-        <button type="button" className="gizmo-label" data-testid="gizmo-label" style={{ left: label.at.x + (label.handle.kind === 'move' ? HANDLE_R : RING_R) + 6, top: label.at.y }} onClick={onLabel}>
+        <button type="button" className="gizmo-label" data-testid="gizmo-label" style={{ left: label.at.x + HANDLE_R + 6, top: label.at.y }} onClick={onLabel}>
           {readoutText(label.handle.kind, label.value)}
         </button>
       )}

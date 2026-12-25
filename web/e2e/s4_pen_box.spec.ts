@@ -81,6 +81,22 @@ test('Part Studio: a pen drag from empty space draws a box and selects what it h
   await penLift(page, b!)
   await expect.poll(async () => (await readViewport(page)).selection.items).toMatchObject([{ kind: 'face', name: b!.name }])
 
+  // hold and steer: the pen lands on empty space 28 px left of a face, steers onto it and lifts. The box is still small,
+  // so the face is highlighted on the way and the lift selects that face, not what the box holds
+  const cam = (await settled(page)).camera
+  const grid: Spot[] = []
+  for (let y = 8; y < cam.height - 8; y += 7) for (let x = 8; x < cam.width - 40; x += 7) grid.push({ x, y })
+  const [here, there] = await Promise.all([pickAll(page, grid, 'pen'), pickAll(page, grid.map((g) => ({ x: g.x + 28, y: g.y })), 'pen')])
+  const at = grid.findIndex((_, i) => here[i] === null && there[i]?.kind === 'face')
+  expect(at).toBeGreaterThanOrEqual(0)
+  const land = grid[at]!
+  const target = { x: land.x + 28, y: land.y }
+  await penDragHeld(page, land, target)
+  await expect(selectBox(page)).toBeVisible()
+  expect((await readViewport(page)).selection.aimed).toMatchObject({ kind: 'face', index: there[at]!.index })
+  await penLift(page, target)
+  await expect.poll(async () => (await readViewport(page)).selection.items.map((i) => `${i.kind}:${i.index}`)).toEqual([`face:${there[at]!.index}`])
+
   // a box with nothing in it clears, as a lift over empty space does
   await penStroke(page, { x: 6, y: 6 }, { x: 6 + 30, y: 6 + 30 })
   await expect.poll(async () => (await readViewport(page)).selection.count).toBe(0)

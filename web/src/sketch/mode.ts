@@ -1,3 +1,4 @@
+import { isSmallBox } from '../input/pointer'
 import type { BoxDrag, PenHandler, PenPoint, PointerModule } from '../input/pointer'
 import type { Bounds, ViewCamera } from '../viewport/camera'
 import type { PickPointer } from '../viewport/pick'
@@ -255,6 +256,7 @@ export class SketchMode {
    * draws a box, and lifting selects the entities it takes (left to right those wholly inside, right to left those it
    * touches). A press that began on anything (a movable item, the origin, a constraint glyph) stays an Aim or a drag.
    * The box replaces the selection, or adds to it in Multi mode and while a tool is picking, as a pen Commit does.
+   * A small box (`isSmallBox`) that lifts over an item, a point included, selects that item as a plain Aim does.
    */
   private penBoxing(itemAt: (x: number, y: number, kind: PickPointer) => SketchHit | null): Pick<PenHandler, 'boxStart' | 'boxMove' | 'boxEnd' | 'boxCancel'> {
     const draw = this.host.drawBox
@@ -268,15 +270,30 @@ export class SketchMode {
         this.store.setPreview(null)
         return true
       },
-      boxMove: (b) => draw(b),
+      // a small box is still an Aim (hold and steer): the item under the pen is highlighted, and a lift on it selects it
+      boxMove: (b) => {
+        this.store.aim(isSmallBox(b) ? itemAt(b.x1, b.y1, 'pen') : null)
+        draw(b)
+      },
       boxEnd: (b) => {
         draw(null)
+        this.store.aim(null)
         // what allowed the box may have changed while it was open (a tool chosen by key or from a menu): then it selects nothing
         if (!this.layout || !this.selecting) return
+        const steered = isSmallBox(b) ? itemAt(b.x1, b.y1, 'pen') : null
+        if (steered !== null) {
+          // as the pen's plain Commit: a tool that is picking takes it, else it is selected
+          if (!this.store.commitTools(steered, this.uvAt(b.x1, b.y1), 'pen', this.mmPerPx(), this.viewAim(b.x1, b.y1))) this.store.select(steered)
+          this.store.setPreview(null)
+          return
+        }
         const s = this.store.getState()
         this.store.setSelection(boxSelection(s.selected, sketchBoxHits(this.layout, b), s.multi || s.picking))
       },
-      boxCancel: () => draw(null),
+      boxCancel: () => {
+        draw(null)
+        this.store.aim(null)
+      },
     }
   }
 

@@ -93,11 +93,11 @@ The editor that runs in a web browser against a FreeShape backend, as opposed to
 _Avoid_: web app, viewer (the viewer only shows a Document), cloud version
 
 **Aim**:
-Moving the pen while it is down, which highlights whatever is under it; the stand-in for hover on a device that has none.
+Moving the pen while it is down, which highlights whatever is under it; the stand-in for hover on a device that has none. A pen drag that begins on empty space draws a selection box; while the box is small it is still an Aim.
 _Avoid_: hover, drag (a drag moves something)
 
 **Commit on release**:
-Lifting the pen acts on what is highlighted: it selects the item, replacing the selection, or places the point with a sketch tool. Lifting over empty space clears the selection; in **Multi mode** it only cancels that pick.
+Lifting the pen acts on what is highlighted: it selects the item, replacing the selection, or places the point with a sketch tool. Lifting over empty space clears the selection; in **Multi mode** it only cancels that pick. Lifting a selection box selects what it holds (left to right what is wholly inside, right to left what it touches), but a small box lifted over an item selects that item.
 _Avoid_: click, tap (a tap is a finger gesture)
 
 **Multi mode**:

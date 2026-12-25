@@ -41,6 +41,16 @@ export const BOX_SLOP = 3
  * drag: a pen that only settles onto its target after touching down stays an Aim.
  */
 export const PEN_BOX_SLOP = 12
+/**
+ * A pen's box whose diagonal is under this (pixels) is small: while it is, the item under the pen keeps its Aim highlight,
+ * and a lift over an item Commits on that item as a plain Aim does, with no box selection. It keeps hold and steer: the
+ * pen lands beside a target, steers onto it and lifts. The diagonal is how far the pen is from where it went down, the
+ * same measure as the slop. The value is a first guess and has not been tried with a real Pencil.
+ */
+export const PEN_BOX_SMALL = 40
+
+/** Whether a pen's box is small (see PEN_BOX_SMALL). */
+export const isSmallBox = (b: BoxDrag): boolean => Math.hypot(b.x1 - b.x0, b.y1 - b.y0) < PEN_BOX_SMALL
 
 /**
  * What a later card does with the pen: it Aims while the pen is down and Commits on release. The pointer module
@@ -59,7 +69,8 @@ export interface PenHandler {
    * and has moved past PEN_BOX_SLOP; `origin` is where it went down. Return true to draw a selection box (the module
    * then sends `boxMove` for every move and `boxEnd` or `boxCancel`, and no more `aim` or `commit` for this press);
    * false, or no method, keeps the press an Aim that Commits on release, as before. The pen's handler refuses a press
-   * that began on an item, so an Aim that starts on geometry is never a box.
+   * that began on an item, so an Aim that starts on geometry is never a box. While the pen's box is small (`isSmallBox`)
+   * its handler keeps the Aim on the item under the pen (`x1`, `y1`), and a lift there Commits on that item instead.
    */
   boxStart?(p: PenPoint, origin: { x: number; y: number }): boolean
   boxMove?(box: BoxDrag): void

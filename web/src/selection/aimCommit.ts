@@ -1,3 +1,4 @@
+import { isSmallBox } from '../input/pointer'
 import type { BoxDrag, PenHandler, PenPoint, PointerModule } from '../input/pointer'
 import type { PickFilter, PickHit, PickKind, PickPointer } from '../viewport/pick'
 import { itemOf } from './store'
@@ -39,7 +40,8 @@ export interface BoxSource {
  * space clears unless Shift or Ctrl is held, and with `box` a left drag draws a selection box (none while a dialog has the
  * view, as on the desktop). Pen and finger are the same in both modes. With `box`, a pen drag that began on empty space
  * draws the same box in both modes (FS-78): left to right takes what is wholly inside, right to left what it touches; it
- * replaces the selection, or adds to it in Multi mode, and goes to the active field while a dialog has the view. With `context`, a right click in Desktop mode reports what is
+ * replaces the selection, or adds to it in Multi mode, and goes to the active field while a dialog has the view. A small box
+ * (`isSmallBox`) that lifts over an item is an Aim: it Commits on that item, as if the press had begun on it. With `context`, a right click in Desktop mode reports what is
  * under it (picked with CONTEXT_KINDS, not the Select menu's filter, as the desktop does).
  * Returns the function that undoes the wiring.
  */
@@ -72,14 +74,25 @@ export function wireSelection(pointer: PointerModule, selection: SelectionStore,
       selection.aim(null)
       return true
     }
-    pen.boxMove = (b) => box.draw(b)
+    // a small box is still an Aim (hold and steer): the item under the pen is highlighted while the box is small, and a lift
+    // on it Commits on it as a plain Aim does; past that size only the box shows, and the lift selects by the box
+    pen.boxMove = (b) => {
+      selection.aim(isSmallBox(b) ? itemAt(b.x1, b.y1, 'pen') : null)
+      box.draw(b)
+    }
     pen.boxEnd = (b) => {
       box.draw(null)
+      const steered = isSmallBox(b) ? itemAt(b.x1, b.y1, 'pen') : null
+      selection.aim(null)
+      if (steered !== null) return selection.commit(steered)
       // a dialog may have lost its active field while the box was open: then there is nowhere for it to go
       if (selection.dialogOpen && !selection.getState().field) return
       selection.commitBox(box.hits(b, selection.pickFilter))
     }
-    pen.boxCancel = () => box.draw(null)
+    pen.boxCancel = () => {
+      box.draw(null)
+      selection.aim(null)
+    }
 
     mouse.boxStart = () => {
       if (selection.dialogOpen) return false

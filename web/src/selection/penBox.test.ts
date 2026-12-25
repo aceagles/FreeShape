@@ -1,6 +1,6 @@
 import { Vector3 } from 'three'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { PointerModule } from '../input/pointer'
+import { isSmallBox, PEN_BOX_SLOP, PEN_BOX_SMALL, PointerModule } from '../input/pointer'
 import type { BoxDrag } from '../input/pointer'
 import { fixture } from '../test/fixtures'
 import { studioBoxHits } from '../viewport/boxSelect'
@@ -208,6 +208,111 @@ describe('a pen drag that begins on empty space', () => {
     expect(ids(r)).toEqual([f.id])
   })
 })
+
+describe('a small box that lifts over an item is an Aim (hold and steer)', () => {
+  /** An empty spot and a face 28 px to its right: the pen lands on the first and steers onto the second. */
+  function steer(rg: Rig, skip = 0): { from: P; to: P; id: string } {
+    let n = 0
+    for (let y = 10; y < 758; y += 7) {
+      for (let x = 10; x < 980; x += 7) {
+        if (rg.index.pick(rg.view, x, y, 'pen') !== null) continue
+        const hit = rg.index.pick(rg.view, x + 28, y, 'pen')
+        if (hit?.kind !== 'face' || n++ < skip) continue
+        rg.fire('pointerdown', pen(x + 28, y))
+        const id = rg.selection.getAimed()!.id
+        rg.fire('pointercancel', pen(x + 28, y))
+        return { from: { x, y }, to: { x: x + 28, y }, id }
+      }
+    }
+    throw new Error('no empty spot beside a face')
+  }
+
+  it('the distance steered is past the box slop and under the small-box size', () => {
+    expect(28).toBeGreaterThan(PEN_BOX_SLOP)
+    expect(28).toBeLessThan(PEN_BOX_SMALL)
+    expect(isSmallBox({ x0: 0, y0: 0, x1: 24, y1: 31 })).toBe(true)
+    expect(isSmallBox({ x0: 0, y0: 0, x1: -24, y1: 33 })).toBe(false)
+  })
+
+  it('the pen lands on empty space beside a face, steers onto it and lifts: that face replaces the selection', () => {
+    const other = faceSpot(r, 3)
+    drag(r, other, other)
+    const s = steer(r)
+    expect(s.id).not.toBe(other.id)
+    drag(r, s.from, s.to)
+    expect(ids(r)).toEqual([s.id])
+    expect(r.selection.getAimed()).toBeNull()
+    expect(r.drawn.at(-1)).toBeNull()
+  })
+
+  it('Multi mode: it toggles that one face, as a pen Commit does', () => {
+    r.selection.setMulti(true)
+    const s = steer(r)
+    drag(r, s.from, s.to)
+    expect(ids(r)).toEqual([s.id])
+    drag(r, s.from, s.to)
+    expect(ids(r)).toEqual([])
+  })
+
+  it('a small box that lifts over empty space is still a box: it clears in single mode', () => {
+    const f = faceSpot(r)
+    drag(r, f, f)
+    drag(r, { x: 5, y: 5 }, { x: 25, y: 20 })
+    expect(r.drawn.length).toBeGreaterThan(0)
+    expect(ids(r)).toEqual([])
+  })
+
+  it('in a field that takes several items it is one pick for the field, not a box', () => {
+    const one = vi.fn()
+    const many = vi.fn()
+    r.selection.enterDialog()
+    r.selection.setPickFilter(['face'])
+    r.selection.setDialogMulti(true)
+    r.selection.setFieldPicker(one)
+    r.selection.setFieldBoxPicker(many)
+    const s = steer(r)
+    drag(r, s.from, s.to)
+    expect(many).not.toHaveBeenCalled()
+    expect(one).toHaveBeenCalledTimes(1)
+    expect((one.mock.calls[0]![0] as SelectionItem).id).toBe(s.id)
+  })
+
+  it('a large box that happens to lift over a face still selects by the box', () => {
+    const e = extent(r)
+    const a = { x: e.x0 - 30, y: e.y0 - 30 }
+    const f = faceSpot(r, 2)
+    expect(Math.hypot(f.x - a.x, f.y - a.y)).toBeGreaterThan(PEN_BOX_SMALL)
+    drag(r, a, f)
+    expect(ids(r)).toEqual(studioBoxHits(r.outputs, new Set(r.index.partIds), r.view, { x0: a.x, y0: a.y, x1: f.x, y1: f.y }).map((i) => i.id))
+    expect(ids(r)).not.toEqual([f.id])
+  })
+
+  it('the Aim highlight shows while the box is small, goes when it grows past the size, and comes back when it shrinks', () => {
+    const s = steer(r)
+    r.fire('pointerdown', pen(s.from.x, s.from.y))
+    r.fire('pointermove', pen(s.to.x, s.to.y))
+    expect(r.drawn.at(-1)).not.toBeNull()
+    expect(r.selection.getAimed()?.id).toBe(s.id)
+    // far along the same line, still over the model or not: the box is all that shows
+    const far = faceSpot2(r, s.from)
+    r.fire('pointermove', pen(far.x, far.y))
+    expect(r.selection.getAimed()).toBeNull()
+    r.fire('pointermove', pen(s.to.x, s.to.y))
+    expect(r.selection.getAimed()?.id).toBe(s.id)
+    r.fire('pointercancel', pen(s.to.x, s.to.y))
+    expect(r.selection.getAimed()).toBeNull()
+  })
+})
+
+/** A spot on a face more than the small-box size away from `from`. */
+function faceSpot2(rg: Rig, from: P): P {
+  for (let y = 10; y < 768; y += 14) {
+    for (let x = 10; x < 1024; x += 14) {
+      if (Math.hypot(x - from.x, y - from.y) > PEN_BOX_SMALL + 20 && rg.index.pick(rg.view, x, y, 'pen')?.kind === 'face') return { x, y }
+    }
+  }
+  throw new Error('no far face')
+}
 
 describe('what stays as it was', () => {
   it('a pen drag that begins on a face is an Aim: no box, and lifting on another face selects that face', () => {

@@ -129,6 +129,50 @@ describe('a pen drag in an open sketch that begins on empty space', () => {
   })
 })
 
+describe('a small box in a sketch that lifts over an item is an Aim', () => {
+  // p3 is the rectangle's top right corner: 25 px right of it and 20 px above is outside the rectangle, 32 px away
+  const beside = (rg: Rig) => ({ x: rg.at('p3').x + 25, y: rg.at('p3').y - 20 })
+
+  it('the pen lands on empty space beside a corner point, steers onto it and lifts: the point replaces the selection', () => {
+    r.store.setSelection([{ kind: 'entity', id: 'e5' }])
+    drag(r, beside(r), r.at('p3'))
+    expect(selected(r)).toEqual(['point:p3'])
+    expect(r.store.getState().aimed).toBeNull()
+    expect(r.drawn.at(-1)).toBeNull()
+    // it was a pick, not a drag of the point
+    expect(r.sent.filter((m) => String(m['type']).includes('drag'))).toEqual([])
+  })
+
+  it('Multi mode: the point is added, and the same again takes it out', () => {
+    r.store.setMulti(true)
+    r.store.setSelection([{ kind: 'entity', id: 'e5' }])
+    drag(r, beside(r), r.at('p3'))
+    expect(selected(r)).toEqual(['entity:e5', 'point:p3'])
+    drag(r, beside(r), r.at('p3'))
+    expect(selected(r)).toEqual(['entity:e5'])
+  })
+
+  it('the point is highlighted while the box is small, not once it has grown, and again when it shrinks back', () => {
+    const p3 = r.at('p3')
+    r.fire('pointerdown', pen(beside(r)))
+    r.fire('pointermove', pen(p3))
+    expect(r.store.getState().aimed).toEqual({ kind: 'point', id: 'p3' })
+    r.fire('pointermove', pen(r.at('p1')))
+    expect(r.store.getState().aimed).toBeNull()
+    r.fire('pointermove', pen(p3))
+    expect(r.store.getState().aimed).toEqual({ kind: 'point', id: 'p3' })
+    r.fire('pointercancel', pen(p3))
+    expect(r.store.getState().aimed).toBeNull()
+  })
+
+  it('a large box that lifts over a point still selects by the box (points are not taken)', () => {
+    const k = corners(r)
+    drag(r, k.outTL, r.at('p2'))
+    expect(selected(r).every((s) => s.startsWith('entity:'))).toBe(true)
+    expect(selected(r)).toContain('entity:e5')
+  })
+})
+
 describe('a box that is no longer allowed when the pen lifts', () => {
   it('a drawing tool chosen while the box is open: the lift takes the box away and selects nothing', () => {
     const k = corners(r)

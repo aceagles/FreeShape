@@ -7,8 +7,9 @@ import { selectedInstance } from './select'
 /**
  * The move gizmo of an Assembly instance (card I8.2): three axis arrows and three rotation rings, each a Drag handle, at
  * the middle of the instance's part (its origin can lie outside the part) and lined up with its own axes, as the desktop's triad is (freeshape/ui/gizmo.py). Dragging a
- * handle sends move_begin, then move_to for the latest position, then move_end. The dragged instance follows the pointer
- * at once (`LiveDrag`, F17); each move_to's reply brings the poses the mates solved. A fixed or hidden instance shows no gizmo.
+ * handle sends move_begin, then move_to for the latest position, then move_end. A dragged instance no mate holds follows
+ * the pointer at once (`LiveDrag`, F17); each move_to's reply brings the poses the mates solved, and an instance its mates
+ * hold is drawn only at those (FS-78, live.ts). A fixed or hidden instance shows no gizmo.
  *
  * This file holds the layout on screen, the hit test and the drag arithmetic, and the controller that the pointer module
  * hands the press to. Nothing here draws: `AssemblyViewport` draws the shape this reports.
@@ -408,7 +409,7 @@ export class GizmoController implements HandleHandler {
     if (!d || !this.sender) return
     const r = d.handle.at(p)
     this.last = { instance: d.instance, handle: d.handle.handle, value: r.value }
-    // the instance follows the pointer now; the server's solve, when it answers, says where the mates put everything
+    // an instance no mate holds follows the pointer now; the server's solve, when it answers, says where the mates put everything
     this.live?.motion(d.instance, r.T)
     this.sender.move(r.T)
     this.refresh()

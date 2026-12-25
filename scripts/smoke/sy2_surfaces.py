@@ -7,14 +7,14 @@ the built state is read. Every feature is made through the dialog the UI opens (
 handle_pick, commit_dialog); every check line carries a mode tag: [engine] ran in that window, [no window] is about
 files only.
 
-  1. An open three-segment line extruded as a surface: Parts list "Surfaces (1)" / "Surface 1", area 250, volume 0;
+  1. An open three-segment line extruded as a surface: Parts list "Surface 1" (no heading with one kind), area 250, volume 0;
      its mass properties show an area and no volume or mass; patterned three times, still surfaces.
   2. A line revolved and an arc swept as surfaces.
   3. Remove on a surface and an up-to end on a surface are refused, with their texts.
   4. An open L extruded thin (one solid, 840 mm3); a quarter arc extruded thin with Mid plane (the case I2.8 failed on);
      a shallow arc swept thin, Mid plane, along an arc-line-arc path (the fender); a wall thicker than the path's
      tightest bend is refused with its text.
-  5. A block and a surface: the Parts list shows Parts and Surfaces; STL leaves the surface out; STL of the surface alone
+  5. A block and a surface: the Parts list shows Solids and Surfaces; STL leaves the surface out; STL of the surface alone
      is refused; the surface picked as a part splits the block into two solids (volumes sum to the block's).
   6. A surface that stops half way is refused ("must pass completely through"), the block stays whole; picking one of
      its faces instead uses the extended face and splits it.
@@ -56,7 +56,7 @@ BEND = "The wall is thicker than the path's tightest bend allows"
 PASS_MSG = ("The surface must pass completely through the part - make it larger, or pick one of its faces "
             "to use the extended face")
 NO_REMOVE = "Remove and Intersect are not available for surfaces"
-UP_TO = "A surface extrude needs a Blind, Symmetric or Through all end"
+UP_TO = "A surface extrude needs a Blind, Symmetric, Through all or Up to end"
 NOTHING = "Nothing to export: surface bodies are not written"
 LENGTH = 10 * math.pi + 20                  # the arc-line-arc path: quarter arc of radius 10, a line of 20, an arc back
 # BREP hash of examples/bracket.fshape's one part, built from origin/master at c650fdf (the same on both OCP builds).
@@ -256,10 +256,10 @@ def surface_extrude_and_patterns(app, w):
     T.check(K.is_surface(p.shape) and not K.solids(p.shape), "the extrude is not a surface body")
     T.check(near(area(p.shape), 250.0), f"surface area {area(p.shape)}, wanted 250")
     T.check(K.volume(p.shape) == 0.0, f"surface volume {K.volume(p.shape)}")
-    T.check([r[1] for r in rows(w)] == ["Surfaces (1)", "Surface 1"], f"the Parts list shows {rows(w)}")
-    T.check(rows(w)[0][0] == "header", f"the Surfaces row is not a header: {rows(w)}")
-    say(ENGINE, "open three-segment line extruded as a surface: listed under Surfaces (1) as Surface 1, "
-                "area 250 mm2, volume 0")
+    # the Parts list is upstream's since the v3.4 merge (merge-notes dialogs.md): a heading for each kind of body
+    # ("Solids (n)", "Surfaces (n)"; rows of kind "group"), shown only when the list holds more than one kind
+    T.check(rows(w) == [("part", "Surface 1")], f"the Parts list shows {rows(w)}")
+    say(ENGINE, "open three-segment line extruded as a surface: listed as Surface 1, area 250 mm2, volume 0")
     surf = p.id
 
     # ---- mass properties show an area and no volume or mass
@@ -286,8 +286,8 @@ def surface_extrude_and_patterns(app, w):
     T.check(len(surfs) == 3 and len(doc.state.parts) == 3, f"the pattern left {[p.name for p in doc.state.parts.values()]}")
     xs = sorted(round(float(K.bbox(q.shape)[0][0]), 4) for q in surfs)
     T.check(xs == [0.0, 40.0, 80.0], f"pattern copies start at x = {xs}")
-    T.check(rows(w)[0] == ("header", "Surfaces (3)") and len(rows(w)) == 4, f"the Parts list shows {rows(w)}")
-    say(ENGINE, "linear pattern of a surface part: three surface parts, 40 mm apart, listed under Surfaces (3)")
+    T.check([r[0] for r in rows(w)] == ["part"] * 3, f"the Parts list shows {rows(w)}")
+    say(ENGINE, "linear pattern of a surface part: three surface parts, 40 mm apart, listed with no heading")
 
     # ---- only surfaces: nothing to export as a mesh
     stl = os.path.join(TMP, "only.stl")
@@ -319,7 +319,7 @@ def reopen_surface_studio(app, w, doc):
     after = hashes(back)
     T.check(after == before, f"reopened BREP hashes {after}, saved {before}")
     T.check(len(surfaces(back)) == 3, "the reopened parts are not all surfaces")
-    T.check(rows(w)[0] == ("header", "Surfaces (3)"), f"the reopened Parts list shows {rows(w)}")
+    T.check([r[0] for r in rows(w)] == ["part"] * 3, f"the reopened Parts list shows {rows(w)}")
     say(ENGINE, f"save, reopen, compare: {len(after)} surface parts with the same names and BREP hashes")
 
 
@@ -338,7 +338,7 @@ def example_hash(app, w):
     T.check(not w.doc.errors, w.doc.errors)
     (shown,), (built,) = w.doc.state.parts.values(), ex.state.parts.values()
     T.check(near(K.volume(shown.shape), K.volume(built.shape), 1e-9) and
-            [r[1] for r in rows(w)] == ["Parts (1)", "Bracket"], f"the window shows {rows(w)}, volume {K.volume(shown.shape)}")
+            rows(w) == [("part", "Bracket")], f"the window shows {rows(w)}, volume {K.volume(shown.shape)}")
     say(ENGINE, f"example bracket.fshape opened in the window: one part, volume {K.volume(shown.shape):.1f} mm3 as built")
 
 
@@ -368,8 +368,8 @@ def revolve_and_sweep(app, w):
     T.check([q.name for q in doc.state.parts.values()] == ["Surface 1", "Surface 2"], list(doc.state.parts))
     sw = list(doc.state.parts.values())[1]
     T.check(K.is_surface(sw.shape) and len(K.faces(sw.shape)) == 2, "the swept arc is not a two-face surface")
-    T.check(rows(w)[0] == ("header", "Surfaces (2)"), f"the Parts list shows {rows(w)}")
-    say(ENGINE, "arc swept along an L path as a surface: Surface 2, two faces, listed under Surfaces (2)")
+    T.check([r[0] for r in rows(w)] == ["part"] * 2, f"the Parts list shows {rows(w)}")
+    say(ENGINE, "arc swept along an L path as a surface: Surface 2, two faces, listed with Surface 1")
 
 
 def refusals(app, w):
@@ -388,11 +388,12 @@ def refusals(app, w):
     commit(w, dlg, f, error=NO_REMOVE, what="Remove with a surface")
     drop(w, f)
     say(ENGINE, f"Remove with a surface: dialog offers only New and Add; forced, refused with '{NO_REMOVE}'")
-    dlg, f = feature(w, "extrude", creation="surface", op="new", pick=pick_line(doc, sid), end="up_to_next", depth=10)
+    dlg, f = feature(w, "extrude", creation="surface", op="new", pick=pick_line(doc, sid), end="to_face", depth=10)
     commit(w, dlg, f, error=UP_TO, what="up-to end on a surface")
     drop(w, f)
     T.check(not doc.state.parts, f"a refused extrude left parts {list(doc.state.parts)}")
-    say(ENGINE, f"up-to end on a surface extrude: refused, naming the ends it allows ('{UP_TO}')")
+    say(ENGINE, f"the fork's To face end on a surface extrude: refused, naming the ends it allows ('{UP_TO}'); "
+                "upstream's up-to ends build a surface since the v3.4 merge (tests/test_extrude_surface.py)")
 
 
 def thin_features(app, w):
@@ -464,9 +465,9 @@ def block_and_surface(app, w):
                      end="symmetric", depth=30)
     commit(w, dlg, f, what="S-shaped surface")
     (surf,), (solid,) = surfaces(doc), solids(doc)
-    T.check([r[1] for r in rows(w)] == ["Parts (1)", "Part 1", "Surfaces (1)", "Surface 1"], f"the Parts list shows {rows(w)}")
-    T.check(rows(w)[0][0] == "header" and rows(w)[2][0] == "header", rows(w))
-    say(ENGINE, "a block and an S-shaped surface: the Parts list shows Parts (1) then Surfaces (1)")
+    T.check([r[1] for r in rows(w)] == ["Solids (1)", "Part 1", "Surfaces (1)", "Surface 1"], f"the Parts list shows {rows(w)}")
+    T.check(rows(w)[0][0] == "group" and rows(w)[2][0] == "group", rows(w))
+    say(ENGINE, "a block and an S-shaped surface: the Parts list shows Solids (1) then Surfaces (1)")
 
     # ---- STL leaves the surface out; STL of the surface alone is refused
     stl = os.path.join(TMP, "mixed.stl")
@@ -497,7 +498,7 @@ def block_and_surface(app, w):
     T.check(len(two) == 2 and not surfaces(doc), f"the split left {[p.name for p in doc.state.parts.values()]}")
     vols = sorted(K.volume(p.shape) for p in two)
     T.check(near(sum(vols), before, 1e-6) and vols[0] > 100.0, f"split volumes {vols}, block {before}")
-    T.check([r[1] for r in rows(w)][0] == "Parts (2)", f"the Parts list shows {rows(w)}")
+    T.check([r[0] for r in rows(w)] == ["part"] * 2, f"the Parts list shows {rows(w)}")
     say(ENGINE, f"block split by an S-shaped surface: two solids ({vols[0]:.0f} and {vols[1]:.0f} mm3, "
                 f"sum {sum(vols):.0f}), the surface used up")
 

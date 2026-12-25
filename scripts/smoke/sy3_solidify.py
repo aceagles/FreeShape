@@ -112,7 +112,7 @@ def feature_ok(doc, ftype):
 def part_rows(w):
     """The part rows of the Parts list (the "Parts (n)" and "Surfaces (n)" header rows skipped), as names."""
     lst = w.left.parts
-    return [lst.item(i).text() for i in range(lst.count()) if lst.item(i).data(ROLE_KIND) != "header"]
+    return [lst.item(i).text() for i in range(lst.count()) if lst.item(i).data(ROLE_KIND) not in ("header", "group")]
 
 
 def signature(doc, pid):

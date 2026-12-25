@@ -134,58 +134,82 @@ export class AssemblyLoader {
  * replaces the one waiting, which loses nothing: move_to is absolute against the placements move_begin remembered), and
  * move_end once the last move_to has been answered. A refusal is shown once and ends the stream of moves. Each move_to's
  * reply carries the placements its solve changed (F17), handed to the listener with the motion it answered.
+ *
+ * Each drag keeps its own state, and its edits go out after the drag before it has sent its move_end (FS-78): a handle
+ * pressed again before the last drag was answered used to lose that drag's last move and then be switched off by its end,
+ * so the new drag sent nothing.
  */
 export function makeDragSender(
   post: (edit: Record<string, unknown>) => Promise<unknown>,
   onError: (e: unknown) => void,
   disabled: boolean,
 ): DragSender {
-  let pending: number[][] | null = null
-  let pumping: Promise<void> | null = null
-  let started: Promise<boolean> = Promise.resolve(false)
-  let ok = false
+  interface Drag {
+    pending: number[][] | null
+    ok: boolean
+    pumping: Promise<void> | null
+    started: Promise<boolean>
+  }
+  let current: Drag | null = null
+  /** The end of the drag before, while its edits are still being answered: the next drag's move_begin waits for it. */
+  let ending: Promise<void> | null = null
   let listener: SolvedListener | null = null
-  const solved = (reply: unknown, T: number[][]): void => {
+  const solved = (d: Drag, reply: unknown, T: number[][]): void => {
     const placements = (reply as { placements?: unknown } | null)?.placements
-    if (placements && typeof placements === 'object') listener?.(placements as Record<string, number[][]>, T)
+    if (placements && typeof placements === 'object') listener?.(placements as Record<string, number[][]>, T, d === current)
   }
-  const fail = (e: unknown): void => {
-    if (ok) onError(e)
-    ok = false
+  const fail = (d: Drag, e: unknown): void => {
+    if (d.ok) onError(e)
+    d.ok = false
   }
-  const pump = (): Promise<void> => {
-    pumping ??= (async () => {
+  const pump = (d: Drag): Promise<void> => {
+    d.pumping ??= (async () => {
       try {
-        while (pending && ok) {
-          const T = pending
-          pending = null
-          await post({ op: 'move_to', T }).then((r) => solved(r, T), fail)
+        while (d.pending && d.ok) {
+          const T = d.pending
+          d.pending = null
+          await post({ op: 'move_to', T }).then(
+            (r) => solved(d, r, T),
+            (e) => fail(d, e),
+          )
         }
       } finally {
-        pumping = null
+        d.pumping = null
       }
     })()
-    return pumping
+    return d.pumping
   }
   return {
     disabled,
     begin(instance) {
-      pending = null
-      ok = true
-      started = post({ op: 'move_begin', instance }).then(
+      const d: Drag = { pending: null, ok: true, pumping: null, started: Promise.resolve(false) }
+      const send = (): Promise<unknown> => post({ op: 'move_begin', instance })
+      d.started = (ending ? ending.then(send) : send()).then(
         () => true,
-        (e) => (fail(e), false),
+        (e) => (fail(d, e), false),
       )
+      current = d
     },
     move(T) {
-      pending = T
-      void started.then((s) => (s ? pump() : undefined))
+      const d = current
+      if (!d) return
+      d.pending = T
+      void d.started.then((s) => (s ? pump(d) : undefined))
     },
-    async end() {
-      const began = await started
-      await pump()
-      if (began) await post({ op: 'move_end' }).catch(() => {})
-      ok = false
+    end() {
+      const d = current
+      if (!d) return Promise.resolve()
+      const ended = (async () => {
+        const began = await d.started
+        await pump(d)
+        if (began) await post({ op: 'move_end' }).catch(() => {})
+        d.ok = false
+      })()
+      ending = ended
+      void ended.then(() => {
+        if (ending === ended) ending = null
+      })
+      return ended
     },
     listen(onSolved) {
       listener = onSolved

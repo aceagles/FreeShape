@@ -185,7 +185,7 @@ export class AssemblyController implements NavHost {
   setDragSender(sender: DragSender | null): void {
     this.sender?.listen(null)
     this.sender = sender
-    sender?.listen((placements, T) => this.solvedStep(placements, T))
+    sender?.listen((placements, T, current) => this.solvedStep(placements, T, current))
     this.gizmo.setSender(sender)
   }
 
@@ -210,9 +210,9 @@ export class AssemblyController implements NavHost {
   }
 
   /** A move_to answered: the instances its solve moved go where it put them; a dragged one no mate holds keeps following the pointer. */
-  private solvedStep(placements: Record<string, number[][]>, T: number[][]): void {
+  private solvedStep(placements: Record<string, number[][]>, T: number[][], current: boolean): void {
     if (this.disposed || !this.poses.active) return
-    this.poses.answer(placements, T)
+    this.poses.answer(placements, T, current)
     this.placeOverrides()
   }
 

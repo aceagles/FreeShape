@@ -77,8 +77,11 @@ export interface GizmoShape {
   active: HandleRef | null
 }
 
-/** The placements a move_to changed, as its reply carries them (F17), and the motion `T` that move_to sent. */
-export type SolvedListener = (placements: Record<string, number[][]>, T: number[][]) => void
+/**
+ * The placements a move_to changed, as its reply carries them (F17), and the motion `T` that move_to sent. `current`: the
+ * move_to belongs to the drag begun last; false for a late answer to the drag before it (FS-78).
+ */
+export type SolvedListener = (placements: Record<string, number[][]>, T: number[][], current: boolean) => void
 
 /** What sends a drag to the server: `AssemblyEdits.drag`. `move` keeps only the newest transform while one is in flight. */
 export interface DragSender {
@@ -319,6 +322,8 @@ export class GizmoController implements HandleHandler {
   private outputs: AssemblyOutputs | null = null
   private sender: DragSender | null = null
   private drag: { handle: HandleDrag; instance: string } | null = null
+  /** Counts the drags begun: the end of one says `done` only when no drag began after it (FS-78). */
+  private begun = 0
   private last: { instance: string; handle: HandleRef; value: number } | null = null
   private shown: GizmoShape | null = null
   private key = ''
@@ -398,6 +403,7 @@ export class GizmoController implements HandleHandler {
     const ref = hitHandle(s, p, pointer)
     if (!ref) return false
     this.drag = { handle: new HandleDrag(this.view, this.poseT(inst), this.anchor(inst), ref, p), instance: inst.id }
+    this.begun++
     this.live?.begin(inst.id)
     this.sender.begin(inst.id)
     this.refresh()
@@ -427,7 +433,11 @@ export class GizmoController implements HandleHandler {
   private finish(): void {
     if (!this.drag || !this.sender) return
     this.drag = null
-    void this.sender.end().finally(() => this.live?.done())
+    const mine = this.begun
+    // a handle pressed again before this drag is answered: that drag is the view's now, and its own end says done
+    void this.sender.end().finally(() => {
+      if (mine === this.begun) this.live?.done()
+    })
     this.refresh()
   }
 
@@ -440,11 +450,14 @@ export class GizmoController implements HandleHandler {
     const axis = pose.axes[last.handle.axis]
     const diff = total - last.value
     const T = last.handle.kind === 'move' ? translationMotion(axis, diff) : rotationMotion(axis, (diff * Math.PI) / 180, pose.o)
+    const mine = ++this.begun
     this.live?.begin(inst.id)
     this.live?.motion(inst.id, T)
     this.sender.begin(inst.id)
     this.sender.move(T)
-    await this.sender.end().finally(() => this.live?.done())
+    await this.sender.end().finally(() => {
+      if (mine === this.begun) this.live?.done()
+    })
     this.last = { ...last, value: total }
     this.refresh()
   }

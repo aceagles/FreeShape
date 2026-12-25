@@ -29,6 +29,10 @@ instances, a mate's values, a relation's phase) are put back too:
 * a changed key path inside an item (an instance's T, a mate's offset): {"op": "set_value", "item": <id>,
   "key": [..], "value": <old>, "expect": <new>}; a key one side lacks: {"op": "replace_item", "list",
   "item": <the whole old item>, "expect_hash": item_hash(<the new item>)};
+* an instance whose `source` changed (set_standard_params: a Standard part's params): one replace_item with the
+  whole old instance, after every other change. A raw restore edit re-reads the parts, which re-derives what the
+  data holds from the source (the instance's part_name, a named connector frame in a mate), so a set_value per key
+  would find its `expect` gone after the first; the last re-read, with the old source back, leaves them as before;
 * a changed key of the tab itself: {"op": "set_value", "item": None, "key": [<key>], "value", "expect"};
 * an item moved in its list: removed and added again at its old index.
 
@@ -174,6 +178,11 @@ RULES = {
         "insert": "remove_items of the inserted instances, expect_hashes of each",
         "insert_step": "remove_items of the inserted instances, expect_hashes of each (the held STEP blob stays)",
         "add_origin_connector": "remove_items of the added connector",
+        "insert_standard": "remove_items of the fastened Mates it made, then of the inserted instances (one per hole, "
+                           "or `quantity` free ones), expect_hashes of each; set_value of what the solve moved",
+        "set_standard_params": "replace_item of each changed instance with the whole old one (old params and part "
+                               "name), expect_hash of the new one, last; set_value of what the solve moved and of "
+                               "each Mate's connector frame that followed the params",
         "rename": "set_value [name] of the instance or mate with the old name",
         "delete_instances": "add_item of each whole old instance at its old index, and of the mates, connectors, "
                             "groups and patterns it took with it; set_value of what else changed",
@@ -183,6 +192,12 @@ RULES = {
         "move_begin": _NO_CHANGE,
         "move_to": "set_value [T] of each instance the drag moved, value <old>, expect <new>",
         "move_end": _NO_CHANGE,
+        "add_relation": "remove_items of the added relation, expect_hashes of it",
+        "replace_relation": "set_value of each changed key of the relation (its phase too), or replace_item with "
+                            "the whole old relation when a key is new or gone",
+        "set_relation_suppressed": "set_value [suppressed] of the relation with the old value, and [phase] when "
+                                   "unsuppressing recaptured it",
+        "delete_relation": "add_item of the whole old relation (its id, suppressed flag and phase) at its old index",
         "add_mate": "remove_items of the added mate; set_value of what the solve moved",
         "replace_mate": "set_value of each changed key of the mate, or replace_item with the whole old mate when "
                         "a key is new or gone; set_value of what the solve moved",
@@ -228,7 +243,7 @@ def _root(data, key):
 
 
 def _assembly_inverse(before, after):
-    removes, changes, adds = [], [], []
+    removes, changes, adds, resourced = [], [], [], []
     for key in _ROOT_KEYS:
         o, n = _root(before, key), _root(after, key)
         if not _same_json(o, n):
@@ -244,13 +259,20 @@ def _assembly_inverse(before, after):
             removes.append({"op": "remove_items", "list": lst, "ids": [x["id"] for x in gone],
                             "expect_hashes": {x["id"]: item_hash(x) for x in gone}})
         for x in new_list:
-            if x["id"] in kept:
-                changes += _item_inverse(lst, old[x["id"]], x)
+            if x["id"] not in kept:
+                continue
+            o = old[x["id"]]
+            if lst == "instances" and not _same_json(o.get("source"), x.get("source")):
+                resourced.append({"op": "replace_item", "list": lst, "item": copy.deepcopy(o),
+                                  "expect_hash": item_hash(x)})
+            else:
+                changes += _item_inverse(lst, o, x)
         adds += [{"op": "add_item", "list": lst, "item": copy.deepcopy(x), "index": i}
                  for i, x in enumerate(old_list) if x["id"] not in kept]          # removed or moved
     # what refers to an item goes before it, and comes back after it
     removes.sort(key=lambda op: -ITEM_LISTS.index(op["list"]))
-    return removes + adds + changes
+    # an instance with its old source goes back last: the re-read after it re-derives what follows the source
+    return removes + adds + changes + resourced
 
 
 def _item_inverse(lst, o, n):

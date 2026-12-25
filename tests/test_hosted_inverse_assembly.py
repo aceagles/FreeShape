@@ -20,14 +20,18 @@ from freeshape.hosted import inverse as INV
 from freeshape.hosted.inverse import RULES, inverse_ops, item_hash, missing_rules
 
 sys.path.insert(0, os.path.dirname(__file__))
+from scripts.smoke import mates_common as MC  # noqa: E402
 from test_hosted_microversions import env  # noqa: E402,F401 -- a fixture
+from test_standard_ops import SCREW, Project, _picks  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HINGE = os.path.join(ROOT, "examples", "documents", "hinge")
 ASM, VARS = "T2", "T9"
 EYE = [[1.0, 0, 0, 0], [0, 1.0, 0, 0], [0, 0, 1.0, 0], [0, 0, 0, 1.0]]
 SHIFT = [[1.0, 0, 0, 5.0], [0, 1.0, 0, 0], [0, 0, 1.0, 0], [0, 0, 0, 1.0]]
-ID_OPS = {"insert", "insert_step", "add_origin_connector"}      # take a fresh id: `id_counter` is not put back (I6.1)
+M5X16 = {"size": "M5", "length": 16}
+# take a fresh id: `id_counter` is not put back (I6.1)
+ID_OPS = {"insert", "insert_step", "add_origin_connector", "insert_standard"}
 NO_CHANGE = {"move_begin", "move_end", "save", "refresh"}       # leave the hinge's data as it was: no inverse
 
 
@@ -93,8 +97,24 @@ def _save(eng, tmp_path):
     return {"op": "save", "path": str(tmp_path / "Hinge" / "hinge.fasm")}
 
 
+def _standard_ids(eng, tab=ASM):
+    return [i["id"] for i in _data(eng, tab)["instances"] if i["source"].get("kind") == "standard"]
+
+
+def _longer_screws(eng, tmp_path):
+    return {"op": "set_standard_params", "ids": _standard_ids(eng), "params": {"length": 25}}
+
+
+def _relation(rid, a, b, rtype="gear", dof="rz", **kw):
+    return {"id": rid, "type": rtype, "name": f"Relation {rid}", "a": {"mate": a, "dof": dof},
+            "b": {"mate": b, "dof": dof}, "ratio": 1.0, "reverse": False, "suppressed": False, **kw}
+
+
 RENAME = {"op": "rename", "id": "I2", "name": "Lid"}
-ASSEMBLY_CASES = [   # (op, setup edits, the edit or a function (engine, tmp_path) giving it)
+FREE_SCREWS = {"op": "insert_standard", "type": SCREW, "params": M5X16, "quantity": 2}
+GEAR = {"op": "add_relation", "relation": _relation("R20", "M5", "M9")}     # M9: the second revolute _new_mate adds
+GEARED = [_new_mate, GEAR]
+ASSEMBLY_CASES = [   # (op, setup edits, the edit; an edit may be a function (engine, tmp_path) giving it)
     ("move_instance", [], {"op": "move_instance", "instance": "I2", "T": SHIFT}),
     ("set_hidden", [], {"op": "set_hidden", "instance": "I3", "value": True}),
     ("set_fixed", [], {"op": "set_fixed", "instance": "I2", "value": True}),
@@ -102,6 +122,8 @@ ASSEMBLY_CASES = [   # (op, setup edits, the edit or a function (engine, tmp_pat
     ("insert", [], {"op": "insert", "tab": "T1", "part": "F4/1"}),
     ("insert_step", [], lambda eng, tmp: {"op": "insert_step", "data": _step_data(tmp), "filename": "box.step"}),
     ("add_origin_connector", [], {"op": "add_origin_connector", "instance": "I2"}),
+    ("insert_standard", [], FREE_SCREWS),
+    ("set_standard_params", [FREE_SCREWS], _longer_screws),
     ("rename", [], RENAME),
     ("delete_instances", [], {"op": "delete_instances", "ids": ["I3"]}),
     ("delete_mates", [], {"op": "delete_mates", "ids": ["M4"]}),
@@ -110,6 +132,11 @@ ASSEMBLY_CASES = [   # (op, setup edits, the edit or a function (engine, tmp_pat
     ("move_begin", [], {"op": "move_begin", "instance": "I2"}),
     ("move_to", [{"op": "move_begin", "instance": "I2"}], {"op": "move_to", "T": SHIFT}),
     ("move_end", [{"op": "move_begin", "instance": "I2"}, {"op": "move_to", "T": SHIFT}], {"op": "move_end"}),
+    ("add_relation", [_new_mate], GEAR),
+    ("replace_relation", GEARED, {"op": "replace_relation", "relation": _relation("R20", "M5", "M9", ratio=3.0,
+                                                                                  reverse=True)}),
+    ("set_relation_suppressed", GEARED, {"op": "set_relation_suppressed", "relation": "R20", "value": True}),
+    ("delete_relation", GEARED, {"op": "delete_relation", "relation": "R20"}),
     ("add_mate", [], _new_mate),
     ("replace_mate", [], _edited_mate),
     ("undo", [RENAME], {"op": "undo"}),
@@ -131,7 +158,7 @@ def test_every_assembly_and_variables_op_has_a_case():
 def test_the_inverse_puts_the_assembly_back(op, setup, edit, tmp_path):
     eng = _hinge(tmp_path)
     for e in setup:
-        eng.submit_edit(ASM, e)
+        eng.submit_edit(ASM, e(eng, tmp_path) if callable(e) else e)
     before = _data(eng)
     eng.submit_edit(ASM, edit(eng, tmp_path) if callable(edit) else edit)
     after = _data(eng)
@@ -186,6 +213,121 @@ def test_an_inverse_whose_target_changed_since_is_refused(tmp_path):
     eng.submit_edit(ASM, {"op": "rename", "id": after["instances"][-1]["id"], "name": "Other"})
     with pytest.raises(EngineError, match="changed since"):
         eng.submit_edit(ASM, rm)
+
+
+# =========================================================================== Standard parts and relations
+
+def _undo(eng, tab, before, after):
+    """Apply inverse_ops(before, after) to `tab` as stored (through JSON). Returns (the inverse, the tab data then)."""
+    inv = inverse_ops(before, after, "assembly")
+    for o in json.loads(json.dumps(inv)):
+        eng.submit_edit(tab, o)
+    return inv, _data(eng, tab)
+
+
+def _plate(tmp_path):
+    """test_standard_ops's Document: a plate with two M5 clearance holes, fixed in an Assembly. Returns (engine, the
+    Assembly tab, a hole-rim pick per hole)."""
+    eng = InProcessEngine(meshes=False)
+    _, asm = Project(tmp_path).open(eng)
+    return eng, asm, _picks(eng, asm)[1]
+
+
+def test_a_standard_part_on_each_hole_goes_with_its_mate(tmp_path):
+    eng, asm, picks = _plate(tmp_path)
+    before = _data(eng, asm)
+    eng.submit_edit(asm, {"op": "insert_standard", "type": SCREW, "params": M5X16, "picks": picks})
+    after = _data(eng, asm)
+    screws, mates = after["instances"][1:], after["mates"]
+    assert len(screws) == len(mates) == 2 and not before["mates"]
+    assert {m["b"]["inst"] for m in mates} == {i["id"] for i in screws}
+    inv, restored = _undo(eng, asm, before, after)
+    assert inv == [          # each Mate before the instance it holds
+        {"op": "remove_items", "list": "mates", "ids": [m["id"] for m in mates],
+         "expect_hashes": {m["id"]: item_hash(m) for m in mates}},
+        {"op": "remove_items", "list": "instances", "ids": [i["id"] for i in screws],
+         "expect_hashes": {i["id"]: item_hash(i) for i in screws}}]
+    assert restored.pop("id_counter") > before.get("id_counter", 0)
+    assert restored == before
+    # the other way: deleting a seated screw takes its Mate, and the inverse brings both back where they were
+    eng.submit_edit(asm, {"op": "insert_standard", "type": SCREW, "params": M5X16, "picks": picks})
+    before = _data(eng, asm)
+    eng.submit_edit(asm, {"op": "delete_instances", "ids": [before["instances"][1]["id"]]})
+    inv, restored = _undo(eng, asm, before, _data(eng, asm))
+    assert [(o["op"], o["list"], o["item"]["id"], o["index"]) for o in inv] == [
+        ("add_item", "instances", before["instances"][1]["id"], 1), ("add_item", "mates", before["mates"][0]["id"], 0)]
+    assert restored == before
+
+
+def test_changed_standard_params_go_back_as_the_whole_old_instance(tmp_path):
+    """A screw seated by its tip: a longer screw changes its params, its part name, the Mate's connector frame (the
+    tip is at -length) and where the solve leaves it. The re-read after each restore edit re-derives the name and the
+    frame from the params, so the instances go back whole and last."""
+    eng, asm, picks = _plate(tmp_path)
+    eng.submit_edit(asm, {"op": "insert_standard", "type": SCREW, "params": M5X16, "picks": picks})
+    mate = copy.deepcopy(_data(eng, asm)["mates"][0])
+    mate["b"] = {"inst": mate["b"]["inst"], "kind": "named", "name": "tip",
+                 "frame": {"o": [0.0, 0.0, -16.0], "z": [0.0, 0.0, -1.0], "x": [1.0, 0.0, 0.0], "what": "tip"}}
+    eng.submit_edit(asm, {"op": "replace_mate", "mate": mate})
+    before = _data(eng, asm)
+    ids = _standard_ids(eng, asm)
+    eng.submit_edit(asm, {"op": "set_standard_params", "ids": ids, "params": {"length": 25}})
+    after = _data(eng, asm)
+    old, new = ({i["id"]: i for i in d["instances"]} for d in (before, after))
+    assert [new[i]["source"]["params"]["length"] for i in ids] == [25, 25]
+    assert new[ids[0]]["part_name"] != old[ids[0]]["part_name"]
+    assert after["mates"][0]["b"]["frame"]["o"] == [0.0, 0.0, -25.0] != before["mates"][0]["b"]["frame"]["o"]
+    assert new[ids[0]]["T"] != old[ids[0]]["T"]                        # the solve moved the tip-seated screw
+    inv, restored = _undo(eng, asm, before, after)
+    assert inv[-2:] == [{"op": "replace_item", "list": "instances", "item": old[i], "expect_hash": item_hash(new[i])}
+                        for i in ids]
+    assert all(o["op"] == "set_value" and o["item"] not in ids for o in inv[:-2]) and inv[:-2]
+    assert restored == before
+    # refused when the instance has changed since
+    eng.submit_edit(asm, {"op": "set_standard_params", "ids": ids[:1], "params": {"length": 25}})
+    (op,) = inverse_ops(before, _data(eng, asm), "assembly")[-1:]
+    eng.submit_edit(asm, {"op": "rename", "id": ids[0], "name": "Long screw"})
+    with pytest.raises(EngineError, match="changed since"):
+        eng.submit_edit(asm, op)
+
+
+def test_a_relation_comes_back_with_its_id_place_and_suppressed_flag(tmp_path):
+    """Three relations on test_relation_ops's kind of scene (two revolutes, two sliders), the middle one suppressed."""
+    a, mates = MC.mated_blocks("revolute", "revolute", "slider", "slider")
+    path = str(tmp_path / "rel.fasm")
+    a.save(path)
+    r1, r2, s1, s2 = (m["id"] for m in mates)
+    eng = InProcessEngine(meshes=False)
+    tab = eng.open_tab(path)
+    for r in (_relation("R1", r1, r2, ratio=2.0), _relation("R2", s1, s2, "linear", "tz", suppressed=True),
+              _relation("R3", r2, r1)):
+        eng.submit_edit(tab, {"op": "add_relation", "relation": r})
+    before = _data(eng, tab)
+    assert [(r["id"], r["suppressed"]) for r in before["relations"]] == [("R1", False), ("R2", True), ("R3", False)]
+
+    def undone(edit):
+        eng.submit_edit(tab, edit)
+        after = _data(eng, tab)
+        assert after != before
+        inv, restored = _undo(eng, tab, before, after)
+        assert restored == before
+        return inv
+
+    assert undone({"op": "delete_relation", "relation": "R2"}) == [
+        {"op": "add_item", "list": "relations", "item": before["relations"][1], "index": 1}]
+    assert undone({"op": "set_relation_suppressed", "relation": "R1", "value": True}) == [
+        {"op": "set_value", "item": "R1", "key": ["suppressed"], "value": False, "expect": True}]
+    assert undone({"op": "set_relation_suppressed", "relation": "R2", "value": False})[0] == {
+        "op": "set_value", "item": "R2", "key": ["suppressed"], "value": True, "expect": False}
+    assert undone({"op": "replace_relation", "relation": _relation("R1", r1, r2, ratio=3.0, reverse=True)}) == [
+        {"op": "set_value", "item": "R1", "key": ["ratio"], "value": 2.0, "expect": 3.0},
+        {"op": "set_value", "item": "R1", "key": ["reverse"], "value": False, "expect": True}]
+    eng.submit_edit(tab, {"op": "add_relation", "relation": _relation("R4", s2, s1, "linear", "tz")})
+    after = _data(eng, tab)
+    inv, restored = _undo(eng, tab, before, after)
+    assert inv == [{"op": "remove_items", "list": "relations", "ids": ["R4"],
+                    "expect_hashes": {"R4": item_hash(after["relations"][-1])}}]
+    assert restored == before
 
 
 # =========================================================================== Variable Studio

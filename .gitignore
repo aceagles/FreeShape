@@ -10,3 +10,5 @@ web/playwright-report/
 web/shots/out/
 web/shots/desktop/
 freeshape/static/app/
+deploy/.env
+deploy/hosted.toml

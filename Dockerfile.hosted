@@ -1,0 +1,89 @@
+# The Hosted Mode image: `python -m freeshape serve --hosted` with no Qt (ADR 0018, 0020).
+#
+#   docker build -f Dockerfile.hosted -t freeshape-hosted .
+#
+# PySide6 is a declared dependency of the package, so the package is installed with --no-deps and the rest is pinned
+# below (the same pins as Dockerfile.harness, less PySide6 and the test tools). `serve` never imports Qt (ADR 0010).
+# The pins match Dockerfile.harness; when one changes there, change it here.
+#
+# Stage 1 builds the browser client into freeshape/static/app, which is not in git.
+FROM node:22-bookworm-slim AS web
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/ ./
+RUN mkdir -p /src/freeshape/static && npm run build
+
+# Stage 2: Python and OCP.
+FROM python:3.12-slim-bookworm
+
+# What OCP and vtk load at import: GL, GLU, fontconfig, glib. Fonts: OCCT draws sketch text from the system fonts.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      fonts-dejavu-core \
+      libfontconfig1 \
+      libgl1 \
+      libglib2.0-0 \
+      libglu1-mesa \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG OCP_VERSION=8.0.1.1.0
+RUN printf '%s\n' \
+      'aiohappyeyeballs==2.7.1' \
+      'aiohttp==3.14.5' \
+      'aiosignal==1.4.0' \
+      'attrs==26.1.0' \
+      'boto3==1.45.8' \
+      'botocore==1.45.8' \
+      'cffi==2.1.1' \
+      'charset-normalizer==3.5.3' \
+      'contourpy==1.4.0' \
+      'cryptography==51.0.1' \
+      'cycler==0.12.1' \
+      'ezdxf==1.4.5' \
+      'fonttools==4.68.0' \
+      'frozenlist==1.8.0' \
+      'idna==3.20' \
+      'jmespath==1.1.0' \
+      'kiwisolver==1.5.1' \
+      'matplotlib==3.11.2' \
+      'multidict==7.2.1' \
+      'numpy==2.5.4' \
+      'packaging==26.3' \
+      'pillow==13.0.0' \
+      'propcache==0.5.4' \
+      'psycopg==3.3.11' \
+      'psycopg-binary==3.3.11' \
+      'pycparser==3.12' \
+      'pyjwt==2.15.1' \
+      'pyopengl==3.1.10' \
+      'pyparsing==3.3.3' \
+      'python-dateutil==4.0.0' \
+      'reportlab==5.2.0' \
+      's3transfer==0.19.5' \
+      'typing-extensions==4.16.0' \
+      'tzdata==2026.6' \
+      'urllib3==2.8.1' \
+      'vtk==9.6.2' \
+      'yarl==1.25.1' \
+      > /tmp/requirements.txt \
+    && pip install --no-cache-dir -r /tmp/requirements.txt \
+         "cadquery-ocp==${OCP_VERSION}" "cadquery-ocp-proxy==${OCP_VERSION}" \
+    && rm /tmp/requirements.txt
+
+RUN useradd --system --uid 1000 --create-home --home-dir /home/freeshape freeshape \
+    && mkdir -p /var/lib/freeshape && chown freeshape /var/lib/freeshape
+
+WORKDIR /app
+COPY pyproject.toml README.md LICENSE ./
+COPY freeshape/ freeshape/
+COPY --from=web /src/freeshape/static/app freeshape/static/app
+RUN pip install --no-cache-dir --no-deps .
+
+USER freeshape
+ENV HOME=/home/freeshape PYTHONUNBUFFERED=1
+VOLUME /var/lib/freeshape
+
+# `serve --hosted` applies the pending database migrations before it listens (freeshape/hosted/db.py), so this
+# one process is "migrate, then serve". It binds 127.0.0.1 only (ADR 0020); the proxies share its network namespace.
+# deploy/compose.yml passes --db, --blobs, --hosted-config and --data-dir.
+ENTRYPOINT ["python", "-m", "freeshape", "serve", "--hosted", "--port", "8765"]

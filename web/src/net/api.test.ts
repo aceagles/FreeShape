@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { stubFetch } from '../test/fakes'
-import { ApiError, addTab, deleteTab, fetchOutputsBytes, openDocument, postEdit, postThumbnail, renameTab, saveDocument, thumbnailUrl } from './api'
+import { ApiError, addTab, closeDocument, deleteTab, fetchOutputsBytes, openDocument, postEdit, postThumbnail, renameTab, saveDocument, thumbnailUrl } from './api'
 import { fetchStudio } from '../viewport/StudioViewport'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -77,4 +77,12 @@ it('posts a picture as a PNG to the Document, and a refusal is an ApiError (FS-7
   await postThumbnail('doc-1', new Blob(['png']))
   expect(calls.map((c) => `${c.method} ${c.url} ${c.headers['Content-Type']}`)).toEqual(['POST /documents/doc-1/thumbnail image/png'])
   await expect(postThumbnail('doc-2', new Blob(['png']))).rejects.toMatchObject({ status: 413 })
+})
+
+it('sends the client id when closing a Document, with discard in the body only when asked', async () => {
+  const calls = stubFetch(() => ({ json: { closed: false, open_for_others: true } }))
+  expect(await closeDocument('doc-1', 'abcdefgh')).toEqual({ closed: false, open_for_others: true })
+  await closeDocument('doc-1', 'abcdefgh', true)
+  expect(calls[0]).toMatchObject({ method: 'POST', url: '/documents/doc-1/close', body: {}, headers: { 'X-Client-Id': 'abcdefgh' } })
+  expect(calls[1]).toMatchObject({ body: { discard: true }, headers: { 'X-Client-Id': 'abcdefgh' } })
 })

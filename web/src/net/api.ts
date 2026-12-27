@@ -145,8 +145,11 @@ export async function postThumbnail(doc: string, png: Blob): Promise<void> {
 export const createDocument = (name: string) => json<{ id: string; name: string }>('POST', '/documents', { body: { name } })
 export const openDocument = (doc: string) => json<DocumentReply>('POST', `${docPath(doc)}/open`, { body: {} })
 /** Close a Document. Unsaved changes are kept as an autosave, or removed with `discard` (the user chose Discard). */
-export const closeDocument = (doc: string, discard = false) =>
-  json<{ closed: boolean }>('POST', `${docPath(doc)}/close`, { body: discard ? { discard: true } : {} })
+export const closeDocument = (doc: string, client: string, discard = false) =>
+  json<{ closed: boolean; open_for_others?: boolean }>('POST', `${docPath(doc)}/close`, {
+    body: discard ? { discard: true } : {},
+    headers: { 'X-Client-Id': client },
+  })
 export const recoverDocument = (doc: string) => json<RecoverReply>('POST', `${docPath(doc)}/recover`, { body: {} })
 export const discardAutosave = (doc: string) => json<{ discarded: number }>('POST', `${docPath(doc)}/discard-autosave`, { body: {} })
 export const takeOver = (doc: string) => json<{ read_only: boolean; holder: Holder | null }>('POST', `${docPath(doc)}/take-over`, { body: {} })

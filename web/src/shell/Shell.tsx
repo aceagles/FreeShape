@@ -760,7 +760,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
     // pictures were kept gets its first one here). Taken now, while the view is still up; home waits a moment for it to arrive.
     const pictured = dirty ? null : sendPicture()
     try {
-      await closeDocument(documentId, discard)
+      await closeDocument(documentId, client, discard)
     } catch (e) {
       if (!(e instanceof ApiError && (e.status === 409 || e.status === 404))) {
         fail('Could not close the Document', e)

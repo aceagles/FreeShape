@@ -159,7 +159,7 @@ export function Home({
   const closeOtherAndOpen = async (blocker: { id: string; name: string }, wanted: { id: string; name: string }) => {
     setModal(null)
     try {
-      await closeDocument(blocker.id)
+      await closeDocument(blocker.id, client)
     } catch (e) {
       setModal({ kind: 'message', title: `Could not close "${blocker.name}"`, text: e instanceof Error ? e.message : 'Something went wrong.' })
       return

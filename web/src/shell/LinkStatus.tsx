@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { isForeignKey } from '../input/foreign'
 import type { ConnectionStore } from '../net/connection'
 import { ConnectionPanel } from '../net/react'
 import { statusLabel, useLinkStatus } from './status'
@@ -27,7 +28,7 @@ export function useDebugPanel(): { open: boolean; toggle: () => void } {
   const [open, setOpen] = useState(false)
   useEffect(() => {
     if (!open) return
-    const on = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
+    const on = (e: KeyboardEvent) => e.key === 'Escape' && !isForeignKey(e) && setOpen(false)
     window.addEventListener('keydown', on)
     return () => window.removeEventListener('keydown', on)
   }, [open])

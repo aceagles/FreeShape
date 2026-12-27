@@ -5,7 +5,7 @@ import { useConnection, useRefetchOnRevision } from '../net/react'
 import { explainError, explainLoadError } from '../shell/errors'
 import { decodeOutputs, isAssembly } from '../wire'
 import type { AssemblyOutputs } from '../wire'
-import type { DragSender, SolvedListener } from './gizmo'
+import type { DragSender, PointGoal, SolvedListener, TypedAmount } from './gizmo'
 
 /** Fetch and decode an Assembly's outputs from `/documents/<document>/tabs/<tab>/outputs`; null when the tab is not an Assembly. */
 export async function fetchAssembly(document: string, tab: string, signal?: AbortSignal): Promise<AssemblyOutputs | null> {
@@ -130,62 +130,119 @@ export class AssemblyLoader {
 }
 
 /**
- * Sends a drag as move_begin, then move_to for the newest transform only (a sample that arrives while one is in flight
- * replaces the one waiting, which loses nothing: move_to is absolute against the placements move_begin remembered), and
- * move_end once the last move_to has been answered. A refusal is shown once and ends the stream of moves. Each move_to's
- * reply carries the placements its solve changed (F17), handed to the listener with the motion it answered.
+ * Sends a drag as move_begin carrying its first transform (nothing is sent for a press that never moves), then move_to
+ * for the newest transform only (a sample that arrives while one is in flight replaces the one waiting, which loses
+ * nothing: move_to is absolute against the placements move_begin remembered), and move_end once the last move has been
+ * answered; move_end's reply carries where the drag ended. A refusal is shown once and ends the stream of moves. Each move's reply carries the placements its solve
+ * changed (F17), handed to the listener with the motion it answered.
+ *
+ * Each drag keeps its own state, and its edits go out after the drag before it has sent its move_end (FS-78): a handle
+ * pressed again before the last drag was answered used to lose that drag's last move and then be switched off by its end,
+ * so the new drag sent nothing.
  */
 export function makeDragSender(
   post: (edit: Record<string, unknown>) => Promise<unknown>,
   onError: (e: unknown) => void,
   disabled: boolean,
 ): DragSender {
-  let pending: number[][] | null = null
-  let pumping: Promise<void> | null = null
-  let started: Promise<boolean> = Promise.resolve(false)
-  let ok = false
+  interface Drag {
+    instance: string
+    pending: { T: number[][]; amount?: TypedAmount; point?: PointGoal } | null
+    /** How much of the last move's typed amount the server said was done. */
+    travel: number | null
+    /** The motion of the last move sent, for the placements move_end's reply brings. */
+    sent: number[][] | null
+    ok: boolean
+    pumping: Promise<void> | null
+    /** move_begin is answered: the server has this drag open. */
+    begun: boolean
+    /** The end of the drag before, still being answered when this one was pressed: its move_begin waits for it. */
+    after: Promise<void> | null
+  }
+  let current: Drag | null = null
+  let ending: Promise<void> | null = null
   let listener: SolvedListener | null = null
-  const solved = (reply: unknown, T: number[][]): void => {
+  const solved = (d: Drag, reply: unknown, T: number[][]): void => {
     const placements = (reply as { placements?: unknown } | null)?.placements
-    if (placements && typeof placements === 'object') listener?.(placements as Record<string, number[][]>, T)
+    if (placements && typeof placements === 'object') listener?.(placements as Record<string, number[][]>, T, d === current)
   }
-  const fail = (e: unknown): void => {
-    if (ok) onError(e)
-    ok = false
+  const fail = (d: Drag, e: unknown): void => {
+    if (d.ok) onError(e)
+    d.ok = false
   }
-  const pump = (): Promise<void> => {
-    pumping ??= (async () => {
+  const pump = (d: Drag): Promise<void> => {
+    d.pumping ??= (async () => {
       try {
-        while (pending && ok) {
-          const T = pending
-          pending = null
-          await post({ op: 'move_to', T }).then((r) => solved(r, T), fail)
+        if (d.after) await d.after
+        while (d.pending && d.ok) {
+          const { T, amount, point } = d.pending
+          d.pending = null
+          // a typed value goes as the amount it is (a matrix cannot say which way round, or how many turns); a body drag
+          // sends the grabbed point's goal; a handle its motion
+          const goal = point ? { point } : !amount ? { T } : amount.kind === 'move' ? { slide: { axis: amount.axis, distance: amount.value } } : { turn: { axis: amount.axis, origin: amount.origin, angle: amount.value } }
+          // the first position goes with move_begin (FS-78): one round trip, not two, before the first solved step
+          const first = !d.begun
+          d.sent = T
+          d.travel = null
+          await post(first ? { op: 'move_begin', instance: d.instance, ...goal } : { op: 'move_to', ...goal }).then(
+            (r) => {
+              if (first) d.begun = true
+              const travel = (r as { travel?: unknown } | null)?.travel
+              if (typeof travel === 'number') d.travel = travel
+              solved(d, r, T)
+            },
+            (e) => fail(d, e),
+          )
         }
       } finally {
-        pumping = null
+        d.pumping = null
       }
     })()
-    return pumping
+    return d.pumping
+  }
+  const close = (cancel: boolean): Promise<void> => {
+    const d = current
+    if (!d) return Promise.resolve()
+    // given up: a move still waiting is not sent (one on its way is answered first, so the server has the drag to undo)
+    if (cancel) d.pending = null
+    const ended = (async () => {
+      await pump(d)
+      // move_end finishes the last move exactly (a move takes a few steps, within a time limit): its reply is where
+      // the drag ended, drawn like a move's
+      if (d.begun)
+        await post(cancel ? { op: 'move_end', cancel: true } : { op: 'move_end' }).then(
+          // (given up: everything is back where it began, whatever the last move asked)
+          (r) => d.sent && solved(d, r, cancel ? [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]] : d.sent),
+          () => {},
+        )
+      d.ok = false
+    })()
+    ending = ended
+    void ended.then(() => {
+      if (ending === ended) ending = null
+    })
+    return ended
   }
   return {
     disabled,
     begin(instance) {
-      pending = null
-      ok = true
-      started = post({ op: 'move_begin', instance }).then(
-        () => true,
-        (e) => (fail(e), false),
-      )
+      // nothing is sent until the pointer moves: a press that goes nowhere costs the server nothing
+      current = { instance, pending: null, travel: null, sent: null, ok: true, pumping: null, begun: false, after: ending }
     },
-    move(T) {
-      pending = T
-      void started.then((s) => (s ? pump() : undefined))
+    move(T, how) {
+      const d = current
+      if (!d) return
+      d.pending = { T, ...how }
+      void pump(d)
     },
-    async end() {
-      const began = await started
-      await pump()
-      if (began) await post({ op: 'move_end' }).catch(() => {})
-      ok = false
+    end() {
+      return close(false)
+    },
+    cancel() {
+      return close(true)
+    },
+    travel() {
+      return current?.travel ?? null
     },
     listen(onSolved) {
       listener = onSolved

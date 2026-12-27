@@ -300,6 +300,19 @@ the result and their history entries are skipped (section 3). A region reference
 and resolves by it alone. A reference with no name is a legacy one: it is matched by its geometric
 signature and the consuming feature is marked recovered.
 
+One case is not a lost region though no region has the stored name: curves drawn since have cut the
+region into pieces, or cut a curve of its outline (which renames it). A feature that merges its
+profiles (extrude, revolve, sweep) asks `resolve_regions(split=True)` for the pieces
+(`_split_region_pieces`). The entity ids of the outline are read from the name; while all are still
+in the sketch, the regions of those curves alone are built, and the one whose outside runs along
+the same curves is the picked region as its curves lie now. The regions of the whole sketch inside
+it are used, provided their areas add up to its area. The stored name is not looked up there: the
+suffix of a curve's piece depends on the other curves of the sketch. Regions the same curves bound
+(the two sides of a chord) are therefore used only when the feature picked every one of them.
+Nothing is matched by position, so this is not a nearest match. It is not tried for a region picked
+with a hole (the name covers the outer loop only), nor by a feature that treats each region on its
+own (a thin wall, a loft profile, a sheet): those report the lost region.
+
 **How a pad's elements get their names.** The pad feeds the sketch face to `BRepPrimAPI_MakePrism`
 and names the result through `MapperMaker`
 (`/opt/freecad-src/src/Mod/Part/App/TopoShapeExpansion.cpp:4214`). The three passes of section 2
@@ -421,6 +434,26 @@ fillet `FLT` (`/opt/freecad-src/src/Mod/Part/App/TopoShapeExpansion.cpp:3962`), 
 * A fillet or chamfer face is generated from the edge it replaces, so it is named from that edge
   (`;:G`); the faces the blend trims are modified (`;:M`). With `stamp=True` every other face is
   re-encoded with the blend's op code and tag, as in section 2.
+* A full round is the exception to "the history of one maker". When two rounds of a fillet use up the
+  whole face between them (radius r on both long edges of a face 2r wide), OpenCascade's fillet does
+  not build, so `kernel._fillet_full_round` cuts the rounds from the solid instead. `fillet` tries it
+  only after OpenCascade's fillet has failed.
+  * Its elements are named as the ordinary fillet names its result at a radius just below, not from the
+    cut's history, so a reference held by a later feature survives the radius crossing half the width
+    in either direction. The kernel also builds that ordinary fillet 1e-5 mm smaller (the twin), where
+    the strip between the rounds still exists, and pairs every face, edge and vertex of the full round
+    with the twin's element of the same type at the same place. `features._name_full_round` names the
+    twin like any fillet and copies each name across. A round is therefore named from its edges
+    (`;:L`), and those from the faces beside it (`;:U`), exactly as below half width.
+  * Three kinds of name cannot carry over, because the element is not there at half width: the strip
+    face, its two end edges, and one of its two long edges. The two long edges become the one edge
+    where the rounds meet, which takes whichever of their two names sorts first; the vertices at its
+    ends are chosen the same way. A reference to the strip, to an end edge or to the other long edge
+    reports "gone" when the radius reaches half the width.
+  * If the twin does not build, or an element has no match, the full round is named from its own
+    history instead: the cut's for every element except the two edges, each recorded as generating
+    its round. The rounds are then `<edge name>;:G;FLT…` and their edges `…;:U`, which differ from
+    the names below half width, so references to them do not survive the crossing.
 * A shell's faces are modified copies of the source faces (outer) or generated from them (inner,
   offset). A face the shell removes has no image in the history, so it has no name (section 6).
 * A draft modifies the drafted faces; their names keep the source face name plus the `DFT` fragment.

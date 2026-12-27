@@ -2,6 +2,8 @@ import { SketchDrag } from './drag'
 import type { LiveDrag } from './drag'
 import type { SketchHit } from './pick'
 import type { PickPointer } from '../viewport/pick'
+import { rememberPlane, samePlane, stdPlaneOf } from './plane'
+import type { PlaneName } from './plane'
 import { constructionPlan, deletionIds } from './select'
 import { isDrawTool, POLYGON_DEFAULT, SHAPE_DIMS_DEFAULT } from './tools/shapes'
 import type { PolygonSettings, ShapeDims } from './tools/shapes'
@@ -25,14 +27,24 @@ export interface SketchTransport {
 /** What to open: an existing sketch feature, or a new sketch on a plane reference (as a sketch's `plane` param stores it). */
 export type SketchTarget = { document: string; tab: string } & ({ feature: string } | { plane: Record<string, unknown> })
 
+/**
+ * Where the pointer is in the view (CSS pixels from its top left), and where the view draws a sketch point lifted `height` mm
+ * off the plane along its normal. A tool that works on what is drawn rather than on the plane (Use edge) measures with it.
+ */
+export interface ViewAim {
+  x: number
+  y: number
+  toView(uv: Uv, height?: number): { x: number; y: number }
+}
+
 /** A tool that takes the pointer's Commit before the selection does (the Dimension tool, I7.11). */
 export interface SketchPointerTool {
   /** A Commit on `hit` (or on nothing) at sketch point `uv`; true when the tool took it, so nothing is selected. */
-  commit(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number): boolean
+  commit(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number, at?: ViewAim): boolean
   /** The pen or the mouse Aims at `hit` or at `uv` (I7.12): the tool shows what a Commit there would do (`SketchStore.setPreview`). */
-  aim?(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number): void
+  aim?(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number, at?: ViewAim): void
   /** The mouse's left button went down on `hit` (or on nothing) at `uv`, Desktop mode and Tablet mode alike; its Commit follows on release (F22). */
-  press?(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number): void
+  press?(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number, at?: ViewAim): void
   /** A double tap or double click on `hit`; true when the tool took it (the view then does not fit). */
   doubleTap(hit: SketchHit): boolean
   /** Esc (Desktop mode, I9.7): give up what the tool has half done (an open value box, the picks made); true when there was something. */
@@ -124,6 +136,10 @@ function storedShowConstraints(): boolean {
   }
 }
 
+/** Whether the item a hit names is still in the sketch. */
+const alive = (view: SketchView, h: SketchHit): boolean =>
+  h.kind === 'point' ? h.id in view.sketch.points : h.kind === 'entity' ? h.id in view.sketch.entities : view.sketch.constraints.some((c) => c.id === h.id)
+
 const same = (a: SketchHit | null, b: SketchHit | null): boolean => a === b || (a !== null && b !== null && a.kind === b.kind && a.id === b.id)
 
 /**
@@ -194,17 +210,17 @@ export class SketchStore {
     return [...(this.pointerTool ? [this.pointerTool] : []), ...this.extraTools]
   }
   /** The pointer's Commit goes to the tools in turn; true when one took it, so nothing is selected. */
-  commitTools(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number): boolean {
-    return this.tools.some((t) => t.commit(hit, uv, pointer, mmPerPx))
+  commitTools(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number, at?: ViewAim): boolean {
+    return this.tools.some((t) => t.commit(hit, uv, pointer, mmPerPx, at))
   }
-  pressTools(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number): void {
-    for (const t of this.tools) t.press?.(hit, uv, pointer, mmPerPx)
+  pressTools(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number, at?: ViewAim): void {
+    for (const t of this.tools) t.press?.(hit, uv, pointer, mmPerPx, at)
   }
   doubleTapTools(hit: SketchHit): boolean {
     return this.tools.some((t) => t.doubleTap(hit))
   }
-  aimTools(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number): void {
-    for (const t of this.tools) t.aim?.(hit, uv, pointer, mmPerPx)
+  aimTools(hit: SketchHit | null, uv: Uv | null, pointer: PickPointer, mmPerPx?: number, at?: ViewAim): void {
+    for (const t of this.tools) t.aim?.(hit, uv, pointer, mmPerPx, at)
   }
   setPreview(preview: SketchPreview | null): void {
     const now = this.state.preview
@@ -285,6 +301,15 @@ export class SketchStore {
   setDims(patch: Partial<ShapeDims>): void {
     const dims = { ...this.state.dims, ...patch }
     if (dims.width !== this.state.dims.width || dims.minor !== this.state.dims.minor) this.set({ dims })
+  }
+  /**
+   * Move the open sketch to a default plane (FS-78). What is drawn keeps its sketch coordinates and so goes with the plane.
+   * It is one step of the session: Undo puts the plane back, and Cancel asks before it drops it. The answer is a `sketch.state`
+   * with the new plane and its frame; a refusal (the sketch uses a model edge) shows as any other.
+   */
+  setPlane(name: PlaneName): void {
+    if (!this.state.open || !this.state.view || stdPlaneOf(this.state.view.plane) === name) return
+    if (!this.transport.send({ type: 'sketch.plane', plane: { kind: 'std', name } })) this.set({ error: 'The connection is down.' })
   }
   /** Drop the refusal on show (a tool that shows it itself, as the Dimension pad does). */
   clearError(): void {
@@ -479,6 +504,13 @@ export class SketchStore {
         if (!view) return
         this.frame = { frame: view.frame, edges: view.edges, revision: view.revision }
         const fresh = !this.state.open
+        // FS-78: the sketch moved to another plane (`setPlane`, or an undo or redo across one: the plane change is a step of
+        // the session, and the server answers each with the whole state). The view faces and fits it as it does a sketch
+        // just opened, and a shape in progress starts over; the tool and the mode stay.
+        const moved = !fresh && !samePlane(view.plane, this.state.view?.plane ?? null)
+        // a new sketch on a default plane is where the next new sketch starts
+        const std = view.feature === null ? stdPlaneOf(view.plane) : null
+        if (std !== null && (fresh || moved)) rememberPlane(std)
         this.set({
           open: true,
           opening: false,
@@ -486,6 +518,9 @@ export class SketchStore {
           error: null,
           live: null,
           ...(fresh ? { nav: '2d' as const, selected: [], aimed: null, multi: false, openSeq: this.state.openSeq + 1, faceSeq: this.state.faceSeq + 1, committed: null } : {}),
+          // an undo may have removed what was selected
+          ...(fresh ? {} : { selected: this.state.selected.filter((h) => alive(view, h)) }),
+          ...(moved ? { aimed: null, preview: null, openSeq: this.state.openSeq + 1, faceSeq: this.state.faceSeq + 1 } : {}),
         })
         return
       }
@@ -507,9 +542,7 @@ export class SketchStore {
         const view = parseSketchView(m, this.frame ?? undefined)
         if (!view || !this.state.open) return
         // an item the step removed is no longer selected
-        const alive = (h: SketchHit) =>
-          h.kind === 'point' ? h.id in view.sketch.points : h.kind === 'entity' ? h.id in view.sketch.entities : view.sketch.constraints.some((c) => c.id === h.id)
-        this.set({ view, error: null, selected: this.state.selected.filter(alive), aimed: null, live: null, preview: null })
+        this.set({ view, error: null, selected: this.state.selected.filter((h) => alive(view, h)), aimed: null, live: null, preview: null })
         const made = m['made']
         if (typeof made === 'object' && made !== null) {
           const o = made as Record<string, unknown>

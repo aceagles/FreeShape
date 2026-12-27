@@ -42,7 +42,7 @@ test.describe('Tablet mode', () => {
     await openHinge(page)
     await expect(page.locator('[data-strip="assembly"]')).toBeVisible()
     await expect(page.locator('[data-strip="feature"]')).toHaveCount(0)
-    await expect(page.locator('[data-strip="assembly"] .strip-label')).toHaveText(['Insert', 'Mate', 'Relation', 'Move', 'Fix', 'Fit'])
+    await expect(page.locator('[data-strip="assembly"] .strip-label')).toHaveText(['Insert', 'Mate', 'Relation', 'Connector', 'Move', 'Fix', 'Fit'])
     await expect(page.locator('[data-strip="assembly"] [data-tool="insert"]')).toBeEnabled()
     await fixAndMove(page, page.locator('[data-strip="assembly"] [data-tool="asm_fix"]'), page.locator('[data-strip="assembly"] [data-tool="move"]'))
   })

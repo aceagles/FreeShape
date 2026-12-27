@@ -24,11 +24,44 @@ export function removesMaterial(type: string, values: Readonly<Record<string, { 
   return (type === 'boolean' ? ['subtract', 'intersect'] : ['remove', 'intersect']).includes(String(op))
 }
 
+/** The types that work on picked edges of a part and change it where it stands: without a preview the view shows the part as it was before them. */
+const EDGE_TRIMS: ReadonlySet<string> = new Set(['chamfer', 'fillet'])
+
+/**
+ * Whether a dialog asks for a preview as soon as it opens (the server previews on an update, not on open): a type with drag
+ * arrows, a Canvas, a feature that takes material away, and a Chamfer or Fillet that opens with its edges already picked
+ * (FS-78 item 22: an existing one opened for edit, or a new one started with edges selected). With nothing picked a Chamfer or
+ * Fillet has nothing to build, and asking would only show its "Select edges" error.
+ */
+export function previewsOnOpen(type: string, values: Readonly<Record<string, { value: unknown } | undefined>>, fields: Readonly<Record<string, readonly unknown[] | undefined>>): boolean {
+  if (PREVIEW_ON_OPEN.has(type) || removesMaterial(type, values)) return true
+  return EDGE_TRIMS.has(type) && Object.values(fields).some((items) => (items?.length ?? 0) > 0)
+}
+
 /** The model a dialog's update produced, drawn in place of the committed one. */
 export interface PreviewState {
   outputs: StudioOutputs
   /** The preview's number (the newest is drawn; an older one that arrives late is dropped). */
   number: number
+}
+
+/** How long a preview or an Accept may take before the dialog says it is waiting: a quick answer shows no note. */
+export const WAIT_NOTE_MS = 600
+/** After this long without an answer the note says the server may not answer at all. */
+export const WAIT_SLOW_MS = 10_000
+
+/** True once `on` has been true for `ms` without a break. */
+export function useLate(on: boolean, ms: number): boolean {
+  const [late, setLate] = useState(false)
+  useEffect(() => {
+    if (!on) return
+    const timer = setTimeout(() => setLate(true), ms)
+    return () => {
+      clearTimeout(timer)
+      setLate(false)
+    }
+  }, [on, ms])
+  return on && late
 }
 
 export interface FeatureDialogState {
@@ -47,6 +80,8 @@ export interface FeatureDialogState {
   problem: string | null
   /** Accept is on its way. */
   accepting: boolean
+  /** The server said it would build a preview and has not answered it yet: the model drawn is older than the values shown. */
+  previewPending: boolean
   set(values: Record<string, unknown>): void
   /** A Canvas dialog's Calibrate (card I12.6): sent after every change already on its way; true once the dialog shows the new size. */
   calibrate(body: CalibrateBody): Promise<boolean>
@@ -90,6 +125,7 @@ export function useFeatureDialog({ store, documentId, documentName, tab, feature
   const [previewError, setPreviewError] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [accepting, setAccepting] = useState(false)
+  const [previewPending, setPreviewPending] = useState(false)
 
   const latest = useRef({ onPreview, onDone, onBase, documentName })
   useEffect(() => {
@@ -100,16 +136,29 @@ export function useFeatureDialog({ store, documentId, documentName, tab, feature
   const queue = useRef<Promise<void>>(Promise.resolve())
   const pending = useRef<Record<string, unknown>>({})
   const shown = useRef(0)
+  // the newest preview an update's reply announced, and the newest the server has answered (drawn or not)
+  const asked = useRef(0)
+  const answered = useRef(0)
+  const askedFor = useCallback((n: number | null) => {
+    if (n === null) return
+    asked.current = Math.max(asked.current, n)
+    setPreviewPending(asked.current > answered.current)
+  }, [])
   const client = store.getState().client
   const createWith = useRef(create)
 
   const onPreviewMessage = useCallback(
     async (m: PreviewMessage) => {
-      if (m.dialog !== dialog.current || over.current || m.preview < shown.current) return
+      if (m.dialog !== dialog.current || over.current) return
+      answered.current = Math.max(answered.current, m.preview)
+      if (answered.current >= asked.current) setPreviewPending(false)
+      if (m.preview < shown.current) return
       if (!m.outputs) {
         setPreviewError(m.error ?? 'The preview could not be built.')
         return
       }
+      // a build that failed says why at once (FS-78): the model that comes with it may not arrive, and the reason must not wait on it
+      if (!m.ok && m.preview >= asked.current) setPreviewError(m.error ?? 'The preview could not be built.')
       try {
         const got = await fetchPreviewBytes(documentId, tab, m.dialog, client)
         // a newer preview may have been drawn while this one loaded, or the dialog may be over
@@ -190,6 +239,7 @@ export function useFeatureDialog({ store, documentId, documentName, tab, feature
       const r = await updateFeatureDialog(documentId, tab, dialog.current, client, values)
       if (over.current) return
       setView(r)
+      askedFor(r.preview)
       setErrors((old) => {
         const next = { ...old }
         for (const k of Object.keys(values)) {
@@ -208,7 +258,7 @@ export function useFeatureDialog({ store, documentId, documentName, tab, feature
         return next
       })
     }
-  }, [documentId, tab, client])
+  }, [documentId, tab, client, askedFor])
 
   const set = useCallback(
     (values: Record<string, unknown>) => {
@@ -228,6 +278,7 @@ export function useFeatureDialog({ store, documentId, documentName, tab, feature
           const r = await calibrateCanvasDialog(documentId, tab, dialog.current, client, body)
           if (over.current) return false
           setView(r)
+          askedFor(r.preview)
           // the new size (and X, Y and Rotation) replace what was refused before; what the server still refuses stays
           setErrors((old) => {
             const next = { ...old }
@@ -244,13 +295,13 @@ export function useFeatureDialog({ store, documentId, documentName, tab, feature
       queue.current = run.then(() => undefined)
       return run
     },
-    [documentId, tab, client],
+    [documentId, tab, client, askedFor],
   )
 
-  // The server previews on an update, not on open. A dialog of a feature that has drag arrows (or a Canvas) sends its first number back
+  // The server previews on an update, not on open. A dialog that previews on open (previewsOnOpen) sends its first number back
   // unchanged once it is open, so the preview (and the arrows it carries) is there from the start, as on the desktop.
   useEffect(() => {
-    if (!opened || !(PREVIEW_ON_OPEN.has(opened.description.type) || removesMaterial(opened.description.type, opened.values))) return
+    if (!opened || !previewsOnOpen(opened.description.type, opened.values, opened.fields)) return
     const text = (key: string | null): string => {
       const v = key ? opened.values[key] : undefined
       return v?.text ? v.text : typeof v?.value === 'number' ? String(v.value) : ''
@@ -294,5 +345,5 @@ export function useFeatureDialog({ store, documentId, documentName, tab, feature
     latest.current.onDone({ accepted: false, revision: null })
   }, [documentId, tab, client])
 
-  return { phase, failure, opened, view, errors, sent, previewError, problem, accepting, set, calibrate, accept, cancel }
+  return { phase, failure, opened, view, errors, sent, previewError, problem, accepting, previewPending, set, calibrate, accept, cancel }
 }

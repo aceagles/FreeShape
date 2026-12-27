@@ -3,7 +3,7 @@ import type { SelectionItem, SelectionStore } from '../selection/store'
 import { explainError } from '../shell/errors'
 import type { StudioOutputs } from '../wire'
 import type { FieldSpec, SelItem } from './dialogApi'
-import { afterPick, asSent, BASE_LOADING, baseIndex, NOT_IN_MODEL, fetchRefs, highlightItems, itemsOfAnswer, pickKinds, refPick } from './selectionFields'
+import { addedByBox, afterPick, asSent, BASE_LOADING, baseIndex, NOT_IN_MODEL, fetchRefs, highlightItems, itemsOfAnswer, MAX_FIELD_ITEMS, pickKinds, planeFieldItem, refPick } from './selectionFields'
 
 interface Options {
   selection: SelectionStore
@@ -36,6 +36,10 @@ export interface SelectionFields {
   activate(key: string | null): void
   items(key: string): SelItem[]
   remove(key: string, index: number): void
+  /** Items chosen for the field without a pick in the view (a feature from a list): each joins it, or leaves it when it is there. */
+  toggle(key: string, added: readonly SelItem[]): void
+  /** Say under the field why what was chosen for it was not taken. */
+  refuse(key: string, text: string): void
   /** Why the last pick was refused, with the field it was for. */
   refusal: { key: string; text: string } | null
 }
@@ -116,6 +120,21 @@ export function useSelectionFields({ selection, outputs, base, dialog, documentI
       const spec = specOf(key)
       // a release over empty space changes nothing
       if (item === null || key === null || spec === null || isReadOnlyField(spec)) return
+      if (item.kind === 'plane') {
+        // a datum plane (FS-78): its reference is made here, the refs route has no pick for one. It joins the field in
+        // turn, after any pick still on its way to the route.
+        if (!(spec.want ?? []).includes('plane')) return
+        const made = planeFieldItem(item, latest.current.base)
+        if (made === undefined || made === null) {
+          setRefusal({ key, text: made === undefined ? BASE_LOADING : NOT_IN_MODEL })
+          return
+        }
+        queue.current = queue.current.then(() => {
+          setRefusal(null)
+          commitItems(key, afterPick(itemsOf(key), [made], spec.multi === true))
+        })
+        return
+      }
       const index = baseIndex(item, latest.current.outputs, latest.current.base)
       const owner = latest.current.dialog
       if (index === undefined || owner === null) {
@@ -146,12 +165,63 @@ export function useSelectionFields({ selection, outputs, base, dialog, documentI
     },
     [documentId, tab, specOf, itemsOf, commitItems],
   )
+  // The pen's selection box (FS-78): everything it took for the active field, resolved in one request. A box only adds:
+  // what the field already holds stays, and the store has already kept to the field's kinds and to one item for a field
+  // that takes one. An item the refs route refuses is left out; when it refuses all of them the first reason is shown.
+  const pickBox = useCallback(
+    (found: readonly SelectionItem[]) => {
+      const key = activeKeyRef.current
+      const spec = specOf(key)
+      const owner = latest.current.dialog
+      if (key === null || spec === null || isReadOnlyField(spec)) return
+      if (owner === null) {
+        setRefusal({ key, text: BASE_LOADING })
+        return
+      }
+      // an edge field also lets a face be picked for its edges: a box that holds edges takes those, and not every edge of each face it touched
+      const named = found.filter((i) => (spec.want ?? []).includes(i.kind))
+      const bodies: NonNullable<ReturnType<typeof refPick>>[] = []
+      for (const item of named.length > 0 ? named : found) {
+        if (item.kind === 'plane') continue
+        const index = baseIndex(item, latest.current.outputs, latest.current.base)
+        if (index === undefined) {
+          setRefusal({ key, text: BASE_LOADING })
+          return
+        }
+        const body = index === null ? null : refPick({ ...item, index }, spec.want ?? [])
+        if (body !== null) bodies.push(body)
+        // the field holds no more than this, so a box over a whole model asks for no more
+        if (bodies.length >= MAX_FIELD_ITEMS) break
+      }
+      if (bodies.length === 0) return
+      queue.current = queue.current.then(async () => {
+        try {
+          const reply = await fetchRefs(documentId, tab, bodies, owner)
+          const added: SelItem[] = []
+          for (const got of reply.items) if (got.ok) added.push(...itemsOfAnswer(got.kind, got.ref, got.name, got.stamp))
+          const refused = reply.items.find((got) => !got.ok)
+          if (added.length === 0) {
+            if (refused && !refused.ok) setRefusal({ key, text: refused.reason })
+            return
+          }
+          setRefusal(null)
+          commitItems(key, addedByBox(itemsOf(key), added, spec.multi === true))
+        } catch (e) {
+          setRefusal({ key, text: explainError(e, latest.current.documentName) })
+        }
+      })
+    },
+    [documentId, tab, specOf, itemsOf, commitItems],
+  )
   // one stable function for the store, so the view does not see a new picker on every render
   const picker = useRef((item: SelectionItem | null) => pick(item))
+  const boxPicker = useRef(pickBox)
   useLayoutEffect(() => {
     picker.current = (item) => pick(item)
-  }, [pick])
+    boxPicker.current = pickBox
+  }, [pick, pickBox])
   const [stable] = useState(() => (item: SelectionItem | null) => picker.current(item))
+  const [stableBox] = useState(() => (items: readonly SelectionItem[]) => boxPicker.current(items))
 
   const spec = activeKey === null ? null : (rows.find((s) => s.key === activeKey) ?? null)
   const active = spec !== null && !isReadOnlyField(spec) ? spec : null
@@ -160,7 +230,8 @@ export function useSelectionFields({ selection, outputs, base, dialog, documentI
     selection.setPickFilter(active === null ? [] : pickKinds(active.want))
     selection.setDialogMulti(active?.multi === true)
     selection.setFieldPicker(active === null ? null : stable)
-  }, [selection, active, stable])
+    selection.setFieldBoxPicker(active === null ? null : stableBox)
+  }, [selection, active, stable, stableBox])
 
   // what the view highlights is the active field's items
   const shown = active === null ? null : (sent[active.key!] ?? fields[active.key!])
@@ -184,6 +255,16 @@ export function useSelectionFields({ selection, outputs, base, dialog, documentI
     },
     [specOf, itemsOf, commitItems],
   )
+  const toggle = useCallback(
+    (key: string, added: readonly SelItem[]) => {
+      const spec = specOf(key)
+      if (spec === null || isReadOnlyField(spec)) return
+      setRefusal(null)
+      commitItems(key, afterPick(itemsOf(key), added, spec.multi === true))
+    },
+    [specOf, itemsOf, commitItems],
+  )
+  const refuse = useCallback((key: string, text: string) => setRefusal({ key, text }), [])
   const shownItems = (key: string): SelItem[] => (Array.isArray(sent[key]) ? (sent[key] as SelItem[]) : (fields[key] ?? []))
-  return { activeKey: active === null ? null : active.key, activate, items: shownItems, remove, refusal }
+  return { activeKey: active === null ? null : active.key, activate, items: shownItems, remove, toggle, refuse, refusal }
 }

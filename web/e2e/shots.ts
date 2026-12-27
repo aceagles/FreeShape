@@ -554,7 +554,7 @@ export const shots: ShotState[] = [
       await openApp(page)
       const eye = page.locator('[data-feature-eye]').first()
       if ((await eye.getAttribute('aria-label')) === 'Show sketch') await eye.click()
-      await page.locator('li.feature-eyed:not([data-hidden])').first().waitFor()
+      await page.locator('li.feature-eyed[data-row]:not([data-hidden])').first().waitFor()
       await page.waitForFunction(() => (window.__freeshapeViewport?.sketchRegions ?? 0) > 0)
     },
     after: closeAllDiscard,
@@ -1517,13 +1517,16 @@ export const shots: ShotState[] = [
     after: closeAllDiscard,
   },
   {
-    name: 'sketch-plane-ask',
-    mock: 'browsing', // the Sketch tool with nothing selected: the small dialog asks for a plane, the three default planes as buttons
+    name: 'sketch-plane-selector',
+    mock: 'sketch', // the Sketch tool with nothing selected (FS-78): the sketch opens on Top, and Top, Front and Right are offered under the view cube
     steps: async (page) => {
       await openApp(page)
       await page.locator('[data-tool="sketch"]').click()
-      await page.getByRole('dialog', { name: 'Sketch on which plane?' }).waitFor()
+      await page.locator('[data-strip="sketch"]').waitFor()
+      await page.getByRole('radiogroup', { name: 'Sketch plane' }).waitFor()
+      await page.waitForFunction(() => (window.__freeshapeViewport?.sketch?.paints ?? 0) > 0)
     },
+    after: closeAllDiscard,
   },
   {
     name: 'sketch-discard',
@@ -2154,6 +2157,7 @@ export const shots: ShotState[] = [
       await draw('sk_lpattern')
       await place(page, await screenFor(page, 30, 12))
       await page.getByTestId('copy-panel').waitFor()
+      await page.getByTestId('copy-panel').getByRole('button', { name: /^Instances, / }).click()
       await page.getByTestId('pad').getByRole('button', { name: '4', exact: true }).click()
       await page.locator('.sketch-layer g[data-preview="copies"]').waitFor({ state: 'attached' })
       await settledSketch(page)
@@ -2161,7 +2165,7 @@ export const shots: ShotState[] = [
     after: closeAllDiscard,
   },
   {
-    // I14.3: a circle at (20, 0) selected, Circular pattern, the pen on the origin: Instances 6 and Total angle 360 with the pad up, and the ghost of the six
+    // I14.3: a circle at (20, 0) selected, Circular pattern, the pen on the origin: the two selection boxes filled, Instances 6 and Total angle 360, and the ghost of the six
     name: 'sketch-pattern-circular',
     mock: 'dialog',
     steps: async (page) => {
@@ -2899,8 +2903,7 @@ export const shots: ShotState[] = [
     mock: 'dialog',
     steps: async (page) => {
       await openApp(page)
-      await page.locator('.tool-strip').getByRole('button', { name: /^Copy/ }).click()
-      await page.getByRole('menuitem', { name: /^Mate connector/ }).click()
+      await page.locator('.tool-strip > [data-tool="mate_connector"]').click()
       await page.getByRole('dialog', { name: /^Mate connector/ }).waitFor()
       await page.getByTestId('shell-viewport').and(page.locator('[data-dialog-base]')).waitFor()
       const spots = await faceSpots(page, page.request, 'touch')

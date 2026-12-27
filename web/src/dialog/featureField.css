@@ -1,0 +1,64 @@
+/* The features a field can take (FS-78), listed under the active field: one toggle a feature, as tall as a touch target
+   in Tablet mode. The list scrolls on its own past about five rows, so a long feature list does not push the rest of
+   the dialog away. */
+.dlg-feat-list {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(var(--touch) * 5.5);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-top: 1px solid var(--c-line);
+}
+.dlg-feat {
+  flex: none;
+  min-height: var(--touch);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  padding: 0 var(--sp-12);
+  border: none;
+  background: transparent;
+  color: var(--c-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.dlg-feat + .dlg-feat {
+  border-top: 1px solid var(--c-line);
+}
+.dlg-feat[aria-pressed='true'] {
+  background: var(--c-accentSoft);
+  color: var(--c-accentDark);
+  font-weight: 500;
+}
+.dlg-feat svg {
+  flex: none;
+}
+.dlg-feat-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dlg-feat-none {
+  margin: 0;
+  padding: var(--sp-8) var(--sp-12);
+  border-top: 1px solid var(--c-line);
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+}
+
+/* Desktop mode: rows as the dialog's other 13 px fields */
+.shell[data-mode='desktop'] .dlg-feat-list {
+  max-height: 156px;
+}
+.shell[data-mode='desktop'] .dlg-feat {
+  min-height: 26px;
+  padding: 0 8px;
+  gap: 6px;
+  font-size: var(--fs-tab);
+}
+.shell[data-mode='desktop'] .dlg-feat-none {
+  padding: 6px 8px;
+}

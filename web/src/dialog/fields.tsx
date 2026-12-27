@@ -191,6 +191,16 @@ export function CheckRow({ spec, on, onToggle }: { spec: FieldSpec; on: boolean;
 
 export const NUMBER_PER_ITEM_TEXT = 'A number for each item can only be set on the desktop for now.'
 
+/** What a selection row says about how it is filled: its hint, empty and with items, and its button's name, active and not. */
+export interface SelectionWords {
+  pick: string
+  picking: string
+  tapOn: string
+  tapOff: string
+}
+
+const VIEW_WORDS: SelectionWords = { pick: 'Pick in the view', picking: 'Picking in the view', tapOn: 'Picking in the view: tap to stop', tapOff: 'Tap, then pick in the view' }
+
 /**
  * A selection row (card I5.7). The field shows its items as chips, each with its name and a remove button, and the count
  * ("1 item", as in the layout). Tapping the field makes it the active one: the view picks for it and the field is drawn
@@ -205,7 +215,16 @@ export function SelectionRow({
   message,
   onActivate,
   onRemove,
+  title,
+  words = VIEW_WORDS,
+  children,
 }: {
+  /** The row's label when it is not the server's (a note about the feature list, where no list is on screen). */
+  title?: string
+  /** What the row says about filling it: from the view, unless the field is filled another way (a list under it). */
+  words?: SelectionWords
+  /** Drawn in the field's box under its button: the list an active field is filled from. */
+  children?: React.ReactNode
   spec: FieldSpec
   items: readonly SelItem[]
   /** What a chip says for each item. */
@@ -216,7 +235,7 @@ export function SelectionRow({
   onActivate: () => void
   onRemove: (index: number) => void
 }) {
-  const name = labelOf(spec)
+  const name = title ?? labelOf(spec)
   const hint = readOnly ? NUMBER_PER_ITEM_TEXT : (spec.tip ?? null)
   return (
     <Row label={name} active={active} message={message} info={hint}>
@@ -236,10 +255,11 @@ export function SelectionRow({
             )
           })}
         </div>
-        <button type="button" className="dlg-sel-tap" disabled={readOnly} aria-pressed={active} aria-label={`${name}, ${countOf(items.length)}. ${active ? 'Picking in the view: tap to stop' : 'Tap, then pick in the view'}`} onClick={onActivate}>
-          <span className="dlg-sel-hint">{items.length === 0 ? (active ? 'Pick in the view' : 'Nothing selected') : active ? 'Picking in the view' : ''}</span>
+        <button type="button" className="dlg-sel-tap" disabled={readOnly} aria-pressed={active} aria-label={`${name}, ${countOf(items.length)}. ${active ? words.tapOn : words.tapOff}`} onClick={onActivate}>
+          <span className="dlg-sel-hint">{items.length === 0 ? (active ? words.pick : 'Nothing selected') : active ? words.picking : ''}</span>
           {items.length > 0 && <span className="dlg-sel-count">{countOf(items.length)}</span>}
         </button>
+        {children}
       </div>
     </Row>
   )

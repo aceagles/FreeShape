@@ -31,6 +31,7 @@ import { endOnScreen } from '../canvas/ruler'
 import type { RulerView } from '../canvas/ruler'
 import { TextureCache } from './canvases'
 import type { ImageFetcher } from './canvases'
+import { setSnapshotSource } from './snapshot'
 
 /** What `window.__freeshapeViewport` reports, for tests that look at the page from outside. */
 export interface ViewportReport extends SceneStats {
@@ -256,6 +257,7 @@ export class ViewportController implements NavHost {
   private vis: ViewState = DEFAULT_VIEW
   /** Whether the mate connectors were drawn the last time the scene was built (K, or a dialog's field that wants one). */
   private connectorsDrawn = true
+  private centresDrawn = false
   /** The pictures of the canvases (I12.5), cached per blob; null until the shell says where to fetch them. */
   private images: TextureCache | null = null
   private imageSource: ImageFetcher | null = null
@@ -267,6 +269,9 @@ export class ViewportController implements NavHost {
   private lastShown: { shown: StudioOutputs; preview: PreviewLook | null } | null = null
   /** The line of the measured distance (card F38), drawn over the model while the readout shows it. */
   private readonly measure = new MeasureLine()
+
+  /** Takes this view away as the source of pictures (viewport/snapshot.ts). Set once the view is whole: a constructor that throws names nothing. */
+  private dropSnapshot: () => void = () => {}
 
   /** Throws when the browser cannot create a WebGL context. The viewport draws and picks for `selection`. */
   constructor(
@@ -288,6 +293,7 @@ export class ViewportController implements NavHost {
       this.syncConnectors()
       this.drawLook()
     })
+    this.dropSnapshot = setSnapshotSource(() => this.frameNow())
     this.report()
   }
 
@@ -299,6 +305,13 @@ export class ViewportController implements NavHost {
     if (this.disposed) return
     this.others = others
     this.drawLook()
+  }
+
+  /** Draw a frame now and give the canvas: what a picture of the view is copied from (viewport/snapshot.ts). */
+  private frameNow(): HTMLCanvasElement | null {
+    if (this.disposed) return null
+    this.render()
+    return this.canvas
   }
 
   /** Draw the line between the two measured points (card F38), or none for null. */
@@ -428,6 +441,7 @@ export class ViewportController implements NavHost {
     if (this.disposed) return
     this.lastShown = { shown: given, preview }
     this.connectorsDrawn = this.connectorsOn()
+    this.centresDrawn = this.centresOn()
     const shown = shapeStudio(given, this.vis)
     let outputs = shown
     this.previewNumber = preview?.number ?? null
@@ -446,7 +460,7 @@ export class ViewportController implements NavHost {
       this.scene.remove(this.built.root)
       this.built.dispose()
     }
-    this.built = buildScene(outputs, { keepPlaneHalf: this.planeHalf, ghost, hiddenPlanes: this.vis.hiddenPlanes, transparent: new Set(this.vis.transparent), connectors: this.connectorsDrawn, images: this.images })
+    this.built = buildScene(outputs, { keepPlaneHalf: this.planeHalf, ghost, hiddenPlanes: this.vis.hiddenPlanes, transparent: new Set(this.vis.transparent), connectors: this.connectorsDrawn, sketchCentres: this.centresDrawn, images: this.images })
     if (preview && ghost) this.tinted = { feature: preview.feature, parts: this.built.stats.ghostParts }
     this.scene.add(this.built.root)
     if (this.sketchMode) this.seeThrough(this.built.root, true)
@@ -485,9 +499,14 @@ export class ViewportController implements NavHost {
     return this.vis.connectors || (this.selection.pickFilter !== undefined && [...this.selection.pickFilter].includes('connector'))
   }
 
-  /** A field that wants a connector became active or ended: draw the scene again when that changes whether the triads show. */
+  /** A dialog's selection field that takes sketch geometry is active (FS-78): the centres of circles and arcs are drawn, since a pick of one stands for its centre. */
+  private centresOn(): boolean {
+    return this.selection.pickFilter !== undefined && [...this.selection.pickFilter].includes('sketch_line')
+  }
+
+  /** A field that wants a connector or sketch geometry became active or ended: draw the scene again when that changes whether the triads or the centres show. */
   private syncConnectors(): void {
-    if (this.disposed || !this.lastShown || this.connectorsOn() === this.connectorsDrawn) return
+    if (this.disposed || !this.lastShown || (this.connectorsOn() === this.connectorsDrawn && this.centresOn() === this.centresDrawn)) return
     this.setOutputs(this.lastShown.shown, this.lastShown.preview)
   }
 
@@ -733,6 +752,7 @@ export class ViewportController implements NavHost {
 
   dispose(): void {
     this.disposed = true
+    this.dropSnapshot()
     this.sketchMode?.dispose()
     this.sketchMode = null
     this.unsubscribe()

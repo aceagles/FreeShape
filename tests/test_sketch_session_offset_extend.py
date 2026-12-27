@@ -46,10 +46,10 @@ def test_offsetting_one_line_of_a_rectangle_gives_a_closed_loop_and_a_dimension_
     sk, bottom = _rect()
     s = _new(sk)
     got = s.offset({"entity": bottom, "distance": 2})
-    assert len(got["made"]) == 4 and len(_lines(s)) == 8
+    assert len(got["entities"]) == 4 and len(_lines(s)) == 8
     dims = _offset_dims(s)
     assert len(dims) == 1 and dims[0]["id"] == got["constraint"] and dims[0]["value"] == pytest.approx(2.0)
-    corners = {tuple(round(float(v), 4) for v in s.sk.P(p)) for k in got["made"] for p in s.sk.entity_points(k)}
+    corners = {tuple(round(float(v), 4) for v in s.sk.P(p)) for k in got["entities"] for p in s.sk.entity_points(k)}
     assert corners == {(-2, -2), (22, -2), (22, 12), (-2, 12)}
     assert len(s.undo_stack) == 1
     s.undo()
@@ -60,7 +60,7 @@ def test_offset_both_gives_two_loops():
     sk, bottom = _rect()
     s = _new(sk)
     got = s.offset({"entity": bottom, "distance": 2, "both": True})
-    assert len(got["made"]) == 8 and len(_lines(s)) == 12 and len(_offset_dims(s)) == 1
+    assert len(got["entities"]) == 8 and len(_lines(s)) == 12 and len(_offset_dims(s)) == 1
     s.undo()
     assert len(_lines(s)) == 4 and not _offset_dims(s)
 
@@ -117,7 +117,7 @@ def test_offset_and_extend_over_the_socket_reply_with_the_changed_sketch(root):
             lid = line["made"]["entities"][0]
             await _ask(ws, {"type": "sketch.add", "shape": "line", "picks": [[1020, 995], [1020, 1005]]})
             off = await _ask(ws, {"type": "sketch.offset", "entity": lid, "distance": 3})
-            assert off["type"] == "sketch.changed" and len(off["made"]["made"]) == 1 and off["made"]["constraint"]
+            assert off["type"] == "sketch.changed" and len(off["made"]["entities"]) == 1 and off["made"]["constraint"]
             assert len(off["sketch"]["entities"]) == 3
             ext = await _ask(ws, {"type": "sketch.extend", "line": lid, "end": "p2"})
             assert ext["type"] == "sketch.changed" and ext["made"]["to"] == pytest.approx([1020, 1000], abs=1e-5)

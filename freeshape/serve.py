@@ -1437,6 +1437,7 @@ class _Open:
         self.tab_ids = frozenset(t["id"] for t in session.tabs())     # changes only through `refresh_tab_ids`
         self.revisions = {}                  # tab id -> last known revision (under `lock`)
         self.published = {}                  # tab id -> _Published; written under `lock`, read without it
+        self.at_cache = None                 # hosted: view.AtCache of rollback reads, made at the first (I5.7)
         self.tabs_sig = None                 # last pushed tab states, to push `tabs` on change
         self.refresher = None                # the asyncio task that refreshes the lock file
         self.leased = False                  # hosted: this host holds the placement lease of (id, workspace) (I7.1)
@@ -2526,8 +2527,7 @@ class _Server:
         if route == "tab":
             return await self._delete_tab(d, tab)
         if route == "outputs":
-            pub, engine_s = await self._read(d, tab)
-            pub = pub.for_view(await self._person_view(d, tab))
+            pub, engine_s = await self._person_read(d, tab)
             t0 = time.perf_counter()
             data = await asyncio.get_running_loop().run_in_executor(None, pub.wire)
             took = {"engine": engine_s, "encode": time.perf_counter() - t0}
@@ -2536,8 +2536,7 @@ class _Server:
             resp[_GZIP_KEY] = None                               # meshes are raw floats: about a quarter the size gzipped
             return resp
         if route == "mesh.json":
-            pub, _ = await self._read(d, tab)
-            pub = pub.for_view(await self._person_view(d, tab))
+            pub, _ = await self._person_read(d, tab)
             data = await asyncio.get_running_loop().run_in_executor(None, pub.mesh)
             if data is None:
                 return self._fail(404, f"tab {tab!r} ({pub.out.kind}) has no mesh")
@@ -2570,6 +2569,51 @@ class _Server:
             try:
                 t0 = time.perf_counter()
                 made = d.publish(tab)
+                return made, time.perf_counter() - t0
+            finally:
+                d.lock.release()
+        return await self._off_loop(work)
+
+    async def _person_read(self, d, tab):
+        """`_read` as the request's person sees it: at their own rollback bar when they have one (I5.7), with their
+        hidden items and open folders laid over (I5.5). Folder mode, or no person: `_read`."""
+        view = await self._person_view(d, tab)
+        if view is None or view.rollback is None:
+            pub, engine_s = await self._read(d, tab)
+        else:
+            pub, engine_s = await self._read_at(d, tab, view.rollback)
+        return pub.for_view(view), engine_s
+
+    async def _read_at(self, d, tab, index):
+        """Hosted (I5.7): (`tab` built from features[:index] as a _Published, seconds in the engine). Like `_read`:
+        while another call holds the session lock this is the cached build at the last published revision, if
+        there is one; otherwise the tab is published and its build at `index` read from `d.at_cache`, keyed by
+        (tab, revision, index), or asked of the engine (`outputs_at`) and cached."""
+        from .hosted import view as V
+        if d.at_cache is None:
+            d.at_cache = V.AtCache()
+        cache = d.at_cache
+
+        def cached():
+            held = d.published.get(tab)
+            return None if held is None else cache.get(tab, held.out.revision, index)
+        hit = cached()
+        if hit is not None and d.lock.locked():
+            return hit, 0.0
+
+        def work():
+            if not d.lock.acquire(blocking=False):
+                held = cached()
+                if held is not None:
+                    return held, 0.0
+                d.lock.acquire()
+            try:
+                t0 = time.perf_counter()
+                revision = d.publish(tab).out.revision
+                made = cache.get(tab, revision, index)
+                if made is None:
+                    made = _Published(V.session_outputs_at(d.session, tab, index))
+                    cache.put(tab, revision, index, made)
                 return made, time.perf_counter() - t0
             finally:
                 d.lock.release()
@@ -3056,6 +3100,10 @@ class _Server:
         me = _PERSON.get()                                       # I2.2: the Microversion's person (hosted only)
         if me is not None and self.hosted is not None and _view_edit(edit):
             return await self._view_edit(d, tab, edit, me, client)
+        if me is not None and self.hosted is not None and isinstance(edit, list) and \
+                any(isinstance(e, dict) and e.get("op") == "set_rollback" for e in edit):
+            from .session import SessionError                    # I5.7: the shared bar never moves in hosted mode
+            raise SessionError("set_rollback moves only your own rollback bar: send it alone or with view edits")
         if me is not None and self.hosted is not None and isinstance(edit, dict) and edit.get("op") in ("undo", "redo"):
             return await self._hosted_undo(d, edit["op"], me, client, base, reply)
         if me is not None and self.hosted is not None:
@@ -3163,7 +3211,8 @@ class _Server:
 
     async def _view_edit(self, d, tab, edit, me, client):
         """Hosted (I5.5): a view edit (or a batch of them) writes the person's `person_view` row. No Microversion, no
-        `changed`; only that person's own sockets hear `view`, so another tab of theirs redraws."""
+        `changed`; only that person's own sockets hear `view`, so another tab of theirs redraws. I5.7: `set_rollback`
+        is one of them; it sets the row's `rollback`, and that person's reads come from `_read_at`."""
         from .hosted import view as V
         edits = edit if isinstance(edit, list) else [edit]
         pub, _ = await self._read(d, tab)

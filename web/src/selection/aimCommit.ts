@@ -1,3 +1,4 @@
+import { isSmallBox } from '../input/pointer'
 import type { BoxDrag, PenHandler, PenPoint, PointerModule } from '../input/pointer'
 import type { PickFilter, PickHit, PickKind, PickPointer } from '../viewport/pick'
 import { itemOf } from './store'
@@ -37,7 +38,10 @@ export interface BoxSource {
  * The second tap of a double tap takes the first one back (the double tap fits the view and selects nothing).
  * Desktop mode (I9.9, `pointer.desktop`): a mouse click toggles the item under it and keeps the rest, a click on empty
  * space clears unless Shift or Ctrl is held, and with `box` a left drag draws a selection box (none while a dialog has the
- * view, as on the desktop). Pen and finger are the same in both modes. With `context`, a right click in Desktop mode reports what is
+ * view, as on the desktop). Pen and finger are the same in both modes. With `box`, a pen drag that began on empty space
+ * draws the same box in both modes (FS-78): left to right takes what is wholly inside, right to left what it touches; it
+ * replaces the selection, or adds to it in Multi mode, and goes to the active field while a dialog has the view. A small box
+ * (`isSmallBox`) that lifts over an item is an Aim: it Commits on that item, as if the press had begun on it. With `context`, a right click in Desktop mode reports what is
  * under it (picked with CONTEXT_KINDS, not the Select menu's filter, as the desktop does).
  * Returns the function that undoes the wiring.
  */
@@ -60,7 +64,38 @@ export function wireSelection(pointer: PointerModule, selection: SelectionStore,
     cancel: () => selection.aim(null),
   })
   const mouse: PenHandler = picking('mouse')
+  const pen: PenHandler = picking('pen')
   if (box) {
+    // the pen (FS-78), in both modes: a drag that began on empty space draws the box; one that began on an item stays an Aim.
+    // A dialog's active field takes the box (SelectionStore.commitBox); a dialog with no active field takes nothing, so none is drawn.
+    pen.boxStart = (_p, origin) => {
+      if (selection.dialogOpen && !selection.getState().field) return false
+      if (itemAt(origin.x, origin.y, 'pen') !== null) return false
+      selection.aim(null)
+      return true
+    }
+    // a small box is still an Aim (hold and steer): the item under the pen is highlighted while the box is small, and a lift
+    // on it Commits on it as a plain Aim does; past that size only the box shows, and the lift selects by the box
+    pen.boxMove = (b) => {
+      selection.aim(isSmallBox(b) ? itemAt(b.x1, b.y1, 'pen') : null)
+      box.draw(b)
+    }
+    pen.boxEnd = (b) => {
+      box.draw(null)
+      // the highlighted item, as the pen's plain Commit takes it: set by the last move while the box was small, and not
+      // picked again where the lift landed, which can be a pixel or two off
+      const steered = selection.getAimed()
+      selection.aim(null)
+      if (steered !== null) return selection.commit(steered)
+      // a dialog may have lost its active field while the box was open: then there is nowhere for it to go
+      if (selection.dialogOpen && !selection.getState().field) return
+      selection.commitBox(box.hits(b, selection.pickFilter))
+    }
+    pen.boxCancel = () => {
+      box.draw(null)
+      selection.aim(null)
+    }
+
     mouse.boxStart = () => {
       if (selection.dialogOpen) return false
       selection.aim(null)
@@ -81,7 +116,7 @@ export function wireSelection(pointer: PointerModule, selection: SelectionStore,
   // a right click without movement (the pointer module's `secondary`; a right drag orbits): Desktop mode asks the shell for a menu
   if (context) mouse.secondary = (p) => void (pointer.desktop && context(pick(p.x, p.y, 'mouse', CONTEXT_KINDS), p))
   let before: readonly SelectionItem[] | null = null
-  pointer.setPenHandler(picking('pen'))
+  pointer.setPenHandler(pen)
   pointer.setMouseHandler(mouse)
   pointer.setTapHandler({
     tap: (x, y) => {

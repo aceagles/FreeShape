@@ -33,7 +33,9 @@ test('a free leaf shows its gizmo and a fixed instance shows none', async ({ pag
   await selectLeaf(page)
   const shape = await gizmoOf(page)
   expect(shape.instance).toBe(LEAF)
-  expect(shape.axes.filter((a) => a.move && a.turn).length).toBeGreaterThanOrEqual(2)
+  // the leaf is held by a revolute: its one handle is on the circle about the pin (FS-78, s8_assembly_ring.spec.ts)
+  expect(shape.axes.filter((a) => a.move || a.turn).length).toBe(1)
+  expect(shape.axes[2]!.sweep).toBeTruthy()
   await page.locator('.instance-row[data-fixed] [data-instance]').first().click()
   await expect(page.getByTestId('gizmo')).toHaveCount(0)
   await expect.poll(async () => (await readAssembly(page)).gizmo).toBeNull()
@@ -92,8 +94,8 @@ for (const kind of ['touch', 'pen'] as PointerKind[]) {
 }
 
 // F17: with a mouse (Adam's desktop report) the leaf follows the pointer while the button is held, not only after release.
-// The view draws the gizmo's motion at once on each pointer move, so the hook reports the new placement as soon as the move
-// is dispatched, with no waiting for the server.
+// The leaf is held by a revolute mate, so the view draws it where each move_to's reply solved it (FS-78: never the unsolved
+// motion); the hook reports the new placement once the first reply is in, while the button is still down.
 test('a mouse drag on a ring moves the leaf before the button is released', async ({ page }) => {
   await selectLeaf(page)
   const before = await pose(page)

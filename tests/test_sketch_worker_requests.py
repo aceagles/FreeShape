@@ -122,12 +122,37 @@ def test_frame_edges_are_polylines_in_the_plane_with_picks_the_refs_route_accept
         back = np.array([_world(fr, p) for p in pts])
         d = (poly - np.array(fr["origin"])) @ np.array(fr["normal"])
         assert abs(d).max() == pytest.approx(e["height"], abs=1e-9)
+        # each point with its height is the edge where it is, on the plane or off it (FS-78)
+        assert len(e["heights"]) == len(pts)
+        lifted = np.array([_world(fr, p, h) for p, h in zip(pts, e["heights"])])
+        assert np.abs(lifted - poly).max() < 1e-9
         if e["height"] < 1e-9:
             assert np.abs(back - poly).max() < 1e-9          # an edge in the plane: the points ARE the edge
             assert all(abs((q - np.array(fr["origin"])) @ np.array(fr["normal"])) < 1e-9 for q in poly)
     answers = eng.refs(tab, [{**e["pick"]} for e in fr["edges"]])
     assert all(a["ok"] for a in answers), [a for a in answers if not a["ok"]][:1]
     assert [a["kind"] for a in answers] == ["edge"] * len(answers)
+
+
+@pytest.mark.parametrize("kind", BOTH, ids=["process", "in_process"])
+def test_a_round_end_off_the_plane_is_listed_whole_with_its_heights(engines, kind, tmp_path):
+    """FS-78: a cylinder's end circles are in the list (the seam is not), closed, each with the height of its points,
+    whether the circle faces the plane (Top: 0 and 10 above it) or stands across it (Front: from -30 to 30)."""
+    eng = engines(kind)
+    tab = eng.open_tab(_disc_file(tmp_path))
+    top = eng.sketch_frame(tab, TOP)["edges"]
+    assert sorted(round(e["height"], 6) for e in top) == [0.0, 10.0]
+    for e in top:
+        pts = np.array(e["points"], float)
+        assert len(pts) > 16 and np.allclose(pts[0], pts[-1], atol=1e-6)           # closed
+        assert np.allclose(np.hypot(pts[:, 0], pts[:, 1]), 30.0, atol=1e-3)         # round, about the origin
+        assert np.allclose(e["heights"], e["height"], atol=1e-6)
+    front = eng.sketch_frame(tab, {"kind": "std", "name": "Front"})["edges"]
+    assert len(front) == 2
+    for e in front:
+        h = np.array(e["heights"], float)
+        assert len(h) == len(e["points"])
+        assert h.min() == pytest.approx(-30.0, abs=0.05) and h.max() == pytest.approx(30.0, abs=0.05)
 
 
 @pytest.mark.parametrize("kind", BOTH, ids=["process", "in_process"])

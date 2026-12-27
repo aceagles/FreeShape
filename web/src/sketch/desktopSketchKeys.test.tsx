@@ -149,7 +149,7 @@ describe('the tool keys', () => {
     expect(r.store.getState().tool).toBe('select')
   })
 
-  it('a tool key for a tool the client lacks shows the hint Desktop only for now, and the hint goes with the next tool', () => {
+  it('a notice over the view shows on the chip, and goes with the next tool', () => {
     const r = rig()
     r.key('L')
     const view = render(<SketchChip store={r.store} />, { wrapper: ModeProvider })

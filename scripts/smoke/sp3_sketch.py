@@ -354,7 +354,7 @@ def run():
         before = count(call({"type": "sketch.state"}, "sketch.state")["sketch"], "line")
         got = call({"type": "sketch.offset", "entity": state["hex_line"], "distance": 2})
         sk = got["sketch"]
-        check(len(got["made"]["made"]) == 6 and count(sk, "line") == before + 6, (got["made"], before, count(sk, "line")))
+        check(len(got["made"]["entities"]) == 6 and count(sk, "line") == before + 6, (got["made"], before, count(sk, "line")))
         dims = [c for c in sk["constraints"] if c["type"] == "offset"]
         check(len(dims) == 1 and dims[0]["id"] == got["made"]["constraint"] and abs(dims[0]["value"] - 2.0) < 1e-9, dims)
         more_regions(sk, 1)

@@ -1,3 +1,4 @@
+import { isSmallBox } from '../input/pointer'
 import type { BoxDrag, PenHandler, PenPoint, PointerModule } from '../input/pointer'
 import type { Bounds, ViewCamera } from '../viewport/camera'
 import type { PickPointer } from '../viewport/pick'
@@ -14,7 +15,7 @@ import type { ScreenLayout } from './layout'
 import { pickSketch } from './pick'
 import type { SketchHit } from './pick'
 import type { SnapContext } from './tools/snap'
-import type { SketchPreview, SketchStore } from './store'
+import type { SketchPreview, SketchStore, ViewAim } from './store'
 import { sketchMarkup } from './svg'
 import type { DrawStats } from './draw'
 import type { Uv } from './wire'
@@ -52,6 +53,8 @@ export interface SketchReport {
   pickAt(x: number, y: number, pointer: PickPointer): SketchHit | null
   /** The sketch point under a view position (the ray of the view meets the sketch plane), or null. */
   uvAt(x: number, y: number): Uv | null
+  /** Where the view draws a sketch point lifted `height` mm off the plane along its normal (a point of a model edge). */
+  viewOf(uv: Uv, height?: number): { x: number; y: number }
   /** The angle on screen, in radians, of the sketch's x axis (0 = pointing right). */
   xAxisAngle: number
   /** The angle between the view direction and the plane's normal, radians: 0 when the view is square to the plane. */
@@ -161,7 +164,7 @@ export class SketchMode {
       press: (pt: PenPoint) => {
         const hit = itemAt(pt.x, pt.y, kind)
         const view = this.store.getState().view
-        if (kind === 'mouse') this.store.pressTools(hit, this.uvAt(pt.x, pt.y), kind, this.mmPerPx())
+        if (kind === 'mouse') this.store.pressTools(hit, this.uvAt(pt.x, pt.y), kind, this.mmPerPx(), this.viewAim(pt.x, pt.y))
         if (view && this.selecting && isMovable(view.sketch, hit)) this.penDrag.arm(hit, pt.x, pt.y)
       },
       aim: (pt: PenPoint) => {
@@ -183,7 +186,7 @@ export class SketchMode {
         }
         const hit = itemAt(pt.x, pt.y, kind)
         this.store.aim(hit)
-        this.store.aimTools(hit, this.uvAt(pt.x, pt.y), kind, this.mmPerPx())
+        this.store.aimTools(hit, this.uvAt(pt.x, pt.y), kind, this.mmPerPx(), this.viewAim(pt.x, pt.y))
       },
       commit: (pt: PenPoint) => {
         if (kind === 'pen') {
@@ -193,7 +196,7 @@ export class SketchMode {
         if (kind === 'mouse' && this.penDrag.release(pt.x, pt.y)) return
         if (kind === 'mouse') this.store.aim(itemAt(pt.x, pt.y, kind))
         const hit = this.store.getState().aimed
-        if (this.store.commitTools(hit, this.uvAt(pt.x, pt.y), kind, this.mmPerPx())) {
+        if (this.store.commitTools(hit, this.uvAt(pt.x, pt.y), kind, this.mmPerPx(), this.viewAim(pt.x, pt.y))) {
           // the tool took it
         } else if (kind === 'mouse' && p.desktop) this.store.setSelection(clickSelection(this.store.getState().selected, hit, pt.shift === true || pt.ctrl === true))
         else this.store.select(hit)
@@ -214,7 +217,7 @@ export class SketchMode {
         this.store.setPreview(null)
       },
     })
-    p.setPenHandler(this.draw.wrap('pen', picking('pen')))
+    p.setPenHandler({ ...this.draw.wrap('pen', picking('pen')), ...this.penBoxing(itemAt) })
     p.setMouseHandler({ ...this.draw.wrap('mouse', picking('mouse')), ...this.boxing() })
     p.setHoldHandler(this.menu)
     // a Drag handle takes a press before the pen's Aim and the finger's navigation
@@ -223,7 +226,7 @@ export class SketchMode {
       tap: (x, y) => {
         if (this.draw.active) return this.draw.tap(x, y) // a finger places nothing with a drawing tool; a tap on the last point ends the shape
         const hit = itemAt(x, y, 'touch')
-        if (this.store.commitTools(hit, this.uvAt(x, y), 'touch', this.mmPerPx())) {
+        if (this.store.commitTools(hit, this.uvAt(x, y), 'touch', this.mmPerPx(), this.viewAim(x, y))) {
           this.before = null
           return
         }
@@ -265,10 +268,66 @@ export class SketchMode {
     }
   }
 
+  /**
+   * The pen's selection box in the sketch (FS-78), in both modes: a drag that began on empty space, with Select the tool,
+   * draws a box, and lifting selects the entities it takes (left to right those wholly inside, right to left those it
+   * touches). A press that began on anything (a movable item, the origin, a constraint glyph) stays an Aim or a drag.
+   * The box replaces the selection, or adds to it in Multi mode and while a tool is picking, as a pen Commit does.
+   * A small box (`isSmallBox`) that lifts over an item, a point included, selects that item as a plain Aim does.
+   */
+  private penBoxing(itemAt: (x: number, y: number, kind: PickPointer) => SketchHit | null): Pick<PenHandler, 'boxStart' | 'boxMove' | 'boxEnd' | 'boxCancel'> {
+    const draw = this.host.drawBox
+    if (!draw) return {}
+    return {
+      boxStart: (_p, origin) => {
+        if (!this.selecting || this.penDrag.armed || !this.layout || itemAt(origin.x, origin.y, 'pen') !== null) return false
+        // no Commit ends this press: the next press starts fresh
+        this.penDown = false
+        this.store.aim(null)
+        this.store.setPreview(null)
+        return true
+      },
+      // a small box is still an Aim (hold and steer): the item under the pen is highlighted, and a lift on it selects it
+      boxMove: (b) => {
+        this.store.aim(isSmallBox(b) ? itemAt(b.x1, b.y1, 'pen') : null)
+        draw(b)
+      },
+      boxEnd: (b) => {
+        draw(null)
+        // the highlighted item, as the pen's plain Commit takes it: set by the last move while the box was small, and not
+        // picked again where the lift landed, which can be a pixel or two off
+        const steered = this.store.getState().aimed
+        this.store.aim(null)
+        // what allowed the box may have changed while it was open (a tool chosen by key or from a menu): then it selects nothing
+        if (!this.layout || !this.selecting) return
+        if (steered !== null) {
+          // as the pen's plain Commit: a tool that is picking takes it, else it is selected
+          if (!this.store.commitTools(steered, this.uvAt(b.x1, b.y1), 'pen', this.mmPerPx(), this.viewAim(b.x1, b.y1))) this.store.select(steered)
+          this.store.setPreview(null)
+          return
+        }
+        const s = this.store.getState()
+        this.store.setSelection(boxSelection(s.selected, sketchBoxHits(this.layout, b), s.multi || s.picking))
+      },
+      boxCancel: () => {
+        draw(null)
+        this.store.aim(null)
+      },
+    }
+  }
+
   /** The sketch point under a view position, or null. */
   private uvAt(x: number, y: number): Uv | null {
     const f = this.store.getState().view?.frame
     return f ? viewToUv(this.host.view, f, x, y) : null
+  }
+
+  /** A view position with how the view draws a point lifted off the plane, for a tool that measures on screen (Use edge). */
+  private viewAim(x: number, y: number): ViewAim | undefined {
+    const f = this.store.getState().view?.frame
+    if (!f) return undefined
+    const { view } = this.host
+    return { x, y, toView: (uv, height = 0) => uvToView(view, f, uv, height) }
   }
 
   /** What the drawing tools snap against, for the view as it is now. */
@@ -491,6 +550,7 @@ export class SketchMode {
       },
       pickAt: (px, py, pointer) => pickSketch(layout(), px, py, pointer),
       uvAt: (px, py) => viewToUv(view, f, px, py),
+      viewOf: (uv, height = 0) => uvToView(view, f, uv, height),
       xAxisAngle: Math.atan2(x.y - o.y, x.x - o.x),
       tilt: Math.acos(Math.min(1, Math.abs(dotN))),
       paints: this.paints,

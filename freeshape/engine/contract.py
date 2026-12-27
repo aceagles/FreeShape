@@ -134,9 +134,18 @@ ASSEMBLY_OPS = {
     "delete_mates": "ids",
     "solve": "",
     "refresh": "",
-    "move_begin": "instance: start a drag; remembers every placement and opens one undo step",
-    "move_to": "T (4x4 world motion applied to the placements at move_begin; latest wins), then solve",
-    "move_end": "close the drag (nothing moved: the undo step is dropped)",
+    "move_begin": "instance: start a drag; remembers every placement and opens one undo step. With T, point, turn "
+                  "or slide, also the first move_to",
+    "move_to": "T (4x4 world motion from the placements at move_begin; latest wins): the instance goes as near "
+               "that pose as its mates allow, turning if T rotates and sliding if not (goal: 'turn' | 'slide' says "
+               "which). Or point {local, target, plane?}: the instance's own point goes as near the world target. "
+               "exact: true: solved until the pose stops changing, not in a drag's few steps. Or a typed value, "
+               "as the amount it is: turn {axis, origin, angle (degrees, signed, at most ten turns)} or slide "
+               "{axis, distance}, from the placements at move_begin; a turn goes the way round the sign says, so "
+               "Mate values count it, and stops at a mate limit. The reply's travel is the amount done",
+    "move_end": "close the drag (nothing moved: the undo step is dropped); a last move its time budget cut short is "
+                "given its steps first. cancel: true gives the drag up instead: every instance back where move_begin "
+                "found it, no undo step",
     # I2.3 (one block): relations between two mate freedoms (AssemblyDoc.add_relation and its siblings)
     "add_relation": "relation (a whole relation dict {id, type, a: {mate, dof}, b: {mate, dof}, ratio, reverse, "
                     "suppressed, name}; its id must be free): one undo step; the phase is captured from the current "
@@ -346,6 +355,10 @@ class InstanceOut:
     color: tuple
     source: dict             # the link as stored (kind, uid, path, part ...)
     connectors: list = field(default_factory=list)     # [InstanceConnectorOut] (I10.3), in the order the part offers
+    # FS-78: what the mates leave the instance free to do (AssemblyDoc.instance_freedoms): {"turn": [{"axis",
+    # "origin"}], "slide": [{"axis"}]} in world coordinates; None when nothing holds it (no mate, fixed, or all six
+    # freedoms left). A client lays the instance's Drag handles out by it. An older payload has none.
+    free: dict | None = None
 
 
 @dataclass
@@ -432,8 +445,8 @@ class StudioOutputs(TabOutputs):
     # from_wire then gives [].
     canvases: list = field(default_factory=list)
     # The material the previewed feature takes away (FS-78), as one display mesh in the studio's coordinates:
-    # dialog_schema.removed_shape, for a Hole, a Boolean Subtract / Intersect, or a feature set to Remove /
-    # Intersect, and only when it took something away. The client draws it as the desktop's red cut ghost (#57).
+    # dialog_schema.removed_shape, for a Hole, a Boolean Subtract / Intersect, a feature set to Remove /
+    # Intersect, a Chamfer or a Fillet, and only when it took something away. The client draws it as the desktop's red cut ghost (#57).
     # Only a preview carries it; committed outputs, and an older payload, give None.
     removed: MeshOut | None = None
     # The configuration table (I1.5), as the document stores it: `configs` is the rows ({"name", "vars": {name:
@@ -451,6 +464,7 @@ class AssemblyOutputs(TabOutputs):
     mates: list = field(default_factory=list)          # [MateOut] -- the mate connectors live here
     relations: list = field(default_factory=list)      # [RelationOut] (I2.3); absent in an older payload: from_wire gives []
     dof: int = 0
+    travel: float | None = None    # how far the last move went, when it carried an amount (turn / slide); else None
 
 
 @dataclass
@@ -688,6 +702,9 @@ class Engine(abc.ABC):
             {"origin": [x, y, z], "xdir", "ydir", "normal": the sketch plane's frame in world coordinates,
              "edges": [{"pick": {"part", "kind": "edge", "index": 1-based, "want": ["edge"]}, a pick the refs route
                         accepts, "points": [[u, v], ...] the edge as a polyline in sketch coordinates,
+                        "heights": [h, ...] each point's distance from the plane along its normal, signed, one for
+                        one with "points": a client draws and hit tests the edge where it is, not where it lands on
+                        the plane (FS-78),
                         "height": the largest distance of the edge from the plane, 0 for an edge lying in it}],
              "variables": {name: number, no "#"} the variables in force at the sketch: those defined before an existing
                           sketch feature, or before the rollback bar for a new one (as the desktop's Sketcher has them)},

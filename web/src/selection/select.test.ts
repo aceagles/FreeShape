@@ -207,8 +207,21 @@ describe('a finger', () => {
   })
 
   it('a touch of 250 ms or more, or one that moved more than 10 px, selects nothing', () => {
-    const { faces } = spots(r, 'touch')
-    const a = faces[0]!
+    // a face with room around the spot: the 12 px move below turns the camera a little, and the last tap ends 9 px away
+    const faceAt = (x: number, y: number) => {
+      const h = r.index.pick(r.view, x, y, 'touch')
+      return h?.kind === 'face' ? h : null
+    }
+    const roomyFace = (): { x: number; y: number; hit: PickHit } => {
+      for (let y = 10; y < 768; y += 14) {
+        for (let x = 10; x < 1024; x += 14) {
+          const hit = faceAt(x, y)
+          if (hit && [[20, 0], [-20, 0], [0, 20], [0, -20]].every(([dx, dy]) => faceAt(x + dx!, y + dy!)?.index === hit.index)) return { x, y, hit }
+        }
+      }
+      throw new Error('no face with room in the view')
+    }
+    const a = roomyFace()
     r.fire('pointerdown', finger(1, a.x, a.y, 1000))
     r.fire('pointerup', finger(1, a.x, a.y, 1260))
     expect(names(r)).toEqual([])
@@ -216,10 +229,12 @@ describe('a finger', () => {
     r.fire('pointermove', finger(2, a.x + 12, a.y, 3020))
     r.fire('pointerup', finger(2, a.x, a.y, 3050))
     expect(names(r)).toEqual([])
-    r.fire('pointerdown', finger(3, a.x, a.y, 5000))
-    r.fire('pointermove', finger(3, a.x + 9, a.y, 5020))
-    r.fire('pointerup', finger(3, a.x + 9, a.y, 5100))
-    expect(names(r)).toEqual([a.hit.name])
+    // the 12 px move turned the view: find a face with room where it is now (a narrow face's neighbours take a tap that ends 9 px away)
+    const b = roomyFace()
+    r.fire('pointerdown', finger(3, b.x, b.y, 5000))
+    r.fire('pointermove', finger(3, b.x + 9, b.y, 5020))
+    r.fire('pointerup', finger(3, b.x + 9, b.y, 5100))
+    expect(names(r)).toEqual([b.hit.name])
   })
 
   it('two fingers select nothing', () => {

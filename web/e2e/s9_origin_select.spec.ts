@@ -17,6 +17,8 @@ const selected = async (page: Page) => (await readViewport(page)).selection.item
 
 test('a click on the Top row selects the Top plane and Shift+S opens a sketch on it', async ({ page }) => {
   await openApp(page)
+  // with nothing selected a sketch would start on Right here (the plane kept from the last new sketch): Top comes from the selection
+  await page.evaluate(() => window.localStorage.setItem('freeshape.sketch.plane', 'Right'))
   expect(await page.getByTestId('shell').getAttribute('data-mode')).toBe('desktop')
   await originRow(page, 'Top').click()
   await expect.poll(() => selected(page)).toEqual(['plane:Top'])
@@ -30,15 +32,16 @@ test('a click on the Top row selects the Top plane and Shift+S opens a sketch on
 
   await page.keyboard.press('Shift+S')
   await expect(page.locator('[data-strip="sketch"]')).toBeVisible({ timeout: 20_000 })
-  // no plane chooser was needed: the sketch opened on the selected plane
-  await expect(page.getByRole('dialog', { name: 'Sketch on which plane?' })).toHaveCount(0)
+  // the sketch opened on the selected plane: its plane selector says so
+  await expect(page.getByRole('radiogroup', { name: 'Sketch plane' }).getByRole('radio', { name: 'Top', exact: true })).toHaveAttribute('aria-checked', 'true')
 })
 
-test('a click on the Front row, then the Sketch tool, opens a sketch on Front without asking for a plane', async ({ page }) => {
+test('a click on the Front row, then the Sketch tool, opens a sketch on Front, not on the default plane', async ({ page }) => {
   await openApp(page)
   await originRow(page, 'Front').click()
   await expect.poll(() => selected(page)).toEqual(['plane:Front'])
   await page.locator('[data-tool="sketch"]').first().click()
   await expect(page.locator('[data-strip="sketch"]')).toBeVisible({ timeout: 20_000 })
-  await expect(page.getByRole('dialog', { name: 'Sketch on which plane?' })).toHaveCount(0)
+  // on Front, the selected plane, not on the plane a sketch starts on with nothing selected
+  await expect(page.getByRole('radiogroup', { name: 'Sketch plane' }).getByRole('radio', { name: 'Front', exact: true })).toHaveAttribute('aria-checked', 'true')
 })

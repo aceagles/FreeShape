@@ -20,6 +20,12 @@ Helpers here are importable from test modules (`from conftest import ...`): pyte
 """
 from __future__ import annotations
 
+import os as _os
+
+# A drag's moves have a time budget when served (freeshape/engine/executor.py). Tests run without it, in the worker
+# processes they start too, so that no pose a test asserts depends on how fast or how loaded the machine is.
+_os.environ.setdefault("FREESHAPE_DRAG_BUDGET_S", "0")
+
 import importlib.metadata
 import json
 import math
@@ -291,6 +297,8 @@ SLOW_TESTS = {
     "test_golden_features.py::test_save_load_roundtrip[thread_external_length]",
     "test_loft_guides.py::test_holes_are_lofted_unguided",
     "test_loft_guides.py::test_guides_through_profile_corners_and_circle_profiles",
+    "test_fillet_failures.py::test_a_search_trial_that_never_returns_does_not_hold_up_the_fillet_error",
+    "test_fillet_failures.py::test_killing_the_worker_mid_search_ends_the_search_child_and_the_worker_is_seen_dead",
 }
 
 

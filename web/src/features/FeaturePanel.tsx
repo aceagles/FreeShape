@@ -27,7 +27,7 @@ interface Props {
   onSelect: (id: string) => void
   onSelectPart: (id: string) => void
   onCollapsedChange: (collapsed: boolean) => void
-  /** Desktop mode: the Origin rows of the feature list (see FeatureList). */
+  /** The Origin rows of the feature list (see FeatureList). */
   origin?: ComponentProps<typeof FeatureList>['origin']
   /** Desktop mode: what a part's context menu asks of the shell (see PartsList). */
   partActions?: { isolate: (id: string) => void; remove: (id: string) => void }

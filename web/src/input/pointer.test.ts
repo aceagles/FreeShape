@@ -87,12 +87,15 @@ describe('one finger', () => {
     expect(Math.hypot(after.x - before.x, after.y - before.y)).toBeLessThan(1)
   })
 
-  it('never turns the view past straight up or down', () => {
+  it('carries on over the top when the drag keeps going down, the pivot still where it was', () => {
+    const before = r.view.project([PIVOT.x, PIVOT.y, PIVOT.z])
     r.fire('pointerdown', touch(1, 400, 300))
-    r.fire('pointermove', touch(1, 400, 3000))
-    expect(r.view.back.z).toBeLessThan(1)
-    expect(Math.abs(r.view.back.z)).toBeGreaterThan(0.99)
-    expect(r.view.axes().up.z).toBeGreaterThan(0)
+    // 200 px is 1.6 rad: from the isometric view (0.62 rad up) that is past straight above
+    for (let i = 1; i <= 20; i++) r.fire('pointermove', touch(1, 400, 300 + i * 10))
+    expect(r.view.axes().up.z).toBeLessThan(0)
+    expect(r.view.back.y).toBeGreaterThan(0)
+    const after = r.view.project([PIVOT.x, PIVOT.y, PIVOT.z])
+    expect(Math.hypot(after.x - before.x, after.y - before.y)).toBeLessThan(1)
   })
 
   it('fits on a double tap, and not on two slow or distant taps', () => {
@@ -347,5 +350,151 @@ describe('capture', () => {
     r.fire('pointerdown', touch(1, 400, 300))
     r.fire('pointermove', touch(1, 460, 300))
     expect(state(r.view).back).not.toEqual(back)
+  })
+})
+
+describe('a drag that starts on something a Drag handle handler can take (FS-78)', () => {
+  const pen = (x: number, y: number): PointerEventInit => ({ pointerId: 9, pointerType: 'pen', clientX: x, clientY: y, pressure: 0.5 })
+  const mouse = (x: number, y: number): PointerEventInit => ({ pointerId: 1, pointerType: 'mouse', clientX: x, clientY: y, button: 0, buttons: 1 })
+  function wired(takes: boolean, boxes = true) {
+    const calls: string[] = []
+    const picks: PenHandler = { aim: () => void calls.push('aim'), commit: () => void calls.push('commit'), cancel: () => void calls.push('cancel'), boxStart: () => (calls.push('boxStart'), boxes), boxMove: () => void calls.push('boxMove'), boxEnd: () => void calls.push('boxEnd') }
+    r.module.setPenHandler(picks)
+    r.module.setMouseHandler(picks)
+    r.module.setHandleHandler({
+      press: () => false,
+      move: (p) => void calls.push(`move ${p.x},${p.y}`),
+      release: () => void calls.push('release'),
+      cancel: () => void calls.push('handle cancel'),
+      takeDrag: (from, now, pointer) => (calls.push(`take ${pointer} ${from.x},${from.y} -> ${now.x},${now.y}`), takes),
+    })
+    return calls
+  }
+
+  it('a pen press that moves past the slop is offered once; taken, the Aim is cancelled and the pen is the handler\'s', () => {
+    const calls = wired(true)
+    r.fire('pointerdown', pen(100, 100))
+    r.fire('pointermove', pen(102, 101)) // within the slop: still an Aim
+    r.fire('pointermove', pen(112, 100))
+    r.fire('pointermove', pen(130, 100))
+    r.fire('pointerup', pen(130, 100))
+    expect(calls).toEqual(['aim', 'aim', 'take pen 100,100 -> 112,100', 'cancel', 'move 130,100', 'release'])
+  })
+
+  it('a pen tap is never offered: it Commits as before', () => {
+    const calls = wired(true)
+    r.fire('pointerdown', pen(100, 100))
+    r.fire('pointermove', pen(101, 101))
+    r.fire('pointerup', pen(101, 101))
+    expect(calls).toEqual(['aim', 'aim', 'commit'])
+  })
+
+  it('a pen tap that slips is still a tap: the slop is a finger tap\'s, 10 px in a straight line', () => {
+    const calls = wired(true)
+    r.fire('pointerdown', pen(100, 100))
+    r.fire('pointermove', pen(104, 103)) // 7 px by |dx| + |dy|, 5 in a straight line
+    r.fire('pointermove', pen(108, 105)) // 13 and 9.4
+    r.fire('pointermove', pen(100, 110)) // 10 exactly: not past it
+    r.fire('pointerup', pen(104, 103))
+    expect(calls).toEqual(['aim', 'aim', 'aim', 'aim', 'commit'])
+    // one pixel further it is a drag
+    calls.length = 0
+    r.fire('pointerdown', pen(100, 100))
+    r.fire('pointermove', pen(108, 107))
+    expect(calls).toEqual(['aim', 'take pen 100,100 -> 108,107', 'cancel'])
+    r.fire('pointerup', pen(108, 107))
+  })
+
+  it('while the drag is open no finger and no wheel moves the view under it', () => {
+    const calls = wired(true)
+    // one finger is orbiting when the pen takes a part
+    r.fire('pointerdown', touch(1, 400, 300))
+    r.fire('pointermove', touch(1, 430, 300))
+    r.fire('pointerdown', pen(100, 100))
+    r.fire('pointermove', pen(130, 100))
+    expect(calls).toContain('take pen 100,100 -> 130,100')
+    const held = state(r.view)
+    r.fire('pointermove', touch(1, 500, 340)) // the finger already down
+    r.fire('pointerdown', touch(2, 600, 300)) // one that lands (a palm): no pinch
+    r.fire('pointermove', touch(2, 650, 380))
+    r.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -240, clientX: 400, clientY: 300, bubbles: true, cancelable: true }))
+    r.fire('pointermove', pen(150, 100))
+    expect(state(r.view)).toEqual(held)
+    r.fire('pointerup', touch(2, 650, 380))
+    r.fire('pointerup', pen(150, 100))
+    expect(calls.slice(-2)).toEqual(['move 150,100', 'release'])
+    // the drag over, the finger still down goes on from where it is: no jump for what it did meanwhile
+    expect(state(r.view)).toEqual(held)
+    r.fire('pointermove', touch(1, 501, 340))
+    const after = state(r.view)
+    expect(after).not.toEqual(held)
+    r.fire('pointerup', touch(1, 501, 340))
+  })
+
+  it('a finger that went down just before the drag began and lifts during it is no tap', () => {
+    const calls = wired(true)
+    const taps: string[] = []
+    r.module.setTapHandler({ tap: (x, y) => void taps.push(`tap ${x},${y}`), undoTap: () => void taps.push('undo') })
+    r.fire('pointerdown', touch(1, 400, 300, 1000))
+    r.fire('pointerdown', { ...pen(100, 100), t: 1050 } as PointerEventInit)
+    r.fire('pointermove', { ...pen(130, 100), t: 1100 } as PointerEventInit)
+    expect(calls).toContain('take pen 100,100 -> 130,100')
+    r.fire('pointerup', touch(1, 400, 300, 1150)) // 150 ms after it went down, where it went down
+    r.fire('pointerup', { ...pen(130, 100), t: 1200 } as PointerEventInit)
+    expect(taps).toEqual([])
+    // and with no drag the same finger is a tap
+    r.fire('pointerdown', touch(1, 400, 300, 3000))
+    r.fire('pointerup', touch(1, 400, 300, 3150))
+    expect(taps).toEqual(['tap 400,300'])
+  })
+
+  it('a pointer taken away mid-drag tells the handler to cancel, not to release', () => {
+    const calls = wired(true)
+    r.fire('pointerdown', pen(100, 100))
+    r.fire('pointermove', pen(130, 100))
+    r.fire('pointercancel', pen(130, 100))
+    expect(calls.slice(-2)).toEqual(['cancel', 'handle cancel'])
+  })
+
+  it('refused, the pen is not asked again and goes on as it would have: an Aim where no box may start, else its box', () => {
+    // a press on a part that cannot be dragged (a fixed one): the selection's handler starts no box on an item
+    let calls = wired(false, false)
+    r.fire('pointerdown', pen(100, 100))
+    r.fire('pointermove', pen(112, 100))
+    r.fire('pointermove', pen(140, 100))
+    r.fire('pointerup', pen(140, 100))
+    expect(calls).toEqual(['aim', 'take pen 100,100 -> 112,100', 'aim', 'boxStart', 'aim', 'commit'])
+    // a press on empty space (nothing to drag there): the pen's selection box
+    calls = wired(false, true)
+    r.fire('pointerdown', pen(100, 100))
+    r.fire('pointermove', pen(112, 100))
+    r.fire('pointermove', pen(140, 100))
+    r.fire('pointerup', pen(140, 100))
+    expect(calls).toEqual(['aim', 'take pen 100,100 -> 112,100', 'aim', 'boxStart', 'boxMove', 'boxEnd'])
+  })
+
+  it('the mouse in Desktop mode is offered before a selection box starts; refused, the box starts as before', () => {
+    r.module.setDesktop(true)
+    let calls = wired(true)
+    r.fire('pointerdown', mouse(100, 100))
+    r.fire('pointermove', mouse(110, 100))
+    r.fire('pointermove', mouse(120, 100))
+    r.fire('pointerup', { ...mouse(120, 100), buttons: 0 })
+    expect(calls.filter((c) => c !== 'aim')).toEqual(['take mouse 100,100 -> 110,100', 'cancel', 'move 120,100', 'release'])
+    calls = wired(false)
+    r.fire('pointerdown', mouse(100, 100))
+    r.fire('pointermove', mouse(110, 100))
+    r.fire('pointerup', { ...mouse(110, 100), buttons: 0 })
+    expect(calls.filter((c) => c !== 'aim')).toEqual(['take mouse 100,100 -> 110,100', 'boxStart', 'boxMove', 'boxEnd'])
+  })
+
+  it('a finger is never offered: it orbits', () => {
+    const calls = wired(true)
+    const before = state(r.view)
+    r.fire('pointerdown', touch(1, 100, 100))
+    r.fire('pointermove', touch(1, 160, 120))
+    r.fire('pointerup', touch(1, 160, 120))
+    expect(calls).toEqual([])
+    expect(state(r.view).back).not.toEqual(before.back)
   })
 })

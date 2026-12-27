@@ -189,9 +189,11 @@ RULES = {
         "delete_mates": "add_item of each whole old mate at its old index; set_value of each relation's phase",
         "solve": "set_value of each changed key (T, mate values)",
         "refresh": "set_value of each changed key (part names, connector frames)",
-        "move_begin": _NO_CHANGE,
-        "move_to": "set_value [T] of each instance the drag moved, value <old>, expect <new>",
-        "move_end": _NO_CHANGE,
+        "move_begin": _NO_CHANGE + "; with T, point, turn or slide (its first move_to) as move_to",
+        "move_to": "set_value [T] of each instance the drag moved (T, point, turn or slide alike), value <old>, "
+                   "expect <new>, and of each mate value the move changed",
+        "move_end": _NO_CHANGE + " when it has nothing to finish; a cut-short last move it finishes, or cancel: true "
+                                 "putting every instance back where move_begin found it, as move_to",
         "add_relation": "remove_items of the added relation, expect_hashes of it",
         "replace_relation": "set_value of each changed key of the relation (its phase too), or replace_item with "
                             "the whole old relation when a key is new or gone",

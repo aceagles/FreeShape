@@ -981,6 +981,12 @@ def _vec(a):
     return [float(x) for x in a]
 
 
+def _at_kw(at):
+    """{"at": at} when a new feature or sketch goes at a person's own bar (I5.8); {} otherwise, so folder mode calls
+    the session exactly as before."""
+    return {} if at is None else {"at": at}
+
+
 def _view_edit(edit):
     """True for an edit, or a batch of edits, that sets only per-person view settings (I5.5)."""
     from .hosted import view as V
@@ -3099,6 +3105,7 @@ class _Server:
         a typed amount. Hosted (I7.5): submit_edit returns only after the Microversion's transaction has committed,
         and nothing below (`changed`, the HTTP reply, the socket's `edited`) is sent before that, so an acknowledged
         edit is durable."""
+        from .hosted import view as V
         moving = reply is not None and isinstance(edit, dict) and (
             edit.get("op") in ("move_to", "move_end")
             or (edit.get("op") == "move_begin" and any(k in edit for k in ("T", "point", "turn", "slide"))))
@@ -3113,10 +3120,17 @@ class _Server:
             return await self._hosted_undo(d, edit["op"], me, client, base, reply)
         if me is not None and self.hosted is not None:
             await self._check_link_view(d, edit)
+        placing = None                                           # I5.8: the person's View when adding a feature
+        if me is not None and self.hosted is not None and V.adds_feature(edit):
+            placing = await self._person_view(d, tab)
+        moved = None
 
         def work():
+            nonlocal edit, moved
             d.check_writable()
             try:
+                if placing is not None:                          # I5.8: at the person's bar, read with the lock held
+                    edit, moved = V.place_adds(edit, placing, d.session.outputs(tab))
                 before = _placements(d.session.outputs(tab)) if moving else None
                 extra = () if me is None else (me.id,)        # I2.2: the person; I3.3: a list is one batch
                 rebuilt = (d.session.submit_edits(tab, edit, *extra) if isinstance(edit, list)
@@ -3143,6 +3157,9 @@ class _Server:
             if d.lost:
                 await self._lost(d)
             raise
+        if placing is not None and moved != placing.rollback:  # I5.8: the bar moves past the new feature
+            await self._off_loop(V.save, self.hosted._connect, me.id, d.id, d.workspace, tab,
+                                 V.with_rollback(placing, moved))
         if self.edit_seconds is not None:                        # I7.3: hosted only
             took = time.perf_counter() - t0
             self.edit_seconds.observe(took)
@@ -4250,9 +4267,17 @@ class _Server:
             return self._fail(409, f"a client may hold at most {MAX_DIALOGS} open dialogs")
         if sum(len((self.clients.get(c).data.get("dialogs") or {})) for c in self.clients.ids()) >= MAX_DIALOGS_TOTAL:
             return self._fail(409, "too many open dialogs")
+        pview = None if fid is not None else await self._person_view(d, tab)    # I5.8: hosted, a new feature
+
         def work():
-            dialog = d.session.open_dialog(tab, fid) if fid is not None else \
-                d.session.start_dialog(tab, ftype, picks, image)
+            if fid is not None:
+                dialog = d.session.open_dialog(tab, fid)
+            elif pview is None:
+                dialog = d.session.start_dialog(tab, ftype, picks, image)
+            else:                                                # at the person's own bar
+                from .hosted import view as V
+                at = V.insert_index(pview, d.session.outputs(tab))
+                dialog = d.session.start_dialog(tab, ftype, picks, image, **_at_kw(at))
             return dialog, self._dialog_view(dialog), d.revisions.get(tab)
         dialog, view, revision = await self._in_session(d, work)
         if getattr(d.session, "hosted", False) and not dialog.is_new:   # I3.3: what the accept is diffed against
@@ -4743,7 +4768,7 @@ class _Server:
                     on[0] = plane
                 if seen is not None and seen != d.revisions.get(sk.tab):
                     raise SketchError("pick: the model has changed since this edge was shown; pick the edge again")
-                return d.session.project_edge(sk.tab, plane, pick)
+                return d.session.project_edge(sk.tab, plane, pick, **_at_kw(getattr(sk, "at", None)))
             got = await self._in_session(d, project)
 
         def step():
@@ -4804,7 +4829,7 @@ class _Server:
         def ask():
             with sk.lock:
                 on, ref = sk.plane, sk.frame_ref()
-            return d.session.sketch_frame(sk.tab, ref), d.revisions.get(sk.tab), on
+            return d.session.sketch_frame(sk.tab, ref, **_at_kw(getattr(sk, "at", None))), d.revisions.get(sk.tab), on
         try:
             frame, revision, on = await self._in_session(d, ask)
         except Exception:
@@ -4841,7 +4866,7 @@ class _Server:
                 if sk.committing:
                     raise SketchError("the sketch is being committed")
                 sk.check_replane()
-            return d.session.sketch_frame(sk.tab, plane), d.revisions.get(sk.tab)
+            return d.session.sketch_frame(sk.tab, plane, **_at_kw(getattr(sk, "at", None))), d.revisions.get(sk.tab)
         frame, revision = await self._in_session(d, work)
 
         def move():
@@ -4954,7 +4979,7 @@ class _Server:
                 # a stored sketch is asked for by its id (its plane as built), unless sketch.plane moved it since
                 with sk.lock:
                     on, ref = sk.plane, sk.frame_ref()
-                return d.session.sketch_frame(sk.tab, ref), d.revisions.get(sk.tab), on
+                return d.session.sketch_frame(sk.tab, ref, **_at_kw(getattr(sk, "at", None))), d.revisions.get(sk.tab), on
             try:
                 for _ in range(3):                               # the sketch moved while the engine worked: ask again
                     frame, revision, on = await self._in_session(d, work)
@@ -5033,6 +5058,7 @@ class _Server:
             raise SketchError("feature: must be a feature id")
         if plane is not None:
             plane = self._plane_ref(plane)
+        pview = None if plane is None else await self._person_view(d, tab)    # I5.8: hosted, a new sketch
 
         def work():
             if fid is not None:
@@ -5043,11 +5069,16 @@ class _Server:
                 sk.stored = stored
             else:
                 names = set(d.session.feature_names(tab).values())
-                frame = d.session.sketch_frame(tab, plane)
+                at = None
+                if pview is not None:                            # at the person's own bar
+                    from .hosted import view as V
+                    at = V.insert_index(pview, d.session.outputs(tab))
+                frame = d.session.sketch_frame(tab, plane, **_at_kw(at))
                 n = 1
                 while f"Sketch {n}" in names:
                     n += 1
                 sk = SketchSession(d.id, tab, None, plane, None, name=f"Sketch {n}")
+                sk.at = at                                       # I5.8: kept for its frame and Use edge
             sk.key = d.key                                       # I1.10: its session's key (Document and Workspace)
             self._take_frame(sk, frame, d.revisions.get(tab))
             return sk, d.revisions.get(tab)

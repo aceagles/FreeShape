@@ -754,9 +754,9 @@ class ProcessEngine(Engine):
             return pkg
         return {**{k: v for k, v in pkg.items() if k != "configs"}, **sub}
 
-    def base_outputs(self, tab, feature):
+    def base_outputs(self, tab, feature, at=None):
         """The model a feature dialog picks against, from the tab's worker (contract.Engine.base_outputs). A query."""
-        return self._call(self._get(tab), "base", feature)
+        return self._call(self._get(tab), "base", feature if at is None else {"feature": feature, "at": at})
 
     def outputs_at(self, tab, index):
         """The Part Studio built from features[:index] by the tab's worker, its stored rollback unmoved
@@ -776,13 +776,16 @@ class ProcessEngine(Engine):
         """One stored feature and the studio's variables (contract.Engine.feature). A query."""
         return self._call(self._get(tab), "feature", feature)
 
-    def sketch_frame(self, tab, plane):
+    def sketch_frame(self, tab, plane, at=None):
         """A sketch plane's frame and the model edges, from the tab's worker (contract.Engine.sketch_frame). A query."""
-        return self._call(self._get(tab), "sketch_frame", plane)
+        return self._call(self._get(tab), "sketch_frame", plane if at is None else {"plane": plane, "at": at})
 
-    def project_edge(self, tab, plane, pick):
+    def project_edge(self, tab, plane, pick, at=None):
         """One model edge as a sketch entity, from the tab's worker (contract.Engine.project_edge). A query."""
-        return self._call(self._get(tab), "project_edge", {"plane": plane, "pick": pick})
+        arg = {"plane": plane, "pick": pick}
+        if at is not None:
+            arg["at"] = at
+        return self._call(self._get(tab), "project_edge", arg)
 
     def export(self, tab, fmt, parts, options):
         """The tab as it is now, exported by its worker (contract.Engine.export). A query: no edit is logged."""
@@ -843,15 +846,18 @@ class ProcessEngine(Engine):
         return self._call(t, "plan_standard", {"type": type, "picks": copy.deepcopy(picks),
                                                "params": copy.deepcopy(params)})
 
-    def start_feature(self, tab, type, picks):
+    def start_feature(self, tab, type, picks, at=None):
         """A new feature seeded from picks (contract.Engine.start_feature). A query."""
-        return self._call(self._get(tab), "start_feature", {"type": type, "picks": picks})
+        arg = {"type": type, "picks": picks}
+        if at is not None:
+            arg["at"] = at
+        return self._call(self._get(tab), "start_feature", arg)
 
     def startable(self, tab, picks):
         """Which feature types can start with `picks` (contract.Engine.startable). A query."""
         return self._call(self._get(tab), "startable", picks)
 
-    def submit_preview(self, tab, feature, type, params):
+    def submit_preview(self, tab, feature, type, params, at=None):
         """The model with a feature's proposed params, built by the tab's worker (contract.Engine.preview). A query:
         no edit is logged, no revision moves and nothing is rebuilt. Returns (n, Future); see `_queue_preview` for
         how a newer request supersedes one that has not started."""
@@ -865,6 +871,8 @@ class ProcessEngine(Engine):
             t.previews += 1
             n = t.previews
         arg = {"feature": feature, "type": type, "params": copy.deepcopy(params), "number": n}
+        if at is not None:
+            arg["at"] = at
         return n, self._submit(t, "preview", arg)
 
     # ------------------------------------------------------------------ crashes

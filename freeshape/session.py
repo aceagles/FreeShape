@@ -135,6 +135,20 @@ class _Items(list):
     stamp = None
 
 
+def _at_kw(at):
+    """{"at": at} for an engine query when a new feature goes at a person's own bar (I5.8); {} otherwise, so folder
+    mode calls the engine as before."""
+    return {} if at is None else {"at": at}
+
+
+def _base_of(dialog):
+    """The `base` of a refs query against `dialog`'s model (F3; I5.8: with the index a new feature goes at)."""
+    base = {"feature": dialog.fid}
+    if dialog.is_new and dialog.at is not None:
+        base["at"] = dialog.at
+    return base
+
+
 class FeatureDialog:
     """The state of one open feature dialog (I5.3): the feature's params, its selection fields and what the person
     typed in each number field. It holds no shape and no engine call: the model is only needed to open it
@@ -155,6 +169,7 @@ class FeatureDialog:
         self.tab = tab
         self.fid = feature.get("id")
         self.is_new = self.fid is None
+        self.at = None             # I5.8, hosted: the index a new feature goes at (the person's bar); None: the bar
         self.feature = feature
         self.type = feature["type"]
         self.variables = dict(variables)
@@ -751,7 +766,7 @@ class DocumentSession:
         With `dialog` (a FeatureDialog on `tab`, F3) the picks read the model the dialog edits on (`dialog_base`),
         not the last build."""
         self._need_open(tab)
-        base = None if dialog is None else {"feature": dialog.fid}
+        base = None if dialog is None else _base_of(dialog)
         try:
             if base is None:
                 return self._retry(tab, lambda: self._eng.refs(tab, picks))
@@ -815,24 +830,27 @@ class DocumentSession:
                              owners=self._mate_owners(tab, fid, got["feature"]["type"]),
                              sketches=self._hole_sketches(tab, fid, got["feature"]["type"]))
 
-    def start_dialog(self, tab, ftype, picks=(), image=None):
+    def start_dialog(self, tab, ftype, picks=(), image=None, at=None):
         """A FeatureDialog in create mode for a new feature of `ftype` at the rollback position, its selection
         fields seeded from `picks` (the refs route's picks, 1-based; see contract.Engine.start_feature). A query:
         nothing changes. Raises SessionError for a bad pick, an unknown type or a tab that is not a Part Studio.
         `image` ({"blob", "filename", "width", "height"}, a Canvas only, I12.2) is the uploaded image the dialog
-        starts with."""
+        starts with. `at` (I5.8, hosted) is the index the feature goes at, the person's own rollback bar: the dialog
+        builds, previews and picks against the model before it (FeatureDialog.at)."""
         self._need_open(tab)
+        kw = {} if at is None else {"at": at}
         try:
-            got = self._retry(tab, lambda: self._eng.start_feature(tab, ftype, list(picks)))
+            got = self._retry(tab, lambda: self._eng.start_feature(tab, ftype, list(picks), **kw))
         except BadPick as e:
             raise SessionError(str(e)) from e
         except EngineError as e:
             raise SessionError(f"tab {tab!r}: {e}") from e
         dialog = FeatureDialog(tab, got["feature"], got["variables"], got.get("defaults"),
                                {k: [tuple(i) for i in v] for k, v in got["fields"].items()}, got["params"],
-                               context=self._derived_context(tab, None, got["feature"]["type"]),
-                               owners=self._mate_owners(tab, None, got["feature"]["type"]),
-                               sketches=self._hole_sketches(tab, None, got["feature"]["type"]))
+                               context=self._derived_context(tab, None, got["feature"]["type"], at),
+                               owners=self._mate_owners(tab, None, got["feature"]["type"], at),
+                               sketches=self._hole_sketches(tab, None, got["feature"]["type"], at))
+        dialog.at = at
         if image is not None:
             dialog.set_image(image["blob"], image["filename"], image["width"], image["height"])
         return dialog
@@ -856,26 +874,26 @@ class DocumentSession:
         except EngineError as e:
             raise SessionError(f"tab {tab!r}: {e}") from e
 
-    def _mate_owners(self, tab, fid, ftype):
+    def _mate_owners(self, tab, fid, ftype, at=None):
         """For a Mate connector dialog (I10.4), ([(part id, name)], [(sketch id, name)]) of the model it picks against
         (the parts and sketches before the feature, as the desktop's Owner part row lists them); None for any other
         type. A model that cannot be read lists none."""
         if ftype != "mate_connector":
             return None
         try:
-            base = self._retry(tab, lambda: self._eng.base_outputs(tab, fid))
+            base = self._retry(tab, lambda: self._eng.base_outputs(tab, fid, **_at_kw(at)))
         except (EngineError, SessionError):
             return [], []
         return [(p.id, p.name) for p in base.parts], [(s.id, s.name) for s in base.sketches]
 
-    def _hole_sketches(self, tab, fid, ftype):
+    def _hole_sketches(self, tab, fid, ftype, at=None):
         """For a Hole dialog (I3.11), [(sketch id, name, sizes from circles)] of the sketches before the feature that
         hold a point or a circle, in the model's order (the desktop's Sketch row); None for any other type. A model that
         cannot be read lists none."""
         if ftype != "hole":
             return None
         try:
-            base = self._retry(tab, lambda: self._eng.base_outputs(tab, fid))
+            base = self._retry(tab, lambda: self._eng.base_outputs(tab, fid, **_at_kw(at)))
         except (EngineError, SessionError):
             return []
         out = []
@@ -885,7 +903,7 @@ class DocumentSession:
                 out.append((s.id, s.name, circles))
         return out
 
-    def _derived_context(self, tab, fid, ftype):
+    def _derived_context(self, tab, fid, ftype, at=None):
         """For a Derived dialog on `tab` (the feature `fid`, None for a new one), a callable params ->
         dialog_schema.DerivedContext (I10.2): the other Part Studio tabs of this Document, what the source the
         params name publishes, in the configuration it names (read again on each call, so a source that changed
@@ -897,7 +915,7 @@ class DocumentSession:
             return None
         studios = [(t["id"], t["name"]) for t in self.tabs() if t["kind"] == "studio" and t["id"] != tab]
         try:
-            base = self._retry(tab, lambda: self._eng.base_outputs(tab, fid))
+            base = self._retry(tab, lambda: self._eng.base_outputs(tab, fid, **_at_kw(at)))
             locations = [(str(c.id), str(c.name or c.id)) for c in base.connectors]
         except (EngineError, SessionError):
             locations = []
@@ -956,7 +974,7 @@ class DocumentSession:
         feature = dialog.result()
         try:
             return self._retry(dialog.tab, lambda: self._eng.submit_preview(dialog.tab, dialog.fid, feature["type"],
-                                                                             feature["params"]))
+                                                                             feature["params"], **_at_kw(dialog.at)))
         except EngineError as e:
             raise SessionError(f"tab {dialog.tab!r}: {e}") from e
 
@@ -966,7 +984,7 @@ class DocumentSession:
         SessionError for a tab that cannot answer or a feature that is gone."""
         self._need_open(dialog.tab)
         try:
-            out = self._retry(dialog.tab, lambda: self._eng.base_outputs(dialog.tab, dialog.fid))
+            out = self._retry(dialog.tab, lambda: self._eng.base_outputs(dialog.tab, dialog.fid, **_at_kw(dialog.at)))
         except EngineError as e:
             raise SessionError(f"tab {dialog.tab!r}: {e}") from e
         return wire.to_wire(out)
@@ -1512,24 +1530,24 @@ class DocumentSession:
             raise SessionError(f"feature {fid!r} is a {f.get('type')}, not a sketch")
         return f
 
-    def sketch_frame(self, tab, plane):
+    def sketch_frame(self, tab, plane, at=None):
         """The engine's `sketch_frame` (I7.1) for a plane reference or a sketch feature id: the frame and the model
         edges. A query. SessionError for a tab that cannot answer, a face that is not planar (the message names it)
         or a reference that is not a plane."""
         self._need_open(tab)
         try:
-            return self._retry(tab, lambda: self._eng.sketch_frame(tab, plane))
+            return self._retry(tab, lambda: self._eng.sketch_frame(tab, plane, **_at_kw(at)))
         except EngineError as e:
             raise SessionError(f"tab {tab!r}: {e}") from e
         except (TypeError, ValueError, KeyError, IndexError, AttributeError) as e:      # a malformed reference
             raise SessionError(f"plane: not a plane reference ({type(e).__name__})") from e
 
-    def project_edge(self, tab, plane, pick):
+    def project_edge(self, tab, plane, pick, at=None):
         """The engine's `project_edge` (I7.1) for the sketch plane reference `plane` and an edge pick: the entity the
         edge gives and its reference. A query. SessionError for a tab that cannot answer or an edge that cannot be used."""
         self._need_open(tab)
         try:
-            return self._retry(tab, lambda: self._eng.project_edge(tab, plane, pick))
+            return self._retry(tab, lambda: self._eng.project_edge(tab, plane, pick, **_at_kw(at)))
         except EngineError as e:
             raise SessionError(f"tab {tab!r}: {e}") from e
 

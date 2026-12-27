@@ -588,7 +588,8 @@ class Engine(abc.ABC):
         `base` (F3) picks against the model a feature dialog edits on instead of the last build: None (the last
         build), or {"feature": the id of the stored feature being edited (the model before it, as the desktop's
         dialog picks against), or None (a new feature: the model at the rollback bar, where it is added)}. The model
-        is `base_outputs(tab, base["feature"])`; EngineError for an unknown feature or a malformed `base`.
+        is `base_outputs(tab, base["feature"])`; EngineError for an unknown feature or a malformed `base`. A new
+        feature's base may carry "at" (I5.8, see `start_feature`): the model before index `at`.
 
         `picks` is a list of dicts, each {"part": part id (a sketch feature id for kinds "region", "sketch_line"
         and "sketch_point"), "kind": "face" | "edge" | "vertex" | "part" | "region" | "sketch_line" |
@@ -625,7 +626,7 @@ class Engine(abc.ABC):
         a tab that is not a Part Studio."""
 
     @abc.abstractmethod
-    def start_feature(self, tab, type, picks) -> dict:
+    def start_feature(self, tab, type, picks, at=None) -> dict:
         """A new feature of `type` as a dialog starts it (I6.1). A QUERY: nothing changes, no id is taken. `picks` is
         a list of the refs route's picks (1-based indices; `want` may be left out), possibly empty: they seed the
         feature's selection fields with dialog_schema.apply_preselection, run on this tab's built state. Returns
@@ -633,7 +634,12 @@ class Engine(abc.ABC):
          "variables": {name: number} before the insert position, "defaults": the same params,
          "fields": {key: [[kind, ref], ...]} the selection rows after preselection, "params": params the picks set
          besides the fields ("sketch", a Mate connector's stamp)}. BadPick for a pick the tab cannot read;
-        EngineError for a type with no dialog or a tab that is not a Part Studio."""
+        EngineError for a type with no dialog or a tab that is not a Part Studio.
+
+        `at` (I5.8, hosted: one person's own rollback bar) is where the feature goes instead of the stored rollback
+        bar: an int from 0, clamped to the feature count; the picks then read the model before it. `base_outputs`,
+        `preview` (as `submit_preview`), `sketch_frame` and `project_edge` take the same `at` for a new feature or
+        a new sketch; an existing one ignores it. None everywhere is the stored rollback bar, as before."""
 
     @abc.abstractmethod
     def startable(self, tab, picks) -> dict:
@@ -672,7 +678,7 @@ class Engine(abc.ABC):
         the tab does not have (or one that is not 64 lowercase hex characters) or a tab that is not a Part Studio."""
 
     @abc.abstractmethod
-    def base_outputs(self, tab, feature) -> "StudioOutputs":
+    def base_outputs(self, tab, feature, at=None) -> "StudioOutputs":
         """The model an open feature dialog picks against (F3), as a StudioOutputs: the Part Studio built up to just
         before the stored feature `feature` (an id), or, for None (a new feature), up to the rollback bar. A QUERY,
         like `refs`: nothing changes. Its revision, features, can_undo and can_redo are the committed tab's; `errors`
@@ -692,13 +698,13 @@ class Engine(abc.ABC):
         bad `index` or a tab that is not a Part Studio."""
 
     @abc.abstractmethod
-    def submit_preview(self, tab, feature, type, params) -> tuple:
+    def submit_preview(self, tab, feature, type, params, at=None) -> tuple:
         """`preview` without waiting: (n, Future of the answer). The process executor keeps at most one preview of a
         tab waiting behind the one its worker has: a newer request supersedes a waiting one, whose Future then
         answers {"preview": its n, "superseded": True, "ok": False, "outputs": None, ...}."""
 
     @abc.abstractmethod
-    def sketch_frame(self, tab, plane) -> dict:
+    def sketch_frame(self, tab, plane, at=None) -> dict:
         """What a sketch session needs of a plane (I7.1). A QUERY, like `refs`: nothing changes. `plane` is a plane
         reference as a sketch feature's `plane` param stores it ({"kind": "std", "name"}, {"kind": "plane", "fid"},
         {"kind": "face", "face": a face reference}) or the id of an existing sketch feature (a string). Returns
@@ -715,7 +721,7 @@ class Engine(abc.ABC):
         planar; EngineError for a reference that finds nothing, or a tab that is not a Part Studio."""
 
     @abc.abstractmethod
-    def project_edge(self, tab, plane, pick) -> dict:
+    def project_edge(self, tab, plane, pick, at=None) -> dict:
         """One model edge as the sketch entity the desktop's Use tool adds (I7.1). A QUERY. `plane` as in
         `sketch_frame`; `pick` a pick of kind "edge" (the refs route's format; `want` may be left out). Returns
             {"kind": "line" | "circle" | "arc" | "point",

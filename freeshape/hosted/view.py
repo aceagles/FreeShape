@@ -12,6 +12,11 @@ I5.7: the row's `rollback` is the person's own rollback bar. `set_rollback` is a
 (null: no rollback of their own, the whole feature list) and leaves the shared model's bar where it is. A person with
 a rollback is sent `outputs_at(tab, rollback)` (`session_outputs_at`), with their hidden items laid over it, from a
 cache keyed by (tab, revision, index) (`AtCache`); everyone else reads the shared outputs.
+
+I5.8: a person's new features go at their own bar. An `add_feature` without an index gets `insert_index` (their bar,
+or the end when they have none) written into it (`place_adds`), and a person with a bar has it moved past what they
+added, as Document.add_feature moves the desktop's bar. A new-feature dialog and a new sketch are built, previewed and
+picked against the model before that index (the engine's `at`).
 """
 from __future__ import annotations
 
@@ -139,6 +144,53 @@ def apply(out, view):
     canvases = [dataclasses.replace(c, hidden=view.hidden_features[c.id]) if c.id in view.hidden_features else c
                 for c in out.canvases]
     return dataclasses.replace(out, parts=parts, features=features, folders=folders, canvases=canvases)
+
+
+def insert_index(view, out):
+    """Where `view`'s person adds a feature to the tab whose shared outputs are `out` (I5.8): their rollback bar, or
+    the end (the feature count) when they have none. None for a tab with no feature list (not a Part Studio)."""
+    from ..engine import contract as C
+    if not isinstance(out, C.StudioOutputs):
+        return None
+    n = len(out.features)
+    return n if view is None or view.rollback is None else min(view.rollback, n)
+
+
+def with_rollback(view, rollback):
+    """`view` with its rollback bar at `rollback` (a copy; `view` is not changed)."""
+    return dataclasses.replace(view, rollback=rollback)
+
+
+def adds_feature(edit):
+    """True for an `add_feature`, or a batch holding one."""
+    edits = edit if isinstance(edit, list) else [edit]
+    return any(isinstance(e, dict) and e.get("op") == "add_feature" for e in edits)
+
+
+def place_adds(edit, view, out):
+    """(`edit` with every `add_feature` that names no index given the index it goes at, the person's rollback after
+    it), for `view`'s person on the tab whose shared outputs are `out` (I5.8). The first goes at `insert_index`, each
+    next one after the last, as the desktop adds at its bar and moves the bar past the new feature. A person with a
+    bar has it moved to just past the last feature added (none, at or past the end, as Document.add_feature); a
+    person without one keeps none. `edit` itself, and the view's rollback, for a tab with no feature list."""
+    at = insert_index(view, out)
+    rollback = None if view is None else view.rollback
+    if at is None:
+        return edit, rollback
+    count = len(out.features)
+    placed = []
+    for e in edit if isinstance(edit, list) else [edit]:
+        if isinstance(e, dict) and e.get("op") == "add_feature":
+            index = e.get("index")
+            if index is None:
+                e = {**e, "index": at}
+                index = at
+            count += 1
+            at = min(index, count - 1) + 1 if rollback is not None else count
+        placed.append(e)
+    if rollback is not None:
+        rollback = at if at < count else None
+    return (placed if isinstance(edit, list) else placed[0]), rollback
 
 
 def session_outputs_at(session, tab, index):

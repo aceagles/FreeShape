@@ -69,7 +69,6 @@ test('B watches A drag a sketch, requests it, and takes it over after 20 s', asy
     await openFromHome(a, NAME)
     await openSketchFeature(a, SKETCH)
     await settledSketch(a)
-    const aStart = await screenOf(a, 'point', 'p2')
 
     // B opens the same sketch: refused, and the watch view takes the place of the sketch
     const b = await bob.newPage()
@@ -81,22 +80,18 @@ test('B watches A drag a sketch, requests it, and takes it over after 20 s', asy
     await expect(b.locator('[data-strip="sketch"]')).toHaveCount(0)
     // the holder's badge shows on the feature's row
     await expect(b.locator('.panel-row[data-feature]', { hasText: SKETCH }).getByTestId('claim-badge')).toBeVisible()
-    // the server sends a watcher what the holder does from then on, so nothing is drawn until A's first move
-    await expect(view).toContainText('Waiting for')
+    // the server sends a new watcher the holder's current sketch, so B draws it before A has made a step
+    await expect(b.getByTestId('watch-drawing')).toBeVisible({ timeout: 10_000 })
     await b.screenshot({ path: testInfo.outputPath('b-watching.png') })
+    const drawn0 = await watched(b)
 
-    // A's first step is a short drag. The watch view draws a drag move only over a sketch it already has, and it gets one
-    // from A's first finished step (sketch.changed), so the drag measured below is A's second.
+    // A's first drag is the one measured: B's watch view must follow it
     const slow = async (from: { x: number; y: number }, to: { x: number; y: number }, id: number) => {
       for (const s of dragSteps('mouse', id, from, to, { moves: 30, button: 0 })) {
         await sendPointer(a, [s])
         await a.waitForTimeout(70)
       }
     }
-    const first = { x: aStart.x + 25, y: aStart.y }
-    await slow(aStart, first, 6)
-    await expect(b.getByTestId('watch-drawing')).toBeVisible({ timeout: 10_000 })
-    const drawn0 = await watched(b)
 
     // A drags the corner on slowly with the mouse; B's view must change while it lasts, and show the new corner at the end
     const from = await screenOf(a, 'point', 'p2')
@@ -109,7 +104,7 @@ test('B watches A drag a sketch, requests it, and takes it over after 20 s', asy
         await b.waitForTimeout(40)
       }
     })()
-    await slow(from, to, 7)
+    await slow(from, to, 6)
     watching = false
     await polling
     const aEnd = await screenOf(a, 'point', 'p2')

@@ -168,6 +168,29 @@ def test_watch_and_unwatch_by_message_and_a_watcher_is_dropped_when_it_leaves_or
     asyncio.run(asyncio.wait_for(go(), 180))
 
 
+def test_a_new_watcher_is_sent_the_holders_current_sketch_before_any_step(served):
+    """Refused on sketch.open, or by an explicit watch: B's next message is A's sketch as a watch.sketch."""
+    h, _, _, doc = served
+
+    async def go():
+        async with aiohttp.ClientSession() as s, _ws(s, h, doc, A_CLIENT) as a, _ws(s, h, doc, B_CLIENT, True) as b:
+            await _next(a, "hello")
+            await _next(b, "hello")
+            opened = await _ask(a, doc, "sketch.open", tab="T1", feature="F1")
+            assert opened["type"] == "sketch.opened"
+            assert (await _ask(b, doc, "sketch.open", tab="T1", feature="F1"))["type"] == "claimed"
+            for how in ("refusal", "watch"):
+                if how == "watch":
+                    assert (await _ask(b, doc, "unwatch", tab="T1", feature="F1"))["type"] == "unwatched"
+                    assert (await _ask(b, doc, "watch", tab="T1", feature="F1"))["type"] == "watching"
+                msg = json.loads((await asyncio.wait_for(b.receive(), 20)).data)
+                assert msg["type"] == "watch.sketch" and msg["of"] == "sketch.changed", (how, msg)
+                assert (msg["document"], msg["workspace"], msg["tab"], msg["feature"]) == (doc, "main", "T1", "F1")
+                assert msg["sketch"] == opened["sketch"] and msg["status"] == opened["status"], how
+                assert "id" not in msg
+    asyncio.run(asyncio.wait_for(go(), 180))
+
+
 def test_a_watcher_socket_that_closes_stops_watching(served):
     h, server, _, doc = served
     key = (doc, "main", "T1", "F1")

@@ -150,7 +150,11 @@ Routes (an exact table; no part of a request is ever joined to a file path):
   per claim, the newest of each kind (the server solves and builds nothing for them):
     {"type": "watch.sketch", "of": "sketch.changed" | "sketch.drag.moved" | "sketch.frame", document, workspace,
      tab, feature, ...the fields of that message}  the holder's solved sketch: after each step and, while a drag
-     lasts, each solved move (the later of the two replaces the earlier); sketch.frame is its own kind.
+     lasts, each solved move (the later of the two replaces the earlier); sketch.frame is its own kind. A client
+     that starts watching a held sketch (the refusal, or watch) gets, right after the `claimed`/`watching` reply,
+     one watch.sketch of "sketch.changed" with the holder's current sketch, read from its session without
+     solving, so it follows a drag before the holder's first step. A dialog claim sends no preview then: the
+     watcher sees the dialog's next one.
     {"type": "watch.preview", document, workspace, tab, dialog: null, feature, preview: n, revision, ok, outputs,
      error}  the dialog's newest preview, as the holder's `preview` message names it (no outputs are sent).
   Folder mode answers watch and unwatch as unknown messages.
@@ -4883,6 +4887,26 @@ class _Server:
         return {"type": "watch.sketch", "of": of, "document": document, "workspace": workspace, "tab": tab,
                 "feature": feature, **{k: v for k, v in out.items() if k not in ("type", "id")}}
 
+    async def _watch_prime(self, ws, c):
+        """A new watcher of claim `c` gets the holder's current sketch at once (`watch.sketch` of `sketch.changed`),
+        so it draws the holder's drag before the holder's first finished step. It reads the session's stored solve
+        (view() solves nothing); the read waits for the session lock off the loop, as a step does. A dialog's
+        claim has no sketch: nothing is sent."""
+        sk = self._open_sketch(c.client)
+        if sk is None or getattr(sk, "claim", None) != c.key or getattr(sk, "committing", False):
+            return
+        try:
+            out = await self._off_loop(lambda: {"type": "sketch.changed", **self._locked_view(sk)})
+        except Exception:                                        # noqa: BLE001  (the watcher just waits for a step)
+            return
+        if self.claims.held.get(c.key) is c:
+            await self._push(ws, self._watch_sketch_message(c.key, "sketch.changed", out))
+
+    @staticmethod
+    def _locked_view(sk):
+        with sk.lock:
+            return sk.view()
+
     def _watch_offer(self, key, client, slot, make):
         """Offer `make()` to the watchers of claim `key` when `client` holds it and it has watchers."""
         if self.claims is None or key is None:
@@ -4941,6 +4965,8 @@ class _Server:
             await self._push(ws, {"type": "error", "id": msg.get("id"), "for": kind, "message": str(e)})
             return
         await self._push(ws, {**reply, "id": msg.get("id")})
+        if kind == "watch":
+            await self._watch_prime(ws, c)
 
     # ------------------------------------------------------------------ sketch sessions (I7.3)
     def _sketch_expiry(self, then):
@@ -5030,6 +5056,7 @@ class _Server:
         except Claimed as e:                                     # I4.1: another client holds the feature
             self.claims.watch(e.claim.key, client)               # I4.2: the refused client watches it
             await self._push(ws, {**e.message(), "id": ident, "for": kind})
+            await self._watch_prime(ws, e.claim)
         except (self.session_error, SketchError) as e:
             self._log_refused(client, kind, e)
             await self._push(ws, {"type": "error", "id": ident, "for": kind[:40], "message": str(e)})

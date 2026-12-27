@@ -104,10 +104,13 @@ ASSEMBLY_OPS = {
               "changing nothing, for a tab that is not a Part Studio of this Document, a part it does not have "
               "(or a reference body or surface), a configuration it does not have, and a Part Studio with no parts "
               "to insert",
-    "insert_step": "data (the STEP file's bytes, base64), filename (shown only; a path is cut to its last part): one "
+    "insert_step": "data (the STEP file's bytes, base64) or blob (the key of the STEP file among the tab's blobs, "
+                   "as hosted mode stores it so the edit stays small; one of the two), filename (shown only; a path is "
+                   "cut to its last part): one "
                    "instance per solid of the file in one undo step, placed as a whole Part Studio is (at the origin in "
                    "an empty Assembly, else beside what is there); the file is kept as a blob that the next save writes. "
-                   "Refused, changing nothing, for data that is not a STEP file or has no solid",
+                   "Refused, changing nothing, for data that is not a STEP file or has no solid, a blob the tab does not "
+                   "have, or both data and blob",
     # I10.4 (one block): the Assembly edit that adds an origin connector
     "add_origin_connector": "instance, name (optional): a mate connector at the instance's part origin "
                             "(AssemblyDoc.add_instance_origin_connector), one undo step. An instance that already "

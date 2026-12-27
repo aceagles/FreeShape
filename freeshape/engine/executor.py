@@ -1193,16 +1193,29 @@ class AssemblyTab(_ConsumerTab):
         import base64
         import binascii
         from .. import step_import
-        text = _need(edit, "data")
-        try:
-            raw = base64.b64decode(text, validate=True) if isinstance(text, str) else None
-        except (binascii.Error, ValueError):
-            raw = None
-        if raw is None or step_import.sniff(raw) != "step":
-            raise EngineError("insert_step: the data is not a STEP file (ISO-10303-21;)")
-        fname = step_import.clean_file_name(edit.get("filename"), "step")
         doc = self.doc
         kept = set(doc.blobs)
+        if ("data" in edit) == ("blob" in edit):
+            raise EngineError("insert_step needs data (the file, base64) or blob (its key among the tab's blobs)")
+        if "blob" in edit:                               # hosted mode: the file is in the tab's blobs already
+            key = edit["blob"]
+            try:
+                raw = doc._blob_get(key, blobstore.IMPORT_MAX_BYTES) if isinstance(key, str) else None
+            except blobstore.BlobError as e:
+                raise EngineError(f"insert_step: no STEP file under blob {str(key)[:64]!r}: {e}") from e
+            if raw is None or step_import.sniff(raw) != "step":
+                if isinstance(key, str) and key not in kept:
+                    doc.blobs.pop(key, None)             # read_held kept it; it is not inserted
+                raise EngineError("insert_step: the blob is not a STEP file (ISO-10303-21;)")
+        else:
+            text = edit["data"]
+            try:
+                raw = base64.b64decode(text, validate=True) if isinstance(text, str) else None
+            except (binascii.Error, ValueError):
+                raw = None
+            if raw is None or step_import.sniff(raw) != "step":
+                raise EngineError("insert_step: the data is not a STEP file (ISO-10303-21;)")
+        fname = step_import.clean_file_name(edit.get("filename"), "step")
         key = doc.add_step_blob(raw)
 
         def refuse(text):
@@ -2226,6 +2239,7 @@ class InProcessEngine(Engine):
             doc.resolver = self.inputs.part
             doc.connector_resolver = self.inputs.connectors
             doc.named_resolver = self.inputs.part_named
+            doc.blob_view = blobs          # as from_data: a STEP file an edit names by key is read from here
         else:
             doc = D.DrawingDoc()
             doc.resolver = self.inputs.drawing_shape

@@ -13,6 +13,12 @@ An edit the engine refuses writes nothing. When a batch (`submit_edits`) fails p
 fails, the tabs the batch touched are reopened in the engine from the store's head data and nothing is staged, so
 the engine never holds an edit the database does not.
 
+An imported file is never put in a Microversion: `keep_import_blob` writes it to the object store as a blob of the
+tab first, and the import edit names its key (an "import" feature's `params.blob`, `insert_step`'s `blob`), so
+`ops` and `inverse` stay small (ADR 0018). Rows written before this hold the base64 inline; the tab data they name
+held the blob key already, so they reopen the same way. An import edit waits up to `import_timeout` (hosted.toml,
+default IMPORT_TIMEOUT); every other edit waits `edit_timeout`.
+
 Every edit is committed as it lands, so `save()` has nothing to write: it returns [] and the server answers
 {"saved": []}. The server does not commit open sketches on save for a hosted session (`hosted` is True); drafts
 hold them (I4.4).
@@ -29,20 +35,41 @@ from .store_pg import content_hash
 
 INVERSE_KINDS = ("studio", "assembly", "variables")     # the tab kinds inverse_ops covers
 OP_FORMAT_VERSION = 1           # microversion.op_format: the shape of the edit dicts in `ops`
+IMPORT_TIMEOUT = 1800.0         # seconds an import edit may take: a 177 MB STEP took over 300 s on a small box
+
+
+def is_import_edit(edit) -> bool:
+    """True for an edit that reads an imported file: add_feature of an "import" feature, or insert_step."""
+    if not isinstance(edit, dict):
+        return False
+    if edit.get("op") == "insert_step":
+        return True
+    f = edit.get("feature")
+    return edit.get("op") == "add_feature" and isinstance(f, dict) and f.get("type") == "import"
 
 
 class HostedSession(DocumentSession):
     """A DocumentSession over `store` (a PostgresStore) whose edits are committed as Microversions. `person` is the
     default author of each Microversion (None: no person); an edit names its own through `person` (the id of a
-    people.Person, I2.2); the other arguments go to DocumentSession. Workers mint ids with the
-    "hosted" policy (I1.6)."""
+    people.Person, I2.2); `import_timeout` the seconds an import edit may take (None for no limit); the other
+    arguments go to DocumentSession. Workers mint ids with the "hosted" policy (I1.6)."""
 
     hosted = True
 
-    def __init__(self, store, person=None, **kw):
+    def __init__(self, store, person=None, import_timeout=IMPORT_TIMEOUT, **kw):
         kw.setdefault("id_policy", "hosted")
         self.person = person
+        self.import_timeout = import_timeout
         super().__init__(store, **kw)
+
+    def _edit_timeout(self, edit):
+        return self.import_timeout if is_import_edit(edit) else self.edit_timeout
+
+    def keep_import_blob(self, tab, data):
+        """Write an imported file's bytes `data` to the object store as a blob of `tab` (a blob_ref row) and return
+        its key, for the import edit to name. Nothing is committed: a blob no Microversion names is unused."""
+        self._need_open(tab)
+        return self.store.write_blob(data, tab)
 
     # ------------------------------------------------------------------ edits
     def submit_edit(self, tab, edit, person=None):

@@ -71,6 +71,14 @@ def import_feature_base64(fname, text) -> dict:
     return f
 
 
+def import_feature_blob(fname, key) -> dict:
+    """`import_feature` for a file already kept among the tab's blobs under `key` (hosted mode: the edit then names
+    the key and never carries the bytes)."""
+    f = {"id": "", "type": "import", "suppressed": False, "name": "Import " + fname}
+    f["params"] = {"blob": key, "filename": fname}
+    return f
+
+
 def new_studio(fname) -> PartStudioDoc:
     """An empty Part Studio named after the file (its name without the extension)."""
     doc = PartStudioDoc()

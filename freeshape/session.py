@@ -996,6 +996,11 @@ class DocumentSession:
         return out
 
     # ------------------------------------------------------------------ edits
+    def _edit_timeout(self, edit):
+        """How long `submit_edit` waits for `edit`: `edit_timeout` for every edit (HostedSession gives an import
+        longer)."""
+        return self.edit_timeout
+
     def submit_edit(self, tab, edit):
         """Apply `edit` (a contract edit dict) to `tab`; returns the ids of every tab that rebuilt: `tab` first,
         then each consumer the engine rebuilt, upstream first. Raises SessionError, naming the tab, for an unknown
@@ -1007,8 +1012,9 @@ class DocumentSession:
             # the worker writes a save edit wherever its `path` points (or over the tab's file, behind the store's
             # back); a session saves through `save()` only
             raise SaveRefused(f"tab {tab!r}: a save edit is refused; use the session's save()")
+        timeout = self._edit_timeout(edit)
         try:
-            self._retry(tab, lambda: self._eng.submit(tab, edit).result(self.edit_timeout))
+            self._retry(tab, lambda: self._eng.submit(tab, edit).result(timeout))
             try:
                 self._eng.rebuild_dependents(tab)
             except LinkCycleError as e:          # as the GUI: the edit stands, the cycle is reported
@@ -1016,7 +1022,7 @@ class DocumentSession:
             else:
                 self.cycle = None
         except FutureTimeout as e:
-            raise SessionError(f"tab {tab!r}: the edit did not finish in {self.edit_timeout} s") from e
+            raise SessionError(f"tab {tab!r}: the edit did not finish in {timeout} s") from e
         except EngineError as e:
             raise SessionError(f"tab {tab!r}: {e}") from e
         except (TypeError, ValueError, KeyError, IndexError, AttributeError) as e:     # a malformed edit

@@ -1215,13 +1215,14 @@ class _HostedBackend:
     """The store factory of `serve --hosted` (I1.8): a Document is a row of the hosted database, opened by id as a
     HostedSession on a PostgresStore. `freeshape.hosted` is imported here, when one is made, never at module load."""
 
-    def __init__(self, dsn, blobs, admins=(), metrics_token=None, host_id=None, clock=None):
+    def __init__(self, dsn, blobs, admins=(), metrics_token=None, host_id=None, clock=None, import_timeout=None):
         import functools
         from .hosted import db
         from .hosted.blobs import ObjectBlobStore
         self._db = db
         self.admins = frozenset(admins)                          # I7.3: emails that may read /metrics
         self.metrics_token = metrics_token or None               # I7.3: the bearer token for /metrics, or None
+        self.import_timeout = import_timeout                     # hosted.toml: an import edit's limit (None: default)
         self._connect = functools.partial(db.connect, dsn)
         self._blobs = ObjectBlobStore(blobs.url, blobs.bucket, blobs.access_key, blobs.secret_key)
         from .hosted.resolver import HostedResolver
@@ -1340,7 +1341,8 @@ class _HostedBackend:
         from .hosted.store_pg import PostgresStore
         store = PostgresStore(self._connect, self._blobs, doc_id, workspace)
         try:
-            return HostedSession(store, sources=self.resolver)
+            kw = {} if self.import_timeout is None else {"import_timeout": self.import_timeout}
+            return HostedSession(store, sources=self.resolver, **kw)
         except BaseException:
             store.close()
             raise
@@ -3190,7 +3192,9 @@ class _Server:
         MAX_ROOT_IMPORT instead, never to MAX_UPLOAD.
         On an Assembly tab (I11.6) the body is a STEP file only: one `insert_step` edit, one instance per solid, one
         undo step; 200 {"document", "tab", "rebuilt", "tabs", "instances": [{"id", "name"}]}; 400 with new_tab=1,
-        415 for a body that is not STEP (BREP too), 400 for a STEP that cannot be read or has no solid."""
+        415 for a body that is not STEP (BREP too), 400 for a STEP that cannot be read or has no solid.
+        Hosted, the file is written to the object store as a blob of the tab first and the edit names its key (the
+        feature's `params.blob`, insert_step's `blob`), so the Microversion never holds the bytes (ADR 0018)."""
         from . import step_import
         ctype = (request.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
         by_ref = ctype == "application/json"                         # I11.2: {root, entry} instead of the bytes
@@ -3244,21 +3248,33 @@ class _Server:
             return self._fail(415, "an Assembly takes a STEP file (ISO-10303-21;) only")
         fname = step_import.clean_file_name(name, fmt)
         client, _ = self._edit_meta(request.headers.get("X-Client-Id"), None)
-        # The edit carries the file as base64 text. The bytes are let go of first, and the encoder's own bytes before
-        # the edit runs, so only the text (4/3 of the file) is held here while the engine works.
-        text = base64.b64encode(data)
-        del data
-        text = text.decode("ascii")
+        # Hosted: the bytes go to the object store as a blob of the tab and the edit names the key, so the
+        # Microversion stays small (ADR 0018). Folder mode: the edit carries the file as base64 text; the bytes
+        # are let go of first, and the encoder's own bytes, so only the text (4/3 of the file) is held here.
+        hosted = getattr(d.session, "hosted", False)
+        if not hosted:
+            text = base64.b64encode(data)
+            del data
+            text = text.decode("ascii")
         if kind == "assembly":                                       # I11.6: the solids become instances
-            return await self._import_step_into_assembly(d, tab, fname, text, client)
+            if hosted:
+                key = await self._in_session(d, lambda: d.session.keep_import_blob(tab, data))
+                del data
+                return await self._import_step_into_assembly(d, tab, fname, {"blob": key}, client)
+            return await self._import_step_into_assembly(d, tab, fname, {"data": text}, client)
         if new_tab == "1":
             if len(d.tab_ids) >= MAX_TABS:
                 return self._fail(409, f"a Document holds at most {MAX_TABS} tabs")
             stem = os.path.splitext(fname)[0]
             tab, _ = await self._tabs_changed(d, lambda: d.session.add_tab("studio", stem))
         before = await self._in_session(d, lambda: d.session.outputs(tab))
-        feature = step_import.import_feature_base64(fname, text)
-        del text
+        if hosted:
+            key = await self._in_session(d, lambda: d.session.keep_import_blob(tab, data))
+            del data
+            feature = step_import.import_feature_blob(fname, key)
+        else:
+            feature = step_import.import_feature_base64(fname, text)
+            del text
         rebuilt = await self._edit(d, tab, {"op": "add_feature", "feature": feature}, client, None)
         del feature
         after, tabs = await self._in_session(d, lambda: (d.session.outputs(tab), self._tab_view(d)))
@@ -3342,12 +3358,13 @@ class _Server:
                  "A bigger file can be imported from a server folder: start serve with --file-root NAME=PATH.")
         return (f"the file is {FR.size_text(n)}; an upload can be at most {FR.size_text(MAX_UPLOAD)}. {where}")
 
-    async def _import_step_into_assembly(self, d, tab, fname, text, client):
-        """The Assembly branch of `_import` (I11.6): one `insert_step` edit carrying the file as base64 `text` (inside
-        the engine only; the HTTP body was octet-stream, so MAX_BODY does not apply). A refused edit changes nothing."""
+    async def _import_step_into_assembly(self, d, tab, fname, file, client):
+        """The Assembly branch of `_import` (I11.6): one `insert_step` edit naming the file by `file`, {"data": the
+        base64 text} (inside the engine only; the HTTP body was octet-stream, so MAX_BODY does not apply) or, hosted,
+        {"blob": its key}. A refused edit changes nothing."""
         before = await self._in_session(d, lambda: d.session.outputs(tab))
-        edit = {"op": "insert_step", "data": text, "filename": fname}
-        del text
+        edit = {"op": "insert_step", **file, "filename": fname}
+        del file
         rebuilt = await self._edit(d, tab, edit, client, None)      # a refusal is the usual 400
         del edit
         after, tabs = await self._in_session(d, lambda: (d.session.outputs(tab), self._tab_view(d)))
@@ -5142,7 +5159,7 @@ def _main_hosted(args, origins, file_roots, export_roots, hosted_cfg):
     global _JSON_LOG
     _JSON_LOG = True                                             # I7.3: hosted log lines are JSON objects
     backend = _HostedBackend(args.db, blobs, hosted_cfg.admins, os.environ.get(hosted_cfg.metrics_token_env),
-                              args.host_id)
+                              args.host_id, import_timeout=hosted_cfg.import_timeout)
     try:
         backend.migrate()
     except db.SchemaTooNew as e:

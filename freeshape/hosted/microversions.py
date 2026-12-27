@@ -16,17 +16,44 @@ the engine never holds an edit the database does not.
 Every edit is committed as it lands, so `save()` has nothing to write: it returns [] and the server answers
 {"saved": []}. The server does not commit open sketches on save for a hosted session (`hosted` is True); drafts
 hold them (I4.4).
+
+Each Microversion records the values its ops set (I3.4): `set_values` maps (tab, feature, key path) to the SetValue
+of the latest `set_param` on it (the person, the value and, once the server stamps it, the tab revision it made),
+and `pending_sets` lists what the latest commit set, each beside the SetValue it replaced. An op that names a feature
+and may change it in other ways (replace_feature, delete_feature, ...) drops that feature's records, since they no
+longer say who set its values. hosted/notices.py turns them into `overwritten` notices.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import dataclass
 
 from ..session import DocumentSession, SessionError
 from .inverse import inverse_ops
 
 INVERSE_KINDS = ("studio", "assembly", "variables")     # the tab kinds inverse_ops covers
 OP_FORMAT_VERSION = 1           # microversion.op_format: the shape of the edit dicts in `ops`
+KEEPS_VALUES = ("set_param", "rename_feature", "set_suppressed")     # ops that leave a feature's other values alone
+
+
+@dataclass
+class SetValue:
+    """Who set a (tab, feature, key path) to `value`; `revision` is the edited tab's revision after that
+    Microversion (None until the server stamps it, or when the tab had none)."""
+    person: object
+    value: object
+    revision: int | None = None
+
+
+def key_path(key):
+    """The key path of a set_param `key`: a tuple of str (a str is one level, a list the keys down to a nested value),
+    or None for a key of any other shape."""
+    if isinstance(key, str):
+        return (key,)
+    if isinstance(key, list) and key and all(isinstance(k, str) for k in key):
+        return tuple(key)
+    return None
 
 
 class HostedSession(DocumentSession):
@@ -40,6 +67,8 @@ class HostedSession(DocumentSession):
     def __init__(self, store, person=None, **kw):
         kw.setdefault("id_policy", "hosted")
         self.person = person
+        self.set_values = {}            # (tab, feature, key path) -> SetValue of the latest set_param on it (I3.4)
+        self.pending_sets = []          # [((tab, feature, key path), new SetValue, replaced SetValue or None)]
         super().__init__(store, **kw)
 
     # ------------------------------------------------------------------ edits
@@ -86,10 +115,34 @@ class HostedSession(DocumentSession):
         named = changed.get(tab) or head
         summary = "; ".join(self._summary(tab, e, named) for e in edits)
         self.store.commit(list(edits), person, summary, OP_FORMAT_VERSION, inverse)
+        self.pending_sets = self._record_sets(tab, edits, person)
         for tid in rebuilt:
             self._edited[tid] = 0
         for tid, data in changed.items():
             self._base[tid] = hashlib.sha256(data).hexdigest()
+
+    def _record_sets(self, tab, edits, person):
+        """Record in `set_values` what `edits` (one Microversion's, on `tab`) set, in order; returns the
+        pending_sets of that Microversion."""
+        out = []
+        for e in edits:
+            fid = e.get("feature") if isinstance(e, dict) else None
+            if isinstance(fid, dict):                        # replace_feature, add_feature: the whole feature
+                fid = fid.get("id")
+            if not isinstance(fid, str):
+                continue
+            if e.get("op") == "set_param":
+                path = key_path(e.get("key"))
+                if path is None:
+                    continue
+                k = (tab, fid, path)
+                new = SetValue(person, e.get("value"))
+                out.append((k, new, self.set_values.get(k)))
+                self.set_values[k] = new
+            elif e.get("op") not in KEEPS_VALUES:
+                for k in [k for k in self.set_values if k[0] == tab and k[1] == fid]:
+                    del self.set_values[k]
+        return out
 
     def _inverse(self, tab, before, after):
         """inverse_ops of tab `tab` from its data `before` the edit to its data `after`; None for a kind of tab not in

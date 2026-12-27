@@ -459,7 +459,10 @@ and then pushes, to every socket subscribed to that Document, each message carry
 A client may send {"type": "hello"} (answered with hello), {"type": "ping", "t": x} (answered with
 {"type": "pong", "t": x}) and {"type": "edit", "id", "tab", "edit", "base"} (answered with {"type": "edited", "id",
 "rebuilt"} or {"type": "error", "id", "message"}). An HTTP edit names its sender with the headers X-Client-Id and
-X-Base-Revision (both optional). The server records both and does not yet act on a stale base revision.
+X-Base-Revision (both optional). The server records both. Under --hosted a stale base revision only brings notices
+(I3.4, freeshape/hosted/notices.py): the edit is applied, and a set_param replacing a value another person set in a
+Microversion newer than the base sends that person's sockets {"type": "overwritten", "document", "workspace", "tab",
+"feature", "key", "by": {"person", "name"}, "value", "was"}. An edit with no base brings none.
 Autosave and idle close (I2.6, freeshape/autosave.py). Edits made here live in the session until `save`, so a Document
 whose lock this server holds is autosaved to `<data dir>/autosave-server/<lock instance id>/` every `--autosave-interval`
 seconds (30) and a few seconds after each burst of edits, when something changed; a save removes it. The desktop never sees
@@ -2941,6 +2944,7 @@ class _Server:
         (`changed`, the HTTP reply, the socket's `edited`) is sent before that, so an acknowledged edit is durable."""
         moving = reply is not None and isinstance(edit, dict) and edit.get("op") == "move_to"
         me = _PERSON.get()                                       # I2.2: the Microversion's person (hosted only)
+        notices = []                                             # I3.4: (person id, overwritten message)
 
         def work():
             d.check_writable()
@@ -2955,7 +2959,11 @@ class _Server:
                     reply["placements"] = {k: T for k, T in after.items()
                                            if k not in before or not _same_placement(before[k], T)}
                 # a circular link leaves `rebuilt` short of the tabs that now report it: read them all
-                return rebuilt, self._tab_view(d, d.tab_ids if d.session.cycle else rebuilt)
+                view = self._tab_view(d, d.tab_ids if d.session.cycle else rebuilt)
+                if getattr(d.session, "hosted", False):
+                    from .hosted.notices import overwritten
+                    notices.extend(overwritten(d.session, base, d.revisions.get(tab), me))
+                return rebuilt, view
             except BaseException:
                 self._republish(d)
                 raise
@@ -2978,6 +2986,8 @@ class _Server:
             entry.last_edit = {"document": d.id, "tab": tab, "base": base, "revision": revisions.get(tab)}
         await self._announce(d, {"type": "changed", "document": d.id, "client": client, "base": base,
                                  "rebuilt": rebuilt, "revisions": revisions, "saved": []}, tabs)
+        for person, message in notices:
+            await self._push_person(d, person, message)
         return rebuilt
 
     async def _tabs_changed(self, d, work):
@@ -4115,6 +4125,13 @@ class _Server:
     def _ws_field(self, d):
         """{"workspace": name} for the replies and pushes of a hosted session, {} in folder mode (always main there; I1.10)."""
         return {"workspace": d.workspace} if self.hosted is not None else {}
+
+    async def _push_person(self, d, person, message):
+        """`message` to the sockets of the person with id `person` subscribed to session `d` (I3.4)."""
+        message = {**message, "document": d.id, **self._ws_field(d)}
+        for ws in [ws for ws in self._sockets if d.key in self._subs.get(ws, ())
+                   and getattr(self._ws_person.get(ws), "id", None) == person]:
+            await self._push(ws, message)
 
     async def _broadcast(self, message, d):
         """`message` as JSON text to every socket subscribed to the session `d` (its Document and Workspace); one that

@@ -43,18 +43,19 @@ test('Tablet mode: a tap on a sketch line, on a construction circle and on its c
   const cam = (await settled(page)).camera
   const at = (p: [number, number, number]) => project(cam, p)
 
-  // a line of the rectangle (from (0, 0) to (40, 0)): near its start, then its middle
+  // Two taps within 400 ms and 40 px are a double tap, which takes the first back (input/pointer.ts). The line's start
+  // and middle are under 40 px apart on screen, so a tap far away (the circle) comes between them; back to back, they
+  // pass only when the browser is slow enough to put 400 ms between the taps.
+  // a line of the rectangle (from (0, 0) to (40, 0)), near its start
   await fingerTap(page, at([4, 0, 0]))
   await expect(chip(page)).toHaveText(/Start of line in Sketch 1/)
-  await fingerTap(page, at([20, 0, 0]))
-  await expect(chip(page)).toHaveText(/Middle of line in Sketch 1/)
   // the circle's rim: a finger's width off it still takes it, and the connector is at the centre
   const rim = at([CENTRE[0] + 9, CENTRE[1], 0])
   await fingerTap(page, { x: rim.x + 8, y: rim.y })
   await expect(chip(page)).toHaveCount(1)
   await expect(chip(page)).toHaveText(/Centre of circle in Layout/)
   await expect(dialog(page).getByText('Same as the picked sketch geometry')).toBeVisible()
-  // back to a line, then the centre dot itself
+  // back to the line, at its middle, then the centre dot itself
   await fingerTap(page, at([20, 0, 0]))
   await expect(chip(page)).toHaveText(/Middle of line in Sketch 1/)
   const centre = at(CENTRE)

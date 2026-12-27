@@ -134,6 +134,19 @@ Routes (an exact table; no part of a request is ever joined to a file path):
   (with "id" and "for"), or 409 with that body and an "error" over HTTP. The claim ends when the sketch or dialog
   closes, the client expires or the Document closes, and 30 s after the client's last socket closes unless the same
   client id reconnects. A new sketch on a plane and a new-feature dialog claim nothing.
+  Watching (I4.2, hosted only, view is enough): a client refused with `claimed` (on the socket or the 409), or that
+  sends {"type": "watch", "document", "tab", "feature"}, watches the claim until it sends {"type": "unwatch", same
+  fields}, its last socket on the Document closes or unsubscribes, or the claim ends. watch answers {"type":
+  "watching", document, workspace, tab, feature, holder, since} (unwatch: "unwatched"), or an error with "for":
+  "watch" when nobody holds the feature or the client holds it itself (the server keeps no watch for a feature
+  nobody holds). Watchers get, on every socket of the client subscribed to the Document, at most 20 sends a second
+  per claim, the newest of each kind (the server solves and builds nothing for them):
+    {"type": "watch.sketch", "of": "sketch.changed" | "sketch.drag.moved" | "sketch.frame", document, workspace,
+     tab, feature, ...the fields of that message}  the holder's solved sketch: after each step and, while a drag
+     lasts, each solved move (the later of the two replaces the earlier); sketch.frame is its own kind.
+    {"type": "watch.preview", document, workspace, tab, dialog: null, feature, preview: n, revision, ok, outputs,
+     error}  the dialog's newest preview, as the holder's `preview` message names it (no outputs are sent).
+  Folder mode answers watch and unwatch as unknown messages.
   Sharing (I2.4, hosted only): GET /documents/<id>/shares (view) -> {"owner": {id, name, email}, "grants": [{kind,
   id, name, email, role}]}; PUT /documents/<id>/shares (the share action: owner or admin) body {"grants": [{"kind":
   "person", "email", "role"} | {"kind": "team", "id", "role"}]} replaces the list (role view|edit; 400 on anything
@@ -1581,7 +1594,7 @@ class _Server:
         self.claims = None                                       # hosted: one holder per feature (I4.1)
         if hosted is not None:
             from .hosted.claims import ClaimRegistry
-            self.claims = ClaimRegistry(self._claim_released)
+            self.claims = ClaimRegistry(self._claim_released, deliver=self._watch_deliver)
         self._loop = None
         self._stop = None
         self._stop_asked = False
@@ -3332,6 +3345,7 @@ class _Server:
             return self._fail(400, str(e))
         finally:
             del data
+        self._watch_sketch(sk, "sketch.changed", out)
         for ws, owner in list(self._sockets.items()):
             if owner == client and d.id in self._subs.get(ws, ()):
                 await self._push(ws, out)
@@ -4042,6 +4056,8 @@ class _Server:
         message = {"type": "preview", "document": d.id, **self._ws_field(d), "tab": tab, "dialog": did, "feature": dialog.fid,
                    "preview": n, "revision": d.revisions.get(tab), "ok": bool(got.get("ok")),
                    "outputs": data is not None, "error": error}
+        self._watch_offer(getattr(dialog, "claim", None), client, "preview",
+                          lambda: {**message, "type": "watch.preview", "dialog": None})     # I4.2
         text = json.dumps(message)
         for ws, owner in list(self._sockets.items()):
             if owner == client and d.key in self._subs.get(ws, ()):
@@ -4092,6 +4108,7 @@ class _Server:
         try:                                                     # I4.1: an existing feature's dialog takes its claim
             claim = self._claim(d, tab, fid, _PERSON.get(), client) if fid is not None else None
         except self._claimed_error() as e:
+            self.claims.watch(e.claim.key, client)               # I4.2
             return self._json(409, {**e.message(), "error": str(e)})
         try:
             dialog, view, revision = await self._in_session(d, work)
@@ -4324,6 +4341,7 @@ class _Server:
             if self._presence is not None:
                 for key in left:
                     self._presence.leave(key, ws)
+            self._watch_prune(client, left)
             self.clients.detach(client)
             self._claims_disconnected(client)
             for doc_id in left:
@@ -4409,6 +4427,7 @@ class _Server:
             self._subs[ws].discard(doc_id)
             if self._presence is not None:
                 self._presence.leave(doc_id, ws)
+            self._watch_prune(client, [doc_id])
             if doc_id in self.docs:
                 self._arm_idle(self.docs[doc_id])
         elif kind == "edit":
@@ -4439,6 +4458,8 @@ class _Server:
                                       "rebuilt": rebuilt})
         elif kind == "presence" and self.hosted is not None:
             await self._presence_message(ws, msg, doc_id)
+        elif kind in ("watch", "unwatch") and self.hosted is not None:
+            await self._watch_message(ws, client, msg, doc_id)
         elif isinstance(kind, str) and kind.startswith("sketch."):
             await self._sketch_message(ws, client, msg, doc_id)          # I7.3, see "Sketch sessions"
         else:
@@ -4482,6 +4503,83 @@ class _Server:
         from .hosted.claims import LAPSE
         if self.claims.lapse_after_disconnect(client, LAPSE):
             asyncio.get_running_loop().call_later(LAPSE + 0.1, self.claims.sweep)
+
+    # ------------------------------------------------------------------ watchers (I4.2, hosted/claims.py)
+    def _open_sketch(self, client):
+        entry = self.clients.get(client)
+        return entry.data.get("sketch") if entry is not None else None
+
+    def _watch_sketch(self, sk, of, out):
+        """The holder's sketch `sk` made `out` (message type `of`): offer it to the claim's watchers."""
+        if self.claims is None or sk is None:
+            return
+        self._watch_offer(getattr(sk, "claim", None), getattr(sk, "holder", None), "sketch" if of != "sketch.frame" else "frame",
+                          lambda: self._watch_sketch_message(sk.claim, of, out))
+
+    @staticmethod
+    def _watch_sketch_message(key, of, out):
+        document, workspace, tab, feature = key
+        return {"type": "watch.sketch", "of": of, "document": document, "workspace": workspace, "tab": tab,
+                "feature": feature, **{k: v for k, v in out.items() if k not in ("type", "id")}}
+
+    def _watch_offer(self, key, client, slot, make):
+        """Offer `make()` to the watchers of claim `key` when `client` holds it and it has watchers."""
+        if self.claims is None or key is None:
+            return
+        c = self.claims.held.get(key)
+        if c is not None and c.client == client and c.watchers:
+            self.claims.offer(c, slot, make())
+
+    def _watch_deliver(self, claim, watchers, messages):
+        """The registry's deliver: spawn the send, so the holder's path never waits for a watcher's socket."""
+        self._spawn(self._watch_send(claim, watchers, messages))
+
+    async def _watch_send(self, claim, watchers, messages):
+        key = session_key(claim.key[0], claim.key[1])
+        texts = [json.dumps(m) for m in messages]
+        sockets = [ws for ws, owner in list(self._sockets.items()) if owner in watchers and key in self._subs.get(ws, ())]
+
+        async def one(ws):
+            try:
+                for text in texts:
+                    await asyncio.wait_for(ws.send_str(text), WS_SEND_TIMEOUT)
+            except Exception:                                    # noqa: BLE001
+                await ws.close()
+        await asyncio.gather(*(one(ws) for ws in sockets), return_exceptions=True)
+
+    def _watch_prune(self, client, keys):
+        """`client` left the sessions `keys` (unsubscribed, or its socket closed): it watches nothing on a session
+        none of its sockets is still subscribed to."""
+        if self.claims is None:
+            return
+        for key in keys:
+            if isinstance(key, str) and not any(owner == client and key in self._subs.get(w, ())
+                                                for w, owner in self._sockets.items()):
+                self.claims.unwatch_client(client, split_key(key))
+
+    async def _watch_message(self, ws, client, msg, doc_id):
+        """A hosted `watch` or `unwatch` message (I4.2). Viewing is enough: it changes no Document."""
+        kind = msg["type"]
+        tab, fid = msg.get("tab"), msg.get("feature")
+        try:
+            if not isinstance(doc_id, str) or doc_id not in self._subs.get(ws, ()) \
+                    or await self._refused(split_key(doc_id)[0], "view") is not None:
+                raise ValueError("the message must name a subscribed Document")
+            if not all(isinstance(x, str) and 0 < len(x) <= 64 for x in (tab, fid)):
+                raise ValueError("tab and feature: ids of at most 64 characters")
+            key = (split_key(doc_id)[0], split_key(doc_id)[1], tab, fid)
+            if kind == "unwatch":
+                self.claims.unwatch(key, client)
+                reply = {"type": "unwatched", "document": key[0], "workspace": key[1], "tab": tab, "feature": fid}
+            else:
+                c = self.claims.watch(key, client)
+                if c is None:
+                    raise ValueError("nobody else holds that feature")
+                reply = {**c.message(), "type": "watching"}
+        except ValueError as e:
+            await self._push(ws, {"type": "error", "id": msg.get("id"), "for": kind, "message": str(e)})
+            return
+        await self._push(ws, {**reply, "id": msg.get("id")})
 
     # ------------------------------------------------------------------ sketch sessions (I7.3)
     def _sketch_expiry(self, then):
@@ -4566,6 +4664,7 @@ class _Server:
             await self._push(ws, {"type": "error", "id": ident, "for": kind, "document": e.document,
                                   "message": str(e), "locked": True, "holder": e.holder})
         except Claimed as e:                                     # I4.1: another client holds the feature
+            self.claims.watch(e.claim.key, client)               # I4.2: the refused client watches it
             await self._push(ws, {**e.message(), "id": ident, "for": kind})
         except (self.session_error, SketchError) as e:
             self._log_refused(client, kind, e)
@@ -4576,6 +4675,8 @@ class _Server:
         else:
             if out is not None:                                  # a drag move is answered by its solve, later
                 await self._push(ws, {**out, "id": ident})
+                if out.get("type") == "sketch.changed":
+                    self._watch_sketch(self._open_sketch(client), "sketch.changed", out)
 
     def _log_refused(self, client, kind, error):
         """One log line for a sketch message that was refused: the tab, the sketch (its feature id, or its name
@@ -4832,6 +4933,7 @@ class _Server:
                                           "message": "internal error"})
                 else:
                     await self._push(ws, {**out, "id": ident})
+                    self._watch_sketch(sk, "sketch.drag.moved", out)
         finally:
             sk.drag_worker = None
 
@@ -4897,6 +4999,7 @@ class _Server:
                 continue                                         # cancelled or committed meanwhile
             message = {"type": "sketch.frame", "document": d.id, **self._ws_field(d), "tab": sk.tab, "feature": sk.feature,
                        "frame": sk.frame, "edges": sk.edges, "revision": revision}
+            self._watch_sketch(sk, "sketch.frame", message)
             for ws, owner in list(self._sockets.items()):
                 if owner == c and d.key in self._subs.get(ws, ()):
                     await self._push(ws, message)
@@ -4986,7 +5089,7 @@ class _Server:
         except BaseException:
             self._unclaim(claim, entry.client)
             raise
-        sk.claim = claim
+        sk.claim, sk.holder = claim, entry.client
         entry.data["sketch"] = sk
         return {"type": "sketch.opened", **await self._off_loop(self._sketch_full, sk)}
 

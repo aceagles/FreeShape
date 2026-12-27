@@ -19,19 +19,30 @@ Every end goes through the registry and calls `on_release(claim, reason)`, reaso
 "expired" or "document closed", so the server can act on it (I4.4 commits the holder's open sketch there). A `Claim`
 is an object, not a tuple, so later cards can hang watchers (I4.2) and take-over requests (I4.3) on it. Folder mode
 makes no registry. Event-loop thread only.
+
+Watching (I4.2): a client refused with `claimed`, or that sends `watch`, is a watcher of the claim until it sends
+`unwatch`, its last socket on the Document closes, or the claim ends. `Claim.watchers` holds client ids. The server
+`offer`s the holder's solved sketch (`sketch`: sketch.changed and sketch.drag.moved, the later wins; `frame`:
+sketch.frame) and the dialog's newest preview (`preview`). The registry keeps the latest message of each slot and
+hands them to `deliver(claim, watchers, messages)` at most `WATCH_RATE` times a second per claim: the first at once,
+later ones when the window ends (one timer per claim). Offering solves and builds nothing; the server offers only
+while a claim has watchers.
 """
 from __future__ import annotations
 
 import time
 
 LAPSE = 30.0                    # seconds a claim outlives its holder's last socket
+WATCH_RATE = 20                 # sends a second to a claim's watchers
+WATCH_GAP = 1.0 / WATCH_RATE
 
 
 class Claim:
     """One held claim. `holds` counts the opens of the holding client (a sketch and a dialog on one feature); the
     claim stays until each is closed. `lapse_at` is the clock time the claim lapses at, or None while the client
-    has a socket. `watchers` and `request` are for I4.2 and I4.3; nothing here fills them."""
-    __slots__ = ("key", "person", "client", "since", "holds", "lapse_at", "watchers", "request")
+    has a socket. `watchers` is a set of client ids (I4.2); `request` is for I4.3, nothing here fills it."""
+    __slots__ = ("key", "person", "client", "since", "holds", "lapse_at", "watchers", "request",
+                 "pending", "next_ok", "timer")
 
     def __init__(self, key, person, client, since):
         self.key, self.person, self.client, self.since = key, person, client, since
@@ -39,6 +50,9 @@ class Claim:
         self.lapse_at = None
         self.watchers = set()
         self.request = None
+        self.pending = {}                                    # slot -> the latest message waiting for the window
+        self.next_ok = 0.0                                   # the tick time of the next send to the watchers
+        self.timer = None
 
     def holder(self):
         """{person, name} of the holder; both None for a client with no person (not under --hosted)."""
@@ -66,8 +80,10 @@ class Claimed(Exception):
 
 
 class ClaimRegistry:
-    def __init__(self, on_release=None, clock=time.monotonic, wall=time.time):
+    def __init__(self, on_release=None, clock=time.monotonic, wall=time.time, deliver=None, tick=time.monotonic):
         self.on_release = on_release
+        self.deliver = deliver                               # (claim, watchers, messages): send them; may not block
+        self.tick = tick                                     # the watcher rate window; not `clock`, which tests move
         self.clock = clock                                   # deadlines; tests swap in a fake one
         self.wall = wall                                     # `since`
         self.held = {}                                       # key -> Claim
@@ -133,9 +149,60 @@ class ClaimRegistry:
             self._end(c, "lapsed")
         return due
 
+    # ------------------------------------------------------------------ watchers (I4.2)
+    def watch(self, key, client):
+        """`client` watches the claim on `key`. The Claim, or None when nobody holds `key` or `client` is the
+        holder. Watching twice changes nothing."""
+        c = self.holder(key)
+        if c is None or c.client == client:
+            return None
+        c.watchers.add(client)
+        return c
+
+    def unwatch(self, key, client):
+        """`client` stops watching `key`: whether it was."""
+        c = self.held.get(key)
+        if c is None or client not in c.watchers:
+            return False
+        c.watchers.discard(client)
+        return True
+
+    def unwatch_client(self, client, session=None):
+        """`client` watches nothing any more: on every claim, or only those of `session` (document, workspace)."""
+        for c in self.held.values():
+            if session is None or c.key[:2] == session:
+                c.watchers.discard(client)
+
+    def offer(self, c, slot, message):
+        """The holder's newest `message` for `slot` ("sketch", "frame" or "preview"). It replaces an older one still
+        waiting; it goes to the watchers now, or when the claim's window ends."""
+        if not c.watchers or self.deliver is None:
+            return
+        c.pending[slot] = message
+        if c.timer is not None:                              # a send is already waiting: it will carry this
+            return
+        now = self.tick()
+        if now >= c.next_ok:
+            self._flush(c)
+        else:
+            from asyncio import get_running_loop
+            c.timer = get_running_loop().call_later(c.next_ok - now, self._flush, c)
+
+    def _flush(self, c):
+        c.timer = None
+        messages, c.pending = list(c.pending.values()), {}
+        c.next_ok = self.tick() + WATCH_GAP
+        if messages and c.watchers:
+            self.deliver(c, set(c.watchers), messages)
+
     def _end(self, c, reason):
         if self.held.get(c.key) is c:
             del self.held[c.key]
+        if c.timer is not None:
+            c.timer.cancel()
+            c.timer = None
+        c.watchers.clear()
+        c.pending.clear()
         if self.on_release is not None:
             self.on_release(c, reason)
         return c

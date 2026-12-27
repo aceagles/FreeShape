@@ -22,8 +22,10 @@ from __future__ import annotations
 import hashlib
 import json
 
+from .. import document as D
 from ..session import DocumentSession, SessionError
 from .inverse import inverse_ops
+from .store_pg import content_hash
 
 INVERSE_KINDS = ("studio", "assembly", "variables")     # the tab kinds inverse_ops covers
 OP_FORMAT_VERSION = 1           # microversion.op_format: the shape of the edit dicts in `ops`
@@ -130,6 +132,59 @@ class HostedSession(DocumentSession):
             parts.append(edit["key"])
         return " ".join(parts)
 
+    # ------------------------------------------------------------------ the tab list
+    def add_tab(self, kind, name=None):
+        """DocumentSession.add_tab, then one Microversion with the op `add_tab` {tab, kind, name, manifest}: the new
+        tab's data and the manifest are committed. Returns the tab id."""
+        old = D._id_policy                           # the manifest folder mints the tab id in this process
+        D.set_id_policy("hosted")                    # (the workers' policy is their own): T<n>-<4 base32>
+        try:
+            tid = DocumentSession.add_tab(self, kind, name)
+        finally:
+            D._id_policy = old
+        entry = next(e for e in self._entries if e["id"] == tid)
+        self._commit_tab_list("add_tab", {"tab": tid, "kind": kind, "name": entry["name"]}, f"add_tab {entry['name']}", tid)
+        return tid
+
+    def rename_tab(self, tab, name):
+        """DocumentSession.rename_tab, then one Microversion with the op `rename_tab` {tab, name, manifest}."""
+        DocumentSession.rename_tab(self, tab, name)
+        new = next(e["name"] for e in self._entries if e["id"] == tab)
+        self._commit_tab_list("rename_tab", {"tab": tab, "name": new}, f"rename_tab {new}", tab)
+
+    def delete_tab(self, tab):
+        """DocumentSession.delete_tab (refused with TabLinked while another tab links to it), then one Microversion
+        with the op `delete_tab` {tab, name, manifest}."""
+        entry = next((e for e in self._entries if e["id"] == tab), None)
+        DocumentSession.delete_tab(self, tab)
+        self._commit_tab_list("delete_tab", {"tab": tab, "name": entry["name"]}, f"delete_tab {entry['name']}", tab,
+                              delete=True)
+
+    def _commit_tab_list(self, op, fields, summary, tab, delete=False):
+        """Stage the manifest (and the data of `tab`, or its delete) and commit one Microversion. A tab-list change
+        has no inverse (None): the inverse rules cover the contract ops of a tab's data."""
+        if delete:
+            self.store.delete_tab(tab)
+            self._base.pop(tab, None)
+        elif tab not in self._failed:
+            data = self._tab_bytes(tab, self.store.blobs(tab))
+            self.store.write_tab(tab, data)
+            self._base[tab] = hashlib.sha256(data).hexdigest()
+        for t in self._fd.tabs:                      # the manifest's name of each tab is the session's
+            t.name = next(e["name"] for e in self._entries if e["id"] == t.id)
+        self._fd.save()                              # no tab has a document: this writes the manifest only
+        manifest = bytes(self.store.read_manifest())
+        self.store.commit([{"op": op, **fields, "manifest": content_hash(manifest)}], self.person, summary,
+                          OP_FORMAT_VERSION, None)
+        self._manifest_base = hashlib.sha256(manifest).hexdigest()
+        self._manifest_dirty = False
+        self._added.clear()
+        self._deleted.clear()
+        if delete:
+            self._edited.pop(tab, None)
+        else:
+            self._edited[tab] = 0
+
     # ------------------------------------------------------------------ save
     def save(self):
         """Nothing to write: every edit is a Microversion already. Returns []."""
@@ -137,8 +192,8 @@ class HostedSession(DocumentSession):
         return []
 
     def has_unsaved(self):
-        """Only a tab-list change (not committed by this card) is unsaved; edits are committed as they land."""
-        return self._manifest_dirty
+        """Nothing: edits and tab-list changes are committed as they land."""
+        return False
 
 
 def _feature_name(data, fid):

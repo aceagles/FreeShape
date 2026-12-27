@@ -2159,7 +2159,7 @@ class _Server:
         else:
             return self._fail(404, "not found")
         document = doc_id                                        # I2.3: the Document id itself, never a session key
-        if doc_id is not None and not (self.hosted is not None and route in ("document.delete", "rename")):
+        if doc_id is not None and not (self.hosted is not None and route in ("document.delete", "rename") and tab is None):
             workspace = self._query_workspace(request)           # I1.10: ?workspace=<name>, default main
             if not isinstance(workspace, str):
                 return workspace                                 # the refusal response
@@ -2396,7 +2396,7 @@ class _Server:
         d = None
         if doc_id is None:                                       # an old route: it means the single Document
             d = self._single
-        elif route in ("document.delete", "rename") and self.hosted is not None:
+        elif route in ("document.delete", "rename") and self.hosted is not None and tab is None:
             if route == "rename":
                 return await self._hosted_rename(doc_id, body)
             return await self._hosted_delete(doc_id)

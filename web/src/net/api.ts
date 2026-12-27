@@ -161,9 +161,17 @@ export const deleteTab = (doc: string, tab: string) => json<{ deleted: string; t
 export const saveDocument = (doc: string, client: string) =>
   json<{ saved: string[] }>('POST', `${docPath(doc)}/save`, { body: {}, headers: { 'X-Client-Id': client } })
 
+/** The reply to an edit. A hosted undo or redo also carries the `undone` fields (I5.4). */
+export interface EditReply {
+  rebuilt: string[]
+  type?: string
+  skipped?: unknown
+  [key: string]: unknown
+}
+
 /** One edit of a tab, with the client that makes it and the revision it was based on. */
 export const postEdit = (doc: string, tab: string, edit: Record<string, unknown>, client: string, base: number | null) =>
-  json<{ rebuilt: string[] }>('POST', `${tabPath(doc, tab)}/edit`, {
+  json<EditReply>('POST', `${tabPath(doc, tab)}/edit`, {
     body: edit,
     headers: { 'X-Client-Id': client, ...(base === null ? {} : { 'X-Base-Revision': String(base) }) },
   })

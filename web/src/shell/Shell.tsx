@@ -460,7 +460,8 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
   const closeModal = useCallback(() => setModal(null), [])
   const fail = (title: string, e: unknown) => setModal({ kind: 'message', title, text: explainError(e, name) })
   const failText = useCallback((title: string, text: string) => setModal({ kind: 'message', title, text }), [])
-  const edits = useFeatureEdits({ store, tab: tabKind === 'studio' ? currentTab : null, readOnly, documentName: name, onError: failText })
+  const featureName = useCallback((id: string) => studio?.features.find((f) => f.id === id)?.name ?? id, [studio])
+  const edits = useFeatureEdits({ store, tab: tabKind === 'studio' ? currentTab : null, readOnly, documentName: name, onError: failText, hosted: me !== null, featureName })
 
   const editingHere = editing !== null && editing.tab === currentTab ? editing : null
   const panelEdits = useMemo(() => (editingHere ? { ...edits, disabled: true } : edits), [edits, editingHere])

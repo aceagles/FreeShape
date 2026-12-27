@@ -20,6 +20,14 @@ Every end goes through the registry and calls `on_release(claim, reason)`, reaso
 is an object, not a tuple, so later cards can hang watchers (I4.2) and take-over requests (I4.3) on it. Folder mode
 makes no registry. Event-loop thread only.
 
+Asking (I4.3): a client refused with `claimed` may `request` the claim: the claim's `request` slot holds one `Request`
+at a time. The holder `answer`s it: a grant moves the claim to the requester at once; a refusal marks the request
+refused. The requester may `take` the claim once the request is refused, or `TAKE_AFTER` seconds after it with no
+answer; before that `take` raises ClaimError naming the seconds left. A grant or a take hands the claim to the
+requester with no hold yet (its next open of the feature succeeds and adds the hold; it lapses `LAPSE` seconds on
+unless it is opened); the former holder's Claim, as it was, goes to `on_release(claim, "granted" | "taken")`.
+After either, the former holder holds nothing: `holds(key, client)` is false for it.
+
 Watching (I4.2): a client refused with `claimed`, or that sends `watch`, is a watcher of the claim until it sends
 `unwatch`, its last socket on the Document closes, or the claim ends. `Claim.watchers` holds client ids. The server
 `offer`s the holder's solved sketch (`sketch`: sketch.changed and sketch.drag.moved, the later wins; `frame`:
@@ -35,12 +43,31 @@ import time
 LAPSE = 30.0                    # seconds a claim outlives its holder's last socket
 WATCH_RATE = 20                 # sends a second to a claim's watchers
 WATCH_GAP = 1.0 / WATCH_RATE
+TAKE_AFTER = 20.0               # seconds after a request with no answer when the requester may take the claim
+
+
+def who(person):
+    """{person, name} of a Person; both None for no person (not under --hosted)."""
+    return {"person": None if person is None else str(person.id), "name": None if person is None else person.name}
+
+
+class Request:
+    """A client's ask for a claim (I4.3): `at` is the clock time of the request; `refused` is set when the holder
+    said no."""
+    __slots__ = ("client", "person", "at", "refused")
+
+    def __init__(self, client, person, at):
+        self.client, self.person, self.at, self.refused = client, person, at, False
+
+
+class ClaimError(Exception):
+    """A request, answer or take that cannot be done; the text says why."""
 
 
 class Claim:
     """One held claim. `holds` counts the opens of the holding client (a sketch and a dialog on one feature); the
     claim stays until each is closed. `lapse_at` is the clock time the claim lapses at, or None while the client
-    has a socket. `watchers` is a set of client ids (I4.2); `request` is for I4.3, nothing here fills it."""
+    has a socket. `watchers` is a set of client ids (I4.2); `request` is the one pending `Request` (I4.3), or None."""
     __slots__ = ("key", "person", "client", "since", "holds", "lapse_at", "watchers", "request",
                  "pending", "next_ok", "timer")
 
@@ -56,8 +83,7 @@ class Claim:
 
     def holder(self):
         """{person, name} of the holder; both None for a client with no person (not under --hosted)."""
-        p = self.person
-        return {"person": None if p is None else str(p.id), "name": None if p is None else p.name}
+        return who(self.person)
 
     def message(self):
         """The `claimed` message a refused opener gets."""
@@ -97,6 +123,8 @@ class ClaimRegistry:
             c = self.held[key] = Claim(key, person, client, self.wall())
         elif c.client == client:
             c.holds += 1
+            if c.holds == 1:
+                c.lapse_at = None                            # handed over by a grant or take: now opened
         else:
             raise Claimed(c)
         return c
@@ -148,6 +176,78 @@ class ClaimRegistry:
         for c in due:
             self._end(c, "lapsed")
         return due
+
+    # ------------------------------------------------------------------ asking (I4.3)
+    def holds(self, key, client):
+        """Does `client` hold the claim on `key` now? (A lapsed, taken or granted-away holder does not.)"""
+        c = self.holder(key)
+        return c is not None and c.client == client
+
+    def request(self, key, client, person):
+        """`client` asks the holder of `key` for the claim. The Claim; raises ClaimError when nobody holds `key`,
+        `client` holds it, or another client's request is still unanswered. Asking again changes nothing (the 20 s
+        run from the first ask); asking after a refusal starts again."""
+        c = self.holder(key)
+        if c is None:
+            raise ClaimError("nobody holds that feature")
+        if c.client == client:
+            raise ClaimError("you hold that feature yourself")
+        r = c.request
+        if r is not None and r.client != client and not r.refused:
+            raise ClaimError("another person has already asked for that feature")
+        if r is None or r.client != client or r.refused:
+            c.request = Request(client, person, self.clock())
+        return c
+
+    def pending(self, client):
+        """The claims `client` holds that have an unanswered request."""
+        self.sweep()
+        return [c for c in self.held.values() if c.client == client and c.request is not None
+                and not c.request.refused]
+
+    def answer(self, key, client, grant):
+        """`client`, the holder of `key`, answers the pending request. The Request; raises ClaimError when `client`
+        holds nothing there or nobody asked. A grant moves the claim (see `_hand_over`)."""
+        c = self.holder(key)
+        if c is None or c.client != client:
+            raise ClaimError("you do not hold that feature")
+        r = c.request
+        if r is None or r.refused:
+            raise ClaimError("nobody is waiting for an answer on that feature")
+        if grant:
+            self._hand_over(c, r, "granted")
+        else:
+            r.refused = True
+        return r
+
+    def take(self, key, client):
+        """`client` takes the claim it asked for: allowed once the holder refused, or `TAKE_AFTER` seconds after the
+        request with no answer. The Request; raises ClaimError (naming the seconds left, or that it must ask first)."""
+        c = self.holder(key)
+        if c is None:
+            raise ClaimError("nobody holds that feature: open it")
+        if c.client == client:
+            raise ClaimError("you hold that feature yourself")
+        r = c.request
+        if r is None or r.client != client:
+            raise ClaimError("ask for the feature first")
+        left = r.at + TAKE_AFTER - self.clock()
+        if not r.refused and left > 0:
+            raise ClaimError(f"the holder has {int(left) + 1} more seconds to answer")
+        self._hand_over(c, r, "taken")
+        return r
+
+    def _hand_over(self, c, r, reason):
+        """Move `c` to the requester `r`: no hold yet, lapsing after `LAPSE` seconds unless opened. The former
+        holder's Claim, as it was, goes to on_release with `reason` (I4.4 commits a taken sketch there)."""
+        former = Claim(c.key, c.person, c.client, c.since)
+        former.holds = c.holds
+        c.person, c.client, c.since = r.person, r.client, self.wall()
+        c.holds, c.request = 0, None
+        c.lapse_at = self.clock() + LAPSE
+        c.watchers.discard(r.client)
+        if self.on_release is not None:
+            self.on_release(former, reason)
 
     # ------------------------------------------------------------------ watchers (I4.2)
     def watch(self, key, client):

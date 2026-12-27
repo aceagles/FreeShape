@@ -147,6 +147,21 @@ Routes (an exact table; no part of a request is ever joined to a file path):
     {"type": "watch.preview", document, workspace, tab, dialog: null, feature, preview: n, revision, ok, outputs,
      error}  the dialog's newest preview, as the holder's `preview` message names it (no outputs are sent).
   Folder mode answers watch and unwatch as unknown messages.
+  Asking for a claim (I4.3, hosted only, edit access needed; folder mode answers these as unknown messages): a client
+  refused with `claimed` sends {"type": "claim.request", "document", "tab", "feature"}; it is answered {"type":
+  "claim.asked", ...the `claimed` fields, "take_after": 20} and the holder gets {"type": "claim.requested", document,
+  workspace, tab, feature, by: {person, name}, since, take_after: 20} on every socket. The holder answers {"type":
+  "claim.answer", "document", "tab", "feature", "grant": true|false} (tab and feature may be left out while the
+  holder has exactly one unanswered request); it is answered {"type": "claim.answered", ..., grant}. A grant moves the
+  claim at once and the requester gets {"type": "claim.granted", document, workspace, tab, feature, holder, since};
+  a refusal sends it {"type": "claim.refused", same fields}. {"type": "claim.take", "document", "tab", "feature"}
+  succeeds (answered "claim.granted" with "how": "taken") after a refusal or 20 s after the request with no answer,
+  and before that is an error with "for": "claim.take" naming the seconds left. The former holder of a granted or
+  taken claim gets {"type": "claim.lost", document, workspace, tab, feature, by: {person, name}, reason: "granted" |
+  "taken", discarded}: its open dialog on the feature is discarded unaccepted (discarded: true; its next update or
+  accept is a 404), its open sketch is not (discarded: false; I4.4 commits it, `_claim_handed_sketch`). A holder that
+  lost or lapsed its claim has its dialog update/accept and every sketch message but sketch.cancel and sketch.state
+  refused. The new holder's next open of the feature succeeds; unopened, the claim lapses after 30 s.
   Sharing (I2.4, hosted only): GET /documents/<id>/shares (view) -> {"owner": {id, name, email}, "grants": [{kind,
   id, name, email, role}]}; PUT /documents/<id>/shares (the share action: owner or admin) body {"grants": [{"kind":
   "person", "email", "role"} | {"kind": "team", "id", "role"}]} replaces the list (role view|edit; 400 on anything
@@ -3995,6 +4010,8 @@ class _Server:
             dialog.preview = None                                # the preview goes with the dialog
             self._unclaim(getattr(dialog, "claim", None), client)
             return self._json(200, {"cancelled": True})
+        if not self._holds_claim(getattr(dialog, "claim", None), client):   # I4.3: lapsed holder
+            return self._fail(409, "you no longer hold this feature: its claim ended; cancel the dialog")
         if verb in ("update", "calibrate"):
             def work():
                 if verb == "update":
@@ -4460,6 +4477,8 @@ class _Server:
             await self._presence_message(ws, msg, doc_id)
         elif kind in ("watch", "unwatch") and self.hosted is not None:
             await self._watch_message(ws, client, msg, doc_id)
+        elif kind in ("claim.request", "claim.answer", "claim.take") and self.hosted is not None:
+            await self._claim_message(ws, client, msg, doc_id)          # I4.3
         elif isinstance(kind, str) and kind.startswith("sketch."):
             await self._sketch_message(ws, client, msg, doc_id)          # I7.3, see "Sketch sessions"
         else:
@@ -4483,6 +4502,10 @@ class _Server:
         from .hosted.claims import Claimed
         return Claimed
 
+    def _holds_claim(self, key, client):
+        """May `client` still edit under claim `key`? True in folder mode and for a dialog or sketch with no claim."""
+        return self.claims is None or key is None or self.claims.holds(key, client)
+
     def _unclaim(self, key, client):
         """`client` closed what it opened under the claim `key` (None: it took none)."""
         if self.claims is not None and key is not None:
@@ -4490,10 +4513,96 @@ class _Server:
 
     def _claim_released(self, claim, reason):
         """The registry's on_release. A lapsed or expired claim is logged; the holder's open sketch or dialog is
-        left as it is (I4.4 commits it here)."""
+        left as it is (I4.4 commits it here). A granted or taken claim (I4.3) discards the former holder's dialog
+        and tells it `claim.lost`."""
+        if reason in ("granted", "taken"):
+            self._claim_handed(claim, reason)
         if reason in ("lapsed", "expired"):
             _log(f"claim {reason}: tab {_clean(str(claim.key[2]), 64)} feature {_clean(str(claim.key[3]), 64)} "
                  f"client {_clean(claim.client, 16)}")
+
+    def _claim_handed(self, former, reason):
+        """`former`, the Claim as its holder had it, went to another client (`reason` "granted" or "taken"): discard
+        the dialogs it opened on the feature, as cancel does, and tell its sockets `claim.lost`."""
+        discarded = False
+        table = self._client_dialogs(former.client)
+        for did, (_, dialog) in list((table or {}).items()):
+            if getattr(dialog, "claim", None) == former.key:
+                del table[did]
+                dialog.preview = None
+                discarded = True
+        entry = self.clients.get(former.client)
+        sk = entry.data.get("sketch") if entry is not None else None
+        if sk is not None and getattr(sk, "claim", None) == former.key:
+            self._claim_handed_sketch(former, sk, reason)
+        now = self.claims.held.get(former.key)
+        document, workspace, tab, feature = former.key
+        self._spawn(self._claim_send(former.client, document, workspace, {
+            "type": "claim.lost", "document": document, "workspace": workspace, "tab": tab, "feature": feature,
+            "by": now.holder() if now is not None else None, "reason": reason, "discarded": discarded}))
+
+    def _claim_handed_sketch(self, former, sk, reason):
+        """Hook for I4.4: the open sketch `sk` of `former`, whose claim was granted or taken (`reason`), is to be
+        committed. Until then it stays open and uncommitted; its later messages are refused (see `_sketch_do`)."""
+
+    async def _claim_send(self, client, document, workspace, message):
+        """`message` to every socket of `client` subscribed to the session (document, workspace)."""
+        key = session_key(document, workspace)
+        sockets = [ws for ws, owner in list(self._sockets.items()) if owner == client and key in self._subs.get(ws, ())]
+        await asyncio.gather(*(self._push(ws, message) for ws in sockets), return_exceptions=True)
+
+    async def _claim_message(self, ws, client, msg, doc_id):
+        """A hosted `claim.request`, `claim.answer` or `claim.take` message (I4.3). Asking and taking need edit access."""
+        from .hosted.claims import ClaimError
+        kind, ident = msg["type"], msg.get("id")
+        try:
+            if not isinstance(doc_id, str) or doc_id not in self._subs.get(ws, ()):
+                raise ValueError("the message must name a subscribed Document")
+            document, workspace = split_key(doc_id)
+            tab, fid = msg.get("tab"), msg.get("feature")
+            bare = kind == "claim.answer" and tab is None and fid is None
+            if not bare and not all(isinstance(x, str) and 0 < len(x) <= 64 for x in (tab, fid)):
+                raise ValueError("tab and feature: ids of at most 64 characters")
+            if kind != "claim.answer":
+                refused = await self._refused(document, "edit")
+                if refused is not None:
+                    raise ValueError("you need edit access to ask for a feature" if refused[0] == 403 else refused[1])
+            if bare:                                             # the card's bare form: the one pending request
+                mine = [c for c in self.claims.pending(client) if c.key[:2] == (document, workspace)]
+                if len(mine) != 1:
+                    raise ValueError("name the tab and feature: " + ("nobody is waiting for an answer" if not mine
+                                     else "more than one request is waiting"))
+                tab, fid = mine[0].key[2:]
+            key = (document, workspace, tab, fid)
+            person = self._ws_person.get(ws)
+            if kind == "claim.request":
+                c = self.claims.request(key, client, person)
+                since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time()))
+                from .hosted.claims import TAKE_AFTER, who
+                self._spawn(self._claim_send(c.client, document, workspace, {
+                    "type": "claim.requested", "document": document, "workspace": workspace, "tab": tab,
+                    "feature": fid, "by": who(person), "since": since, "take_after": TAKE_AFTER}))
+                reply = {**c.message(), "type": "claim.asked", "take_after": TAKE_AFTER}
+            elif kind == "claim.answer":
+                grant = msg.get("grant")
+                if not isinstance(grant, bool):
+                    raise ValueError("grant: true or false")
+                r = self.claims.answer(key, client, grant)
+                c = self.claims.held[key]
+                fields = {"document": document, "workspace": workspace, "tab": tab, "feature": fid}
+                if grant:
+                    self._spawn(self._claim_send(r.client, document, workspace,
+                                                 {**c.message(), "type": "claim.granted", "how": "granted"}))
+                else:
+                    self._spawn(self._claim_send(r.client, document, workspace, {"type": "claim.refused", **fields}))
+                reply = {"type": "claim.answered", **fields, "grant": grant}
+            else:
+                self.claims.take(key, client)
+                reply = {**self.claims.held[key].message(), "type": "claim.granted", "how": "taken"}
+        except (ValueError, ClaimError) as e:
+            await self._push(ws, {"type": "error", "id": ident, "for": kind, "message": str(e)})
+            return
+        await self._push(ws, {**reply, "id": ident})
 
     def _claims_disconnected(self, client):
         """`client`'s socket closed: when it was the last one, its claims lapse in claims.LAPSE seconds."""
@@ -4732,6 +4841,8 @@ class _Server:
             raise SketchError("no sketch is open for this client")
         if self.hosted is not None and kind != "sketch.drag.move":   # a move belongs to a drag.begin that was checked
             await self._sketch_may(split_key(sk.key)[0])
+        if kind not in ("sketch.cancel", "sketch.state") and not self._holds_claim(getattr(sk, "claim", None), client):
+            raise SketchError("you no longer hold this feature: its claim ended; cancel the sketch")   # I4.3
         if "document" in msg and isinstance(msg["document"], str) \
                 and session_key(msg["document"], msg.get("workspace")) != sk.key:
             raise SketchError("document: the open sketch is on another Document")

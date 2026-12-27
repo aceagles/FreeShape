@@ -1544,8 +1544,10 @@ class _Server:
         self._sockets = {}                                       # live WebSocketResponse -> client id
         self._subs = {}                                          # live WebSocketResponse -> set of Document ids
         self._ws_person = {}                                     # hosted: live WebSocketResponse -> its people.Person (I2.4)
-        from .hosted.presence import Presence
-        self._presence = Presence(self._presence_send, self._spawn)       # hosted: who is in each session (I3.5)
+        self._presence = None                                    # hosted: who is in each session (I3.5); folder mode has none
+        if hosted is not None:
+            from .hosted.presence import Presence
+            self._presence = Presence(self._presence_send, self._spawn)
         self._loop = None
         self._stop = None
         self._stop_asked = False
@@ -4208,8 +4210,9 @@ class _Server:
             self._sockets.pop(ws, None)
             left = self._subs.pop(ws, None) or ()
             self._ws_person.pop(ws, None)
-            for key in left:
-                self._presence.leave(key, ws)
+            if self._presence is not None:
+                for key in left:
+                    self._presence.leave(key, ws)
             self.clients.detach(client)
             for doc_id in left:
                 if doc_id in self.docs:
@@ -4292,7 +4295,8 @@ class _Server:
                 await self._subscribe(ws, client, doc_id)
         elif kind == "unsubscribe":
             self._subs[ws].discard(doc_id)
-            self._presence.leave(doc_id, ws)
+            if self._presence is not None:
+                self._presence.leave(doc_id, ws)
             if doc_id in self.docs:
                 self._arm_idle(self.docs[doc_id])
         elif kind == "edit":

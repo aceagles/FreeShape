@@ -11,6 +11,7 @@ import type { Anchor } from '../shell/Popover'
 import { TextPrompt } from '../shell/TextPrompt'
 import { size } from '../theme/tokens'
 import type { FeatureEntry, StudioOutputs } from '../wire'
+import { HolderBadge } from '../claims/ClaimViews'
 import { featureIcon } from './featureIcons'
 import { useRowEye } from './useRowEye'
 import { barPosition, buildRows, nearestSlot, slotBefore } from './tree'
@@ -28,6 +29,8 @@ interface Props {
    * only way to hide a default plane by touch.
    * `pick` is a click on a row (it selects the plane as a click in the view does); `selected` names the planes selected now.
    */
+  /** Who has a feature open for editing, by feature id (hosted mode, I4.5): its row shows their initials. */
+  claims?: ReadonlyMap<string, { name: string; colour?: string }>
   origin?: { hidden: ReadonlySet<string>; toggle: (name: string) => void; pick?: (name: string) => void; selected?: ReadonlySet<string> }
 }
 
@@ -55,8 +58,9 @@ const DOUBLE_TAP_MS = 400
 /** Sketches, planes and axes have an eye; the other features do not. */
 export const hasEye = (f: FeatureEntry): boolean => f.type === 'sketch' || f.type === 'plane' || f.type === 'axis'
 
-function FeatureButton({ feature, index, indent, selected, rolledBack, slot, canMenu, eyeLocked, onSelect, onEdit, onMenu, onContext, onEye }: {
+function FeatureButton({ feature, holder, index, indent, selected, rolledBack, slot, canMenu, eyeLocked, onSelect, onEdit, onMenu, onContext, onEye }: {
   feature: FeatureEntry
+  holder?: { name: string; colour?: string }
   index: number
   indent: boolean
   selected: boolean
@@ -104,6 +108,7 @@ function FeatureButton({ feature, index, indent, selected, rolledBack, slot, can
           <span className="row-name">{rowTitle(feature)}</span>
           {feature.error !== null && <span className="row-message">{rowMessage(feature)}</span>}
         </span>
+        {holder !== undefined && <HolderBadge name={holder.name} colour={holder.colour} />}
       </button>
       {hasEye(feature) && (
         <button
@@ -197,7 +202,7 @@ interface Drag {
  * (Rename, Hide or Show for a sketch, plane or axis, Suppress or Unsuppress, Delete, Roll to here); the eye at the right of such a row does the same as Hide or Show. The bar moves only by its Drag handle, and one set_rollback
  * is sent when the handle is released. Delete asks first; Rename asks for the new name.
  */
-export function FeatureList({ outputs, selected, edits, onEdit, onSelect, origin }: Props) {
+export function FeatureList({ outputs, selected, edits, onEdit, onSelect, origin, claims }: Props) {
   const [menu, setMenu] = useState<{ feature: FeatureEntry; index: number; anchor: Anchor } | null>(null)
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const [openChoice, setOpenChoice] = useState<Record<string, boolean>>({})
@@ -340,6 +345,7 @@ export function FeatureList({ outputs, selected, edits, onEdit, onSelect, origin
               ) : (
                 <FeatureButton
                   feature={row.feature}
+                  holder={claims?.get(row.feature.id)}
                   index={row.index}
                   indent={row.inFolder}
                   selected={row.feature.id === selected}

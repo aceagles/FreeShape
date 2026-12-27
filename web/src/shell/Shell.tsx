@@ -105,6 +105,10 @@ import { canShare, isViewOnly, useMe, VIEW_ONLY_REASON } from '../net/me'
 import type { Role } from '../net/me'
 import { othersOnTab, tabMarks } from '../presence/presence'
 import { usePeople, usePresenceSender } from '../presence/usePresence'
+import { ClaimNotices, ClaimPrompts, colourOf, WatchView } from '../claims/ClaimViews'
+import type { ClaimViewNames } from '../claims/ClaimViews'
+import { ClaimsStore } from '../claims/ClaimsStore'
+import type { Claim } from '../claims/claims'
 import { LoadErrorBanner } from './LoadErrorBanner'
 import { holderPlace } from './holder'
 import { TextPrompt } from './TextPrompt'
@@ -505,6 +509,54 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
     if (r.accepted && r.revision !== null) setHoldUntil(r.revision)
     else setPreview(null)
   }, [])
+  // Feature claims (hosted only, I4.5): who has which feature open, the watch view of a claimed one, the requests for ours.
+  const [claims] = useState(() => new ClaimsStore(store, { document: () => store.getState().document?.id ?? null }))
+  useEffect(() => {
+    claims.attach()
+    return () => claims.detach()
+  }, [claims])
+  const claimState = useSyncExternalStore(claims.subscribe, claims.getState)
+  // after a grant or take-over the new holder opens the feature itself (the server opens nothing): once its tab is on screen
+  const [openGranted, setOpenGranted] = useState<{ claim: Claim; seq: number } | null>(null)
+  const openedSeq = useRef(0)
+  const editingRef = useRef(editing)
+  const studioRef = useRef(studio)
+  useEffect(() => {
+    editingRef.current = editing
+    studioRef.current = studio
+    claims.setHooks({
+      onGranted: (c) => {
+        setSelected(c.tab)
+        setOpenGranted((g) => ({ claim: c, seq: (g?.seq ?? 0) + 1 }))
+      },
+      onLost: (l) => {
+        sketchStore.lost(l.tab, l.feature)
+        const e = editingRef.current
+        if (e !== null && e.tab === l.tab && e.id === l.feature) endEdit({ accepted: false, revision: null })
+      },
+    })
+  })
+  useEffect(() => {
+    if (openGranted === null || openedSeq.current === openGranted.seq || studio === null || currentTab !== openGranted.claim.tab || dialog !== null || editingHere !== null || sketch.open || sketch.opening) return
+    openedSeq.current = openGranted.seq
+    const f = studio.features.find((x) => x.id === openGranted.claim.feature)
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (f !== undefined) startEdit(f)
+  }, [openGranted, studio, currentTab, dialog, editingHere, sketch.open, sketch.opening, startEdit])
+  // the server lists no claims: ask which of the known ones still stand when the model moves
+  const studioRevision = studio?.revision ?? null
+  useEffect(() => {
+    if (me !== null) claims.verify()
+  }, [claims, me, studioRevision])
+  const claimNames = useCallback<ClaimViewNames>(
+    (tab, feature) => (tab === currentTabRef.current ? studioRef.current?.features.find((f) => f.id === feature)?.name : undefined) ?? 'this feature',
+    [],
+  )
+  const claimBadges = useMemo(() => {
+    const m = new Map<string, { name: string; colour?: string }>()
+    for (const c of Object.values(claimState.claims)) if (c.tab === currentTab && c.holder.person !== me?.id) m.set(c.feature, { name: c.holder.name, colour: colourOf(people, c.holder.person) })
+    return m
+  }, [claimState.claims, currentTab, people, me])
   // what each tool can do with the selection, from the server; a tool tap opens the create dialog with the selection as picks
   const picks = useMemo(() => picksOf(picked.items), [picked.items])
   const toolTypes = useToolTypes(doc?.id ?? null, tabKind === 'studio' ? currentTab : null, studio?.revision ?? 0, picks, editing !== null || dialog !== null)
@@ -1239,6 +1291,8 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
         )}
         {viewOnly ? <ViewOnlyBanner name={name} /> : lockReadOnly && <ReadOnlyBanner name={name} holder={holder} onTakeOver={() => setModal({ kind: 'takeover' })} />}
         {loadError !== null && <LoadErrorBanner {...loadError} />}
+        <ClaimPrompts store={claims} nameOf={claimNames} />
+        <ClaimNotices store={claims} nameOf={claimNames} />
         {sketchHere && desktop ? (
           <DesktopToolbar strip="sketch" layout={DESKTOP_SKETCH_TOOLBAR} stateOf={() => 'ok'} commands={sketchCommands} onStart={() => {}} />
         ) : sketchHere ? (
@@ -1356,6 +1410,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
                 pick: (n) => selection.listPick(planeItem(n)),
                 selected: new Set(picked.items.flatMap((i) => (i.kind === 'plane' && i.key !== null ? [i.key] : []))),
               }}
+              claims={claimBadges}
               partActions={desktop ? { isolate: (id) => void tabView.toggleIsolate([id]), remove: (id) => startTool('delete_part', [{ part: id, kind: 'part' }]) } : undefined}
             />
             )}
@@ -1376,6 +1431,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
                 onPreview={(p) => setPreview(p === null ? null : { ...p, feature: editingHere.id, tab: editingHere.tab })}
                 onBase={setDialogBase}
                 onDone={endEdit}
+                onClaimed={(b) => claims.noteClaimed(b)}
               />
             )}
             {configuring !== null && configuring === currentTab && studio !== null && (
@@ -1508,6 +1564,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
               />
             )}
             {sketchHere && <SketchViewOptions store={sketchStore} />}
+            <WatchView store={claims} nameOf={claimNames} />
             {tabKind !== 'variables' && tabKind !== 'drawing' && (
               <div className="chip-slot" data-testid="chip-slot" data-region="selection-chip">
                 {sketchHere ? <SketchChip store={sketchStore} /> : <SelectionChip store={selection} />}

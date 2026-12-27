@@ -108,6 +108,8 @@ interface Options {
   onBase?: (base: StudioOutputs | null) => void
   /** The dialog is over. `revision` is the revision an accept made (null for Cancel). */
   onDone: (result: { accepted: boolean; revision: number | null }) => void
+  /** Another client holds the feature (a 409 on open, I4.1): its body, for the claims view. The dialog closes through `onDone`. */
+  onClaimed?: (body: Record<string, unknown>) => void
 }
 
 /**
@@ -115,7 +117,7 @@ interface Options {
  * follows the previews the server pushes for it, and ends it with Accept or Cancel. Leaving the screen with the dialog
  * still open cancels it on the server.
  */
-export function useFeatureDialog({ store, documentId, documentName, tab, feature, create, onPreview, onDone, revision = null, onBase }: Options): FeatureDialogState {
+export function useFeatureDialog({ store, documentId, documentName, tab, feature, create, onPreview, onDone, revision = null, onBase, onClaimed }: Options): FeatureDialogState {
   const [phase, setPhase] = useState<FeatureDialogState['phase']>('opening')
   const [failure, setFailure] = useState<string | null>(null)
   const [opened, setOpened] = useState<OpenReply | null>(null)
@@ -127,9 +129,9 @@ export function useFeatureDialog({ store, documentId, documentName, tab, feature
   const [accepting, setAccepting] = useState(false)
   const [previewPending, setPreviewPending] = useState(false)
 
-  const latest = useRef({ onPreview, onDone, onBase, documentName })
+  const latest = useRef({ onPreview, onDone, onBase, onClaimed, documentName })
   useEffect(() => {
-    latest.current = { onPreview, onDone, onBase, documentName }
+    latest.current = { onPreview, onDone, onBase, onClaimed, documentName }
   })
   const dialog = useRef<string | null>(null)
   const over = useRef(false)
@@ -193,6 +195,12 @@ export function useFeatureDialog({ store, documentId, documentName, tab, feature
       },
       (e: unknown) => {
         if (dead) return
+        if (e instanceof ApiError && e.status === 409 && e.body.type === 'claimed' && latest.current.onClaimed !== undefined) {
+          // someone else has the feature open: the claims view takes over from this dialog
+          latest.current.onClaimed(e.body)
+          latest.current.onDone({ accepted: false, revision: null })
+          return
+        }
         setFailure(explainError(e, latest.current.documentName))
         setPhase('failed')
       },

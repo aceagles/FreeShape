@@ -40,6 +40,17 @@ export interface ConnectionState {
   reconnecting: boolean
 }
 
+const CLAIM_TYPES = new Set(['claimed', 'watching', 'unwatched', 'watch.sketch', 'watch.preview'])
+const CLAIM_ERRORS = new Set(['watch', 'unwatch'])
+
+/** True for a message of the claims protocol (freeshape/serve.py, I4.1 to I4.3). */
+function isClaimMessage(m: Record<string, unknown>): boolean {
+  const t = m.type
+  if (typeof t !== 'string') return false
+  if (CLAIM_TYPES.has(t) || t.startsWith('claim.')) return true
+  return t === 'error' && typeof m.for === 'string' && (CLAIM_ERRORS.has(m.for) || m.for.startsWith('claim.'))
+}
+
 /** The part of the browser's WebSocket the store uses; tests pass a fake. */
 export interface SocketLike {
   readonly readyState: number
@@ -159,6 +170,7 @@ export class ConnectionStore {
   private sketchListeners = new Set<(m: Record<string, unknown>) => void>()
   private helloListeners = new Set<() => void>()
   private presenceListeners = new Set<() => void>()
+  private claimListeners = new Set<(m: Record<string, unknown>) => void>()
   private presence: readonly Person[] = []
   private retry: ReturnType<typeof setTimeout> | null = null
   private pinger: ReturnType<typeof setInterval> | null = null
@@ -251,6 +263,17 @@ export class ConnectionStore {
     this.sketchListeners.add(listener)
     return () => {
       this.sketchListeners.delete(listener)
+    }
+  }
+
+  /**
+   * Call `listener` with every claim message (hosted only, I4): `claimed`, `watching`, `unwatched`, `watch.sketch`, `watch.preview`,
+   * the `claim.*` messages, and the errors for `watch`, `unwatch` and `claim.*`; returns the unsubscribe function.
+   */
+  onClaim(listener: (m: Record<string, unknown>) => void): () => void {
+    this.claimListeners.add(listener)
+    return () => {
+      this.claimListeners.delete(listener)
     }
   }
 
@@ -513,6 +536,12 @@ export class ConnectionStore {
       this.sketchListeners.forEach((l) => l(m))
       // the drag round trip is the connection's own (the debug panel), so that answer goes on to the switch below
       if (m.type !== 'sketch.drag.moved') return
+    }
+    if (isClaimMessage(m)) {
+      this.claimListeners.forEach((l) => l(m))
+      // a refused sketch.open leaves the sketch store waiting for its answer: it hears the refusal too
+      if (m.type === 'claimed' && typeof m.for === 'string' && m.for.startsWith('sketch.')) this.sketchListeners.forEach((l) => l(m))
+      return
     }
     switch (m.type) {
       case 'hello': {

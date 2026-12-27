@@ -46,6 +46,8 @@ export interface FeatureDialogProps {
   /** The base model to draw while the dialog is open, or null when it is over. */
   onBase: (base: StudioOutputs | null) => void
   onDone: (result: { accepted: boolean; revision: number | null }) => void
+  /** Another client holds the feature: the claims view shows who (see useFeatureDialog). */
+  onClaimed?: (body: Record<string, unknown>) => void
 }
 
 /**
@@ -66,8 +68,8 @@ let openKeys: DialogKeys | null = null
 /** The open feature dialog's Enter and Esc, or null when none is open. */
 export const featureDialogKeys = (): DialogKeys | null => openKeys
 
-export function FeatureDialog({ store, documentId, documentName, tab, feature, create, variables, selection, outputs, base, revision, onPreview, onBase, onDone }: FeatureDialogProps) {
-  const dlg = useFeatureDialog({ store, documentId, documentName, tab, feature: feature.id, create, onPreview, onDone, revision, onBase })
+export function FeatureDialog({ store, documentId, documentName, tab, feature, create, variables, selection, outputs, base, revision, onPreview, onBase, onDone, onClaimed }: FeatureDialogProps) {
+  const dlg = useFeatureDialog({ store, documentId, documentName, tab, feature: feature.id, create, onPreview, onDone, revision, onBase, onClaimed })
   const client = store.getState().client
   const dialogId = dlg.opened?.dialog ?? null
   const owner = useMemo(() => (dialogId === null ? null : { id: dialogId, client }), [dialogId, client])

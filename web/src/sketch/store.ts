@@ -266,6 +266,19 @@ export class SketchStore {
     this.set({ opening: true, error: null })
     if (!this.transport.send({ type: 'sketch.open', ...target })) this.set({ opening: false, error: 'The connection is down.' })
   }
+  /**
+   * The open sketch was taken from this client (`claim.lost`, I4.3): it is closed here without a word to the server, which has
+   * handed it over already. A claim for another feature leaves it as it is. Returns whether it closed a sketch.
+   */
+  lost(tab: string, feature: string): boolean {
+    const v = this.state.view
+    if (!this.state.open || v === null || v.tab !== tab || v.feature !== feature) return false
+    this.drag.drop()
+    this.frame = null
+    this.settleAdds(null, true)
+    this.set({ ...CLOSED, showConstraints: this.state.showConstraints, polygon: this.state.polygon, dims: this.state.dims, openSeq: this.state.openSeq, faceSeq: this.state.faceSeq })
+    return true
+  }
   commit(): void {
     if (this.state.open) this.transport.send({ type: 'sketch.commit' })
   }
@@ -560,6 +573,10 @@ export class SketchStore {
         this.frame = null
         this.settleAdds(null, true)
         this.set({ ...CLOSED, showConstraints: this.state.showConstraints, polygon: this.state.polygon, dims: this.state.dims, openSeq: this.state.openSeq, faceSeq: this.state.faceSeq })
+        return
+      case 'claimed':
+        // another client holds the sketch (I4.1): nothing opened, and the claims view says why, so this is no error
+        this.set({ opening: false })
         return
       case 'error':
         if (m['for'] === 'sketch.add') this.settleAdds(null)

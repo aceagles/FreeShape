@@ -27,6 +27,8 @@ interface Props {
   onSelect: (id: string) => void
   onSelectPart: (id: string) => void
   onCollapsedChange: (collapsed: boolean) => void
+  /** Who has a feature open, by feature id (see FeatureList). */
+  claims?: ComponentProps<typeof FeatureList>['claims']
   /** The Origin rows of the feature list (see FeatureList). */
   origin?: ComponentProps<typeof FeatureList>['origin']
   /** Desktop mode: what a part's context menu asks of the shell (see PartsList). */
@@ -64,7 +66,7 @@ function emptyText(tabKind: string | null, outputs: StudioOutputs | null, failed
  * The feature panel and its 56 px rail. The body is the open Part Studio's feature list and, under it in the same
  * scrolling body, its Parts list.
  */
-export function FeaturePanel({ collapsed, locked, tabKind, outputs, failed = false, selected, selectedPart, edits, onEdit, onSelect, onSelectPart, onCollapsedChange, origin, partActions }: Props) {
+export function FeaturePanel({ collapsed, locked, tabKind, outputs, failed = false, selected, selectedPart, edits, onEdit, onSelect, onSelectPart, onCollapsedChange, origin, claims, partActions }: Props) {
   const empty = emptyText(tabKind, outputs, failed)
   const list = empty === null ? outputs : null
   if (collapsed) {
@@ -95,7 +97,7 @@ export function FeaturePanel({ collapsed, locked, tabKind, outputs, failed = fal
         </button>
       </div>
       <div className="panel-body" data-testid="panel-body">
-        {list ? <FeatureList outputs={list} selected={selected} edits={edits} onEdit={onEdit} onSelect={onSelect} origin={origin} /> : empty && <p className="panel-empty">{empty}</p>}
+        {list ? <FeatureList outputs={list} selected={selected} edits={edits} onEdit={onEdit} onSelect={onSelect} origin={origin} claims={claims} /> : empty && <p className="panel-empty">{empty}</p>}
         <div className="panel-parts-slot" data-testid="parts-slot">
           {list && <PartsList outputs={list} selected={selectedPart} edits={edits} onSelect={onSelectPart} partActions={partActions} />}
         </div>

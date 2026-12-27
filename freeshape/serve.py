@@ -1136,6 +1136,10 @@ class DocumentLocked(Exception):
                          f"(take the lock over to edit)")
 
 
+class LinkRefused(Exception):
+    """Hosted (I6.2): an edit adds or changes a link to a Document the person may not view (HTTP 403). The message names it."""
+
+
 class NoAutosave(Exception):
     """recover or discard-autosave on a Document with no recoverable autosave (HTTP 404)."""
 
@@ -1220,6 +1224,8 @@ class _HostedBackend:
         self.metrics_token = metrics_token or None               # I7.3: the bearer token for /metrics, or None
         self._connect = functools.partial(db.connect, dsn)
         self._blobs = ObjectBlobStore(blobs.url, blobs.bucket, blobs.access_key, blobs.secret_key)
+        from .hosted.resolver import HostedResolver
+        self.resolver = HostedResolver(self._connect, self._blobs)     # I6.2: cross-Document links, read as the service
         from .hosted.people import PeopleCache
         self._people = PeopleCache(self._connect)
         from .hosted.access import Access
@@ -1334,7 +1340,7 @@ class _HostedBackend:
         from .hosted.store_pg import PostgresStore
         store = PostgresStore(self._connect, self._blobs, doc_id, workspace)
         try:
-            return HostedSession(store)
+            return HostedSession(store, sources=self.resolver)
         except BaseException:
             store.close()
             raise
@@ -2048,6 +2054,8 @@ class _Server:
             resp = self._fail(423, str(e), document=e.document, holder=e.holder)
         except NoAutosave as e:
             resp = self._fail(404, str(e))
+        except LinkRefused as e:
+            resp = self._fail(403, str(e))
         except self.session_error as e:
             resp = self._fail(400, str(e))
         except Exception as e:                                   # noqa: BLE001
@@ -2967,6 +2975,8 @@ class _Server:
             return await self._view_edit(d, tab, edit, me, client)
         if me is not None and self.hosted is not None and isinstance(edit, dict) and edit.get("op") in ("undo", "redo"):
             return await self._hosted_undo(d, edit["op"], me, client, base, reply)
+        if me is not None and self.hosted is not None:
+            await self._check_link_view(d, edit)
 
         def work():
             d.check_writable()
@@ -3041,6 +3051,19 @@ class _Server:
         if reply is not None:
             reply.update(msg)
         return rebuilt
+
+    async def _check_link_view(self, d, edit):
+        """Hosted (I6.2): an edit that creates or changes a link to another Document needs view on that Document, or it
+        is refused (LinkRefused, 403) naming it. Reading the link later runs as the service, so those who can view
+        this Document need no grant on the source. An unchanged link carried by a replace_feature is checked too."""
+        from . import links
+        for e in edit if isinstance(edit, list) else [edit]:
+            src = links.source_edit(e)
+            if src is None or not links.is_cross_link(src, split_key(d.id)[0]):
+                continue
+            target = src["document"]
+            if not isinstance(target, str) or await self._refused(target, "view") is not None:
+                raise LinkRefused(f"you may not link to Document {_clean(str(target), 64)}: you need view on it")
 
     async def _person_view(self, d, tab):
         """The View of the request's person on `tab` (I5.5); None in folder mode or with no person."""
@@ -4361,7 +4384,7 @@ class _Server:
             except DocumentLocked as e:
                 await self._push(ws, {"type": "error", "id": ident, "document": e.document, "message": str(e),
                                       "locked": True, "holder": e.holder})
-            except self.session_error as e:
+            except (self.session_error, LinkRefused) as e:
                 await self._push(ws, {"type": "error", "id": ident, "message": str(e)})
             else:
                 await self._push(ws, {"type": "edited", "id": ident, "document": d.id, **self._ws_field(d),

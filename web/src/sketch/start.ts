@@ -1,9 +1,7 @@
 import type { SelectionItem } from '../selection/store'
 import { fetchRefs } from '../dialog/selectionFields'
+import { DEFAULT_PLANE_NAMES, startPlane } from './plane'
 import type { SketchStore } from './store'
-
-/** The three default planes the Sketch tool offers when nothing is selected, by the names a sketch's plane param uses. */
-export const DEFAULT_PLANE_NAMES = ['Top', 'Front', 'Right'] as const
 
 /**
  * Where the selection says a new sketch goes: a plane (a default plane or one of the studio's) as a sketch's `plane` param
@@ -21,13 +19,12 @@ export function sketchSite(items: readonly SelectionItem[]): { plane: Record<str
 }
 
 /**
- * The Sketch tool (card I7.13). With a plane or a planar face selected it opens a new sketch there and returns null; with
- * nothing usable selected it returns 'choose' (the caller asks which plane); a face that is not flat, or a refused request,
- * returns the sentence to show.
+ * The Sketch tool (card I7.13). With a plane or a planar face selected it opens a new sketch there; with nothing usable
+ * selected it opens one on `startPlane()` without asking (FS-78: the sketch's plane selector changes the plane afterwards).
+ * Returns null when the open was sent; a face that is not flat, or a refused request, returns the sentence to show.
  */
-export async function startSketch(o: { store: SketchStore; document: string; tab: string; items: readonly SelectionItem[] }): Promise<'choose' | string | null> {
-  const site = sketchSite(o.items)
-  if (site === null) return 'choose'
+export async function startSketch(o: { store: SketchStore; document: string; tab: string; items: readonly SelectionItem[] }): Promise<string | null> {
+  const site = sketchSite(o.items) ?? { plane: { kind: 'std', name: startPlane() } }
   if ('plane' in site) {
     o.store.open({ document: o.document, tab: o.tab, plane: site.plane })
     return null

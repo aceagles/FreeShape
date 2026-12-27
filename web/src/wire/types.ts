@@ -257,7 +257,7 @@ export interface StudioOutputs {
   readonly manipulators: readonly Manipulator[]
   /**
    * The material the previewed feature takes away (FS-78; dialog_schema.removed_shape): a Hole, a Boolean Subtract or
-   * Intersect, or a feature set to Remove or Intersect, when it took something. Drawn as the desktop's red cut ghost.
+   * Intersect, a feature set to Remove or Intersect, a Chamfer or a Fillet, when it took something. Drawn as the desktop's red cut ghost.
    * Only a preview has one; committed outputs, and an older payload, give null.
    */
   readonly removed: PartMesh | null
@@ -325,6 +325,18 @@ export interface InstanceEntry {
   readonly connectors: readonly InstanceConnector[]
   /** A Standard part instance (its source is `kind: "standard"`): the type id and its params ("size", "length", ...); absent for any other. */
   readonly standard?: { readonly type: string; readonly params: Readonly<Record<string, unknown>> }
+  /** What the mates leave the instance free to do; null or absent when nothing holds it (FS-78, `InstanceOut.free`). */
+  readonly free?: InstanceFree | null
+}
+
+/**
+ * The motions an instance's mates leave it, as the solver finds them (FS-78), in world coordinates: each turn about a unit
+ * `axis` through `origin` (the point of the axis nearest the middle of the part), each slide along a unit `axis`. Both
+ * empty: the mates hold the instance completely.
+ */
+export interface InstanceFree {
+  readonly turn: readonly { readonly axis: Vec3; readonly origin: Vec3 }[]
+  readonly slide: readonly { readonly axis: Vec3 }[]
 }
 
 /** One mate of an Assembly, as the read-only list shows it. */

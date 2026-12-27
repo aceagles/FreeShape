@@ -98,3 +98,51 @@ def test_removed_travels_on_the_wire(studio):
     back = from_wire(to_wire(out))
     assert np.array_equal(back.removed.verts, out.removed.verts)
     assert np.array_equal(back.removed.tris, out.removed.tris) and back.removed.tris.dtype == np.uint32
+
+
+# ---- FS-78 item 22: a Chamfer and a Fillet cut inside the part they change, so their preview carries the cut too
+@pytest.fixture
+def step_block(tmp_path):
+    """A 20 x 20 x 10 block with a 10 x 20 step 10 higher on its x 0..10 half (an L in section), open in an in-process
+    engine: (engine, tab, ref of the vertical edge at x 20 y 0 (convex), ref of the edge along Y where the step
+    meets the lower top (concave))."""
+    from conftest import both, centre_near, edge_refs, line_along, only_part, rect_lines
+    doc = block_doc(w=20, d=20, h=H)
+    sid = sketch_feature(doc, lambda s: rect_lines(s, 0, 0, 10, 20))
+    add(doc, "extrude", regions=region_refs(doc, sid), depth=2 * H, op="add")
+    part = only_part(doc)
+    convex = edge_refs(part, both(line_along((0, 0, 1)), centre_near((20, 0, H / 2))), expect=1)
+    concave = edge_refs(part, both(line_along((0, 1, 0)), centre_near((10, 10, H))), expect=1)
+    path = str(tmp_path / "step.fshape")
+    doc.save(path)
+    with InProcessEngine() as e:
+        yield e, e.open_tab(path), convex, concave
+
+
+def test_a_chamfer_preview_carries_the_corner_it_cuts(step_block):
+    e, tab, convex, _concave = step_block
+    got = e.preview(tab, None, "chamfer", {"edges": convex, "distance": 2.0})
+    assert got["ok"], got["error"]
+    gone = got["outputs"].removed
+    assert gone is not None
+    assert abs(_volume(gone) - 0.5 * 2 * 2 * H) < 1e-3          # a 2 x 2 right triangle along the 10 mm edge
+    assert _span(gone, 0)[0] > 18 - 1e-3 and _span(gone, 1)[1] < 2 + 1e-3
+
+
+def test_a_fillet_preview_carries_what_a_convex_edge_loses_and_none_for_a_concave_one(step_block):
+    e, tab, convex, concave = step_block
+    got = e.preview(tab, None, "fillet", {"edges": convex, "radius": 2.0})
+    assert got["ok"], got["error"]
+    gone = got["outputs"].removed
+    assert gone is not None
+    want = (4 - math.pi) * H                                    # the square corner less the quarter disc
+    assert abs(_volume(gone) - want) < 0.05 * want
+    got = e.preview(tab, None, "fillet", {"edges": concave, "radius": 2.0})
+    assert got["ok"], got["error"]
+    assert got["outputs"].removed is None                       # it only adds material
+
+
+def test_a_chamfer_too_big_to_build_carries_none(step_block):
+    e, tab, convex, _concave = step_block
+    got = e.preview(tab, None, "chamfer", {"edges": convex, "distance": 500.0})
+    assert not got["ok"] and got["outputs"] is not None and got["outputs"].removed is None

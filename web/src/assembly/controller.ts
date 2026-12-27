@@ -1,4 +1,4 @@
-import { Matrix4, Scene, Vector3, WebGLRenderer } from 'three'
+import { Scene, Vector3, WebGLRenderer } from 'three'
 import { PointerModule } from '../input/pointer'
 import type { NavHost } from '../input/pointer'
 import { wireSelection } from '../selection/aimCommit'
@@ -22,9 +22,11 @@ import { assemblyBoxHits, reconcileAssembly } from './select'
 import { MouseOverlay } from '../selection/mouseOverlay'
 import type { BoxDrag } from '../input/pointer'
 import type { SelectionItem } from '../selection/store'
-import { GizmoController, livePose } from './gizmo'
+import { GizmoController } from './gizmo'
 import type { DragSender, GizmoShape, LiveDrag } from './gizmo'
+import { DragPoses, heldByMates } from './live'
 import { MeasureLine } from '../viewport/measureLine'
+import { setSnapshotSource } from '../viewport/snapshot'
 import type { MeasureEnds } from '../viewport/measureLine'
 
 /** What `window.__freeshapeAssembly` reports, for tests that look at the page from outside. */
@@ -46,6 +48,8 @@ export interface AssemblyReport extends AssemblyStats {
   boundsOf(instance: string): { lo: number[]; hi: number[] } | null
   /** The move gizmo as drawn (positions in CSS pixels from the view's top left), or null when nothing movable is selected. */
   gizmo: GizmoShape | null
+  /** The instance being dragged by its body (FS-78), or null. */
+  bodyDrag: string | null
   /** Each instance's placement (4 x 4, row-major) as drawn: the outputs on screen, or where a drag has put it (F17). */
   placements: Record<string, number[][]>
   /** The two ends of the measured distance's line as drawn (card F38), or null. */
@@ -56,12 +60,6 @@ declare global {
   interface Window {
     __freeshapeAssembly?: AssemblyReport
   }
-}
-
-/** A three.js matrix as 4 x 4 row-major rows. */
-function rowsOf(m: Matrix4): number[][] {
-  const e = m.elements
-  return [0, 1, 2, 3].map((i) => [e[i]!, e[4 + i]!, e[8 + i]!, e[12 + i]!])
 }
 
 /**
@@ -89,15 +87,8 @@ export class AssemblyController implements NavHost {
   /** The instances an insert made (FS-78): the view is fitted once all of them are drawn, as the desktop fits after an insert. */
   private fitFor: ReadonlySet<string> | null = null
   private disposed = false
-  /**
-   * A drag drawn ahead of the outputs (F17). `solved`: the placements move_to replies brought, newer than the outputs on
-   * screen, kept until outputs arrive after the drag is done. `live`: the dragged instance, drawn at `motion` applied to
-   * `base` (the newest solved placement of it) undoing `answered` (the motion that solve answered); before the first
-   * reply that is the motion applied to where it began, so it follows the pointer at once.
-   */
-  private solved = new Map<string, number[][]>()
-  private live: { instance: string; base: number[][]; answered: number[][]; motion: number[][] } | null = null
-  private dragging = false
+  /** A drag drawn ahead of the outputs (F17); an instance its mates hold is drawn only where a solve put it (FS-78). */
+  private readonly poses = new DragPoses()
   private sender: DragSender | null = null
   readonly pointer: PointerModule
   readonly gizmo: GizmoController
@@ -108,6 +99,8 @@ export class AssemblyController implements NavHost {
   private contextHandler: ((e: ViewContextEvent) => void) | null = null
   /** The line of the measured distance (card F38), drawn over the model while the readout shows it. */
   private readonly measure = new MeasureLine()
+  /** Takes this view away as the source of pictures (viewport/snapshot.ts). Set once the view is whole: a constructor that throws names nothing. */
+  private dropSnapshot: () => void = () => {}
 
   constructor(
     readonly canvas: HTMLCanvasElement,
@@ -135,6 +128,15 @@ export class AssemblyController implements NavHost {
       live,
     )
     this.pointer.setHandleHandler(this.gizmo)
+    // Escape while a part is dragged by its body gives the drag up: the part goes back where it was (FS-78)
+    window.addEventListener('keydown', this.onKey, true)
+    // a pen or mouse drag that starts on a part drags that part (FS-78): the instance under the press and the point pressed
+    this.gizmo.setBodyPicker((x, y, pointer) => {
+      const hit = this.pickAt(x, y, pointer)
+      if (!hit || hit.kind === 'connector' || !hit.instance) return null
+      // the ray's hit on a face, the nearest point of an edge, the corner itself
+      return { instance: hit.instance, point: [hit.point[0], hit.point[1], hit.point[2]] }
+    })
     this.overlay = new MouseOverlay(canvas.parentElement ?? document.body)
     this.pointer.setCursorHandler((p) => this.overlay.cursor(p))
     // a press on a gizmo handle is the handle's (the pointer module asks it first): it moves the instance and draws no box
@@ -157,6 +159,7 @@ export class AssemblyController implements NavHost {
       this.syncConnectors()
       this.drawLook()
     })
+    this.dropSnapshot = setSnapshotSource(() => this.frameNow())
     this.report()
   }
 
@@ -193,15 +196,13 @@ export class AssemblyController implements NavHost {
   setDragSender(sender: DragSender | null): void {
     this.sender?.listen(null)
     this.sender = sender
-    sender?.listen((placements, T) => this.solvedStep(placements, T))
+    sender?.listen((placements, T, current) => this.solvedStep(placements, T, current))
     this.gizmo.setSender(sender)
   }
 
   /** Where instance `id` is drawn when that is not where the outputs on screen put it; null otherwise. */
   private pose(id: string): number[][] | null {
-    const l = this.live
-    if (l && l.instance === id) return livePose(l.motion, l.answered, l.base)
-    return this.solved.get(id) ?? null
+    return this.poses.pose(id)
   }
 
   private outputsT(id: string): number[][] | null {
@@ -212,46 +213,31 @@ export class AssemblyController implements NavHost {
   private liveBegin(id: string): void {
     const base = this.pose(id) ?? this.outputsT(id)
     if (!base) return
-    const I = rowsOf(new Matrix4())
-    this.dragging = true
-    this.live = { instance: id, base, answered: I, motion: I }
+    this.poses.begin(id, base, heldByMates(this.latest, id))
   }
 
   private liveMotion(id: string, T: number[][]): void {
-    if (!this.live || this.live.instance !== id) return
-    this.live.motion = T
-    this.placeOverrides()
+    if (this.poses.motion(id, T)) this.placeOverrides()
   }
 
-  /** A move_to answered: the instances its solve moved go where it put them; the dragged one keeps following the pointer. */
-  private solvedStep(placements: Record<string, number[][]>, T: number[][]): void {
-    if (this.disposed || !this.dragging) return
-    for (const [id, P] of Object.entries(placements)) this.solved.set(id, P)
-    const l = this.live
-    if (l) {
-      const mine = placements[l.instance]
-      if (mine) l.base = mine
-      l.answered = T
-    }
+  /** A move_to answered: the instances its solve moved go where it put them; a dragged one no mate holds keeps following the pointer. */
+  private solvedStep(placements: Record<string, number[][]>, T: number[][], current: boolean): void {
+    if (this.disposed || !this.poses.active) return
+    this.poses.answer(placements, T, current)
     this.placeOverrides()
   }
 
   /** The server has answered the whole drag: draw what it solved until the next outputs arrive. */
   private liveDone(): void {
     if (this.disposed) return
-    this.live = null
-    this.dragging = false
+    this.poses.done()
     this.placeOverrides()
     if (this.latest && this.built) this.picker = new AssemblyPickIndex(this.latest, this.built)
   }
 
   private placeOverrides(): void {
     if (this.disposed || !this.built) return
-    for (const [id, P] of this.solved) this.built.place(id, P)
-    if (this.live) {
-      const P = this.pose(this.live.instance)
-      if (P) this.built.place(this.live.instance, P)
-    }
+    for (const [id, P] of this.poses.overrides()) this.built.place(id, P)
     this.gizmo.refresh()
     this.report()
     this.requestRender()
@@ -283,12 +269,12 @@ export class AssemblyController implements NavHost {
     reconcileAssembly(this.selection, outputs)
     this.drop()
     // outputs that arrive once a drag is done are newer than anything its replies said
-    if (!this.dragging) this.solved.clear()
+    this.poses.outputs()
     this.latest = outputs
     this.gizmo.setOutputs(outputs)
     this.built = buildAssemblyScene(outputs, { transparent: new Set(this.vis.transparent), connectors: this.connectorsDrawn, mates: this.vis.mates })
     this.scene.add(this.built.root)
-    if (this.dragging) this.placeOverrides()
+    if (this.poses.active) this.placeOverrides()
     this.picker = new AssemblyPickIndex(outputs, this.built)
     this.applyLook()
     this.revision = outputs.revision
@@ -353,9 +339,7 @@ export class AssemblyController implements NavHost {
     this.gizmo.setOutputs(null)
     this.latest = null
     this.revision = null
-    this.solved.clear()
-    this.live = null
-    this.dragging = false
+    this.poses.clear()
     this.fitted = false
     this.emptyFit = null
     this.fitFor = null
@@ -445,6 +429,13 @@ export class AssemblyController implements NavHost {
     return { left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) }
   }
 
+  /** Draw a frame now and give the canvas: what a picture of the view is copied from (viewport/snapshot.ts). */
+  private frameNow(): HTMLCanvasElement | null {
+    if (this.disposed) return null
+    this.render()
+    return this.canvas
+  }
+
   private boundsOf(instance: string): { lo: number[]; hi: number[] } | null {
     const o = this.built?.objects.get(instance)
     const g = o?.geometry
@@ -485,13 +476,26 @@ export class AssemblyController implements NavHost {
       boundsOf: (id) => this.boundsOf(id),
       connectorScreens: () => (this.built?.triads ?? []).filter((t) => t.kind === 'connector').map((t) => ({ id: t.id, instance: t.instance, ...this.view.project(t.o) })),
       gizmo: this.gizmo.current(),
+      bodyDrag: this.gizmo.bodyDrag(),
       measureLine: this.measure.ends,
       placements: Object.fromEntries((this.latest?.instances ?? []).map((i) => [i.id, (this.pose(i.id) ?? i.T).map((r) => [...r])])),
     }
   }
 
+  private readonly onKey = (e: KeyboardEvent): void => {
+    if (e.key !== 'Escape' || this.gizmo.bodyDrag() === null) return
+    e.preventDefault()
+    e.stopPropagation()
+    this.gizmo.cancel()
+  }
+
   dispose(): void {
+    window.removeEventListener('keydown', this.onKey, true)
+    // the view is going (a tab switch) with a drag open: the server is told now, since no lift will come to tell it. A
+    // part held by its body goes back; a handle's drag ends where it is
+    this.gizmo.cancel()
     this.disposed = true
+    this.dropSnapshot()
     this.sender?.listen(null)
     this.unsubscribe()
     this.pointer.setHandleHandler(null)

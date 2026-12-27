@@ -100,6 +100,10 @@ _Avoid_: hover, drag (a drag moves something)
 Lifting the pen acts on what is highlighted: it selects the item, replacing the selection, or places the point with a sketch tool. Lifting over empty space clears the selection; in **Multi mode** it only cancels that pick.
 _Avoid_: click, tap (a tap is a finger gesture)
 
+**Selection box**:
+The rectangle the pen draws when it is pressed on empty space and moved. Lifting selects what it holds: moved left to right, what is wholly inside; right to left, what it touches. It replaces the selection, or adds to it in **Multi mode**. While it is small (under 40 px corner to corner, a first guess not yet tried on a Pencil) a lift over a highlighted item is a **Commit on release** of that item, not a box.
+_Avoid_: marquee, lasso, rubber band (the code's name for the drawn rectangle)
+
 **Multi mode**:
 Selection in which each pick adds or removes an item; on by a toggle, and automatically inside a dialog field that takes several items. Outside it, selection is single.
 _Avoid_: shift-select, additive select

@@ -2,9 +2,9 @@ import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import { openApp } from './support/app.ts'
 import { closeAll } from './support/docs.ts'
-import { fingerTap, sendPointer } from './support/pointer.ts'
+import { canvasCentre, fingerDrag, fingerTap, sendPointer } from './support/pointer.ts'
 import type { Point } from './support/pointer.ts'
-import { openNewSketch, openSketchFeature, readSketch, screenOf, settledSketch, uvAt } from './support/sketch.ts'
+import { openNewSketch, openSketchFeature, readSketch, screenOf, settledSketch, uvAt, viewOf } from './support/sketch.ts'
 
 // Slice S7, Trim, Corner fillet and Use edge (card I7.12) against `freeshape serve`: a tap with Trim on a line removes it, a tap on a
 // corner with Corner fillet opens the radius on the pad and Enter rounds it, Use edge brings a model edge into a new sketch on the Top
@@ -52,7 +52,7 @@ async function screenFor(page: Page, u: number, v: number): Promise<Point> {
   return { x: o.x + (m[1]![1]! * u - m[0]![1]! * v) / det, y: o.y + (-m[1]![0]! * u + m[0]![0]! * v) / det }
 }
 
-type Opened = { sketch: { points: Record<string, [number, number]>; entities: Record<string, { type: string; p1?: string; p2?: string }> }; edges: { pick: unknown; points: [number, number][] }[] }
+type Opened = { sketch: { points: Record<string, [number, number]>; entities: Record<string, { type: string; p1?: string; p2?: string }> }; edges: { pick: unknown; points: [number, number][]; heights: number[]; height: number }[] }
 const opened = (w: ReturnType<typeof wire>): Opened => w.got.find((m) => m['type'] === 'sketch.opened') as unknown as Opened
 
 test('Trim: Aim shows the piece, a tap on a line sends sketch.trim and the line is gone', async ({ page }) => {
@@ -150,5 +150,62 @@ test('Use edge: Aim marks a model edge through the solid and a tap sends sketch.
   // the box's top and bottom edges overlap in the plane's view: the tool takes whichever lies nearest, so the pick is one of the edges listed
   expect(edges.map((x) => x.pick)).toContainEqual(w.sent.find((m) => m['type'] === 'sketch.use_edge')!['pick'])
   await expect.poll(() => lines(page)).toBeGreaterThan(0)
+  await page.getByTestId('sketch-cancel').click()
+})
+
+test('Use edge in 3D: a finger tap on an edge off the sketch plane, where the view draws it, sends its pick (FS-78)', async ({ page }) => {
+  const w = wire(page)
+  await openApp(page)
+  await openNewSketch(page, 'Top')
+  await page.getByTestId('nav-3d').click()
+  const c = await canvasCentre(page)
+  await fingerDrag(page, c, { x: c.x + 110, y: c.y - 70 })
+  expect((await settledSketch(page)).tilt).toBeGreaterThan(0.3)
+  await tool(page, 'Draw', 'use_edge')
+  await settledSketch(page)
+  const edges = opened(w).edges
+  // every edge comes with the height of each of its points
+  for (const e of edges) expect(e.heights).toHaveLength(e.points.length)
+  // the view is a parallel projection: where it draws any point of any edge follows from four places
+  const o = await viewOf(page, [0, 0])
+  const [pu, pv, pn] = [await viewOf(page, [1, 0]), await viewOf(page, [0, 1]), await viewOf(page, [0, 0], 1)]
+  const drawn = (uv: [number, number], h: number): Point => ({
+    x: o.x + uv[0] * (pu.x - o.x) + uv[1] * (pv.x - o.x) + h * (pn.x - o.x),
+    y: o.y + uv[0] * (pu.y - o.y) + uv[1] * (pv.y - o.y) + h * (pn.y - o.y),
+  })
+  const near = (p: Point, a: Point, b: Point): number => {
+    const l2 = (b.x - a.x) ** 2 + (b.y - a.y) ** 2
+    const t = l2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / l2))
+    return Math.hypot(p.x - a.x - t * (b.x - a.x), p.y - a.y - t * (b.y - a.y))
+  }
+  const distance = (p: Point, e: Opened['edges'][number]): number => {
+    let d = Infinity
+    for (let i = 1; i < e.points.length; i++) d = Math.min(d, near(p, drawn(e.points[i - 1]!, e.heights[i - 1]!), drawn(e.points[i]!, e.heights[i]!)))
+    return d
+  }
+  const box = (await page.locator('[data-region="viewport"] canvas').boundingBox())!
+  // a place on an edge off the plane (a round one for choice): drawn more than a finger's reach (22 px) from where the edge lands on the
+  // plane, so measured on the plane the tap finds nothing, and nearer to this edge than to any other as drawn
+  const round = (e: Opened['edges'][number]) => (e.points.length > 8 ? 0 : 1)
+  const along = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+  let target: { edge: Opened['edges'][number]; at: Point; clear: number } | null = null
+  for (const e of [...edges].filter((x) => x.height > 5).sort((a, b) => round(a) - round(b))) {
+    const [p0, p1, h0, h1] = [e.points[0]!, e.points[e.points.length - 1]!, e.heights[0]!, e.heights[e.heights.length - 1]!]
+    const spots = e.points.length === 2 ? along.map((t) => drawn([p0[0] + t * (p1[0] - p0[0]), p0[1] + t * (p1[1] - p0[1])], h0 + t * (h1 - h0))) : e.points.map((p, i) => drawn(p, e.heights[i]!))
+    const flat = { ...e, heights: e.heights.map(() => 0) }
+    for (const at of spots) {
+      if (at.x < 20 || at.y < 20 || at.x > box.width - 20 || at.y > box.height - 20 || distance(at, flat) <= 30) continue
+      const clear = Math.min(...edges.filter((x) => x !== e).map((x) => distance(at, x)))
+      // the loop stops at the first edge with a place, so a target here is this edge's: keep its clearest place
+      if (clear >= 8 && (target === null || clear > target.clear)) target = { edge: e, at, clear }
+    }
+    if (target) break
+  }
+  expect(target, 'an edge off the plane with a place clear of the others').not.toBeNull()
+  console.log(`use edge 3D: ${JSON.stringify({ pick: target!.edge.pick, points: target!.edge.points.length, height: target!.edge.height, at: target!.at, clear: target!.clear })}`)
+  await fingerTap(page, target!.at)
+  await expect.poll(() => w.sent.find((m) => m['type'] === 'sketch.use_edge')).toBeDefined()
+  expect(w.sent.find((m) => m['type'] === 'sketch.use_edge')!['pick']).toEqual(target!.edge.pick)
+  await expect(page.getByText('No model edge there')).toHaveCount(0)
   await page.getByTestId('sketch-cancel').click()
 })

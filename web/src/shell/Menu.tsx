@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
+import { isForeignKey } from '../input/foreign'
 import { Icon, paths } from './icons'
 import { commandOf, DESKTOP_ONLY, isRunnable, isWired } from './menus'
 import type { Commands, MenuEntry, MenuItem, MenuState } from './menus'
@@ -248,7 +249,7 @@ export function ContextMenu({ at, onClose }: { at: ContextSpec; onClose: () => v
     const events = ['pointerdown', 'mousedown', 'contextmenu'] as const
     for (const ev of events) document.addEventListener(ev, outside, true)
     // Esc closes it wherever the focus is (a mouse press on a row may leave the focus outside the list)
-    const esc = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && !isForeignKey(e) && onClose()
     document.addEventListener('keydown', esc)
     window.addEventListener('resize', onClose)
     window.addEventListener('blur', onClose)

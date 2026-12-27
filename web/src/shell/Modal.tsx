@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import type { ReactNode } from 'react'
+import { isForeignKey } from '../input/foreign'
 import './modal.css'
 
 /**
@@ -8,7 +9,7 @@ import './modal.css'
  */
 export function Modal({ title, onClose, children, className }: { title: string; onClose: () => void; children: ReactNode; className?: string }) {
   useEffect(() => {
-    const on = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    const on = (e: KeyboardEvent) => e.key === 'Escape' && !isForeignKey(e) && onClose()
     window.addEventListener('keydown', on)
     return () => window.removeEventListener('keydown', on)
   }, [onClose])

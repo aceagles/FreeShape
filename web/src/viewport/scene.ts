@@ -24,10 +24,10 @@ import type { Part, PartMesh, StudioOutputs, Vec3 } from '../wire'
 import { edgeColor, rgb } from './colors'
 import type { Bounds, Triple } from './camera'
 import { MIN_HALF } from './camera'
-import { LookOverlay } from './looks'
+import { LookOverlay, strokeKey } from './looks'
 import type { LookItem, LookSources } from './looks'
 import { buildSketchCurves } from './sketchCurves'
-import type { Eye, SketchCurves } from './sketchCurves'
+import type { Eye, SketchCurves, SketchStroke } from './sketchCurves'
 import { buildSketchRegions } from './sketchRegions'
 import type { DrawnRegion } from './sketchRegions'
 import { setLook, shadedMaterial } from './shading'
@@ -66,6 +66,8 @@ export interface SceneStats {
   /** Curves and point entities drawn of the sketches the eye shows (card F40), and how many of them are construction (drawn dashed). */
   sketchCurves: number
   sketchConstruction: number
+  /** Centres of circles, arcs and ellipses drawn as dots (FS-78): 0 unless a field that takes sketch geometry is active. */
+  sketchCentres: number
   /** Parts of a dialog's preview drawn as the translucent ghost over the model (see SceneOptions.ghost). */
   ghostParts: number
   /** A preview that takes material away (FS-78): the base parts it replaces, drawn see-through (and still picked). */
@@ -100,6 +102,7 @@ export const EMPTY_STATS: SceneStats = {
   sketchRegions: 0,
   sketchCurves: 0,
   sketchConstruction: 0,
+  sketchCentres: 0,
   ghostParts: 0,
   cutParts: 0,
   removedTriangles: 0,
@@ -129,6 +132,8 @@ export interface SceneOptions {
   transparent?: ReadonlySet<string>
   /** Draw the mate connectors (K); true when left out. */
   connectors?: boolean
+  /** Draw the centres of the shown sketches' circles, arcs and ellipses (FS-78: a field that takes sketch geometry is active). */
+  sketchCentres?: boolean
   /** The pictures of the canvases (card I12.5); null or absent: the canvases' rectangles wait for ever (nothing is drawn). */
   images?: TextureCache | null
 }
@@ -516,12 +521,14 @@ export function buildScene(outputs: StudioOutputs, opts: SceneOptions = {}): Bui
     axes: Map<string, readonly [Vector3, Vector3]>
     regions: Map<string, DrawnRegion>
     canvases: Map<string, readonly Vector3[]>
+    sketchStrokes: Map<string, SketchStroke>
   } = {
     parts: new Map(),
     planes: new Map(),
     axes: new Map(),
     regions: new Map(),
     canvases: new Map(),
+    sketchStrokes: new Map(),
   }
 
   const drawn = outputs.parts.filter((p) => !p.hidden && p.mesh)
@@ -596,10 +603,12 @@ export function buildScene(outputs: StudioOutputs, opts: SceneOptions = {}): Bui
   sources.regions = sketchRegions.regions
   stats.sketchRegions = sketchRegions.regions.size
   root.add(sketchRegions.group)
-  const sketchCurves = buildSketchCurves(outputs, materials, geometries, lineMats)
+  const sketchCurves = buildSketchCurves(outputs, materials, geometries, lineMats, opts.sketchCentres === true)
   for (const c of sketchCurves.curves) {
     stats.sketchCurves += c.marks.length
     stats.sketchConstruction += c.marks.filter((m) => m.construction).length
+    if (opts.sketchCentres) stats.sketchCentres += c.strokes.filter((s) => s.centre !== null).length
+    for (const s of c.strokes) sources.sketchStrokes.set(strokeKey(c.sketch, s.id), s)
   }
   root.add(sketchCurves.group)
   // canvases (I12.5): the studio's own, and what a dialog's preview changes (drawn over the model, never picked)

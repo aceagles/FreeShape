@@ -21,9 +21,23 @@ export interface PatternRow {
 /** The two rows: the number of instances, and the spacing (linear) or the total angle (circular). */
 export type PatternRowKey = 'count' | 'second'
 
-/** The pattern's numbers, in one small panel in the dialog area (I14.3). */
+/** The pattern panel's two selection boxes (FS-78): the entities to pattern, and the centre point or the direction line. */
+export type PatternBox = 'ids' | 'target'
+
+/** What the second box holds: the direction line and the side tapped (linear), or the centre (circular: a sketch point, or the tapped position). */
+export type PatternTarget = { kind: 'line'; line: string; at: Uv; floor: number } | { kind: 'centre'; at: Uv; point: string | null }
+
+/** The pattern's picks and numbers, in one small panel in the dialog area (I14.3, FS-78). */
 export interface PatternPanel {
   tool: PatternId
+  /** The entities to pattern, in the order picked. */
+  ids: string[]
+  /** The centre (circular) or the direction (linear); null until it is picked. */
+  target: PatternTarget | null
+  /** The box the next taps in the sketch go into; null when neither is picking. */
+  active: PatternBox | null
+  /** Why the last tap was not taken, under the box it was for. */
+  note: { box: PatternBox; text: string } | null
   count: PatternRow
   /** Spacing in mm (linear, empty until the first preview's made.spacing fills it) or Total angle in degrees (circular). */
   second: PatternRow
@@ -59,17 +73,23 @@ export const MIRROR_NOT_LINE = 'Mirror: that is not a line. Tap the line to mirr
 /** The server message of each tool. */
 const MESSAGE: Record<CopyId, string> = { sk_mirror: 'sketch.mirror', sk_lpattern: 'sketch.linear_pattern', sk_cpattern: 'sketch.circular_pattern' }
 
-/** The desktop's words (freeshape/ui/sketcher.py): before something is selected, and after. */
-const HINTS: Record<CopyId, { pick: string; line: string }> = {
-  sk_mirror: { pick: MIRROR_LINE_HINT, line: MIRROR_LINE_HINT },
-  sk_lpattern: { pick: 'Linear pattern: tap the geometry, then a line for the direction.', line: 'Linear pattern: tap a line for the direction.' },
-  sk_cpattern: { pick: 'Circular pattern: tap the geometry, then the centre point.', line: 'Circular pattern: tap the centre point.' },
+/** The panel's title, its second selection box and its second number row, per pattern. */
+export const PATTERN_PANEL: Record<PatternId, { title: string; target: string; second: string; unit: string; count: string; opening: string }> = {
+  sk_lpattern: { title: 'Linear pattern', target: 'Direction', second: 'Spacing', unit: 'mm', count: '3', opening: '' },
+  sk_cpattern: { title: 'Circular pattern', target: 'Centre point', second: 'Total angle', unit: 'deg', count: '6', opening: '360' },
 }
 
-/** The panel's title and its second row, per pattern. */
-export const PATTERN_PANEL: Record<PatternId, { title: string; second: string; unit: string; count: string; opening: string }> = {
-  sk_lpattern: { title: 'Linear pattern', second: 'Spacing', unit: 'mm', count: '3', opening: '' },
-  sk_cpattern: { title: 'Circular pattern', second: 'Total angle', unit: 'deg', count: '6', opening: '360' },
+export const PATTERN_IDS_LABEL = 'Entities to pattern'
+export const DIRECTION_NOT_LINE = 'Tap a line that is not one of the entities to pattern.'
+export const ENTITY_IS_DIRECTION = 'That line is the direction. Pick another direction first.'
+
+/** What the panel still needs before it can preview, in one line; null when it has both picks. */
+export function patternNeed(p: PatternPanel): string | null {
+  const target = PATTERN_PANEL[p.tool].target
+  const what = p.tool === 'sk_cpattern' ? 'the centre point' : 'a line for the direction'
+  if (p.ids.length === 0) return p.active === 'ids' ? `Tap the entities to pattern in the sketch.` : `Tap ${PATTERN_IDS_LABEL}, then pick them in the sketch.`
+  if (p.target === null) return p.active === 'target' ? `Tap ${what} in the sketch.` : `Still needed: ${what}. Tap ${target}, then pick it in the sketch.`
+  return null
 }
 
 /**
@@ -90,9 +110,6 @@ function wireValue(text: string): number | string {
   return r.ok ? r.value : t
 }
 
-/** What the pattern was picked with: the entities, and the line and side (linear) or the centre (circular). */
-type PatternPick = { tool: 'sk_lpattern'; ids: string[]; line: string; at: Uv; floor: number } | { tool: 'sk_cpattern'; ids: string[]; centre: Uv | { at: Uv; point: string } }
-
 export interface CopyDeps {
   sketch: SketchStore
   transport: SketchTransport
@@ -111,14 +128,19 @@ export interface CopyDeps {
  * mirrored about it at once; then each entity picked is mirrored straight away, one sketch.mirror {ids, line} (one undo step)
  * each, and the tool stays on until Esc, Enter or another tool. Aim shows the copies as a ghost: before the line, of the
  * selection about the line under the pen; after it, of the entity under the pen about the line.
- * Linear pattern: a Commit on such a line takes it as the direction and the tapped point as the side (`at`). Circular
- * pattern: with something selected, a Commit on a point takes it as the centre ({at, point}); on empty space or on an
- * entity that is not selected the tapped point ([u, v], unsnapped); on a selected entity it only takes it out. A pattern
- * then opens its panel: Instances and Spacing (or Total angle); every valid change asks for a preview (one in flight,
- * the latest waiting), Accept sends the message, Cancel sends nothing and goes back to the picks with the selection kept.
- * The answer clears the selection and returns the tool to Select; a refusal stays in the hint (Mirror) or under the rows
- * (a pattern) with the selection kept. Points and dimensions in the selection are never sent. Construction mode is not
- * sent: each copy keeps its source's flag, as on the desktop.
+ * A pattern (FS-78, as a feature dialog and as Onshape) opens its panel as soon as it is chosen, with two selection boxes:
+ * "Entities to pattern" (any number; the entities selected before the tool fill it) and "Centre point" (circular) or
+ * "Direction" (linear), which holds one. One box is active at a time, the first empty one when the panel opens, and after
+ * that only the one the person taps (no jump from one to the other, as the feature dialogs). A Commit goes into the active
+ * box: in the entities box it adds the entity or, when it is there already, takes it out; in the centre box a point is the
+ * centre ({at, point}), a circle or an arc gives its centre point, and anything else the tapped position ([u, v],
+ * unsnapped, the desktop's rule); in the direction box a line that is not patterned is the direction and the tapped
+ * point the side (`at`). The sketch's selection is kept the same as the boxes, so the picks are highlighted. Under them
+ * Instances and Spacing (or Total angle); with both boxes filled every valid change asks for a preview (one in flight, the
+ * latest waiting). Accept sends the message; Cancel, Esc or the panel closed send nothing and go back to Select with the
+ * entities still selected. The answer clears the selection and returns the tool to Select; a refusal stays in the hint
+ * (Mirror) or under the rows (a pattern). Points and dimensions in the selection are never sent. Construction mode is
+ * not sent: each copy keeps its source's flag, as on the desktop.
  */
 export class CopyTools implements SketchPointerTool {
   private state: CopyState = OFF
@@ -135,8 +157,6 @@ export class CopyTools implements SketchPointerTool {
   private previewId: string | null = null
   /** The pattern's ghost is drawn. */
   private ghost = false
-  /** The pattern's picks while its panel is open. */
-  private pick: PatternPick | null = null
   /** A pattern preview's change came while one was in flight: it is sent when that one is answered. */
   private waiting = false
   /** The id of the commit sent and not yet answered. */
@@ -176,9 +196,10 @@ export class CopyTools implements SketchPointerTool {
     return s.selected.filter((h) => h.kind === 'entity' && h.id in entities).map((h) => h.id)
   }
 
-  private baseHint(tool: CopyId): string {
-    if (tool === 'sk_mirror') return this.state.mirrorLine !== null ? MIRROR_EACH_HINT : MIRROR_LINE_HINT
-    return this.selectedIds().length > 0 ? HINTS[tool].line : HINTS[tool].pick
+  /** The hint over the view: Mirror's. A pattern says what it needs in its panel. */
+  private baseHint(tool: CopyId): string | null {
+    if (tool !== 'sk_mirror') return null
+    return this.state.mirrorLine !== null ? MIRROR_EACH_HINT : MIRROR_LINE_HINT
   }
 
   /** The ghost is dropped, and an answer still on its way is no longer wanted. */
@@ -194,7 +215,6 @@ export class CopyTools implements SketchPointerTool {
   /** The panel is put away (nothing sent); the ghost goes with it. */
   private dropPanel(): void {
     if (this.state.panel === null) return
-    this.pick = null
     this.clearGhost()
     this.set({ panel: null })
     this.deps.closePanel?.()
@@ -222,13 +242,14 @@ export class CopyTools implements SketchPointerTool {
       // Mirror ends (Esc, Enter, another tool): the line it held selected is let go, as the desktop's set_tool drops the selection
       if (line !== null && s.selected.length === 1 && s.selected[0]!.kind === 'entity' && s.selected[0]!.id === line) this.deps.sketch.clearSelection()
       this.set({ tool, hint: tool ? this.baseHint(tool) : null })
+      if (tool === 'sk_lpattern' || tool === 'sk_cpattern') this.openPanel(tool)
     } else if (tool === 'sk_mirror' && this.state.mirrorLine !== null && s.view !== null && !(this.state.mirrorLine in s.view.sketch.entities)) {
       // the mirror line was deleted or undone: it is picked again
       this.clearGhost()
       this.set({ mirrorLine: null, hint: MIRROR_LINE_HINT })
     } else if (this.state.panel !== null) {
-      // the panel holds its own picks; a sketch that changed under it is previewed again
-      if (viewMoved && !this.state.panel.pending) this.askPreview()
+      // the panel holds its own picks; a sketch that changed under it (an undo) loses the picks that are gone and is previewed again
+      if (viewMoved && !this.state.panel.pending) this.sketchMovedUnderPanel()
     } else if (moved && tool !== null) {
       this.clearGhost()
       this.set({ hint: this.baseHint(tool) })
@@ -310,26 +331,119 @@ export class CopyTools implements SketchPointerTool {
   commit(hit: SketchHit | null, uv?: Uv | null, _pointer?: PickPointer, mmPerPx?: number): boolean {
     const tool = this.state.tool
     if (tool === null) return false
-    // the panel has the numbers: the view takes no picks until it is closed
-    if (this.pendingId !== null || this.state.panel !== null) return true
-    this.clearGhost()
-    if (tool === 'sk_mirror') return this.mirrorCommit(hit)
-    const ids = this.selectedIds()
-    if (tool === 'sk_cpattern' && ids.length > 0 && uv) {
-      // the desktop's rule: a point is the centre; empty space or an entity not selected gives the tapped point
-      if (hit?.kind === 'point') return this.openPanel({ tool, ids, centre: { at: uv, point: hit.id } })
-      if (hit?.kind !== 'entity' || !ids.includes(hit.id)) return this.openPanel({ tool, ids, centre: [uv[0], uv[1]] })
+    // an answer is awaited: the view takes no picks
+    if (this.pendingId !== null) return true
+    if (tool === 'sk_mirror') {
+      this.clearGhost()
+      return this.mirrorCommit(hit)
     }
-    if (hit?.kind !== 'entity') return true
-    const line = tool === 'sk_cpattern' ? null : this.lineAt(hit)
-    if (line !== null && tool === 'sk_lpattern') {
-      if (uv) this.openPanel({ tool, ids, line, at: [uv[0], uv[1]], floor: patternFloor(mmPerPx ?? 0) })
-      return true
+    return this.patternCommit(hit, uv ?? null, mmPerPx)
+  }
+
+  /** A Commit with a pattern's panel open: it goes into the active box (FS-78); with no box active it does nothing. */
+  private patternCommit(hit: SketchHit | null, uv: Uv | null, mmPerPx?: number): true {
+    const p = this.state.panel
+    if (p === null || p.pending || p.active === null) return true
+    const entities = this.deps.sketch.getState().view?.sketch.entities ?? {}
+    if (p.active === 'ids') {
+      // an entity, or the point entity standing on a picked point; a bare end of a line and empty space are nothing
+      const id = this.mirrorPick(hit)
+      if (id === null) return true
+      if (p.target?.kind === 'line' && p.target.line === id) return this.setPicks({ note: { box: 'ids', text: ENTITY_IS_DIRECTION } })
+      return this.setPicks({ ids: p.ids.includes(id) ? p.ids.filter((i) => i !== id) : [...p.ids, id], note: null })
     }
-    // any other entity joins the selection or leaves it; selected points and dimensions stay as they are
-    const now = this.deps.sketch.getState().selected
-    this.deps.sketch.setSelection(now.some((h) => h.kind === 'entity' && h.id === hit.id) ? now.filter((h) => !(h.kind === 'entity' && h.id === hit.id)) : [...now, hit])
+    if (uv === null) return true
+    const at: Uv = [uv[0], uv[1]]
+    if (p.tool === 'sk_cpattern') {
+      // a point is the centre; a circle or an arc gives its own centre point; anything else the tapped position (the desktop's rule)
+      const e = hit?.kind === 'entity' ? (entities[hit.id] as { type: string; c?: unknown } | undefined) : undefined
+      const round = e !== undefined && (e.type === 'circle' || e.type === 'arc') && typeof e.c === 'string' ? e.c : null
+      return this.setPicks({ target: { kind: 'centre', at, point: hit?.kind === 'point' ? hit.id : round }, note: null })
+    }
+    if (hit?.kind !== 'entity' || entities[hit.id]?.type !== 'line' || p.ids.includes(hit.id)) return this.setPicks({ note: { box: 'target', text: DIRECTION_NOT_LINE } })
+    return this.setPicks({ target: { kind: 'line', line: hit.id, at, floor: patternFloor(mmPerPx ?? 0) }, note: null })
+  }
+
+  /** The panel's picks changed: the sketch's selection follows them (so they are highlighted), and the ghost is asked for again or dropped. */
+  private setPicks(patch: Partial<Pick<PatternPanel, 'ids' | 'target' | 'active' | 'note'>>): true {
+    const p = this.state.panel
+    if (p === null) return true
+    const next: PatternPanel = { ...p, ...patch }
+    const picksMoved = next.ids !== p.ids || next.target !== p.target
+    if (picksMoved) next.refusal = null
+    this.set({ panel: next })
+    if (!picksMoved) return true
+    this.showPicks(next)
+    if (next.ids.length === 0 || next.target === null) this.clearGhost()
+    else this.askPreview()
     return true
+  }
+
+  /** The sketch's selection is the panel's picks: the entities, and the centre point or the direction line. */
+  private showPicks(p: PatternPanel): void {
+    const hits: SketchHit[] = p.ids.map((id) => ({ kind: 'entity', id }))
+    if (p.target?.kind === 'line') hits.push({ kind: 'entity', id: p.target.line })
+    else if (p.target?.kind === 'centre' && p.target.point !== null) hits.push({ kind: 'point', id: p.target.point })
+    this.deps.sketch.setSelection(hits)
+    this.lastIds = this.selectedIds().join(',')
+  }
+
+  /** The sketch changed under the open panel: picks that are no longer in it are let go, and the ghost is asked for again. */
+  private sketchMovedUnderPanel(): void {
+    const p = this.state.panel
+    const data = this.deps.sketch.getState().view?.sketch
+    if (p === null || !data) return
+    const ids = p.ids.filter((id) => id in data.entities)
+    const t = p.target
+    const gone = t !== null && (t.kind === 'line' ? !(t.line in data.entities) : t.point !== null && !(t.point in data.points))
+    if (ids.length !== p.ids.length || gone) this.setPicks({ ids: ids.length !== p.ids.length ? ids : p.ids, target: gone ? null : t })
+    else this.askPreview()
+  }
+
+  /** A box of the panel tapped: it becomes the active one; the active one tapped again stops picking, as a feature dialog's field does. */
+  readonly activate = (box: PatternBox): void => {
+    const p = this.state.panel
+    if (p === null || p.pending) return
+    this.set({ panel: { ...p, active: p.active === box ? null : box, note: null } })
+  }
+
+  /** The cross of an entity's chip. */
+  readonly removeId = (id: string): void => {
+    const p = this.state.panel
+    if (p === null || p.pending || !p.ids.includes(id)) return
+    this.setPicks({ ids: p.ids.filter((i) => i !== id), note: null })
+  }
+
+  /** The cross of the centre's or the direction's chip. */
+  readonly clearTarget = (): void => {
+    const p = this.state.panel
+    if (p === null || p.pending || p.target === null) return
+    this.setPicks({ target: null, note: null })
+  }
+
+  /** What each entity's chip says: its kind and its number among the sketch's entities of that kind ("Line 2"). */
+  idLabels(): string[] {
+    const entities = this.deps.sketch.getState().view?.sketch.entities ?? {}
+    const nth = new Map<string, string>()
+    const seen: Record<string, number> = {}
+    for (const [id, e] of Object.entries(entities)) {
+      seen[e.type] = (seen[e.type] ?? 0) + 1
+      nth.set(id, `${e.type.charAt(0).toUpperCase()}${e.type.slice(1).replace(/_/g, ' ')} ${seen[e.type]}`)
+    }
+    return (this.state.panel?.ids ?? []).map((id) => nth.get(id) ?? id)
+  }
+
+  /** What the second box's chip says: the direction line, or the centre and where it is. */
+  targetLabel(): string | null {
+    const t = this.state.panel?.target ?? null
+    if (t === null) return null
+    const data = this.deps.sketch.getState().view?.sketch
+    if (t.kind === 'line') {
+      const lines = Object.entries(data?.entities ?? {}).filter(([, e]) => e.type === 'line').map(([id]) => id)
+      return `Line ${lines.indexOf(t.line) + 1}`
+    }
+    const at = (t.point !== null ? data?.points[t.point] : undefined) ?? t.at
+    return `${t.point !== null ? 'Point' : 'Position'} (${formatNumber(at[0])}, ${formatNumber(at[1])})`
   }
 
   doubleTap(): boolean {
@@ -345,16 +459,26 @@ export class CopyTools implements SketchPointerTool {
 
   // ------------------------------------------------------------------ the pattern panel (I14.3)
 
-  private openPanel(pick: PatternPick): true {
-    this.pick = pick
-    const look = PATTERN_PANEL[pick.tool]
-    this.set({
-      hint: null,
-      panel: { tool: pick.tool, count: { text: look.count, error: null }, second: { text: look.opening, error: null }, refusal: null, pending: false, seq: ++this.panels },
-    })
+  /** A pattern chosen: its panel opens with the entities that were selected; the first empty box is the active one. */
+  private openPanel(tool: PatternId): void {
+    const look = PATTERN_PANEL[tool]
+    const ids = this.selectedIds()
+    const panel: PatternPanel = {
+      tool,
+      ids,
+      target: null,
+      active: ids.length === 0 ? 'ids' : 'target',
+      note: null,
+      count: { text: look.count, error: null },
+      second: { text: look.opening, error: null },
+      refusal: null,
+      pending: false,
+      seq: ++this.panels,
+    }
+    this.set({ hint: null, panel })
+    // points and dimensions that were selected are not the pattern's: the selection is now the boxes'
+    this.showPicks(panel)
     this.deps.openPanel?.(this)
-    this.askPreview()
-    return true
   }
 
   /** Why a row's text cannot be sent, or null. Instances is a whole number, at least 2, when it names no variable. */
@@ -380,9 +504,9 @@ export class CopyTools implements SketchPointerTool {
     if (row.error === null) this.askPreview()
   }
 
-  /** Both rows can be sent: neither is marked, and the linear spacing may still be the server's to give. */
+  /** Both boxes are filled and both rows can be sent: neither is marked, and the linear spacing may still be the server's to give. */
   private sendable(p: PatternPanel): boolean {
-    return p.count.error === null && p.second.error === null
+    return p.ids.length > 0 && p.target !== null && p.count.error === null && p.second.error === null
   }
 
   /** Accept is on: both rows hold a value the server can take, and nothing is in flight. */
@@ -392,26 +516,27 @@ export class CopyTools implements SketchPointerTool {
   }
 
   /** The message of the pattern with the panel's numbers; the spacing left out (and the floor sent) until the server has given one. */
-  private body(p: PatternPanel, pick: PatternPick): Record<string, unknown> {
+  private body(p: PatternPanel, target: PatternTarget): Record<string, unknown> {
     const count = wireValue(p.count.text)
-    if (pick.tool === 'sk_lpattern') {
-      const spacing = p.second.text.trim() === '' ? { floor: pick.floor } : { spacing: wireValue(p.second.text) }
-      return { type: MESSAGE[pick.tool], ids: pick.ids, line: pick.line, at: pick.at, count, ...spacing }
+    if (target.kind === 'line') {
+      const spacing = p.second.text.trim() === '' ? { floor: target.floor } : { spacing: wireValue(p.second.text) }
+      return { type: MESSAGE[p.tool], ids: p.ids, line: target.line, at: target.at, count, ...spacing }
     }
-    return { type: MESSAGE[pick.tool], ids: pick.ids, centre: pick.centre, count, angle: wireValue(p.second.text) }
+    const centre = target.point !== null ? { at: target.at, point: target.point } : target.at
+    return { type: MESSAGE[p.tool], ids: p.ids, centre, count, angle: wireValue(p.second.text) }
   }
 
   /** One preview in flight; a change while it is out waits, and only the latest is sent when the answer comes. */
   private askPreview(): void {
     const p = this.state.panel
-    if (p === null || this.pick === null || !this.sendable(p)) return
+    if (p === null || p.target === null || !this.sendable(p)) return
     if (this.previewId !== null) {
       this.waiting = true
       return
     }
     this.waiting = false
     this.previewId = `copy-preview-${++this.requests}`
-    if (!this.deps.transport.send({ ...this.body(p, this.pick), id: this.previewId, preview: true })) {
+    if (!this.deps.transport.send({ ...this.body(p, p.target), id: this.previewId, preview: true })) {
       this.previewId = null
       this.set({ panel: { ...p, refusal: 'The connection is down.' } })
     }
@@ -420,10 +545,10 @@ export class CopyTools implements SketchPointerTool {
   /** The panel's Accept (its button, or Enter in the last row in Desktop mode). False when it cannot be sent now. */
   readonly accept = (): boolean => {
     const p = this.state.panel
-    if (p === null || this.pick === null || !this.canAccept()) return false
+    if (p === null || p.target === null || !this.canAccept()) return false
     this.pendingId = `copy-${++this.requests}`
     this.set({ panel: { ...p, pending: true, refusal: null } })
-    if (!this.deps.transport.send({ ...this.body(p, this.pick), id: this.pendingId })) {
+    if (!this.deps.transport.send({ ...this.body(p, p.target), id: this.pendingId })) {
       this.pendingId = null
       this.set({ panel: { ...p, pending: false, refusal: 'The connection is down.' } })
       return false
@@ -431,23 +556,29 @@ export class CopyTools implements SketchPointerTool {
     return true
   }
 
-  /** The panel's Cancel, Esc, or the panel closed: nothing is sent, and the tool is back at its picks with the selection kept. */
+  /** The pattern is given up: the selection is the entities alone (the centre or the direction is let go) and the tool is Select. */
+  private leavePattern(p: PatternPanel): void {
+    const s = this.deps.sketch.getState()
+    if (!s.open || (s.tool !== 'sk_lpattern' && s.tool !== 'sk_cpattern')) return
+    this.deps.sketch.setSelection(p.ids.map((id): SketchHit => ({ kind: 'entity', id })))
+    this.deps.sketch.chooseTool('select')
+  }
+
+  /** The panel's Cancel or Esc: nothing is sent, the panel closes and the tool goes back to Select with the entities still selected. */
   readonly cancel = (): void => {
     const p = this.state.panel
     if (p === null || p.pending) return
     this.dropPanel()
-    const tool = this.state.tool
-    this.set({ hint: tool ? this.baseHint(tool) : null })
+    this.leavePattern(p)
   }
 
-  /** The dialog area was closed under the panel (by the shell). */
+  /** The dialog area was closed under the panel (by the shell): as Cancel, unless Accept is out and its answer is still to come. */
   panelGone(): void {
     const p = this.state.panel
     if (p === null) return
-    this.pick = null
     this.clearGhost()
-    const tool = this.state.tool
-    this.set({ panel: null, hint: tool && !p.pending ? this.baseHint(tool) : null })
+    this.set({ panel: null, hint: null })
+    if (!p.pending) this.leavePattern(p)
   }
 
   private onMessage(m: Record<string, unknown>): void {

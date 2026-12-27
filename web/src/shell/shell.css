@@ -29,7 +29,9 @@ body {
   user-select: none;
   -webkit-touch-callout: none;
   -webkit-tap-highlight-color: transparent;
-  touch-action: manipulation;
+  /* one finger still scrolls a list; the page itself never pinch-zooms or double-tap-zooms (FS-78). An element's own
+     `manipulation` further down cannot give pinch back: the browser takes the intersection with its ancestors. */
+  touch-action: pan-x pan-y;
 }
 /* real text entry opts back in, so typing, selecting and pasting in a field still work */
 input,

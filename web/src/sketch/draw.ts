@@ -29,18 +29,19 @@ export interface DrawnPoint {
   origin: boolean
 }
 
-export type DimKind = 'length' | 'hlen' | 'vlen' | 'radius' | 'diameter' | 'angle'
+export type DimKind = 'length' | 'hlen' | 'vlen' | 'radius' | 'diameter' | 'angle' | 'gap'
 
 /** A dimension: what it measures, and its label. Where the dimension line sits is a screen matter (layout.ts). */
 export interface Dim {
   id: string
   kind: DimKind
-  /** length, hlen, vlen: the two measured points; angle: a point of each line; radius and diameter: the centre in `a`. */
+  /** length, hlen, vlen: the two measured points; angle: a point of each line; radius, diameter and gap: the centre in `a`. */
   a: Uv
   b: Uv
-  /** angle: the corner where the two lines meet. radius and diameter: the radius in mm in `r`. */
+  /** angle: the corner where the two lines meet. radius and diameter: the radius in mm in `r`. gap: the two radii in `r` and `r2`. */
   corner?: Uv
   r?: number
+  r2?: number
   /** angle: the direction of each line away from the corner. */
   dirs?: [Uv, Uv]
   text: string
@@ -85,9 +86,10 @@ export interface SketchDrawing {
   stats: DrawStats
 }
 
+/** `offset` is drawn as the gap it holds: between two lines as a length, between two circles or arcs along a radius (`gap`). */
 const DIMENSION_TYPES = new Set(['distance', 'hdistance', 'vdistance', 'radius', 'diameter', 'angle', 'offset'])
 /** Constraints with no glyph: the points they join are drawn already. */
-const NO_GLYPH = new Set(['coincident', 'point_on', 'offset', ...DIMENSION_TYPES])
+const NO_GLYPH = new Set(['coincident', 'point_on', ...DIMENSION_TYPES])
 
 const CIRCLE_SEGMENTS = 64
 
@@ -289,8 +291,8 @@ function radiusOf(id: string, data: SketchData): { centre: Uv; r: number } | nul
 
 /**
  * An offset dimension (its refs are [new, source, new, source, ...], the first pair leading) is drawn as the gap it holds: from
- * the middle of the source line straight to the new line, or along a ray from the centre across the source circle or arc and
- * the new one.
+ * the middle of the source line straight to the new line, or, when both are circles or arcs, as the desktop draws it: a `gap`
+ * along a radius between the two curves.
  */
 function offsetDim(c: SketchConstraint, data: SketchData, ok: boolean, v: number): Dim | null {
   const [fresh, source] = [c.refs[0] ?? '', c.refs[1] ?? '']
@@ -304,7 +306,7 @@ function offsetDim(c: SketchConstraint, data: SketchData, ok: boolean, v: number
   const rs = radiusOf(source, data)
   const rn = radiusOf(fresh, data)
   if (!rs || !rn) return null
-  return { id: c.id, kind: 'length', a: [rs.centre[0] + rs.r, rs.centre[1]], b: [rn.centre[0] + rn.r, rn.centre[1]], text, ok }
+  return { id: c.id, kind: 'gap', a: rs.centre, b: rs.centre, r: rs.r, r2: rn.r, text: `${formatValue(Math.abs(v))} mm`, ok }
 }
 
 function dimOf(c: SketchConstraint, data: SketchData, ok: boolean): Dim | null {
@@ -364,6 +366,10 @@ function dimAnchor(c: SketchConstraint, data: SketchData): Uv | null {
     const l1 = lineEnds(R[0] ?? '', data)
     const l2 = lineEnds(R[1] ?? '', data)
     return l1 && l2 ? mean([...l1, ...l2]) : null
+  }
+  if (c.type === 'offset') {
+    const e = data.entities[R[1] ?? '']
+    return e?.c ? (data.points[e.c] ?? null) : null
   }
   if (R.length === 1) {
     const ends = lineEnds(R[0]!, data)

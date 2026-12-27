@@ -6,7 +6,8 @@ import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
 import type { Call } from '../test/fakes'
 import { fixture } from '../test/fixtures'
 import { toolIds, FEATURE_STRIP } from '../tools/defs'
-import { openedMessage } from './testFixture'
+import { FRONT, openedMessage } from './testFixture'
+import { SKETCH_PLANE_KEY } from './plane'
 import { sketchSite } from './start'
 
 // Starting a sketch, editing one and leaving it (card I7.13): the Sketch tool in the feature strip, Edit on a sketch
@@ -23,7 +24,11 @@ vi.mock('three', async (orig) => {
   return { ...three, WebGLRenderer: FakeRenderer }
 })
 
-beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} }))
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  // the plane the last new sketch was on is kept on the device: each test starts with none kept
+  window.localStorage.clear()
+})
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
@@ -66,15 +71,106 @@ it('with the Top plane selected, the Sketch tool opens a new sketch on that plan
   store.stop()
 })
 
-it('with nothing selected, the Sketch tool asks for a plane and the default planes are its buttons', async () => {
+const TOP_FRAME = { origin: [0, 0, 0], xdir: [1, 0, 0], ydir: [0, 1, 0], normal: [0, 0, 1] }
+const std = (name: string) => ({ kind: 'std', name })
+const planeRadio = (name: string) => screen.getByRole('radio', { name })
+const checked = () => screen.getAllByRole('radio').filter((r) => r.getAttribute('aria-checked') === 'true').map((r) => r.textContent)
+
+it('with nothing selected, the Sketch tool opens a sketch on Top straight away and asks nothing (FS-78)', async () => {
   const { store, sock } = await shell()
   fireEvent.click(sketchTool())
-  expect(sock.sent.filter((m) => m['type'] === 'sketch.open')).toEqual([])
-  const dialog = await screen.findByRole('dialog', { name: 'Sketch on which plane?' })
-  expect([...dialog.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Cancel', 'Top', 'Front', 'Right'])
-  fireEvent.click(screen.getByRole('button', { name: 'Front' }))
-  expect(sock.sent.at(-1)).toEqual({ type: 'sketch.open', document: 'd', tab: 'T1', plane: { kind: 'std', name: 'Front' } })
-  expect(screen.queryByRole('dialog', { name: 'Sketch on which plane?' })).toBeNull()
+  await waitFor(() => expect(sock.sent.at(-1)).toEqual({ type: 'sketch.open', document: 'd', tab: 'T1', plane: std('Top') }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await opened(sock, { plane: std('Top'), frame: TOP_FRAME })
+  // the plane selector says which plane it is on, and offers the other two
+  expect(screen.getByRole('radiogroup', { name: 'Sketch plane' })).toBeTruthy()
+  expect(screen.getAllByRole('radio').map((r) => r.textContent)).toEqual(['Top', 'Front', 'Right'])
+  expect(checked()).toEqual(['Top'])
+  store.stop()
+})
+
+it('the plane selector moves the open sketch to another plane, and the view turns to face it (FS-78)', async () => {
+  const { store, sock } = await shell()
+  fireEvent.click(sketchTool())
+  await opened(sock, { plane: std('Top'), frame: TOP_FRAME })
+  await waitFor(() => expect(window.__freeshapeViewport?.sketch?.tilt).toBeLessThan(1e-6))
+  const onTop = window.__freeshapeViewport!.camera.back
+  // the plane it is on already: nothing to send
+  const before = sock.sent.length
+  fireEvent.click(planeRadio('Top'))
+  expect(sock.sent.length).toBe(before)
+  fireEvent.click(planeRadio('Front'))
+  expect(sock.sent.at(-1)).toEqual({ type: 'sketch.plane', plane: std('Front') })
+  // not pressed until the server says so
+  expect(checked()).toEqual(['Top'])
+  sock.say({ ...openedMessage(), type: 'sketch.state', document: 'd', tab: 'T1', plane: std('Front'), frame: FRONT })
+  await waitFor(() => expect(checked()).toEqual(['Front']))
+  await waitFor(() => expect(window.__freeshapeViewport!.camera.back).not.toEqual(onTop))
+  expect(window.__freeshapeViewport?.sketch?.tilt).toBeLessThan(1e-6)
+  // the sketch is still open with its strip, and what was drawn came with it
+  expect(document.querySelector('[data-strip="sketch"]')).not.toBeNull()
+  expect(window.__freeshapeViewport!.sketch!.screenOf('entity', 'e5')).not.toBeNull()
+  store.stop()
+})
+
+it('the next new sketch starts on the plane the last one was moved to (FS-78)', async () => {
+  const { store, sock } = await shell()
+  fireEvent.click(sketchTool())
+  await opened(sock, { plane: std('Top'), frame: TOP_FRAME })
+  expect(window.localStorage.getItem(SKETCH_PLANE_KEY)).toBe('Top')
+  fireEvent.click(planeRadio('Right'))
+  sock.say({ ...openedMessage(), type: 'sketch.state', document: 'd', tab: 'T1', plane: std('Right') })
+  await waitFor(() => expect(checked()).toEqual(['Right']))
+  fireEvent.click(screen.getByTestId('sketch-cancel'))
+  sock.say({ type: 'sketch.cancelled', document: 'd', tab: 'T1', feature: null })
+  await waitFor(() => expect(document.querySelector('[data-strip="feature"]')).not.toBeNull())
+  fireEvent.click(sketchTool())
+  await waitFor(() => expect(sock.sent.at(-1)).toEqual({ type: 'sketch.open', document: 'd', tab: 'T1', plane: std('Right') }))
+  store.stop()
+})
+
+it('a stored sketch opened for an edit does not change where new sketches start, and one on a face has no plane pressed', async () => {
+  const { store, sock } = await shell()
+  longPress(screen.getByRole('button', { name: /Bracket profile/ }))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }))
+  await opened(sock, { feature: 'F1', name: 'Bracket profile', plane: std('Front') })
+  expect(checked()).toEqual(['Front'])
+  expect(window.localStorage.getItem(SKETCH_PLANE_KEY)).toBeNull()
+  sock.say({ ...openedMessage(), type: 'sketch.state', document: 'd', tab: 'T1', feature: 'F1', plane: { kind: 'face', face: { part: 'F2/1', kind: 'face', name: 'Face4' } } })
+  await waitFor(() => expect(checked()).toEqual([]))
+  store.stop()
+})
+
+it('Cancel after only a plane change asks before it drops it: the change is a step of the sketch (FS-78)', async () => {
+  const { store, sock } = await shell()
+  fireEvent.click(sketchTool())
+  await opened(sock, { plane: std('Top'), frame: TOP_FRAME })
+  fireEvent.click(planeRadio('Front'))
+  // the server's answer to sketch.plane: the plane moved and there is a step to undo
+  sock.say({ ...openedMessage(), type: 'sketch.state', document: 'd', tab: 'T1', plane: std('Front'), frame: FRONT, can_undo: true })
+  await waitFor(() => expect(checked()).toEqual(['Front']))
+  const before = sock.sent.length
+  fireEvent.click(screen.getByTestId('sketch-cancel'))
+  await screen.findByRole('dialog', { name: 'Discard this sketch?' })
+  expect(sock.sent.length).toBe(before)
+  // Undo takes the plane change back: the server answers with the whole state, on Top again
+  fireEvent.click(screen.getByRole('button', { name: 'Keep sketching' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+  expect(sock.sent.at(-1)).toEqual({ type: 'sketch.undo' })
+  sock.say({ ...openedMessage(), type: 'sketch.state', document: 'd', tab: 'T1', plane: std('Top'), frame: TOP_FRAME, can_undo: false, can_redo: true })
+  await waitFor(() => expect(checked()).toEqual(['Top']))
+  await waitFor(() => expect(window.__freeshapeViewport?.sketch?.tilt).toBeLessThan(1e-6))
+  store.stop()
+})
+
+it('a plane change the server refuses is said in the sketch, and the plane stays (FS-78)', async () => {
+  const { store, sock } = await shell()
+  fireEvent.click(sketchTool())
+  await opened(sock, { plane: std('Top'), frame: TOP_FRAME })
+  fireEvent.click(planeRadio('Front'))
+  sock.say({ type: 'error', id: null, for: 'sketch.plane', message: 'plane: this sketch uses edges of the model' })
+  expect((await screen.findByTestId('sketch-error')).textContent).toContain('uses edges of the model')
+  expect(checked()).toEqual(['Top'])
   store.stop()
 })
 
@@ -149,7 +245,6 @@ it('Edit on a sketch feature opens that sketch with its feature id', async () =>
 it('Done sends sketch.commit and leaves sketch mode for the Part Studio', async () => {
   const { store, sock } = await shell()
   fireEvent.click(sketchTool())
-  fireEvent.click(await screen.findByRole('button', { name: 'Top' }))
   await opened(sock)
   fireEvent.click(screen.getByTestId('sketch-done'))
   expect(sock.sent.at(-1)).toEqual({ type: 'sketch.commit' })
@@ -163,7 +258,6 @@ it('Done sends sketch.commit and leaves sketch mode for the Part Studio', async 
 it('Cancel on a sketch with changes asks first; Keep sketching stays, Discard sends sketch.cancel', async () => {
   const { store, sock } = await shell()
   fireEvent.click(sketchTool())
-  fireEvent.click(await screen.findByRole('button', { name: 'Top' }))
   await opened(sock)
   // nothing drawn yet: Cancel goes straight through
   fireEvent.click(screen.getByTestId('sketch-cancel'))
@@ -172,7 +266,6 @@ it('Cancel on a sketch with changes asks first; Keep sketching stays, Discard se
   await waitFor(() => expect(document.querySelector('[data-strip="feature"]')).not.toBeNull())
 
   fireEvent.click(sketchTool())
-  fireEvent.click(await screen.findByRole('button', { name: 'Top' }))
   await opened(sock)
   // a step was made: the session has something to undo
   sock.say({ ...openedMessage(), type: 'sketch.changed', document: 'd', tab: 'T1', can_undo: true })
@@ -197,7 +290,6 @@ it('after Done or Cancel the view is as it was before the sketch opened, not squ
   const before = window.__freeshapeViewport!.camera
   for (const end of ['done', 'cancel'] as const) {
     fireEvent.click(sketchTool())
-    fireEvent.click(await screen.findByRole('button', { name: 'Front' }))
     await opened(sock)
     await waitFor(() => expect(window.__freeshapeViewport?.sketch?.tilt).toBeLessThan(1e-6))
     expect(window.__freeshapeViewport!.camera.back).not.toEqual(before.back)

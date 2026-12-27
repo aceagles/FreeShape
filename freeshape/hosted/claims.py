@@ -164,6 +164,11 @@ class ClaimRegistry:
         for c in [c for c in self.held.values() if c.client == client]:
             self._end(c, reason)
 
+    def release_client_in(self, client, document, workspace, reason="left"):
+        """End every claim of `client` on the session (`document`, `workspace`) (it closed its view of it)."""
+        for c in [c for c in self.held.values() if c.client == client and c.key[:2] == (document, workspace)]:
+            self._end(c, reason)
+
     def release_session(self, document, workspace, reason="document closed"):
         """End every claim on the session (`document`, `workspace`) (it closed)."""
         for c in [c for c in self.held.values() if c.key[:2] == (document, workspace)]:

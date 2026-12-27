@@ -50,7 +50,13 @@ Routes (an exact table; no part of a request is ever joined to a file path):
     POST /documents/<id>/open   opens the session and takes the lock as holder "browser"; 409 naming the open one
                                 when another Document is open; read-only (reply read_only true, holder) when the
                                 lock is held elsewhere; with --hosted the reply also has the person's "role" (I2.5)
-    POST /documents/<id>/close  releases the lock, closes the session
+    POST /documents/<id>/close  releases the lock, closes the session; reply {"closed": true}. With --hosted and an
+                                X-Client-Id the close ends only that client's stake (its claims, presence, dialogs and
+                                sketch sessions on the Document; an unfinished sketch goes to the autosave) and the
+                                session closes only when no other client is on it (no other subscribed socket, no
+                                other client's open dialog or sketch); otherwise the reply is {"closed": false,
+                                "open_for_others": true} and the session stays open (the idle close ends it when the
+                                rest go). Without X-Client-Id, or in folder mode, it closes the session as above
     POST /documents/<id>/take-over   takes the lock from whoever holds it and reloads the session from the folder
     POST /documents/<id>/recover     loads the recoverable autosave(s) into the open session as unsaved edits (never
                                 writes the Document), then removes them; 404 when there is none (see "Autosave")
@@ -2488,7 +2494,8 @@ class _Server:
         if route == "open":
             return await self._open_document(doc_id)
         if route == "close":
-            return await self._close_document(doc_id, body.get("discard") is True)
+            client = request.headers.get("X-Client-Id") if request is not None and self.hosted is not None else None
+            return await self._close_document(doc_id, body.get("discard") is True, self._edit_meta(client, None)[0])
         if route == "recover":
             return self._json(200, await self._recover(d))
         if route == "discard-autosave":
@@ -2875,9 +2882,10 @@ class _Server:
         d.opened = open_stages(lock_s, getattr(session, "open_timing", None) or {})
         return d
 
-    async def _close_document(self, doc_id, discard=False):
+    async def _close_document(self, doc_id, discard=False, client=None):
         """POST /documents/<id>/close: autosave what is not saved (or, with {"discard": true}, remove this server's
-        autosave of it), stop the refresh, release the lock, close the session, tell the sockets."""
+        autosave of it), stop the refresh, release the lock, close the session, tell the sockets. Hosted with a
+        `client`: only that client leaves, and the session closes when nobody else is on it (`_leave_document`)."""
         async with self._open_lock:
             d = self.docs.get(doc_id)
             if d is None:
@@ -2886,8 +2894,57 @@ class _Server:
                 return self._fail(404, "not found")
             if d.single:
                 return self._fail(409, "this server serves a single Document; it stays open")
+            if client is not None and self.hosted is not None:
+                await self._leave_document(d, client)
+                if self._others_on(d, client):
+                    return self._json(200, {"closed": False, "open_for_others": True})
             await self._release_document(d, discard=discard)
         return self._json(200, {"closed": True})
+
+    def _others_on(self, d, client):
+        """Whether a client other than `client` is on session `d`: a socket subscribed to it, or an open dialog or
+        sketch of that client on it."""
+        if any(d.key in subs and self._sockets.get(ws) != client for ws, subs in self._subs.items()):
+            return True
+        for c in self.clients.ids():
+            data = self.clients.get(c).data or {}
+            if c == client:
+                continue
+            sk = data.get("sketch")
+            if sk is not None and sk.key == d.key:
+                return True
+            if any(doc == d.key for name in ("dialogs", "mate_dialogs", "relation_dialogs")
+                   for doc, _ in (data.get(name) or {}).values()):
+                return True
+        return False
+
+    async def _leave_document(self, d, client):
+        """`_open_lock` held, hosted. End `client`'s stake in session `d`: unsubscribe its sockets (presence leaves
+        with them), release its claims on it, forget its dialogs, keep its unfinished sketch for the autosave (I7.3)."""
+        for ws in [ws for ws, c in self._sockets.items() if c == client and d.key in self._subs.get(ws, ())]:
+            self._subs[ws].discard(d.key)
+            self._presence.leave(d.key, ws)
+        if self.claims is not None:
+            self.claims.release_client_in(client, d.id, d.workspace)
+        entry = self.clients.get(client)
+        data = (entry.data if entry is not None else None) or {}
+        for did in [k for k, (doc, _) in (data.get("dialogs") or {}).items() if doc == d.key]:
+            del data["dialogs"][did]
+        mates = [(doc, tab, did) for did, (doc, tab) in list((data.get("mate_dialogs") or {}).items()) if doc == d.key]
+        rels = [(doc, tab, did) for did, (doc, tab) in list((data.get("relation_dialogs") or {}).items()) if doc == d.key]
+        for _, _, did in mates:
+            del data["mate_dialogs"][did]
+        for _, _, did in rels:
+            del data["relation_dialogs"][did]
+        if mates:
+            await self._close_mates(mates)
+        if rels:
+            await self._close_relations(rels)
+        sk = data.get("sketch")
+        if sk is not None and sk.key == d.key:
+            del data["sketch"]
+            await self._keep_expired(sk)
+        self._arm_idle(d)
 
     async def _release_document(self, d, discard=False, reason=None):
         """`_open_lock` held. Take `d` out of the table, tell its sockets (`closed`, with `reason` when given), then

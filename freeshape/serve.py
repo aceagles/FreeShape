@@ -1331,6 +1331,11 @@ class _HostedBackend:
         from .hosted import documents
         return documents.delete_document(self._connect, doc_id)
 
+    def import_archive(self, data, name, person, data_dir):
+        """Pool thread. The ImportReport of the `.fsdoc` bytes `data` imported as a new Document owned by `person` (I6.5)."""
+        from .hosted import importer
+        return importer.import_archive(data, name, person, self._connect, self._blobs, {}, data_dir)
+
     def pack(self, doc_id, workspace):
         """Pool thread. `(archive bytes, Document name)` of the head of one (Document, Workspace), read through a store
         of its own, or None when the Document or Workspace is gone (I6.6). Raises doc_archive.ArchiveError."""
@@ -3704,7 +3709,9 @@ class _Server:
     async def _archive_upload(self, request):
         """POST /documents/archive?name=<name>, the body the .fsdoc bytes (see "Archive" in the module docstring)."""
         from . import doc_archive as DA
-        if self.registry is None:
+        import dataclasses
+        from . import kernel as K
+        if self.registry is None and self.hosted is None:
             return self._fail(404, "this server serves a single Document; it cannot open an archive")
         q = request.query
         for k in q:
@@ -3737,6 +3744,15 @@ class _Server:
             return self._fail(408, "request body too slow")
         except asyncio.IncompleteReadError:
             return self._fail(400, "body shorter than Content-Length")
+
+        if self.hosted is not None:                              # I6.5: a new hosted Document owned by the uploader
+            try:
+                report = await self._off_loop(self.hosted.import_archive, data, name, _PERSON.get(), self.data_dir)
+            except DA.ArchiveError as e:
+                return self._fail(422, str(e))
+            except K.KernelError as e:
+                return self._fail(422, f"the archive's Document is refused: {e}")
+            return self._json(201, {"id": report.document_id, "name": report.name, "report": dataclasses.asdict(report)})
 
         def work():
             with self._create_lock:

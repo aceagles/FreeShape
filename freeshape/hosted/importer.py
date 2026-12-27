@@ -316,3 +316,24 @@ def import_folder(path, owner, db, blobs, id_map) -> ImportReport:
     hosted id}) gains this Document's entry and rewrites links to Documents already in it. Raises K.KernelError
     for a folder that is not a Document with commits, or whose id is already in `id_map`."""
     return _Importer(path, owner, db, blobs, id_map).run()
+
+
+def import_archive(data, name, owner, db, blobs, id_map, data_dir=None) -> ImportReport:
+    """Import the `.fsdoc` archive `data` (bytes) as a new hosted Document owned by `owner` (I6.5): unpack it with
+    `doc_archive.unpack` into a fresh temporary folder under `data_dir` (the system's temp folder when None), with a
+    registry of its own so the app's registry is not touched, then `import_folder` it. The temporary folder is
+    deleted in every case. Raises doc_archive.ArchiveError for an archive that is refused, and whatever
+    `import_folder` raises for a Document it cannot import (a K.KernelError)."""
+    import os
+    import shutil
+    import tempfile
+    from .. import doc_archive as DA
+    from .. import doc_registry as R
+    if data_dir is not None:
+        os.makedirs(data_dir, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix="fsdoc-upload-", dir=data_dir)
+    try:
+        folder = DA.unpack(data, tmp, name, registry=R.DocRegistry(os.path.join(tmp, "registry.json")))
+        return import_folder(folder, owner, db, blobs, id_map)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

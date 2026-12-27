@@ -3,7 +3,7 @@ import type { MeshBVH } from 'three-mesh-bvh'
 import { elementName } from '../wire'
 import type { AssemblyOutputs, Part, Vec3 } from '../wire'
 import type { ViewCamera } from '../viewport/camera'
-import { connectorHit, TOLERANCE, viewRay } from '../viewport/pick'
+import { connectorHit, crowdedOut, crowdReach, TOLERANCE, viewRay } from '../viewport/pick'
 import type { ConnectorPick, ElementPick, PickFilter, PickKind, PickPointer } from '../viewport/pick'
 import { pickTriad } from '../viewport/connectors'
 import type { TriadSpec } from '../viewport/connectors'
@@ -156,6 +156,9 @@ export class AssemblyPickIndex {
       point,
       distancePx,
     })
+    // room for a narrow face or a short edge, as in the Part Studio's picker (see ROOM in viewport/pick.ts)
+    const facePickable = face !== null && allowed.has('face') && face.index >= 0
+    let squeezedVertex: ElementPick | null = null
 
     if (allowed.has('vertex')) {
       let best: { d: number; z: number; v: number } | null = null
@@ -169,7 +172,22 @@ export class AssemblyPickIndex {
       if (best) {
         const rec = this.vertices[best.v] as { entry: number; index: number }
         const p = this.vertexPoints
-        return hit('vertex', this.entries[rec.entry] as Entry, rec.index, [p[best.v * 3] as number, p[best.v * 3 + 1] as number, p[best.v * 3 + 2] as number], best.d)
+        const found = hit('vertex', this.entries[rec.entry] as Entry, rec.index, [p[best.v * 3] as number, p[best.v * 3 + 1] as number, p[best.v * 3 + 2] as number], best.d)
+        let crowded = false
+        if (best.d > 1e-6 && (allowed.has('edge') || facePickable)) {
+          const ux = (this.vertexScreen[best.v * 3] as number) - x
+          const uy = (this.vertexScreen[best.v * 3 + 1] as number) - y
+          const reach = crowdReach(best.d)
+          for (let v = 0; v < this.vertices.length && !crowded; v++) {
+            if (v === best.v) continue
+            const vx = (this.vertexScreen[v * 3] as number) - x
+            const vy = (this.vertexScreen[v * 3 + 1] as number) - y
+            if (Math.abs(vx) > reach || Math.abs(vy) > reach || !visible(this.vertexScreen[v * 3 + 2] as number)) continue
+            crowded = crowdedOut(best.d, ux, uy, Math.hypot(vx, vy), vx, vy)
+          }
+        }
+        if (!crowded) return found
+        squeezedVertex = found
       }
     }
 
@@ -203,9 +221,37 @@ export class AssemblyPickIndex {
           (p[a + 1] as number) + best.t * ((p[a + 4] as number) - (p[a + 1] as number)),
           (p[a + 2] as number) + best.t * ((p[a + 5] as number) - (p[a + 2] as number)),
         ]
-        return hit('edge', this.entries[rec.entry] as Entry, rec.index, point, best.d)
+        let crowded = false
+        if (facePickable && best.d > 1e-6) {
+          const s = this.edgeScreen
+          const ux = (s[a] as number) + best.t * ((s[a + 3] as number) - (s[a] as number)) - x
+          const uy = (s[a + 1] as number) + best.t * ((s[a + 4] as number) - (s[a + 1] as number)) - y
+          const far = crowdReach(best.d)
+          for (let e = 0; e < this.edges.length && !crowded; e++) {
+            const { first, count } = this.edges[e] as { first: number; count: number }
+            for (let k = 0; k + 1 < count && !crowded; k++) {
+              const i = (first + k) * 3
+              const ax = s[i] as number
+              const ay = s[i + 1] as number
+              const abx = (s[i + 3] as number) - ax
+              const aby = (s[i + 4] as number) - ay
+              const l2 = abx * abx + aby * aby || 1e-12
+              let t = ((x - ax) * abx + (y - ay) * aby) / l2
+              t = t < 0 ? 0 : t > 1 ? 1 : t
+              const vx = ax + t * abx - x
+              const vy = ay + t * aby - y
+              const d = Math.hypot(vx, vy)
+              if (d > far) continue
+              const za = s[i + 2] as number
+              if (!visible(za + t * ((s[i + 5] as number) - za))) continue
+              crowded = crowdedOut(best.d, ux, uy, d, vx, vy)
+            }
+          }
+        }
+        if (!crowded) return hit('edge', this.entries[rec.entry] as Entry, rec.index, point, best.d)
       }
     }
+    if (squeezedVertex && !facePickable) return squeezedVertex
 
     if (face && allowed.has('face') && face.index >= 0) return hit('face', face.entry, face.index, [face.point.x, face.point.y, face.point.z], null)
     return null

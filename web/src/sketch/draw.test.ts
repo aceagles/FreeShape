@@ -55,7 +55,7 @@ describe('drawing a session sketch', () => {
 })
 
 describe('an offset dimension', () => {
-  it('draws as one label with its value: line to line as the gap between them, circle to circle as the radius change', () => {
+  it('draws as one label with its value: line to line as the gap between them, circle to circle as a gap along a radius', () => {
     const data = rectAndCircle()
     data.points['q1'] = [0, -2]
     data.points['q2'] = [60, -2]
@@ -69,7 +69,7 @@ describe('an offset dimension', () => {
     expect(gap.b).toEqual([30, -2])
     const ring = d.dims.find((x) => x.id === 'k10')!
     expect(ring.text).toBe('2 mm')
-    expect([ring.a, ring.b]).toEqual([[40, 24], [42, 24]])
+    expect(ring).toMatchObject({ kind: 'gap', a: [30, 24], r: 10, r2: 12 })
     expect(d.stats.labels).toBe(3)
     const svg = sketchMarkup(layoutSketch(d, identity), { selected: [], aimed: null }, 800, 600)
     const host = document.createElement('div')

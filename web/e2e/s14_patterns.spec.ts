@@ -119,13 +119,16 @@ test.describe('Tablet mode: pen and finger', () => {
     await selectCircle(page, 0, 0)
     await chooseDraw(page, 'sk_lpattern')
     await expect.poll(() => tool(page)).toBe('sk_lpattern')
-    await expect(page.getByTestId('copy-hint')).toHaveText('Linear pattern: tap a line for the direction.')
-
-    // the line, right of the circle: the panel with the pad on Instances, the first preview without spacing, the ghost
-    await place(page, await screenFor(page, 30, 10))
+    // FS-78: the panel opens with the tool, the circle in its entities box and the Direction box the active one
     await expect(copyPanel(page)).toBeVisible()
     await expect(page.getByRole('dialog', { name: 'Linear pattern' })).toBeVisible()
-    await expect(page.getByRole('textbox', { name: 'Instances, editing on the pad' })).toBeVisible()
+    await expect(copyPanel(page).getByTestId('sel-ids').getByTestId('sel-chip')).toHaveCount(1)
+    await expect(page.getByTestId('copy-need')).toHaveText('Tap a line for the direction in the sketch.')
+
+    // the line, right of the circle: the first preview without spacing, the ghost; the pad waits for a tap on a number
+    await place(page, await screenFor(page, 30, 10))
+    await expect(copyPanel(page).getByTestId('sel-target').getByTestId('sel-chip')).toHaveCount(1)
+    await expect(page.getByTestId('pad')).toHaveCount(0)
     await expect.poll(() => w.of(LP, true).length).toBe(1)
     expect(w.of(LP, true)[0]).not.toHaveProperty('spacing')
     expect(w.of(LP, true)[0]!['floor']).toBeGreaterThan(0)
@@ -133,18 +136,20 @@ test.describe('Tablet mode: pen and finger', () => {
     await expect(row(page, 'Spacing')).toHaveText(/\d mm$/)
     expect(w.circles()).toHaveLength(1)
 
-    // Cancel: nothing sent, nothing added, the tool still on with the circle selected
+    // Cancel: nothing sent, nothing added, back to Select with the circle selected
     await page.getByRole('dialog', { name: 'Linear pattern' }).locator('.dialog-header').getByRole('button', { name: 'Cancel' }).tap()
     await expect(copyPanel(page)).toHaveCount(0)
     await expect(ghost(page)).toHaveCount(0)
     expect(w.of(LP, false)).toHaveLength(0)
     expect(w.circles()).toHaveLength(1)
-    expect(await tool(page)).toBe('sk_lpattern')
+    await expect.poll(() => tool(page)).toBe('select')
     expect((await readSketch(page)).selected).toHaveLength(1)
 
     // again: 4 on the pad, then Spacing 12; the ghost follows each and the sketch gains nothing
+    await chooseDraw(page, 'sk_lpattern')
     await place(page, await screenFor(page, 30, 10))
     await expect(copyPanel(page)).toBeVisible()
+    await row(page, 'Instances').tap()
     await pad(page, '4')
     await expect.poll(() => w.of(LP, true).at(-1)?.['count']).toBe(4)
     await pad(page, 'Enter')
@@ -176,6 +181,7 @@ test.describe('Tablet mode: pen and finger', () => {
     await chooseDraw(page, 'sk_lpattern')
     await place(page, await screenFor(page, -30, 10))
     await expect(copyPanel(page)).toBeVisible()
+    await row(page, 'Instances').tap()
     await pad(page, '4')
     await pad(page, 'Enter')
     await row(page, 'Spacing').tap()
@@ -198,7 +204,7 @@ test.describe('Tablet mode: pen and finger', () => {
     await circle(page, w, 20, 0)
     await selectCircle(page, 20, 0)
     await chooseDraw(page, 'sk_cpattern')
-    await expect(page.getByTestId('copy-hint')).toHaveText('Circular pattern: tap the centre point.')
+    await expect(page.getByTestId('copy-need')).toHaveText('Tap the centre point in the sketch.')
     // the origin point is the centre
     await place(page, await screenOf(page, 'point', 'origin'))
     await expect(copyPanel(page)).toBeVisible()
@@ -207,7 +213,6 @@ test.describe('Tablet mode: pen and finger', () => {
     await expect(ghost(page)).toBeAttached()
     await expect(row(page, 'Total angle')).toHaveText('360 deg')
     expect(w.circles()).toHaveLength(1)
-    await pad(page, 'Enter')
     await page.getByRole('button', { name: 'Accept' }).tap()
     await expect.poll(() => w.circles().length).toBe(6)
     expectRound(w, [0, 60, 120, 180, 240, 300])
@@ -219,6 +224,7 @@ test.describe('Tablet mode: pen and finger', () => {
     await chooseDraw(page, 'sk_cpattern')
     await place(page, await screenOf(page, 'point', 'origin'))
     await expect(copyPanel(page)).toBeVisible()
+    await row(page, 'Instances').tap()
     await pad(page, '4')
     await pad(page, 'Enter')
     await row(page, 'Total angle').tap()
@@ -279,7 +285,7 @@ test.describe('Desktop mode: the mouse and the keyboard', () => {
     await button(page, 'Linear pattern').click()
     await expect(button(page, 'Linear pattern')).toHaveAttribute('aria-pressed', 'true')
 
-    // Esc with the focus off the fields: nothing sent, the tool still on
+    // Esc with the focus off the fields: nothing sent, back to Select with the circle selected
     await click(page, await screenFor(page, 30, 10))
     await expect(copyPanel(page)).toBeVisible()
     await expect(field(page, 'Instances')).toBeFocused()
@@ -291,9 +297,10 @@ test.describe('Desktop mode: the mouse and the keyboard', () => {
     await expect(ghost(page)).toHaveCount(0)
     expect(w.of(LP, false)).toHaveLength(0)
     expect(w.circles()).toHaveLength(1)
-    expect(await tool(page)).toBe('sk_lpattern')
+    await expect.poll(() => tool(page)).toBe('select')
 
     // the desktop's keystrokes: 4, Enter, 12, Enter
+    await button(page, 'Linear pattern').click()
     await click(page, await screenFor(page, 30, 10))
     await expect(field(page, 'Instances')).toBeFocused()
     await page.keyboard.type('4')

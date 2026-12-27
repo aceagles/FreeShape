@@ -1268,6 +1268,14 @@ def _dim_options(sk: Sketch, a, b, pos):
     if pa is None or pb is None:
         return None
     A, B = sk.P(pa), sk.P(pb)
+    if ta in ("circle", "arc") and tb in ("circle", "arc") and np.linalg.norm(A - B) < 1e-6:
+        # two circles or arcs about one centre: the centres are no distance apart, so the dimension is the gap
+        # between the curves. It is the offset dimension the Offset tool makes, refs [larger, smaller], which holds
+        # radius(larger) - radius(smaller) (its sign is +1 when the constraint has no "signs"). No concentric
+        # constraint is added. Equal radii have no larger one: they fall through to the centres' distance.
+        ra, rb = sk.radius(a), sk.radius(b)
+        if abs(ra - rb) > 1e-6:
+            return "offset", {"offset": ([a, b] if ra > rb else [b, a], abs(ra - rb))}
     lo, hi = np.minimum(A, B), np.maximum(A, B)
     ctype = "distance"
     if pos is not None and abs(A[0] - B[0]) > 1e-6 and abs(A[1] - B[1]) > 1e-6:
@@ -1282,8 +1290,9 @@ def _dim_options(sk: Sketch, a, b, pos):
 
 def dim_kinds(sk: Sketch, a, b):
     """The kinds of dimension the picks `a` and `b` (as dim_spec's) can take, in the order a chooser lists them; []
-    when they take none. Two points (or centres): distance, hdistance, vdistance. Two lines: angle, distance; parallel,
-    only distance. Anything else: the one kind dim_spec gives."""
+    when they take none. Two points (or centres): distance, hdistance, vdistance. Two circles or arcs about one centre
+    (and not the same size): offset, the gap between them. Two lines: angle, distance; parallel, only distance.
+    Anything else: the one kind dim_spec gives."""
     got = _dim_options(sk, a, b, None)
     return list(got[1]) if got else []
 
@@ -1292,6 +1301,7 @@ def dim_spec(sk: Sketch, a, b, pos, kind=None):
     """(type, refs, current value) of the dimension between picks `a` and `b` (ids of points or entities; `b` None
     for a dimension of one item) with its label at `pos` (u, v) or None, or None when the picks take no dimension.
     Two points far apart in both directions take a horizontal or vertical distance when `pos` lies beside their box.
+    Two circles or arcs about one centre take an offset, refs [larger, smaller]: the gap between the two curves.
     `kind` asks for one of dim_kinds(sk, a, b) instead of the kind the picks and `pos` give (None when the picks
     cannot take it): distance, hdistance or vdistance for two points; for two lines that are not parallel, distance
     (refs [point, line]: the end of `b` farther from the line `a`, its first end when equally far, from `a`) instead

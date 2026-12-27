@@ -148,6 +148,136 @@ it('a unit replaces a unit, and sign flips a number or wraps an expression', () 
   expect(s.text).toBe('2+3')
 })
 
+// ---- one press, one key: the event sequences a finger, a mouse and the keyboard give (press.ts) ----
+
+/** Lay the key out at (100, 100), 50 x 46, as jsdom lays nothing out. */
+function keyAt(name: string) {
+  const key = screen.getByRole('button', { name })
+  key.getBoundingClientRect = () => new DOMRect(100, 100, 50, 46)
+  return key
+}
+const at = (x: number, y: number, pointerId = 1) => ({ pointerType: 'touch', pointerId, clientX: x, clientY: y })
+
+it('a touch that gives pointerdown and pointerup but no click presses the key once', () => {
+  const { text } = setup()
+  const key = keyAt('7')
+  fireEvent.pointerDown(key, at(120, 120))
+  fireEvent.pointerUp(key, at(124, 117)) // the finger slid a few pixels: iPadOS sends no click
+  expect(text()).toBe('7')
+})
+
+it('a tap that also gives a click presses the key once, and the click reaches nothing else', () => {
+  const { text } = setup()
+  const key = keyAt('7')
+  const seen = vi.fn()
+  document.body.addEventListener('click', seen)
+  fireEvent.pointerDown(key, at(120, 120))
+  fireEvent.pointerUp(key, at(120, 120))
+  fireEvent.click(key, { detail: 1, clientX: 120, clientY: 120 })
+  document.body.removeEventListener('click', seen)
+  expect(text()).toBe('7')
+  expect(seen).not.toHaveBeenCalled()
+})
+
+it('a mouse press and click presses the key once, and only the left button does', () => {
+  const { text } = setup()
+  const key = keyAt('7')
+  const mouse = { pointerType: 'mouse', pointerId: 1, clientX: 120, clientY: 120 }
+  fireEvent.pointerDown(key, { ...mouse, button: 0 })
+  fireEvent.pointerUp(key, { ...mouse, button: 0 })
+  fireEvent.click(key, { detail: 1, clientX: 120, clientY: 120 })
+  expect(text()).toBe('7')
+  fireEvent.pointerDown(key, { ...mouse, button: 2 })
+  fireEvent.pointerUp(key, { ...mouse, button: 2 })
+  expect(text()).toBe('7')
+})
+
+it('Enter or Space on a focused key (a click with no pointer) presses it once', () => {
+  const { text } = setup()
+  fireEvent.click(keyAt('7'), { detail: 0 })
+  expect(text()).toBe('7')
+})
+
+it('the keyboard presses a key straight after a tap on it', () => {
+  const { text } = setup()
+  const key = keyAt('7')
+  fireEvent.pointerDown(key, at(120, 120))
+  fireEvent.pointerUp(key, at(120, 120))
+  fireEvent.click(key, { detail: 0 })
+  expect(text()).toBe('77')
+})
+
+it('a press let go clearly outside the key does not press it, nor does a cancelled one', () => {
+  const { text } = setup()
+  const key = keyAt('7')
+  fireEvent.pointerDown(key, at(120, 120))
+  fireEvent.pointerUp(key, at(120, 200)) // a touch's lift comes to the key it went down on
+  expect(text()).toBe('')
+  fireEvent.pointerDown(key, at(120, 120))
+  fireEvent.pointerCancel(key, at(120, 120))
+  fireEvent.pointerUp(key, at(120, 120))
+  expect(text()).toBe('')
+})
+
+it('a mouse pressed elsewhere and let go on a key does not press it', () => {
+  const { text } = setup()
+  const mouse = { pointerType: 'mouse', pointerId: 1, button: 0, clientX: 120, clientY: 120 }
+  fireEvent.pointerDown(keyAt('7'), mouse)
+  fireEvent.pointerUp(document.body, mouse) // let go off the key: the press is over
+  fireEvent.pointerUp(keyAt('7'), mouse) // a later press that began somewhere else ends here
+  expect(text()).toBe('')
+})
+
+it('two fast taps on one key press it twice, whether or not their clicks come', () => {
+  const { text } = setup()
+  const key = keyAt('7')
+  for (let i = 0; i < 2; i++) {
+    fireEvent.pointerDown(key, at(120, 120))
+    fireEvent.pointerUp(key, at(120, 120))
+  }
+  expect(text()).toBe('77')
+  for (let i = 0; i < 2; i++) {
+    fireEvent.pointerDown(key, at(120, 120))
+    fireEvent.pointerUp(key, at(120, 120))
+    fireEvent.click(key, { detail: 1, clientX: 120, clientY: 120 })
+  }
+  expect(text()).toBe('7777')
+})
+
+it('two fingers that overlap (the second down before the first lifts) press both keys, in the order they lift', () => {
+  const { text } = setup()
+  const one = keyAt('1')
+  const two = keyAt('2')
+  fireEvent.pointerDown(one, at(120, 120, 1))
+  fireEvent.pointerDown(two, at(120, 120, 2))
+  fireEvent.pointerUp(one, at(120, 120, 1))
+  fireEvent.pointerUp(two, at(120, 120, 2))
+  expect(text()).toBe('12')
+})
+
+it('a variable chip takes a tap that gives no click, once', () => {
+  const { tap, text } = setup({ variables: ['depth'] })
+  tap('Variables')
+  const chip = screen.getByRole('option', { name: '#depth' })
+  fireEvent.pointerDown(chip, at(0, 0))
+  fireEvent.pointerUp(chip, at(0, 0))
+  expect(text()).toBe('#depth')
+})
+
+it('Enter pressed by a tap commits once, and the tap\'s click does not reach what is under the closed pad', () => {
+  const { onCommit, tap } = setup()
+  tap('4')
+  const seen = vi.fn()
+  document.body.addEventListener('click', seen)
+  const enter = keyAt('Enter')
+  fireEvent.pointerDown(enter, at(120, 120))
+  fireEvent.pointerUp(enter, at(120, 120))
+  fireEvent.click(document.body, { detail: 1, clientX: 121, clientY: 119 })
+  document.body.removeEventListener('click', seen)
+  expect(onCommit).toHaveBeenCalledTimes(1)
+  expect(seen).not.toHaveBeenCalled()
+})
+
 // ---- in the shell: docked in the dialog area, and a tap on it never reaches the viewport ----
 
 class Sock implements SocketLike {
@@ -178,7 +308,7 @@ it('the pad docks at the foot of the dialog area, and its taps reach neither the
   const key = screen.getByRole('button', { name: '5' })
   fireEvent.pointerDown(key, { pointerType: 'touch', pointerId: 1 })
   fireEvent.pointerUp(key, { pointerType: 'touch', pointerId: 1 })
-  fireEvent.click(key)
+  fireEvent.click(key, { detail: 1 })
   expect(seen).not.toHaveBeenCalled()
   expect(window.__freeshape!.shell.selection.getState().revision).toBe(rev)
   expect(screen.getByTestId('pad-text').textContent).toBe('5')

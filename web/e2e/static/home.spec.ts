@@ -109,7 +109,11 @@ test('opening a Document, then Back, closes it and returns to the list', async (
   await expect(page.getByRole('button', { name: 'Part Studio 1' })).toBeVisible()
   await page.getByRole('button', { name: 'Back to Documents' }).click()
   await expect(page.getByTestId('home')).toBeVisible()
-  expect(server.log).toEqual(['POST /documents/a/open', 'ws subscribe a', 'POST /documents/a/close', 'ws unsubscribe a'])
+  // leaving with nothing unsaved also sends the home page a picture of the view (FS-78). It goes alongside the close (the
+  // server takes it for a closed Document) and home waits for it only a while, so it is checked apart from the order.
+  const picture = 'POST /documents/a/thumbnail'
+  expect(server.log.filter((l) => l !== picture)).toEqual(['POST /documents/a/open', 'ws subscribe a', 'POST /documents/a/close', 'ws unsubscribe a'])
+  await expect.poll(() => server.log.filter((l) => l === picture)).toEqual([picture])
   expect(server.doc('a').open).toBe(false)
 })
 

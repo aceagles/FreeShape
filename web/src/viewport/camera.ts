@@ -1,4 +1,4 @@
-import { OrthographicCamera, Vector3 } from 'three'
+import { OrthographicCamera, Quaternion, Vector3 } from 'three'
 
 export type Triple = readonly [number, number, number]
 export interface Bounds {
@@ -27,21 +27,20 @@ export const MIN_SCALE = 1e-3
 export const MAX_SCALE = 1e3
 /** Orbit speed, radians per CSS pixel dragged. */
 export const ORBIT_RATE = 0.008
-/** How close to straight up or down an orbit may reach, radians. */
-const POLE_MARGIN = 0.01
-/** The standard views sit this far off the pole so the turntable keeps a defined up. */
-const POLE_NUDGE = 1e-4
 
 export type StandardView = 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom' | 'iso'
 
-/** Direction from the target towards the eye for each standard view (Z up; top and bottom keep X to the right). */
+/**
+ * Direction from the target towards the eye for each standard view (Z up). Top and bottom look straight along Z, where
+ * `axes()` puts X to the right.
+ */
 export const STANDARD_VIEWS: Readonly<Record<StandardView, Triple>> = {
   front: [0, -1, 0],
   back: [0, 1, 0],
   left: [-1, 0, 0],
   right: [1, 0, 0],
-  top: [0, -POLE_NUDGE, 1],
-  bottom: [0, -POLE_NUDGE, -1],
+  top: [0, 0, 1],
+  bottom: [0, 0, -1],
   iso: [1, -1, 1],
 }
 
@@ -52,7 +51,10 @@ export interface CameraState {
   /** unit vector from the target towards the eye */
   back: Triple
   up: Triple
-  /** Roll of the view about its own back axis, radians; 0 keeps Z up. */
+  /**
+   * Roll of the view about its own back axis, radians; 0 keeps Z up (X to the right when looking straight along Z).
+   * An orbit that passes over the top leaves it near pi: the view is upside down.
+   */
   roll: number
   /** viewport size in CSS pixels */
   width: number
@@ -62,15 +64,16 @@ export interface CameraState {
 const tri = (v: Vector3): Triple => [v.x, v.y, v.z]
 
 /**
- * Orthographic orbit camera with Z up, expressed as the desktop does: a target, a view direction and a scale in mm
- * per pixel. `camera` is the three.js camera kept in step by `apply()`.
+ * Orthographic orbit camera, expressed as the desktop does: a target, a view orientation and a scale in mm per pixel.
+ * The orientation is held as `back` plus `roll`: roll 0 is the Z-up view along `back`, and `axes()` gives the full
+ * frame. `camera` is the three.js camera kept in step by `apply()`.
  */
 export class ViewCamera {
   readonly camera = new OrthographicCamera(-1, 1, 1, -1, 1, 10)
   target = new Vector3()
   back = ISO_BACK.clone()
   scale = 0.25
-  /** Roll about the back axis (radians), applied on top of the Z-up turntable orientation. */
+  /** Roll about the back axis (radians), applied on top of the Z-up orientation for `back`. */
   roll = 0
   width = 800
   height = 600
@@ -124,24 +127,26 @@ export class ViewCamera {
       .addScaledVector(back, -depth)
   }
 
-  /** Turn the view by a drag of (dx, dy) pixels about the world point `pivot`, which stays where it is on screen. */
+  /**
+   * Turn the view by a drag of (dx, dy) pixels about the world point `pivot`, which stays where it is on screen. As on
+   * the desktop, the view turns about its own up axis (dx) and its own right axis (dy), with no limit: a drag that
+   * keeps going up or down carries on over the top and round.
+   */
   orbit(dx: number, dy: number, pivot: Vector3): void {
-    const at = this.project(tri(pivot))
-    const { back } = this.axes()
-    const depth = pivot.clone().sub(this.target).dot(back)
-    // The drag is in screen axes; the turntable works in the unrolled ones.
-    const c = Math.cos(this.roll)
-    const s = Math.sin(this.roll)
-    const ux = dx * c + dy * s
-    const uy = -dx * s + dy * c
-    const b = this.back.clone().normalize()
-    let azimuth = Math.atan2(b.y, b.x) - ux * ORBIT_RATE
-    const limit = Math.PI / 2 - POLE_MARGIN
-    const elevation = Math.max(-limit, Math.min(limit, Math.asin(Math.max(-1, Math.min(1, b.z))) + uy * ORBIT_RATE))
-    if (Math.abs(b.z) > 1 - 1e-9) azimuth = -Math.PI / 2 - ux * ORBIT_RATE
-    this.back.set(Math.cos(elevation) * Math.cos(azimuth), Math.cos(elevation) * Math.sin(azimuth), Math.sin(elevation))
-    this.anchor(pivot, at.x, at.y, depth)
+    const { right, up, back } = this.axes()
+    const q = new Quaternion()
+      .setFromAxisAngle(up, -dx * ORBIT_RATE)
+      .multiply(new Quaternion().setFromAxisAngle(right, -dy * ORBIT_RATE))
+    // The target turns about the pivot with the view, so the pivot keeps its screen position and its depth.
+    this.target.sub(pivot).applyQuaternion(q).add(pivot)
+    this.setFrame(back.applyQuaternion(q), up.applyQuaternion(q))
     this.apply()
+  }
+
+  /** Take this orientation: `back` towards the eye, and the roll that puts `up` upright on screen. */
+  private setFrame(back: Vector3, up: Vector3): void {
+    this.back.copy(back).normalize()
+    this.roll = this.rollFor(tri(up))
   }
 
   /** Slide the model with a drag of (dx, dy) pixels. */
@@ -186,7 +191,7 @@ export class ViewCamera {
     this.setBack(STANDARD_VIEWS[names[k]![normal[k]! < 0 ? 0 : 1]])
   }
 
-  /** The roll that puts the direction `up` upright on screen for the present view direction (the turntable's up when it is not). */
+  /** The roll that puts the direction `up` upright on screen for the present view direction (the Z-up one's when it is not). */
   rollFor(up: Triple): number {
     const saved = this.roll
     this.roll = 0
@@ -201,8 +206,8 @@ export class ViewCamera {
    * `twist` radians (the sketch's 2D view turns the sketch on screen). The target stays; no fit.
    */
   lookAtPlane(normal: Triple, up: Triple, twist = 0): void {
-    this.back.set(normal[0], normal[1], normal[2]).normalize()
-    this.roll = this.rollFor(up) + twist
+    this.setFrame(new Vector3(normal[0], normal[1], normal[2]), new Vector3(up[0], up[1], up[2]))
+    this.roll += twist
     this.apply()
   }
 

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import type { ConnectionStore } from '../net/connection'
-import { addTab, ApiError, closeDocument, deleteTab, fetchDocumentTabs, postEdit, renameTab, saveDocument, takeOver } from '../net/api'
+import { addTab, ApiError, closeDocument, deleteTab, fetchDocumentTabs, postEdit, postThumbnail, renameTab, saveDocument, takeOver } from '../net/api'
+import { snapshot } from '../viewport/snapshot'
 import type { NewTabKind, TabInfo } from '../net/connection'
 import { useConnection } from '../net/react'
 import { PadDemo, padResult } from '../pad/PadDemo'
@@ -85,13 +86,14 @@ import { featureDialogKeys } from '../dialog/FeatureDialog'
 import { desktopCommands } from './desktopKeys'
 import { ConstraintStore, isConstrainTool } from '../sketch/constraints'
 import type { SketchTarget } from '../sketch/store'
-import { DiscardSketch, PlaneChooser } from '../sketch/StartDialogs'
+import { DiscardSketch } from '../sketch/StartDialogs'
 import { startSketch } from '../sketch/start'
 import { DESKTOP_SKETCH_TOOLBAR, runSketchTool, SKETCH_STRIP, sketchRowCommands, sketchToolState, stripActive } from '../sketch/strip'
 import { StudioViewport } from '../viewport/StudioViewport'
 import { planDrop, useFileDrop } from '../viewport/fileDrop'
 import type { PreviewLook } from '../viewport/controller'
 import type { InstanceEntry, MateEntry, RelationEntry, StudioOutputs } from '../wire'
+import { featureListPick } from '../dialog/featureField'
 import { DialogArea, DialogHost } from './DialogArea'
 import { explainError, explainLoadError } from './errors'
 import { DebugPopover, useDebugPanel } from './LinkStatus'
@@ -130,6 +132,8 @@ import './shell.css'
 
 /** Below this window width the desktop's Home and Search tools show their icons only. */
 const NARROW_BELOW = 1180
+/** How long leaving a Document waits for its picture to reach the server before going home anyway (FS-78). */
+const PICTURE_WAIT_MS = 3000
 
 function useWindowSize(): { width: number; height: number } {
   const [box, setBox] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }))
@@ -161,7 +165,6 @@ type Modal =
   | { kind: 'delete'; tab: TabInfo }
   | { kind: 'leave'; next?: { id: string; name: string } }
   | { kind: 'takeover' }
-  | { kind: 'plane' }
   | { kind: 'newDrawing' }
   | { kind: 'shortcuts' }
   | { kind: 'discard' }
@@ -410,6 +413,10 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
       setPanelCollapsed: setCollapsed,
       selectedFeature,
       selectFeature: (id) => {
+        // a dialog's active field wants features (FS-78): the row is the field's, as on the desktop, and is not selected
+        if (id !== null && featureListPick(id)) return
+        // a dialog's active field takes planes (FS-78): the row of a plane feature acts as a tap on that plane in the view, as an Origin row does
+        if (id !== null && selection.dialogOpen && new Set(selection.pickFilter ?? []).has('plane') && studio?.features.some((f) => f.id === id && f.type === 'plane')) return selection.listPick(planeItem(id))
         if (id !== null) selection.clear()
         setPickedFeature(id === null || currentTab === null ? null : { tab: currentTab, id, revision: selection.getState().revision })
       },
@@ -420,7 +427,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
       },
       selection,
     }),
-    [mode, dialog, editing, exporting, exploring, mateStart, relStart, collapsed, selectedFeature, selectedPart, currentTab, selection],
+    [mode, dialog, editing, exporting, exploring, mateStart, relStart, collapsed, selectedFeature, selectedPart, currentTab, selection, studio],
   )
   // the dialog area closed under the Dimension pad (its close button): the dimension is given up
   useEffect(() => {
@@ -518,14 +525,14 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
   const canvasImage = useCanvasImage(doc !== null && currentTab !== null && tabKind === 'studio' && !readOnly ? { document: doc.id, tab: currentTab, client } : null, (up) => {
     if (!startToolRef.current('canvas', undefined, { blob: up.blob, filename: up.filename })) failText('Canvas', 'Another dialog is open. Finish or cancel it, then add the image again.')
   })
-  // the Sketch tool: a new sketch on the selected plane or face, else ask for a plane
+  // the Sketch tool: a new sketch on the selected plane or face, else on the default plane (FS-78: the sketch chip's plane
+  // selector changes it afterwards; nothing is asked first)
   const beginSketch = useCallback(
-    (plane?: string, onItems?: typeof picked.items) => {
+    (onItems?: typeof picked.items) => {
       if (currentTab === null || docId.current === null || tabKind !== 'studio' || readOnly) return
       const target = { document: docId.current, tab: currentTab }
-      if (plane !== undefined) return void sketchStore.open({ ...target, plane: { kind: 'std', name: plane } })
       startSketch({ ...target, store: sketchStore, items: onItems ?? picked.items }).then(
-        (r) => (r === 'choose' ? setModal({ kind: 'plane' }) : r === null ? selection.clear() : failText('Could not start the sketch', r)),
+        (r) => (r === null ? selection.clear() : failText('Could not start the sketch', r)),
         (e) => fail('Could not start the sketch', e),
       )
     },
@@ -715,11 +722,21 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
       fail(`Could not delete "${tab.name}"`, e)
     }
   }
+  /**
+   * Send the server a picture of the 3D view for the Document's card on the home page (FS-78). Only when the view shows
+   * the saved model: a picture of unsaved work would show what is not there if the work is then lost. The picture is
+   * copied from the view at once; sending it may fail without anyone being told (the card keeps its last picture).
+   */
+  const sendPicture = (): Promise<void> =>
+    snapshot()
+      .then((png) => (png ? postThumbnail(documentId, png) : undefined))
+      .catch(() => {})
   /** Save, then take in the new dirty marks at once (the socket tells everyone else). */
   const save = async (): Promise<boolean> => {
     setSaving(true)
     try {
       await saveDocument(documentId, client)
+      void sendPicture()
       store.setTabs((await fetchDocumentTabs(documentId)).tabs)
       return true
     } catch (e) {
@@ -732,6 +749,9 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
   /** Close the Document on the server and go home. A server over one Document keeps it open (409): leave anyway. */
   const leave = async (discard = false, next?: { id: string; name: string }) => {
     setModal(null)
+    // with nothing unsaved the view shows the saved model: its picture goes to the home page (a Document made before
+    // pictures were kept gets its first one here). Taken now, while the view is still up; home waits a moment for it to arrive.
+    const pictured = dirty ? null : sendPicture()
     try {
       await closeDocument(documentId, discard)
     } catch (e) {
@@ -740,6 +760,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
         return
       }
     }
+    if (pictured) await Promise.race([pictured, new Promise((r) => setTimeout(r, PICTURE_WAIT_MS))])
     onLeave(next)
   }
   const back = (next?: { id: string; name: string }) => (dirty ? setModal({ kind: 'leave', next }) : void leave(false, next))
@@ -945,6 +966,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
     undo: assembly.edits.undo,
     redo: assembly.edits.redo,
     setFixedAll: assembly.edits.setFixedAll,
+    addOriginConnector: assembly.edits.addOriginConnector,
     view: (c) => void runViewCommand(c),
     say: failText,
     mateType: mateOpen ? (mateView?.type ?? ('type' in mateStart.what ? mateStart.what.type : null)) : null,
@@ -1033,7 +1055,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
         partCount: studio.parts.length,
         readOnly,
         actions: {
-          newSketch: hit === null ? undefined : () => beginSketch(undefined, [itemOf(hit)]),
+          newSketch: hit === null ? undefined : () => beginSketch([itemOf(hit)]),
           normalTo: hit === null ? undefined : () => void viewOnScreen()?.normalKey?.(itemOf(hit)),
           setPartsHidden: (list, hidden) => void sendEach(list.map((p) => ({ op: 'set_part_override', part: p, hidden })), hidden ? 'Could not hide the parts' : 'Could not show the parts'),
           isolate: (list) => void tabView.toggleIsolate(list),
@@ -1319,17 +1341,14 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
               onSelect={api.selectFeature}
               onSelectPart={api.selectPart}
               onCollapsedChange={setPanelCollapsed}
-              origin={
-                desktop
-                  ? {
-                      hidden: new Set(viewState.hiddenPlanes),
-                      toggle: tabView.toggleDefaultPlane,
-                      // a click on Top, Front or Right acts as a click on the plane in the view (FS-78)
-                      pick: (n) => selection.listPick(planeItem(n)),
-                      selected: new Set(picked.items.flatMap((i) => (i.kind === 'plane' && i.key !== null ? [i.key] : []))),
-                    }
-                  : undefined
-              }
+              // both modes: a touch user had no way to hide the default planes without these rows' eyes (FS-78)
+              origin={{
+                hidden: new Set(viewState.hiddenPlanes),
+                toggle: tabView.toggleDefaultPlane,
+                // a click on Top, Front or Right acts as a click on the plane in the view (FS-78)
+                pick: (n) => selection.listPick(planeItem(n)),
+                selected: new Set(picked.items.flatMap((i) => (i.kind === 'plane' && i.key !== null ? [i.key] : []))),
+              }}
               partActions={desktop ? { isolate: (id) => void tabView.toggleIsolate([id]), remove: (id) => startTool('delete_part', [{ part: id, kind: 'part' }]) } : undefined}
             />
             )}
@@ -1614,15 +1633,6 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
               void save().then((ok) => {
                 if (ok) void leave(false, modal.next)
               })
-            }}
-            onCancel={closeModal}
-          />
-        )}
-        {modal?.kind === 'plane' && (
-          <PlaneChooser
-            onPlane={(n) => {
-              setModal(null)
-              beginSketch(n)
             }}
             onCancel={closeModal}
           />

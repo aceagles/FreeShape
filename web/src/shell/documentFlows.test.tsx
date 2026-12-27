@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { Shell } from './Shell'
 import { makeStore, stubFetch, tab } from '../test/fakes'
 import type { Call } from '../test/fakes'
+import { setSnapshotSource } from '../viewport/snapshot'
 
 afterEach(() => {
   cleanup()
@@ -118,13 +119,73 @@ it('back with nothing unsaved closes the Document and goes home', async () => {
   expect(onLeave).toHaveBeenCalled()
 })
 
+const dirtyTabs = [tab('T1', 'studio', 'Part Studio 1', true)]
+
+/** A 3D view on screen that pictures can be taken of (jsdom draws nothing, so the 2D copy and the PNG are stood in for). */
+function showView() {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D)
+  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((done) => done(new Blob(['png'], { type: 'image/png' })))
+  const drop = setSnapshotSource(() => Object.assign(document.createElement('canvas'), { width: 800, height: 600 }))
+  return () => {
+    drop()
+    vi.restoreAllMocks()
+  }
+}
+
+it('back with nothing unsaved sends a picture of the view for the home page before going home (FS-78)', async () => {
+  const hide = showView()
+  try {
+    const { calls, onLeave } = setup((c) => (c.url === '/documents/d/close' ? { json: { closed: true } } : c.url === '/documents/d/thumbnail' ? { json: { thumbnail: 1 } } : undefined))
+    await act(async () => screen.getByRole('button', { name: 'Back to Documents' }).click())
+    await waitFor(() => expect(onLeave).toHaveBeenCalled())
+    expect(writes(calls).sort()).toEqual(['POST /documents/d/close', 'POST /documents/d/thumbnail'])
+    expect(calls.find((c) => c.url === '/documents/d/thumbnail')!.headers['Content-Type']).toBe('image/png')
+  } finally {
+    hide()
+  }
+})
+
+it('a picture the server refuses does not stop the way home (FS-78)', async () => {
+  const hide = showView()
+  try {
+    const { onLeave } = setup((c) => (c.url === '/documents/d/close' ? { json: { closed: true } } : undefined))
+    await act(async () => screen.getByRole('button', { name: 'Back to Documents' }).click())
+    await waitFor(() => expect(onLeave).toHaveBeenCalled())
+    expect(screen.queryByRole('dialog')).toBeNull()
+  } finally {
+    hide()
+  }
+})
+
+it('discarding unsaved changes sends no picture, and saving sends one (FS-78)', async () => {
+  const hide = showView()
+  try {
+    const first = setup((c) => (c.url === '/documents/d/close' ? { json: { closed: true } } : undefined), dirtyTabs)
+    act(() => screen.getByRole('button', { name: 'Back to Documents' }).click())
+    await act(async () => screen.getByRole('button', { name: 'Discard' }).click())
+    await waitFor(() => expect(first.onLeave).toHaveBeenCalled())
+    expect(writes(first.calls)).toEqual(['POST /documents/d/close'])
+    cleanup()
+
+    const second = setup((c) => {
+      if (c.url === '/documents/d/save') return { json: { saved: ['T1'] } }
+      if (c.url === '/documents/d/tabs') return { json: { document: { id: 'd', name: 'Bracket' }, tabs: [T1], read_only: false, holder: null } }
+      if (c.url === '/documents/d/thumbnail') return { json: { thumbnail: 1 } }
+      return undefined
+    }, dirtyTabs)
+    await act(async () => screen.getByRole('button', { name: 'Save, unsaved changes' }).click())
+    await waitFor(() => expect(writes(second.calls)).toContain('POST /documents/d/thumbnail'))
+    expect(writes(second.calls).indexOf('POST /documents/d/save')).toBeLessThan(writes(second.calls).indexOf('POST /documents/d/thumbnail'))
+  } finally {
+    hide()
+  }
+})
+
 it('back on a server that keeps its one Document open still goes home', async () => {
   const { onLeave } = setup((c) => (c.url === '/documents/d/close' ? { status: 409, json: { error: 'single' } } : undefined))
   await act(async () => screen.getByRole('button', { name: 'Back to Documents' }).click())
   expect(onLeave).toHaveBeenCalled()
 })
-
-const dirtyTabs = [tab('T1', 'studio', 'Part Studio 1', true)]
 
 it('back with unsaved changes asks: Stay does nothing', () => {
   const { calls, onLeave } = setup(() => undefined, dirtyTabs)

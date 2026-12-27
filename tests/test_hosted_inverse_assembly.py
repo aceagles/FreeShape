@@ -30,6 +30,11 @@ ASM, VARS = "T2", "T9"
 EYE = [[1.0, 0, 0, 0], [0, 1.0, 0, 0], [0, 0, 1.0, 0], [0, 0, 0, 1.0]]
 SHIFT = [[1.0, 0, 0, 5.0], [0, 1.0, 0, 0], [0, 0, 1.0, 0], [0, 0, 0, 1.0]]
 M5X16 = {"size": "M5", "length": 16}
+# 30 degrees about the hinge pin (z through (15, 20, 13)): a drag's T. FS-78's move_to slides for a T that only
+# translates, and the hinge's arm cannot slide, so SHIFT would leave it where it is.
+_C, _S = 0.8660254037844387, 0.5
+TURN_T = [[_C, -_S, 0, 15.0 - (_C * 15.0 - _S * 20.0)], [_S, _C, 0, 20.0 - (_S * 15.0 + _C * 20.0)], [0, 0, 1.0, 0],
+          [0, 0, 0, 1.0]]
 # take a fresh id: `id_counter` is not put back (I6.1)
 ID_OPS = {"insert", "insert_step", "add_origin_connector", "insert_standard"}
 NO_CHANGE = {"move_begin", "move_end", "save", "refresh"}       # leave the hinge's data as it was: no inverse
@@ -130,8 +135,8 @@ ASSEMBLY_CASES = [   # (op, setup edits, the edit; an edit may be a function (en
     ("solve", [{"op": "move_instance", "instance": "I3", "T": SHIFT, "solve": False}], {"op": "solve"}),
     ("refresh", [], {"op": "refresh"}),
     ("move_begin", [], {"op": "move_begin", "instance": "I2"}),
-    ("move_to", [{"op": "move_begin", "instance": "I2"}], {"op": "move_to", "T": SHIFT}),
-    ("move_end", [{"op": "move_begin", "instance": "I2"}, {"op": "move_to", "T": SHIFT}], {"op": "move_end"}),
+    ("move_to", [{"op": "move_begin", "instance": "I2"}], {"op": "move_to", "T": TURN_T}),
+    ("move_end", [{"op": "move_begin", "instance": "I2"}, {"op": "move_to", "T": TURN_T}], {"op": "move_end"}),
     ("add_relation", [_new_mate], GEAR),
     ("replace_relation", GEARED, {"op": "replace_relation", "relation": _relation("R20", "M5", "M9", ratio=3.0,
                                                                                   reverse=True)}),
@@ -196,6 +201,38 @@ def test_insert_step_naming_a_blob_and_its_inverse_put_the_assembly_back(tmp_pat
             eng.submit_edit(ASM, {"op": "insert_step", "filename": "x.step", **bad})
     assert _data(eng)["instances"] == before["instances"]
 
+
+# FS-78 (browser-client): the drag ops' newer forms. move_begin may carry the first move, move_to may be a point, a
+# typed turn or a typed slide, and move_end may cancel the drag; each changes the data, and the diff puts it back.
+# The hinge's I2 turns about z through (15, 20, 13) and cannot slide, so a slide or a point may move nothing.
+BEGIN = {"op": "move_begin", "instance": "I2"}
+TURN = {"axis": [0.0, 0.0, 1.0], "origin": [15.0, 20.0, 13.0], "angle": 30.0}
+DRAG_FORMS = [   # (case, setup edits, the edit, must it change the data)
+    ("move_begin with T", [], {**BEGIN, "T": TURN_T}, True),
+    ("move_begin with turn", [], {**BEGIN, "turn": TURN}, True),
+    ("move_to turn", [BEGIN], {"op": "move_to", "turn": TURN}, True),
+    ("move_to slide", [BEGIN], {"op": "move_to", "slide": {"axis": [1.0, 0.0, 0.0], "distance": 4.0}}, None),
+    ("move_to point", [BEGIN], {"op": "move_to", "point": {"local": [0.0, 0.0, 0.0], "target": [40.0, 40.0, 13.0]},
+                                "exact": True}, None),
+    ("move_end cancel", [BEGIN, {"op": "move_to", "turn": TURN}], {"op": "move_end", "cancel": True}, True),
+]
+
+
+@pytest.mark.parametrize("case,setup,edit,changes", DRAG_FORMS, ids=[c[0] for c in DRAG_FORMS])
+def test_the_inverse_puts_back_each_newer_form_of_a_drag(case, setup, edit, changes, tmp_path):
+    eng = _hinge(tmp_path)
+    for e in setup:
+        eng.submit_edit(ASM, e)
+    before = _data(eng)
+    eng.submit_edit(ASM, edit)
+    after = _data(eng)
+    inv = inverse_ops(before, after, "assembly")
+    assert bool(inv) == (after != before)
+    if changes is not None:
+        assert (after != before) is changes, case
+    for o in json.loads(json.dumps(inv)):
+        eng.submit_edit(ASM, o)
+    assert _data(eng) == before
 
 def test_an_added_or_removed_instance_is_one_whole_item_op(tmp_path):
     eng = _hinge(tmp_path)

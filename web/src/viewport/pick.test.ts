@@ -403,3 +403,181 @@ describe('picking a part with thousands of edges', () => {
     expect(moving).toBeLessThan(25)
   })
 })
+
+/** One flat rectangular face, w by h mm, lifted clear of the Top plane: edges 0 (y = 0), 1 (x = w), 2 (y = h), 3 (x = 0); vertices at the corners, anticlockwise from the origin. */
+function plate(w: number, h: number): StudioOutputs {
+  const base = studio()
+  const z = 50
+  const c = [0, 0, z, w, 0, z, w, h, z, 0, h, z]
+  const edge = (a: number, b: number) => new Float32Array([...c.slice(a * 3, a * 3 + 3), ...c.slice(b * 3, b * 3 + 3)])
+  const mesh: PartMesh = {
+    positions: new Float32Array(c),
+    normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+    indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+    triangleFace: new Int32Array([0, 0]),
+    faceRanges: [[0, 2]],
+    edges: [edge(0, 1), edge(1, 2), edge(2, 3), edge(3, 0)],
+    vertices: new Float32Array(c),
+  }
+  const part: Part = { ...base.parts[0]!, id: 'plate', mesh, names: { face: new Map(), edge: new Map(), vertex: new Map() }, faceColors: null }
+  return { ...base, parts: [part], context: [] }
+}
+
+describe('room for a narrow face and a short edge', () => {
+  /** The plate seen from the top at 1 px per mm; `at(x, y)` is the screen position of the plate's point (x, y), which may be off the plate. */
+  function flat(w: number, h: number) {
+    const r = rig(1024, 768, 'top', plate(w, h))
+    r.view.scale = 1
+    const at = (x: number, y: number) => screen(r, [x, y, 50])
+    const pick = (x: number, y: number, pointer: keyof typeof TOLERANCE, filter?: PickKind[]) => {
+      const s = at(x, y)
+      return pickAs(r, s.x, s.y, pointer, filter)
+    }
+    return { r, pick }
+  }
+  const SOLID: PickKind[] = ['face', 'edge', 'vertex']
+
+  it('1 px on screen is 1 mm of the plate', () => {
+    const { r } = flat(400, 20)
+    const a = screen(r, [0, 0, 50])
+    const b = screen(r, [400, 20, 50])
+    expect(Math.abs(b.x - a.x)).toBeCloseTo(400, 6)
+    expect(Math.abs(b.y - a.y)).toBeCloseTo(20, 6)
+  })
+
+  it('a face 20 px wide between two edges, finger: the centre is the face, the outer thirds are the nearer edge', () => {
+    const { pick } = flat(400, 20)
+    for (const filter of [undefined, SOLID, ['face', 'edge'] as PickKind[]]) {
+      expect(pick(200, 10, 'touch', filter)).toMatchObject({ kind: 'face', index: 0, distancePx: null })
+      for (const y of [7, 8, 9, 11, 12, 13]) expect(pick(200, y, 'touch', filter), `y ${y}`).toMatchObject({ kind: 'face', index: 0 })
+      for (const y of [0, 1, 3, 5, 6]) expect(pick(200, y, 'touch', filter), `y ${y}`).toMatchObject({ kind: 'edge', index: 0 })
+      for (const y of [14, 15, 17, 19, 20]) expect(pick(200, y, 'touch', filter), `y ${y}`).toMatchObject({ kind: 'edge', index: 2 })
+    }
+    expect(pick(200, 3, 'touch')!.distancePx).toBeCloseTo(3, 6)
+    // off the face there is nothing to make room for: the edge reaches its whole tolerance
+    for (const y of [-5, -15, -21]) expect(pick(200, y, 'touch', SOLID), `y ${y}`).toMatchObject({ kind: 'edge', index: 0 })
+    expect(pick(200, -23, 'touch', SOLID)).toBeNull()
+    // with parts asked for and not faces, the part is what takes the middle
+    expect(pick(200, 10, 'touch', ['part', 'edge'])).toMatchObject({ kind: 'part', part: 'plate' })
+  })
+
+  it('the same face with a filter that leaves faces out: an edge everywhere inside the tolerance', () => {
+    const { pick } = flat(400, 20)
+    for (const filter of [['edge'], ['edge', 'vertex'], ['edge', 'plane', 'axis']] as PickKind[][]) {
+      for (let y = 0; y <= 20; y++) {
+        const hit = pick(200, y, 'touch', filter)
+        expect(hit, `y ${y}`).toMatchObject({ kind: 'edge' })
+        expect(hit!.index === 0 || hit!.index === 2).toBe(true)
+        expect(hit!.distancePx).toBeCloseTo(Math.min(y, 20 - y), 6)
+      }
+    }
+  })
+
+  it('a wide face: an edge reaches exactly its tolerance, as before, for every pointer', () => {
+    const { pick } = flat(400, 200)
+    for (const pointer of ['touch', 'pen', 'mouse'] as const) {
+      for (const d of [5, 15, 21, 23]) {
+        const want = d <= TOLERANCE[pointer].edge ? { kind: 'edge', index: 0 } : { kind: 'face', index: 0 }
+        expect(pick(200, d, pointer), `${pointer} ${d} px`).toMatchObject(want)
+        expect(pick(200, d, pointer, SOLID), `${pointer} ${d} px, solid`).toMatchObject(want)
+      }
+    }
+    // a square corner is not two opposite edges: near both, the nearer edge still wins
+    expect(pick(388, 8, 'touch', ['face', 'edge'])).toMatchObject({ kind: 'edge', index: 0 })
+    expect(pick(392, 12, 'touch', ['face', 'edge'])).toMatchObject({ kind: 'edge', index: 1 })
+  })
+
+  it('a short edge between two vertices keeps its middle; its ends are still the vertices', () => {
+    const { pick } = flat(400, 20)
+    // edge 3 runs from vertex 3 (0, 20) to vertex 0 (0, 0), 20 px long: all of it is within a finger of a vertex
+    for (const x of [-3, 0, 5]) {
+      for (const y of [8, 10, 12]) expect(pick(x, y, 'touch'), `${x}, ${y}`).toMatchObject({ kind: 'edge', index: 3 })
+      expect(pick(x, 2, 'touch'), `${x}, 2`).toMatchObject({ kind: 'vertex', index: 0 })
+      expect(pick(x, 18, 'touch'), `${x}, 18`).toMatchObject({ kind: 'vertex', index: 3 })
+    }
+    // a pick for vertices alone has nothing to make room for: the nearer vertex, as before
+    expect(pick(-3, 9, 'touch', ['vertex'])).toMatchObject({ kind: 'vertex', index: 0 })
+    expect(pick(-3, 11, 'touch', ['vertex'])).toMatchObject({ kind: 'vertex', index: 3 })
+    // vertices and faces, off the face and no edge to take the place: the vertex keeps the pick
+    expect(pick(-3, 9, 'touch', ['vertex', 'face'])).toMatchObject({ kind: 'vertex', index: 0 })
+    // a long edge is untouched: 21 px from its end is the vertex, 23 px is the edge
+    expect(pick(21, 0, 'touch', ['vertex', 'edge'])).toMatchObject({ kind: 'vertex', index: 0 })
+    expect(pick(23, 0, 'touch', ['vertex', 'edge'])).toMatchObject({ kind: 'edge', index: 0 })
+  })
+
+  it('a face 20 px square has a centre for a finger, with its four vertices and four edges all in reach', () => {
+    const { pick } = flat(20, 20)
+    expect(pick(10, 10, 'touch')).toMatchObject({ kind: 'face', index: 0 })
+    expect(pick(10, 10, 'touch', ['face', 'vertex'])).toMatchObject({ kind: 'face', index: 0 })
+    expect(pick(10, 10, 'touch', ['vertex'])).toMatchObject({ kind: 'vertex' })
+    expect(pick(10, 2, 'touch')).toMatchObject({ kind: 'edge', index: 0 })
+    expect(pick(2, 2, 'touch')).toMatchObject({ kind: 'vertex', index: 0 })
+  })
+
+  it('mouse and pen: a face narrower than twice the tolerance has a centre too', () => {
+    const { pick } = flat(400, 3)
+    expect(pick(200, 1.5, 'mouse', SOLID)).toMatchObject({ kind: 'face', index: 0 })
+    expect(pick(200, 0.4, 'mouse', SOLID)).toMatchObject({ kind: 'edge', index: 0 })
+    expect(pick(200, 2.6, 'mouse', SOLID)).toMatchObject({ kind: 'edge', index: 2 })
+    expect(pick(200, 1.5, 'pen', SOLID)).toMatchObject({ kind: 'face', index: 0 })
+    expect(pick(200, 1.5, 'mouse', ['edge'])).toMatchObject({ kind: 'edge' })
+  })
+})
+
+// FS-78: a field that takes a plane hands the view ['face', 'plane']. The rule, for a finger, a pen and a mouse alike: the
+// plane where it is beside the part, in front of it or level with its face; the face where the part hides the plane.
+describe.each(['touch', 'pen', 'mouse'] as const)('a plane field\'s picks with a %s', (pointer) => {
+  const filter: PickKind[] = ['face', 'plane']
+  // a plane feature standing well in front of the bracket in the iso view, beside the three default planes
+  const withPlane = (): StudioOutputs => {
+    const out = studio()
+    const r = rig(1080, 778, 'iso', out)
+    const { back } = r.view.axes()
+    const o = r.view.target.clone().addScaledVector(back, r.view.depthRadius * 2)
+    const x = r.view.axes().right
+    return { ...out, planes: { P1: { o: [o.x, o.y, o.z], x: [x.x, x.y, x.z], n: [back.x, back.y, back.z] } } }
+  }
+
+  it('every tap takes the plane unless the part hides it there, and then the face', () => {
+    const r = rig(1080, 778, 'iso')
+    const slack = r.view.scale * 12
+    const depth = (h: PickHit) => new Vector3(...h.point).sub(r.view.target).dot(r.view.axes().back)
+    const seen = { plane: 0, face: 0, planeOverPart: 0 }
+    for (let sx = 6; sx < 1080; sx += 11) {
+      for (let sy = 6; sy < 778; sy += 11) {
+        const plane = pickAs(r, sx, sy, pointer, ['plane'])
+        const face = pickAs(r, sx, sy, pointer, ['face'])
+        const got = pickAs(r, sx, sy, pointer, filter)
+        const hidden = plane !== null && face !== null && depth(plane) < depth(face) - slack
+        // just at the limit of "level with" either answer is right
+        if (plane !== null && face !== null && Math.abs(depth(plane) - (depth(face) - slack)) < 1e-6) continue
+        if (plane !== null && !hidden) {
+          expect(got).toMatchObject({ kind: 'plane', key: (plane as DatumPick).key })
+          seen.plane++
+          if (face !== null) seen.planeOverPart++
+        } else if (face !== null) {
+          expect(got).toMatchObject({ kind: 'face', index: face.index })
+          seen.face++
+        } else expect(got).toBeNull()
+      }
+    }
+    // the view has all three cases: a plane beside the part, a plane in front of (or level with) a face, a face that hides the planes
+    expect(seen.plane - seen.planeOverPart).toBeGreaterThan(20)
+    expect(seen.planeOverPart).toBeGreaterThan(0)
+    expect(seen.face).toBeGreaterThan(20)
+  })
+
+  it('a plane feature in front of the part is taken wherever it is tapped, over the part too', () => {
+    const r = rig(1080, 778, 'iso', withPlane())
+    let over = 0
+    for (let sx = 400; sx <= 680; sx += 14) {
+      for (let sy = 250; sy <= 530; sy += 14) {
+        if (pickAs(r, sx, sy, pointer, ['plane'])?.kind !== 'plane') continue
+        if ((pickAs(r, sx, sy, pointer, ['plane']) as DatumPick).key !== 'P1') continue
+        if (pickAs(r, sx, sy, pointer, ['face']) !== null) over++
+        expect(pickAs(r, sx, sy, pointer, filter)).toMatchObject({ kind: 'plane', key: 'P1' })
+      }
+    }
+    expect(over).toBeGreaterThan(0)
+  })
+})

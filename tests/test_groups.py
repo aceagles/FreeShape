@@ -135,3 +135,25 @@ def test_no_groups_solves_as_before(lib):
     top, bot = _top_bottom(a, ip, i1)
     mate(a, "fastened", top, bot)
     assert np.allclose(np.array(a.instance(i1)["T"])[2, 3], 10, atol=1e-6)
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_a_served_point_goal_on_a_group_member_moves_the_group_as_one(lib, fixed):
+    """FS-78: the Browser client's body drag sends the one instance pressed; its Group goes with it."""
+    import copy
+    from types import SimpleNamespace
+    from freeshape.engine import executor as EX
+    a, ip, i1, i2, gid, m = _scene(lib)
+    a.set_fixed(ip, fixed)                  # nothing fixed: the mated set slides whole; a fixed plate: the solver
+    assert a.solve() is not None and not a.errors
+    rel, before = _rel(a, i1, i2), np.array(a.instance(i1)["T"], float)
+    local = np.array([10.0, 5.0, 4.0])
+    T2 = np.array(a.instance(i2)["T"], float)
+    target = T2[:3, :3] @ local + T2[:3, 3] + [20.0, 0.0, 0.0]
+    drag = {"inst": i2, "undo_len": 0, "T": {i["id"]: copy.deepcopy(i["T"]) for i in a.instances}}
+    EX.AssemblyTab._move_to(SimpleNamespace(doc=a, _drag=drag), {"op": "move_to", "point": {
+        "local": local.tolist(), "target": target.tolist(), "plane": [[1, 0, 0], [0, 1, 0]]}})
+    assert np.allclose(_rel(a, i1, i2), rel, atol=1e-6)
+    assert np.linalg.norm(np.array(a.instance(i1)["T"], float)[:3, 3] - before[:3, 3]) > 5
+    T2 = np.array(a.instance(i2)["T"], float)
+    assert np.allclose((T2[:3, :3] @ local + T2[:3, 3])[:2], target[:2], atol=1e-3)

@@ -34,7 +34,13 @@ Routes (an exact table; no part of a request is ever joined to a file path):
     GET  /health                {"ok", "version", "qt_imported", "qt_modules"}
     GET  /fonts                 {"fonts": [family, ...]}  the font families a sketch text can be drawn in (OpenCascade's font
                                 manager, read once); needs no session
-    GET  /documents             {"documents": [{id, name, modified, holder, open, missing}]}  (ids from the registry)
+    GET  /documents             {"documents": [{id, name, modified, holder, open, missing, thumbnail}]}  (ids from
+                                the registry; `thumbnail` is the stamp of the Document's picture, or null)
+    GET  /documents/<id>/thumbnail[?v=<stamp>]   the Document's home-page picture (image/png), 404 when there is none
+    POST /documents/<id>/thumbnail   body: a PNG (image/png, Content-Length required, at most doc_thumbs.MAX_BYTES and
+                                MAX_SIDE pixels a side); kept in `<data dir>/thumbnails-server/` (freeshape/doc_thumbs.py),
+                                never in the Document folder; the Document need not be open; reply 200 {"thumbnail":
+                                stamp}; 404 unknown id, 409 a server with no data dir, 411, 413, 415 not a PNG
     POST /documents             body {"name"}; makes a Document folder under the root, reply 201 {id, name}
                                 With --hosted (I1.9) these are database rows: GET lists the Documents not deleted that the
                                 person may view, each with their "role" (owner, admin, edit or view; I2.3) and the "owner" ({name, email}; I2.5), POST {"name"}
@@ -499,7 +505,7 @@ Each refusal is one line in the server log, "sketch refused: tab <tab> sketch <f
                            freeshape.sketch format (an existing sketch exactly as its params store it);
                   status   {"ok", "dof", "entities": {id: "free" | "defined" | "conflicting"}, "points": {id: same},
                            "constraints": {id: "ok" | "conflicting"}} (sketch_session.status_of);
-                  frame    {"origin", "xdir", "ydir", "normal"} and edges [{"pick", "points", "height"}]: the engine's
+                  frame    {"origin", "xdir", "ydir", "normal"} and edges [{"pick", "points", "heights", "height"}]: the engine's
                            sketch_frame (contract.Engine.sketch_frame, I7.1);
                   revision the tab's revision the frame and the edges were read at; name "Sketch <n>" for a new
                            sketch.
@@ -532,6 +538,16 @@ Each refusal is one line in the server log, "sketch refused: tab <tab> sketch <f
                 at pick 1, construction centre line; an ellipse or spline one id.
   sketch.state  {"type": "sketch.state"}  answers {"type": "sketch.state"} with the fields of sketch.opened, the
                 frame, edges and revision as the newest sketch.frame gave them (a client that reconnected asks for it).
+  sketch.plane  {"type": "sketch.plane", "plane": {"kind": "std", "name": "Top" | "Front" | "Right"}}  moves the open
+                sketch, new or stored, to another default plane (no other reference is taken: a stored sketch could
+                be put on a face its own later features make). Points are in plane coordinates, so what is drawn
+                keeps its numbers and goes with the plane; the stored feature changes at sketch.commit. It is one
+                step of the session: can_undo is true afterwards, the redo stack is dropped, and sketch.undo puts
+                the plane back with the sketch. The plane it is on already is no step. Refused while the sketch
+                holds used model geometry of any kind (it lies where the old plane saw it).
+                Answers {"type": "sketch.state"} with the fields of sketch.opened: the new plane, its frame and the
+                edges measured from it. A sketch.undo or sketch.redo that crosses a plane change answers the same
+                way (not sketch.changed), since the frame and the edges change with the plane.
   sketch.commit {"type": "sketch.commit"}  writes the sketch through the normal edit path: replace_feature (an
                 existing sketch) or add_feature (a new one, at the rollback bar), so the `changed` push and the revision
                 are an edit's; the regions and names come from the rebuild. Answer {"type": "sketch.committed",
@@ -582,7 +598,8 @@ dimension as its "expr", as the desktop does.
                 dimension as the desktop's Dimension tool does (sketch_ops.dim_spec). The client sends picks, never the
                 constraint type: one line gives its length (distance), one circle its diameter, one arc its radius, two
                 lines the angle (degrees) or, when parallel, their distance; a point or a circle or arc centre with a
-                line, or two points or centres, a distance. Two points far apart in both directions give an hdistance
+                line, or two points or centres, a distance; two circles or arcs about one centre (and not the same
+                size) an offset, the gap between the two curves, stored with refs [larger, smaller]. Two points far apart in both directions give an hdistance
                 or vdistance when `pos` (where the number sits, kept at that offset as the geometry moves) lies beside
                 their box. "kind" (the field is not "type") names the dimension instead, as a client's chooser does:
                 distance, hdistance or vdistance for two points or centres; distance for two lines that are not
@@ -603,9 +620,6 @@ dimension as its "expr", as the desktop does.
   sketch.trim   {"type": "sketch.trim", "entity": an entity's id, "at": [u, v]}  remove the piece under `at` as the
                 desktop's Trim tool (sketch_ops.trim): a line is cut back to its neighbouring crossings with other lines,
                 circles and arcs; a circle or arc goes whole. made {"removed": id, "made": [ids of the lines left]}.
-  sketch.offset {"type": "sketch.offset", "entity": an entity's id, "distance": number or expression, "both"?: bool}
-                offset the chain holding the entity (sketch_ops.offset), held by one offset dimension; positive is outward
-                on a closed chain, both also goes the other way. made {"made": [ids], "constraint": the offset dimension}.
   sketch.extend {"type": "sketch.extend", "line": a line's id, "end": "p1" | "p2"}  lengthen that end to the nearest
                 crossing beyond it (sketch_ops.extend). made {"point", "target", "from", "to"}. Nothing to reach is an error.
   sketch.text   {"type": "sketch.text", "at": [u, v], "text": 1 to 200 characters, "size"?: mm > 0 (default 10), "font"?:
@@ -656,6 +670,13 @@ refusal is the error message naming the field, and the sketch, its status and bo
                 position is used, not a link), "count"?: 2 to 500, default 6, "angle"?: degrees, default 360, zero and
                 negative allowed, "preview"?}  360 divides by the count, any other angle by count - 1. made
                 {"entities", "count", "angle", "centre": [u, v]}.
+  sketch.offset {"type": "sketch.offset", "entity": a line's, arc's or circle's id, "distance": number or expression
+                (not 0; negative is the other side), "both"?: bool, "preview"?}  the desktop's Offset tool
+                (sketch_ops.offset): a copy of the whole chain of lines and arcs the entity is in, or of the circle,
+                held by one offset dimension (sketch.dimension.set changes it). Positive is outward on a closed chain
+                and a circle, left of an open chain's direction. "both" makes both sides. A distance too large for
+                the shape is an error naming "distance". made {"entities": [the new ids], "constraint": the
+                dimension's id}.
   "preview": true runs the same call on a copy of the sketch and answers {"type": "sketch.previewed", "for": the message
                 type, "made": as above, "outlines": [[[u, v], ...], ...]} (Sketch.polylines(eid, 24) of each new entity
                 in made.entities order; text gives one per glyph outline); no step, no revision change, no broadcast.
@@ -732,6 +753,7 @@ from pathlib import Path
 from . import autosave as AS
 from . import blobstore
 from . import doc_lock
+from . import doc_thumbs
 from . import export_roots as ER
 from . import file_roots as FR
 
@@ -774,6 +796,7 @@ _DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})"
                        r"(?:/(open|close|take-over|save|tabs|recover|discard-autosave|archive|rename|shares)"
                        r"|/tabs/([A-Za-z0-9_-]{1,64})(?:/(outputs|mesh\.json|edit|rename|refs|measure|assembly/types"
                        r"|assembly/standard-parts|assembly/standard-plan|sketch/import))?)$")
+_THUMB_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/thumbnail$")
 _DOC_VERBS = {"open": "POST", "close": "POST", "take-over": "POST", "save": "POST", "tabs": "GET", "recover": "POST",
               "discard-autosave": "POST", "archive": "GET", "rename": "POST", "shares": "GET"}
 _HOSTED_DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})$")       # DELETE, hosted mode only (I1.9)
@@ -816,7 +839,8 @@ _DOC_ACTIONS = {
     "relations.cancel": "edit",
     "document.delete": "delete",
     "shares": "view", "shares.put": "share",                 # I2.4: GET and PUT /documents/<id>/shares
-}
+    "thumbnail": "view", "thumbnail.put": "edit",            # FS-78: the home-page picture (hosted has no data dir:
+}                                                            # GET 404, POST 409)
 # ADR 0020: the server-wide file routes (and saving an export into a root) have no place in hosted mode.
 _HOSTED_UNAVAILABLE = frozenset({"files.list", "files.root", "files.rescan", "export.save"})
 MAX_TABS = 200                  # tabs one Document may hold through POST /documents/<id>/tabs
@@ -2081,6 +2105,9 @@ class _Server:
             return "documents", None, None, None             # GET lists, POST creates
         if path == "/documents/archive":
             return "archive.upload", None, None, "POST"      # I11.5: the body is the archive's bytes, not JSON
+        m = _THUMB_PATH.match(path)
+        if m is not None:
+            return "thumbnail", m.group(1), None, "GET"      # GET reads, POST replaces; the body is a PNG, not JSON
         m = _MATE_PATH.match(path)
         if m is not None:
             return "mates." + (m.group(4) or "open"), m.group(1), m.group(2), "POST"
@@ -2182,6 +2209,8 @@ class _Server:
                 route = "teams.list" if method == "GET" else "teams.create"
             if route == "shares" and method == "PUT":              # I2.4: PUT replaces the grants
                 route, want = "shares.put", "PUT"
+            if route == "thumbnail" and method == "POST":          # FS-78: POST replaces the picture
+                route, want = "thumbnail.put", "POST"
             if route == "tabs" and method == "POST":               # POST adds a tab, GET lists them
                 route, want = "tabs.add", "POST"
             if route == "export" and method == "POST":             # I11.13: POST saves it into an export root
@@ -2219,7 +2248,8 @@ class _Server:
                                               and _PERSON.get().email.strip().lower() in self.hosted.admins):
             return self._fail(403, "only an admin may do that")  # I2.4: the team routes are admin only
         body = None
-        if method in ("POST", "PUT") and route not in ("import", "archive.upload", "images.upload", "sketch/import"):
+        if method in ("POST", "PUT") and route not in ("import", "archive.upload", "images.upload", "sketch/import",
+                                                       "thumbnail.put"):
             body = await self._body(request, DRAG_BODY if route == "diagnostics.drag" else MAX_BODY)
             if not isinstance(body, dict):
                 return body                                        # the refusal response
@@ -2430,6 +2460,8 @@ class _Server:
             return await self._teams(route[6:], tab, body)
         if route in ("shares", "shares.put"):
             return await self._shares(doc_id, body if route == "shares.put" else None)
+        if route in ("thumbnail", "thumbnail.put"):
+            return await self._thumbnail(doc_id, request, put=route == "thumbnail.put")
         d = None
         if doc_id is None:                                       # an old route: it means the single Document
             d = self._single
@@ -2567,6 +2599,7 @@ class _Server:
             out.append({"id": r["id"], "name": r["name"], "modified": _modified(r["folder"]) if r["folder"] else None,
                         "holder": _holder_json(h), "open": r["id"] in self.docs or r["id"] in self._closing,
                         "missing": r["missing"],
+                        "thumbnail": doc_thumbs.stamp(self.data_dir, r["id"]) if self.data_dir is not None else None,
                         "autosave": {"time": found[-1].time, "count": len(found)} if found else None})
         return out
 
@@ -2574,7 +2607,7 @@ class _Server:
         """Pool thread. The hosted Documents `person` may view, with their role (I2.3): the folder-mode row shape,
         with no lock holder."""
         live = {split_key(k)[0] for k in (*self.docs, *self._closing)}     # a Document is open on any Workspace
-        return [{**r, "holder": None, "open": r["id"] in live, "missing": False, "autosave": None}
+        return [{**r, "holder": None, "open": r["id"] in live, "missing": False, "autosave": None, "thumbnail": None}
                 for r in self.hosted.list(person)]
 
     async def _hosted_create(self, body):
@@ -2670,6 +2703,50 @@ class _Server:
             for d in [d for d in self.docs.values() if d.id == doc_id]:      # every Workspace of it (I1.10)
                 await self._release_document(d, reason="deleted")
         return self._json(200, {"deleted": doc_id})
+
+    def _has_document(self, doc_id):
+        """Pool thread. Whether `doc_id` is a Document of this server: an open one (the single Document is one), or
+        one the registry lists."""
+        return doc_id in self.docs or self._known(doc_id)
+
+    async def _thumbnail(self, doc_id, request, put):
+        """GET and POST /documents/<id>/thumbnail: the home-page picture of a Document (freeshape/doc_thumbs.py). The
+        id is checked against the Documents this server has and is never part of a path."""
+        if not await self._off_loop(self._has_document, doc_id):
+            return self._fail(404, "not found")
+        if not put:
+            data = await self._off_loop(doc_thumbs.read, self.data_dir, split_key(doc_id)[0]) \
+                if self.data_dir is not None else None
+            if data is None:
+                return self._fail(404, "not found")
+            # a URL that names the stamp never changes what it answers; one that does not is asked for again each time
+            cache = "private, max-age=31536000, immutable" if request.query.get("v") else "no-store"
+            return self._send(200, data, "image/png", [("Cache-Control", cache)])
+        if self.data_dir is None:
+            return self._fail(409, "this server has no data folder to keep pictures in")
+        ctype = (request.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype != "image/png":
+            return self._fail(415, "Content-Type must be image/png")
+        raw = request.headers.get("Content-Length")
+        if request.headers.get("Transfer-Encoding") is not None or raw is None:
+            return self._fail(411, "Content-Length is required")
+        raw = raw.strip()
+        if not raw.isascii() or not raw.isdigit():
+            return self._fail(400, "Content-Length is not a number")
+        n = int(raw)
+        if n > doc_thumbs.MAX_BYTES:                             # refused before the body is read
+            return self._fail(413, f"body over {doc_thumbs.MAX_BYTES} bytes")
+        try:
+            data = await asyncio.wait_for(request.content.readexactly(n), BODY_DEADLINE) if n else b""
+        except asyncio.TimeoutError:
+            return self._fail(408, "request body too slow")
+        except asyncio.IncompleteReadError:
+            return self._fail(400, "body shorter than Content-Length")
+        try:
+            stamp = await self._off_loop(doc_thumbs.write, self.data_dir, split_key(doc_id)[0], data)
+        except doc_thumbs.NotAPicture as e:
+            return self._fail(415, str(e))
+        return self._json(200, {"thumbnail": stamp})
 
     async def _create_document(self, body):
         if self.hosted is not None:
@@ -2967,11 +3044,15 @@ class _Server:
 
     async def _edit(self, d, tab, edit, client, base, reply=None):
         """Apply one edit, record who made it, push `changed` (and `tabs` when states moved); the rebuilt ids.
-        `reply` (a dict, optional): for an Assembly's move_to it gets "placements", {instance id: 4x4} of only the
-        instances the move changed (F17), so a drag can be drawn from the edit's answer without fetching the outputs.
-        Hosted (I7.5): submit_edit returns only after the Microversion's transaction has committed, and nothing below
-        (`changed`, the HTTP reply, the socket's `edited`) is sent before that, so an acknowledged edit is durable."""
-        moving = reply is not None and isinstance(edit, dict) and edit.get("op") == "move_to"
+        `reply` (a dict, optional): for an Assembly's move_to (and a move_begin that moves, and move_end, which
+        finishes the last move) it gets "placements", {instance id: 4x4} of only the instances the move changed (F17),
+        so a drag can be drawn from the edit's answer without fetching the outputs; and "travel" when the move carried
+        a typed amount. Hosted (I7.5): submit_edit returns only after the Microversion's transaction has committed,
+        and nothing below (`changed`, the HTTP reply, the socket's `edited`) is sent before that, so an acknowledged
+        edit is durable."""
+        moving = reply is not None and isinstance(edit, dict) and (
+            edit.get("op") in ("move_to", "move_end")
+            or (edit.get("op") == "move_begin" and any(k in edit for k in ("T", "point", "turn", "slide"))))
         me = _PERSON.get()                                       # I2.2: the Microversion's person (hosted only)
         if me is not None and self.hosted is not None and _view_edit(edit):
             return await self._view_edit(d, tab, edit, me, client)
@@ -2989,9 +3070,14 @@ class _Server:
                            else d.session.submit_edit(tab, edit, *extra))
                 d.seq += 1
                 if moving:
-                    after = _placements(d.session.outputs(tab))
-                    reply["placements"] = {k: T for k, T in after.items()
-                                           if k not in before or not _same_placement(before[k], T)}
+                    out = d.session.outputs(tab)
+                    after = _placements(out)
+                    if edit.get("op") != "move_end" and getattr(out, "travel", None) is not None:
+                        reply["travel"] = float(out.travel)  # a typed amount: how much of it the mates allowed
+                    changed = {k: T for k, T in after.items()
+                               if k not in before or not _same_placement(before[k], T)}
+                    if changed or edit.get("op") != "move_end":  # a move_end that had nothing to finish says nothing
+                        reply["placements"] = changed
                 # a circular link leaves `rebuilt` short of the tabs that now report it: read them all
                 return rebuilt, self._tab_view(d, d.tab_ids if d.session.cycle else rebuilt)
             except BaseException:
@@ -4514,7 +4600,7 @@ class _Server:
 
     MAX_SKETCHES = 64                                            # sketch sessions open on this server at once
 
-    _SKETCH_FIELDS = {"sketch.open": {"tab", "feature", "plane"},
+    _SKETCH_FIELDS = {"sketch.open": {"tab", "feature", "plane"}, "sketch.plane": {"plane"},
                       "sketch.add": {"shape", "picks", "construction", "radius", "sweep", "sides", "mode", "width",
                                      "minor", "closed", "constraints"},
                       "sketch.delete": {"ids"}, "sketch.construction": {"ids", "value"},
@@ -4523,11 +4609,12 @@ class _Server:
                       "sketch.fits": {"selection"}, "sketch.dimension": {"picks", "pos", "kind", "value"},
                       "sketch.dimension.set": {"constraint", "value", "pos"}, "sketch.fillet": {"point", "radius"},
                       "sketch.trim": {"entity", "at"},
-                      "sketch.offset": {"entity", "distance", "both"}, "sketch.extend": {"line", "end"},
+                      "sketch.extend": {"line", "end"},
                       "sketch.text": {"at", "text", "size", "font", "bold", "italic", "angle"},
                       "sketch.text.set": {"entity", "text", "size", "font", "bold", "italic", "angle"},
                       "sketch.use_edge": {"pick", "construction", "revision"},
                       "sketch.mirror": {"ids", "line", "preview"},
+                      "sketch.offset": {"entity", "distance", "both", "preview"},
                       "sketch.linear_pattern": {"ids", "line", "at", "count", "spacing", "floor", "preview"},
                       "sketch.circular_pattern": {"ids", "centre", "count", "angle", "preview"},
                       "sketch.drag.begin": {"point", "entity", "at"},
@@ -4569,8 +4656,10 @@ class _Server:
             return await self._sketch_commit(entry, sk, client)
         if kind.startswith("sketch.drag."):
             return await self._sketch_drag(sk, kind, msg, body, ws)
+        if kind == "sketch.plane":
+            return await self._sketch_replane(sk, body)
 
-        got = None
+        got, on, was = None, [None], [None]
         if kind == "sketch.use_edge":                            # the engine answers which entity the edge gives
             d = self.docs.get(sk.key)
             if d is None:
@@ -4586,6 +4675,7 @@ class _Server:
                         raise SketchError("the sketch is being committed")
                     sk._not_dragging()
                     pick, plane = sk.use_edge_pick(body), sk.plane
+                    on[0] = plane
                 if seen is not None and seen != d.revisions.get(sk.tab):
                     raise SketchError("pick: the model has changed since this edge was shown; pick the edge again")
                 return d.session.project_edge(sk.tab, plane, pick)
@@ -4611,15 +4701,16 @@ class _Server:
                     made = sk.fillet(body)
                 elif kind == "sketch.trim":
                     made = sk.trim(body)
-                elif kind in ("sketch.offset", "sketch.extend"):
-                    made = getattr(sk, kind[7:])(body)
+                elif kind == "sketch.extend":
+                    made = sk.extend(body)
                 elif kind == "sketch.text":
                     made = sk.add_text(body)
                 elif kind == "sketch.text.set":
                     made = sk.set_text(body)
                 elif kind == "sketch.use_edge":
-                    made = sk.use_edge(body, got)
-                elif kind in ("sketch.mirror", "sketch.linear_pattern", "sketch.circular_pattern"):
+                    made = sk.use_edge(body, got, on[0])
+                elif kind in ("sketch.mirror", "sketch.linear_pattern", "sketch.circular_pattern",
+                              "sketch.offset"):
                     made = getattr(sk, kind[7:])(body)
                     if body.get("preview"):                      # nothing changed: only this client is answered
                         return {"type": "sketch.previewed", "for": kind, **made}
@@ -4629,15 +4720,71 @@ class _Server:
                     sk.delete(body)
                 elif kind == "sketch.construction":
                     sk.construction(body)
-                elif kind == "sketch.undo":
-                    sk.undo()
                 else:
-                    sk.redo()
+                    was[0] = sk.plane
+                    sk.undo() if kind == "sketch.undo" else sk.redo()
+                    if sk.plane != was[0]:                       # the step undone or redone was a plane change
+                        return None
                 out = {"type": "sketch.changed", **sk.view()}
                 if made is not None:
                     out["made"] = made
                 return out
-        return await self._off_loop(step)
+        out = await self._off_loop(step)
+        if out is not None:
+            return out
+        # undo or redo crossed a sketch.plane: the plane is back with the sketch, and its frame and edges follow
+        d = self.docs.get(sk.key)
+        if d is None:
+            raise SketchError("the sketch's Document is not open")
+        def ask():
+            with sk.lock:
+                on, ref = sk.plane, sk.frame_ref()
+            return d.session.sketch_frame(sk.tab, ref), d.revisions.get(sk.tab), on
+        try:
+            frame, revision, on = await self._in_session(d, ask)
+        except Exception:
+            # no frame for the plane that came back: the undo (or redo) is taken back, so the session, and the client
+            # that gets only the error, stay on the plane whose frame they hold
+            with sk.lock:
+                if sk.plane != was[0] and sk.drag is None and not sk.committing:
+                    try:
+                        sk.redo() if kind == "sketch.undo" else sk.undo()
+                    except SketchError:
+                        pass
+            raise
+        # a frame for a plane the sketch has left again (another socket) is dropped; that change brings its own
+        self._take_frame(sk, frame, revision, plane=on)
+        return {"type": "sketch.state", **await self._off_loop(self._sketch_full, sk)}
+
+    async def _sketch_replane(self, sk, body):
+        """sketch.plane: the open sketch moves to another default plane, as one undo step. The engine gives the new
+        plane's frame first, so nothing changes when it cannot. The plane and its frame are then set together under
+        the session's lock, after a second look at the sketch: another socket of the client may have used an edge
+        while the engine worked."""
+        from .sketch_session import SketchError
+        plane = body.get("plane")
+        if not isinstance(plane, dict) or plane.get("kind") != "std":
+            raise SketchError("plane: sketch.plane takes a default plane, {\"kind\": \"std\", \"name\": Top, Front "
+                              "or Right}")
+        plane = self._plane_ref(plane)
+        d = self.docs.get(sk.key)
+        if d is None:
+            raise SketchError("the sketch's Document is not open")
+
+        def work():
+            with sk.lock:
+                if sk.committing:
+                    raise SketchError("the sketch is being committed")
+                sk.check_replane()
+            return d.session.sketch_frame(sk.tab, plane), d.revisions.get(sk.tab)
+        frame, revision = await self._in_session(d, work)
+
+        def move():
+            if sk.committing:
+                raise SketchError("the sketch is being committed")
+            sk.set_plane(plane)
+        self._take_frame(sk, frame, revision, first=move)
+        return {"type": "sketch.state", **await self._off_loop(self._sketch_full, sk)}
 
     async def _sketch_drag(self, sk, kind, msg, body, ws):
         """sketch.drag.*: begin and end run off the loop under the session's lock. A move is not answered here: it
@@ -4702,15 +4849,24 @@ class _Server:
             return {**sk.view(), "frame": sk.frame, "edges": sk.edges, "revision": sk.frame_revision}
 
     @classmethod
-    def _take_frame(cls, sk, frame, revision):
+    def _take_frame(cls, sk, frame, revision, first=None, plane=None):
         """Give sketch `sk` what the engine's sketch_frame answered at tab revision `revision`: the plane's frame,
-        the model edges a pick names, and the variables an expression may use. All three depend on the model."""
+        the model edges a pick names, and the variables an expression may use. All three depend on the model.
+        `first()` runs under the session's lock just before (sketch.plane sets the plane there, so no reader sees
+        the new plane with the old frame); when it raises, nothing is taken. `plane` is the session's plane when the
+        frame was asked for: if the sketch has moved since (sketch.plane, or an undo across one, while the engine
+        worked), the frame is another plane's and is dropped. Returns whether it was taken."""
         took = {k: [float(x) for x in frame[k]] for k in ("origin", "xdir", "ydir", "normal")}
         edges = cls._json_plain(frame["edges"])
         variables = {k: v for k, v in dict(frame.get("variables") or {}).items()
                      if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool)}
         with sk.lock:
+            if first is not None:
+                first()
+            if plane is not None and plane != sk.plane:
+                return False
             sk.frame, sk.edges, sk.variables, sk.frame_revision = took, edges, variables, revision
+        return True
 
     async def _refresh_sketch_frames(self, d, rebuilt, only=None):
         """FS-78. The tabs `rebuilt` of Document `d` have a new revision: every sketch open on one of them gets the
@@ -4730,11 +4886,17 @@ class _Server:
                 continue
 
             def work(sk=sk):
-                frame = d.session.sketch_frame(sk.tab, sk.feature if sk.feature is not None else sk.plane)
-                return frame, d.revisions.get(sk.tab)
+                # a stored sketch is asked for by its id (its plane as built), unless sketch.plane moved it since
+                with sk.lock:
+                    on, ref = sk.plane, sk.frame_ref()
+                return d.session.sketch_frame(sk.tab, ref), d.revisions.get(sk.tab), on
             try:
-                frame, revision = await self._in_session(d, work)
-                self._take_frame(sk, frame, revision)
+                for _ in range(3):                               # the sketch moved while the engine worked: ask again
+                    frame, revision, on = await self._in_session(d, work)
+                    if self._take_frame(sk, frame, revision, plane=on):
+                        break
+                else:
+                    continue
             except Exception as e:                               # noqa: BLE001  (the edit itself is done and answered)
                 _log(f"sketch frame not refreshed: tab {_clean(str(sk.tab), 64)} sketch "
                      f"{_clean(str(sk.feature or sk.name), 64)}: {type(e).__name__}: {_clean(str(e), 300)}")
@@ -4897,7 +5059,7 @@ class _Server:
                 if fid is not None:
                     stored = await self._in_session(d, lambda: d.session.sketch_feature(sk.tab, fid))
                     with sk.lock:
-                        sk.feature, sk.stored = fid, stored
+                        sk.stored_as(fid, stored)
                 await self._refresh_sketch_frames(d, [sk.tab], only=sk)     # the commit rebuilt what follows it
             except DocumentLocked:
                 raise

@@ -63,7 +63,7 @@ it('the row menu offers Hide for a shown sketch and Show for a hidden one', asyn
   for (const name of ['bracket', 'tree'] as const) {
     cleanup()
     const edits = await open(name)
-    for (const li of document.querySelectorAll<HTMLElement>('li.feature-eyed')) {
+    for (const li of document.querySelectorAll<HTMLElement>('li.feature-eyed[data-row]')) {
       const hidden = li.hasAttribute('data-hidden')
       const id = li.querySelector<HTMLElement>('.panel-row')!.dataset.feature!
       const before = edits().length
@@ -73,6 +73,15 @@ it('the row menu offers Hide for a shown sketch and Show for a hidden one', asyn
       expect(edits()[before]?.body).toEqual({ op: 'set_features_hidden', ids: [id], value: !hidden })
     }
   }
+})
+
+it('an Origin row has no menu: a long press opens none, and its eye is what hides the plane', async () => {
+  await open('bracket')
+  const top = document.querySelector<HTMLElement>('[data-origin="Top"]')!
+  expect(top.getAttribute('aria-haspopup')).toBeNull()
+  longPress(top)
+  expect(screen.queryByRole('menu')).toBeNull()
+  expect(document.querySelector('[data-origin-eye="Top"]')!.getAttribute('aria-label')).toBe('Hide Top plane')
 })
 
 it('a feature without an eye has no Hide or Show in its menu', async () => {

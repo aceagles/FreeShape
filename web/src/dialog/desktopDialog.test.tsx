@@ -55,8 +55,8 @@ const open = (): OpenReply => ({
   feature: 'F2',
   name: 'Extrude 1',
   revision: 1,
-  // not a type with drag arrows: those send their first number back on open (useFeatureDialog)
-  description: { type: 'fillet', fields, custom: [] } as Description,
+  // not a type that previews on open (useFeatureDialog.previewsOnOpen): those send their first number back on open
+  description: { type: 'shell', fields, custom: [] } as Description,
   values: { depth: { value: 40, text: '40' }, end: { value: 'blind' }, draft: { value: false }, name: { value: 'Arm' } },
   fields: { edges: [stored(0), stored(1)] },
   active: null,

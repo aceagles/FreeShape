@@ -167,7 +167,7 @@ describe('the Offset tool', () => {
     expect((r.store.getState().preview as { copies: readonly unknown[] }).copies).toHaveLength(8)
     r.tool.padCommit('2')
     expect(r.sent.filter((m) => m['type'] === 'sketch.offset')).toEqual([{ type: 'sketch.offset', entity: 'e1', distance: 2, both: true }])
-    r.say({ ...openedMessage(box()), type: 'sketch.changed', made: { made: ['n1'], constraint: 'k9' } })
+    r.say({ ...openedMessage(box()), type: 'sketch.changed', made: { entities: ['n1'], constraint: 'k9' } })
     expect(r.tool.getState().pad).toBeNull()
     expect(r.tool.getState().entity).toBeNull()
     expect(r.pads.closed).toBe(1)

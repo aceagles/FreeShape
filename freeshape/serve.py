@@ -118,6 +118,10 @@ Routes (an exact table; no part of a request is ever joined to a file path):
   the Document's existence is not revealed; with view but not the action it is 403. GET /files, /files/<root>, POST
   /files/<root>/rescan and the export-to-root POST answer 404 "not available in hosted mode" (ADR 0020). The
   downloads (GET .../export and GET .../drawing.svg|dxf|pdf) write nothing on the server and are views.
+  Presence (I3.5, hosted only, freeshape/hosted/presence.py): a socket sends {"type": "presence", "document", "tab",
+  "selection": [pick, ...]} (view is enough; 10 a second per client, the latest wins). Every socket of the Workspace
+  gets {"type": "presence", document, workspace, people: [{person, name, colour, clients, tab, selection}]} on
+  join, leave and change. Folder mode answers it as an unknown message.
   Sharing (I2.4, hosted only): GET /documents/<id>/shares (view) -> {"owner": {id, name, email}, "grants": [{kind,
   id, name, email, role}]}; PUT /documents/<id>/shares (the share action: owner or admin) body {"grants": [{"kind":
   "person", "email", "role"} | {"kind": "team", "id", "role"}]} replaces the list (role view|edit; 400 on anything
@@ -1537,6 +1541,8 @@ class _Server:
         self._sockets = {}                                       # live WebSocketResponse -> client id
         self._subs = {}                                          # live WebSocketResponse -> set of Document ids
         self._ws_person = {}                                     # hosted: live WebSocketResponse -> its people.Person (I2.4)
+        from .hosted.presence import Presence
+        self._presence = Presence(self._presence_send, self._spawn)       # hosted: who is in each session (I3.5)
         self._loop = None
         self._stop = None
         self._stop_asked = False
@@ -2617,6 +2623,7 @@ class _Server:
                     await self._off_loop(self.hosted.check, person, "view", doc)
                 except Exception:                                # noqa: BLE001  (a refusal, or the database is down)
                     subs.discard(key)
+                    self._presence.leave(key, ws)
                     await self._push(ws, {"type": "closed", "document": doc, "workspace": split_key(key)[1],
                                           "reason": "access removed"})
                     if key in self.docs:
@@ -4184,6 +4191,8 @@ class _Server:
             self._sockets.pop(ws, None)
             left = self._subs.pop(ws, None) or ()
             self._ws_person.pop(ws, None)
+            for key in left:
+                self._presence.leave(key, ws)
             self.clients.detach(client)
             for doc_id in left:
                 if doc_id in self.docs:
@@ -4211,6 +4220,27 @@ class _Server:
         self._subs[ws].add(d.key)
         self._disarm_idle(d)
         await self._push(ws, await self._hello(client, d))
+        if self.hosted is not None:
+            self._presence.join(d.key, ws, self._ws_person.get(ws), client)
+
+    async def _presence_send(self, key, message):
+        """Presence's send: `message` to the sockets of session `key`, if it is open."""
+        d = self.docs.get(key)
+        if d is not None:
+            await self._broadcast({**message, "document": d.id}, d)
+
+    async def _presence_message(self, ws, msg, doc_id):
+        """A hosted `presence` message (I3.5): the socket's tab and selection. Viewing is enough: it changes no Document."""
+        from .hosted import presence
+        try:
+            if not isinstance(doc_id, str) or doc_id not in self._subs.get(ws, ()) \
+                    or await self._refused(split_key(doc_id)[0], "view") is not None:
+                raise presence.Invalid("the message must name a subscribed Document")
+            tab, selection = presence.parse(msg)
+        except presence.Invalid as e:
+            await self._push(ws, {"type": "error", "for": "presence", "message": str(e)})
+            return
+        self._presence.change(doc_id, ws, tab, selection)
 
     @staticmethod
     async def _push(ws, message):
@@ -4245,6 +4275,7 @@ class _Server:
                 await self._subscribe(ws, client, doc_id)
         elif kind == "unsubscribe":
             self._subs[ws].discard(doc_id)
+            self._presence.leave(doc_id, ws)
             if doc_id in self.docs:
                 self._arm_idle(self.docs[doc_id])
         elif kind == "edit":
@@ -4273,6 +4304,8 @@ class _Server:
             else:
                 await self._push(ws, {"type": "edited", "id": ident, "document": d.id, **self._ws_field(d),
                                       "rebuilt": rebuilt})
+        elif kind == "presence" and self.hosted is not None:
+            await self._presence_message(ws, msg, doc_id)
         elif isinstance(kind, str) and kind.startswith("sketch."):
             await self._sketch_message(ws, client, msg, doc_id)          # I7.3, see "Sketch sessions"
         else:

@@ -90,6 +90,9 @@ def test_a_socket_on_main_hears_nothing_of_an_edit_in_b_and_every_push_names_its
             await on_main.send_json({"type": "edit", "id": 2, "document": doc, "tab": "T1",
                                      "edit": {**EDIT, "value": 14}})
             first = json.loads((await asyncio.wait_for(on_main.receive(), 60)).data)
+            while first["type"] == "presence":                   # I3.5: its own join; it names main and no one in b
+                assert first["workspace"] == "main" and len(first["people"]) == 1
+                first = json.loads((await asyncio.wait_for(on_main.receive(), 60)).data)
             assert first["type"] == "changed" and first["workspace"] == "main"
             assert (await _next(on_main, "edited"))["workspace"] == "main"
             await on_main.send_json({"type": "ping", "t": 1})

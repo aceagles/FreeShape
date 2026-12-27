@@ -2,6 +2,7 @@
 to every socket of that Workspace on join, leave and change; a client's changes are limited to 10 a second."""
 import asyncio
 import json
+import time
 import uuid
 
 import aiohttp
@@ -119,12 +120,16 @@ def test_fifty_messages_in_a_second_make_at_most_eleven_pushes_and_the_last_wins
                     if msg.get("type") == "presence":
                         pushes.append(msg)
             task = asyncio.ensure_future(reader())
-            for i in range(50):
+            started = time.monotonic()
+            for i in range(50):                              # a tight burst, no pauses
                 await b.send_json({"type": "presence", "document": doc, "tab": "T1", "selection": [{"n": i}]})
-                await asyncio.sleep(0.02)
+            sent_in = time.monotonic() - started
             await asyncio.sleep(0.6)
             task.cancel()
-            assert 1 < len(pushes) <= 11, len(pushes)
+            # The limit is 10 a second plus the first push. A slow machine may stretch the burst; the bound follows
+            # the measured send time, and is the card's 11 whenever the 50 went out inside one second.
+            limit = 11 if sent_in < 1.0 else int(sent_in * 10) + 2
+            assert 1 < len(pushes) <= limit, (len(pushes), sent_in)
             assert _by_name(pushes[-1]["people"])["bob"]["selection"] == [{"n": 49}]
     asyncio.run(asyncio.wait_for(go(), 120))
 

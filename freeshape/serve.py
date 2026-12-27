@@ -52,7 +52,8 @@ Routes (an exact table; no part of a request is ever joined to a file path):
                                 lock is held elsewhere; with --hosted the reply also has the person's "role" (I2.5)
     POST /documents/<id>/close  releases the lock, closes the session; reply {"closed": true}. With --hosted and an
                                 X-Client-Id the close ends only that client's stake (its claims, presence, dialogs and
-                                sketch sessions on the Document; an unfinished sketch goes to the autosave) and the
+                                sketch sessions on the Document; its open sketch is committed as its own Microversion
+                                and its draft deleted, I4.4, before the reply) and the
                                 session closes only when no other client is on it (no other subscribed socket, no
                                 other client's open dialog or sketch); otherwise the reply is {"closed": false,
                                 "open_for_others": true} and the session stays open (the idle close ends it when the
@@ -2948,7 +2949,8 @@ class _Server:
 
     async def _leave_document(self, d, client):
         """`_open_lock` held, hosted. End `client`'s stake in session `d`: unsubscribe its sockets (presence leaves
-        with them), release its claims on it, forget its dialogs, keep its unfinished sketch for the autosave (I7.3)."""
+        with them), release its claims on it, forget its dialogs, and commit its own open sketch on `d` as its holder,
+        deleting the draft, as a client expiry does (I4.4); other clients' sketches are left alone."""
         for ws in [ws for ws, c in self._sockets.items() if c == client and d.key in self._subs.get(ws, ())]:
             self._subs[ws].discard(d.key)
             self._presence.leave(d.key, ws)
@@ -2971,7 +2973,7 @@ class _Server:
         sk = data.get("sketch")
         if sk is not None and sk.key == d.key:
             del data["sketch"]
-            await self._keep_expired(sk)
+            await asyncio.wait({self._start_ending(sk, d, True)})     # I4.4: in the model before the close answers
         self._arm_idle(d)
 
     async def _release_document(self, d, discard=False, reason=None):

@@ -241,3 +241,34 @@ def test_drafts_are_keyed_by_the_workspace_id_of_the_session(served):
         ws = conn.execute("SELECT d.workspace FROM sketch_draft d JOIN workspace w ON w.id = d.workspace "
                           "WHERE d.document = %s AND w.name = 'main'", (h.document,)).fetchone()
     assert ws is not None and isinstance(ws[0], uuid.UUID)
+
+
+def test_a_clients_close_commits_its_own_open_sketch_and_leaves_the_others_open(served):
+    h, start = served
+    server, _, _ = start()
+    doc = str(h.document)
+
+    def close_a():
+        status, raw = h.request("POST", f"/documents/{doc}/close", {"X-Client-Id": A_CLIENT}, None)
+        return status, json.loads(raw)
+
+    async def go():
+        async with aiohttp.ClientSession() as s, _ws(s, h, doc, A_CLIENT) as a, _ws(s, h, doc, B_CLIENT, True) as b:
+            await _next(a, "hello")
+            await _next(b, "hello")
+            assert (await _ask(a, doc, "sketch.open", tab="T1", feature="F1"))["type"] == "sketch.opened"
+            line = (await _ask(a, doc, "sketch.add", **LINE))["made"]["entities"][0]
+            assert (await _ask(b, doc, "sketch.open", tab="T1", feature="F4"))["type"] == "sketch.opened"
+            bline = (await _ask(b, doc, "sketch.add", **LINE))["made"]["entities"][0]
+            status, body = await asyncio.get_running_loop().run_in_executor(None, close_a)
+            assert status == 200 and body == {"closed": False, "open_for_others": True}, body
+            person, ops = _last_microversion(h)                  # committed by the time the close answers
+            assert person == h.person and [o["op"] for o in ops] == ["replace_feature"]
+            assert ops[0]["feature"]["id"] == "F1" and line in ops[0]["feature"]["params"]["sketch"]["entities"]
+            assert "F1" not in _drafts(h)
+            assert doc in server.docs                            # B's session and sketch are untouched
+            state = await _ask(b, doc, "sketch.state")
+            assert state["type"] == "sketch.state" and state["feature"] == "F4"
+            assert bline in state["sketch"]["entities"]
+            assert (await _ask(b, doc, "sketch.commit"))["type"] == "sketch.committed"
+    asyncio.run(asyncio.wait_for(go(), 180))

@@ -115,7 +115,7 @@ def test_a_refusal_lets_the_requester_take_and_so_does_20_seconds_of_silence(ser
             assert taken["type"] == "claim.granted" and taken["how"] == "taken"
             assert server.claims.held[(doc, "main", "T1", "F1")].client == B_CLIENT
 
-            assert (await _ask(a, doc, "sketch.cancel"))["type"] == "sketch.cancelled"
+            # the take closed A's sketch (I4.4), so A may open another at once
             assert (await _ask(a, doc, "sketch.open", tab="T1", feature="F4"))["type"] == "sketch.opened"
             assert (await _ask(b, doc, "claim.request", tab="T1", feature="F4"))["type"] == "claim.asked"
             clock.advance(19)
@@ -160,7 +160,7 @@ def test_after_a_take_of_a_dialog_the_former_holder_is_told_and_its_unaccepted_d
     asyncio.run(asyncio.wait_for(go(), 180))
 
 
-def test_a_taken_sketch_says_it_was_not_discarded_and_its_holder_can_no_longer_commit(served):
+def test_a_taken_sketch_says_it_was_not_discarded_and_its_holders_session_is_closed(served):
     h, server, clock, doc = served
 
     async def go():
@@ -173,10 +173,10 @@ def test_a_taken_sketch_says_it_was_not_discarded_and_its_holder_can_no_longer_c
             assert (await _ask(b, doc, "claim.take", tab="T1", feature="F1"))["type"] == "claim.granted"
             lost = await _next(a, "claim.lost")
             assert lost["discarded"] is False and lost["reason"] == "taken"
-            refused = await _ask(a, doc, "sketch.commit")
-            assert refused["type"] == "error" and "no longer hold" in refused["message"]
-            assert (await _ask(a, doc, "sketch.state"))["type"] == "sketch.state"
-            assert (await _ask(a, doc, "sketch.cancel"))["type"] == "sketch.cancelled"
+            assert lost["committed"] is False                    # I4.4: unchanged, so no Microversion was made
+            for kind in ("sketch.commit", "sketch.state", "sketch.cancel"):     # I4.4: its session was closed
+                refused = await _ask(a, doc, kind)
+                assert refused["type"] == "error" and "no sketch is open" in refused["message"], (kind, refused)
             assert server.claims.held[(doc, "main", "T1", "F1")].client == B_CLIENT      # A's cancel took nothing
     asyncio.run(asyncio.wait_for(go(), 180))
 

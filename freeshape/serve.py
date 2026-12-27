@@ -164,10 +164,15 @@ Routes (an exact table; no part of a request is ever joined to a file path):
   succeeds (answered "claim.granted" with "how": "taken") after a refusal or 20 s after the request with no answer,
   and before that is an error with "for": "claim.take" naming the seconds left. The former holder of a granted or
   taken claim gets {"type": "claim.lost", document, workspace, tab, feature, by: {person, name}, reason: "granted" |
-  "taken", discarded}: its open dialog on the feature is discarded unaccepted (discarded: true; its next update or
-  accept is a 404), its open sketch is not (discarded: false; I4.4 commits it, `_claim_handed_sketch`). A holder that
-  lost or lapsed its claim has its dialog update/accept and every sketch message but sketch.cancel and sketch.state
-  refused. The new holder's next open of the feature succeeds; unopened, the claim lapses after 30 s.
+  "taken", discarded, committed}: its open dialog on the feature is discarded unaccepted (discarded: true; its next
+  update or accept is a 404). Its open sketch is not discarded (discarded: false): it is closed at once and committed
+  into its tab as one Microversion by the former holder (I4.4, see "Sketch drafts"), and claim.lost is sent once that
+  is done, committed: true when a Microversion was made (false for a dialog, a sketch that showed what its feature
+  already held, or a failed commit, whose draft is kept). The former holder's later sketch messages find no sketch
+  open. The take's claim.granted answer, and the requester's claim.granted after a grant, come after that commit, and
+  the new holder's open of the feature waits for it. A holder whose claim lapsed has its dialog update/accept
+  refused (its sketch was committed and closed). The new holder's next open of the feature succeeds; unopened, the
+  claim lapses after 30 s.
   Sharing (I2.4, hosted only): GET /documents/<id>/shares (view) -> {"owner": {id, name, email}, "grants": [{kind,
   id, name, email, role}]}; PUT /documents/<id>/shares (the share action: owner or admin) body {"grants": [{"kind":
   "person", "email", "role"} | {"kind": "team", "id", "role"}]} replaces the list (role view|edit; 400 on anything
@@ -551,7 +556,9 @@ Each refusal is one line in the server log, "sketch refused: tab <tab> sketch <f
                   frame    {"origin", "xdir", "ydir", "normal"} and edges [{"pick", "points", "heights", "height"}]: the engine's
                            sketch_frame (contract.Engine.sketch_frame, I7.1);
                   revision the tab's revision the frame and the edges were read at; name "Sketch <n>" for a new
-                           sketch.
+                           sketch;
+                  restored hosted only, and only when a draft was put into the session (I4.4, "Sketch drafts"):
+                           {"by": {person, name}: who drew the draft, "updated": ISO 8601 UTC of its last write}.
   sketch.frame  a push, never asked for (FS-78): {"type": "sketch.frame", "document", "tab", "feature", "frame", "edges",
                 "revision"}, sent to the sockets of the client whose sketch is open on `tab` after every rebuild of
                 that tab (an edit by any client, undo, redo, recover, a save that commits the open sketch). `frame`,
@@ -729,7 +736,21 @@ When the client's registry entry expires, or the Document closes or the server s
 written into the Document's autosave (I2.6) before the session is dropped: the tab's autosaved data holds the sketch
 feature (an existing one with the session's params, a new one added at the rollback bar), the open session is not
 changed, and recover brings it back as an unsaved edit. It stays in every later autosave of that Document while it is
-open on this server.
+open on this server. Under --hosted none of that happens (there is no autosave): drafts hold unfinished sketches.
+Sketch drafts (I4.4, hosted only, freeshape/hosted/drafts.py). An open sketch's state ({"name", "plane", "sketch"}, as
+sketch.state shows them) is written to the sketch_draft table, keyed (Document, Workspace, tab, feature): 1 s after
+each burst of changes, and at least every 5 s while changes keep coming (`draft_burst`, `draft_interval`). A new
+sketch's key is "new:<hash of its plane reference>:<client id>". sketch.commit and sketch.cancel delete the draft;
+save commits no sketch (I1.7). When the claim ends without the holder's commit or cancel (taken over or granted, the
+30 s lapse after its last socket closed, its client's expiry) the sketch is committed into its tab as one Microversion
+by its holder (the person who opened it: replace_feature, or add_feature for a new sketch, the path sketch.commit
+takes) and its draft is deleted; a sketch that shows what its feature holds makes no Microversion. A POST close or an
+idle close commits the Document's open sketches the same way; a lost lease or a deleted Document does not, and keeps
+their drafts. A commit that fails is logged and the draft kept. After a restart the drafts are still there: the next
+sketch.open of that feature by anyone with edit (for a new sketch: the next new sketch on the same plane reference,
+on the same tab; it takes the newest such draft over) puts the draft into the session as one undo step (undo goes
+back to the sketch as stored) and answers with "restored". A draft that cannot be put in is logged and the sketch
+opens as stored.
 
 Export roots (I11.13). `--export-root NAME=PATH` (repeatable; NAME as a file root's, and different from every file root's)
 names a writable folder an export can be saved into, for a program on the same machine that reads it (Bambu Studio);
@@ -1286,6 +1307,8 @@ class _HostedBackend:
         from .hosted.lease import Lease
         self.host_id = host_id or socket.gethostname()           # I7.1: names this host in the placement lease
         self.lease = Lease(self._connect, self.host_id, clock)
+        from .hosted.drafts import Drafts
+        self.drafts = Drafts(self._connect)                      # I4.4: open sketches' drafts
 
     def person(self, identity):
         """The people.Person of a request's identity: a row made on first sight, its name kept current (I2.2)."""
@@ -1616,6 +1639,11 @@ class _Server:
         if hosted is not None:
             from .hosted.claims import ClaimRegistry
             self.claims = ClaimRegistry(self._claim_released, deliver=self._watch_deliver)
+        self._ending = {}                                        # hosted: claim key -> the task committing its sketch (I4.4)
+        self.draft_interval = self.draft_burst = None            # hosted: the draft timer (I4.4); tests may shorten it
+        if hosted is not None:
+            from .hosted import drafts as _drafts
+            self.draft_interval, self.draft_burst = _drafts.INTERVAL, _drafts.BURST
         self._loop = None
         self._stop = None
         self._stop_asked = False
@@ -2959,7 +2987,9 @@ class _Server:
         self.drop_dialogs(d.key)
         if self.claims is not None:
             self.claims.release_session(d.id, d.workspace)       # I4.1
-        await self._keep_sketches(d)                             # I7.3: unfinished sketches go to the autosave
+            await self._end_sketches(d, reason)                  # I4.4: hosted, committed (or kept as drafts)
+        else:
+            await self._keep_sketches(d)                         # I7.3: unfinished sketches go to the autosave
         self._closing.add(d.key)
         message = {"type": "closed", "document": d.id}
         if reason is not None:
@@ -4185,6 +4215,7 @@ class _Server:
             self.claims.watch(e.claim.key, client)               # I4.2
             return self._json(409, {**e.message(), "error": str(e)})
         try:
+            await self._after_ending(claim)                      # I4.4: a sketch of the feature still being committed
             dialog, view, revision = await self._in_session(d, work)
         except BaseException:
             self._unclaim(claim, client)
@@ -4569,11 +4600,18 @@ class _Server:
             self.claims.release(key, client)
 
     def _claim_released(self, claim, reason):
-        """The registry's on_release. A lapsed or expired claim is logged; the holder's open sketch or dialog is
-        left as it is (I4.4 commits it here). A granted or taken claim (I4.3) discards the former holder's dialog
-        and tells it `claim.lost`."""
+        """The registry's on_release. A lapsed or expired claim is logged; a lapsed holder's open sketch is
+        committed as its holder (I4.4; an expired client's sketch is committed by `_sketch_expiry`, which takes it
+        before the claim ends). A granted or taken claim (I4.3) discards the former holder's dialog, commits its
+        sketch and tells it `claim.lost`."""
         if reason in ("granted", "taken"):
             self._claim_handed(claim, reason)
+        if reason == "lapsed":
+            entry = self.clients.get(claim.client)
+            sk = entry.data.get("sketch") if entry is not None else None
+            if sk is not None and getattr(sk, "claim", None) == claim.key:
+                del entry.data["sketch"]
+                self._start_ending(sk, self.docs.get(sk.key), True)
         if reason in ("lapsed", "expired"):
             _log(f"claim {reason}: tab {_clean(str(claim.key[2]), 64)} feature {_clean(str(claim.key[3]), 64)} "
                  f"client {_clean(claim.client, 16)}")
@@ -4590,17 +4628,170 @@ class _Server:
                 discarded = True
         entry = self.clients.get(former.client)
         sk = entry.data.get("sketch") if entry is not None else None
+        ending = None
         if sk is not None and getattr(sk, "claim", None) == former.key:
-            self._claim_handed_sketch(former, sk, reason)
+            ending = self._claim_handed_sketch(former, sk, reason)
         now = self.claims.held.get(former.key)
         document, workspace, tab, feature = former.key
-        self._spawn(self._claim_send(former.client, document, workspace, {
-            "type": "claim.lost", "document": document, "workspace": workspace, "tab": tab, "feature": feature,
-            "by": now.holder() if now is not None else None, "reason": reason, "discarded": discarded}))
+        message = {"type": "claim.lost", "document": document, "workspace": workspace, "tab": tab, "feature": feature,
+                   "by": now.holder() if now is not None else None, "reason": reason, "discarded": discarded,
+                   "committed": False}
+
+        async def tell():
+            if ending is not None:                               # I4.4: told once its sketch is in the model
+                await asyncio.wait({ending})
+                message["committed"] = bool(not ending.cancelled() and ending.exception() is None
+                                            and ending.result())
+            await self._claim_send(former.client, document, workspace, message)
+        self._spawn(tell())
 
     def _claim_handed_sketch(self, former, sk, reason):
-        """Hook for I4.4: the open sketch `sk` of `former`, whose claim was granted or taken (`reason`), is to be
-        committed. Until then it stays open and uncommitted; its later messages are refused (see `_sketch_do`)."""
+        """I4.4: the open sketch `sk` of `former`, whose claim was granted or taken (`reason`), is closed at once
+        (the former holder's later sketch messages find no sketch open) and committed as its holder; the task doing
+        that, whose result says whether it committed. The new holder's open waits for it (`_after_ending`)."""
+        entry = self.clients.get(former.client)
+        if entry is not None and entry.data.get("sketch") is sk:
+            del entry.data["sketch"]
+        return self._start_ending(sk, self.docs.get(sk.key), True)
+
+    # ------------------------------------------------------------------ sketch drafts (I4.4, hosted/drafts.py)
+    def _drafts(self):
+        """The hosted backend's Drafts, or None (folder mode, or a backend without them)."""
+        return getattr(self.hosted, "drafts", None) if self.hosted is not None else None
+
+    def _draft_start(self, sk, key, written):
+        """Hosted: give the just opened sketch `sk` its draft key and timer. `written`: the change count the stored
+        row already shows."""
+        from .hosted.drafts import DraftTimer
+        sk.draft_key, sk.draft_written, sk.draft_seen, sk.draft_closed = key, written, written, False
+        sk.draft_lock = asyncio.Lock()
+        sk.draft_timer = DraftTimer(lambda: self._spawn(self._draft_write(sk)), self.draft_interval, self.draft_burst)
+
+    def _draft_touch(self, sk):
+        """After a sketch message: when the sketch changed since the last look, the draft timer runs on."""
+        timer = getattr(sk, "draft_timer", None) if sk is not None else None
+        if timer is not None and not sk.draft_closed and sk.changes != sk.draft_seen:
+            sk.draft_seen = sk.changes
+            timer.touch()
+
+    async def _draft_write(self, sk):
+        """Write `sk`'s draft when it changed since the last write. Writes of one sketch go one at a time, and none
+        after the draft is dropped. Trouble is logged: the draft is a safety net, the session goes on."""
+        drafts = self._drafts()
+        if drafts is None or getattr(sk, "draft_key", None) is None:
+            return
+        async with sk.draft_lock:
+            if sk.draft_closed:
+                return
+            with sk.lock:
+                n, data = sk.changes, sk.draft()
+            if n == sk.draft_written:
+                return
+            document, workspace = split_key(sk.key)
+            person = getattr(sk, "person", None)
+            try:
+                await self._off_loop(drafts.write, document, workspace, sk.tab, sk.draft_key,
+                                     None if person is None else person.id, data)
+            except Exception as e:                               # noqa: BLE001
+                _log(f"sketch draft not written: tab {_clean(str(sk.tab), 64)} sketch "
+                     f"{_clean(str(sk.feature or sk.name), 64)}: {type(e).__name__}: {_clean(str(e), 200)}")
+                return
+            sk.draft_written = n
+
+    async def _draft_drop(self, sk):
+        """The sketch was committed or cancelled: delete its draft; no write follows."""
+        drafts = self._drafts()
+        if drafts is None or getattr(sk, "draft_key", None) is None:
+            return
+        sk.draft_timer.cancel()
+        async with sk.draft_lock:
+            sk.draft_closed = True
+            document, workspace = split_key(sk.key)
+            try:
+                await self._off_loop(drafts.delete, document, workspace, sk.tab, sk.draft_key)
+            except Exception as e:                               # noqa: BLE001
+                _log(f"sketch draft not deleted: tab {_clean(str(sk.tab), 64)}: {type(e).__name__}: "
+                     f"{_clean(str(e), 200)}")
+
+    @staticmethod
+    def _sketch_differs(sk, feature):
+        """Would committing `feature` (`_kept_of(sk)`) change the model? A new sketch with nothing drawn would not."""
+        if sk.stored is None:
+            return bool((feature["params"].get("sketch") or {}).get("entities"))
+        return json.dumps(feature, sort_keys=True) != json.dumps(sk.stored, sort_keys=True)
+
+    def _start_ending(self, sk, d, commit):
+        """Hosted: the open sketch `sk`, already out of its client's entry, ends without its holder's commit or
+        cancel. Starts `_sketch_ended` as a task, recorded under the sketch's claim key until it is done, so the
+        next open of the feature waits for it; returns the task."""
+        timer = getattr(sk, "draft_timer", None)
+        if timer is not None:
+            timer.cancel()
+        task = asyncio.get_running_loop().create_task(self._sketch_ended(sk, d, commit))
+        self._bg.add(task)
+        task.add_done_callback(self._bg.discard)
+        key = getattr(sk, "claim", None)
+        if key is not None:
+            self._ending[key] = task
+
+            def done(t, key=key):
+                if self._ending.get(key) is t:
+                    del self._ending[key]
+            task.add_done_callback(done)
+        return task
+
+    async def _after_ending(self, key):
+        """Wait until the sketch of claim `key` that is being committed (`_start_ending`), if any, is in the model."""
+        task = self._ending.get(key) if key is not None else None
+        if task is not None:
+            await asyncio.wait({task})
+
+    async def _sketch_ended(self, sk, d, commit):
+        """Hosted (I4.4): open sketch `sk` of open session `d` (None: gone) ended without its holder's sketch.commit
+        or cancel: taken over, granted away, lapsed, its client expired, or its Document closed. With `commit`, a
+        sketch that differs from its feature is written into its tab as one Microversion by its holder (the person
+        and client that opened it), the path sketch.commit takes, and its draft is deleted; returns True when it
+        committed. Without `commit`, when `d` is gone, or when the commit fails, the draft is written once more and
+        kept, for the next sketch.open to restore."""
+        if d is None or not commit:
+            await self._draft_write(sk)
+            return False
+        with sk.lock:
+            if sk.committing:
+                return False                                     # its own sketch.commit is on its way and drops the draft
+            sk.committing = True
+        token = _PERSON.set(getattr(sk, "person", None))         # the Microversion is the holder's, not the taker's
+        try:
+            feature = self._kept_of(sk)["feature"]
+            committed = self._sketch_differs(sk, feature)
+            if committed:
+                await self._commit_feature(d, sk, feature, getattr(sk, "holder", None))
+        except Exception as e:                                   # noqa: BLE001
+            _log(f"sketch not committed at its claim's end: tab {_clean(str(sk.tab), 64)} sketch "
+                 f"{_clean(str(sk.feature or sk.name), 64)}: {type(e).__name__}: {_clean(str(e), 300)}")
+            sk.committing = False
+            await self._draft_write(sk)
+            return False
+        finally:
+            _PERSON.reset(token)
+        sk.committing = False
+        await self._draft_drop(sk)
+        return committed
+
+    async def _end_sketches(self, d, reason):
+        """Hosted: session `d` is closing (`reason`, see `_release_document`). Its open sketches are committed as
+        their holders when the close is a POST close or idle; on a lost lease or a deleted Document they are not
+        (another host may hold the Document, or nobody will) and their drafts are kept."""
+        commit = reason in (None, "idle")
+        tasks = []
+        for client in self.clients.ids():
+            data = self.clients.get(client).data
+            sk = data.get("sketch")
+            if sk is not None and sk.key == d.key:
+                del data["sketch"]
+                tasks.append(self._start_ending(sk, d, commit))
+        if tasks:
+            await asyncio.wait(tasks)
 
     async def _claim_send(self, client, document, workspace, message):
         """`message` to every socket of `client` subscribed to the session (document, workspace)."""
@@ -4647,6 +4838,7 @@ class _Server:
                 r = self.claims.answer(key, client, grant)
                 c = self.claims.held[key]
                 fields = {"document": document, "workspace": workspace, "tab": tab, "feature": fid}
+                await self._after_ending(key)                    # I4.4: the granted sketch is committed first
                 if grant:
                     self._spawn(self._claim_send(r.client, document, workspace,
                                                  {**c.message(), "type": "claim.granted", "how": "granted"}))
@@ -4656,6 +4848,7 @@ class _Server:
             else:
                 self.claims.take(key, client)
                 reply = {**self.claims.held[key].message(), "type": "claim.granted", "how": "taken"}
+                await self._after_ending(key)                    # I4.4: the taken sketch is committed first
         except (ValueError, ClaimError) as e:
             await self._push(ws, {"type": "error", "id": ident, "for": kind, "message": str(e)})
             return
@@ -4760,7 +4953,10 @@ class _Server:
                 self._spawn(self._close_relations([(doc, tab, did) for did, (doc, tab) in rels.items()]))
             sk = (entry.data or {}).pop("sketch", None)
             if sk is not None:
-                self._spawn(self._keep_expired(sk))
+                if self.claims is not None:                      # hosted (I4.4): committed as its holder
+                    self._start_ending(sk, self.docs.get(sk.key), True)
+                else:
+                    self._spawn(self._keep_expired(sk))
             if self.claims is not None:
                 self.claims.release_client(entry.client)         # I4.1: its sketch's and dialogs' claims
             if then is not None:
@@ -4843,6 +5039,7 @@ class _Server:
                 await self._push(ws, {**out, "id": ident})
                 if out.get("type") == "sketch.changed":
                     self._watch_sketch(self._open_sketch(client), "sketch.changed", out)
+        self._draft_touch(self._open_sketch(client))             # I4.4: hosted, the draft follows the sketch
 
     def _log_refused(self, client, kind, error):
         """One log line for a sketch message that was refused: the tab, the sketch (its feature id, or its name
@@ -4910,6 +5107,7 @@ class _Server:
             if entry.data.get("sketch") is sk:
                 del entry.data["sketch"]
                 self._unclaim(getattr(sk, "claim", None), client)
+                await self._draft_drop(sk)                       # I4.4: a cancelled sketch keeps no draft
             return {"type": "sketch.cancelled", "document": sk.document, "tab": sk.tab, "feature": sk.feature}
         if kind == "sketch.commit":
             if sk.drag is not None:
@@ -5232,7 +5430,9 @@ class _Server:
         if plane is not None:
             plane = self._plane_ref(plane)
 
-        def work():
+        draft, restored = None, [False]
+
+        def make(use_draft):
             if fid is not None:
                 stored = d.session.sketch_feature(tab, fid)
                 frame = d.session.sketch_frame(tab, fid)
@@ -5246,20 +5446,57 @@ class _Server:
                 while f"Sketch {n}" in names:
                     n += 1
                 sk = SketchSession(d.id, tab, None, plane, None, name=f"Sketch {n}")
+            if use_draft:                                        # I4.4: the draft goes in as one undo step
+                restored[0] = sk.restore_draft(draft.data)
+                if sk.replaned:                                  # the draft lies on another plane: ask for its frame
+                    frame = d.session.sketch_frame(tab, sk.frame_ref())
+            return sk, frame
+
+        def work():
+            sk = None
+            if draft is not None:
+                try:
+                    sk, frame = make(True)
+                except Exception as e:                           # noqa: BLE001  (opened as stored; the draft stays)
+                    _log(f"sketch draft not restored: tab {_clean(str(tab), 64)}: {type(e).__name__}: "
+                         f"{_clean(str(e), 200)}")
+                    restored[0], sk = False, None
+            if sk is None:
+                sk, frame = make(False)
             sk.key = d.key                                       # I1.10: its session's key (Document and Workspace)
             self._take_frame(sk, frame, d.revisions.get(tab))
             return sk, d.revisions.get(tab)
         claim = self._claim(d, tab, fid, person, entry.client) if fid is not None else None   # I4.1
+        drafts = self._drafts()
         try:
+            if drafts is not None:                               # I4.4: a draft left by a restart or a close
+                await self._after_ending(claim)                  # a former holder's commit lands first
+                document, workspace = split_key(d.key)
+                draft = await self._off_loop(drafts.read, document, workspace, tab, fid) if fid is not None else \
+                    await self._off_loop(drafts.read_new, document, workspace, tab, plane)
             sk, _ = await self._in_session(d, work)
             if entry.data.get("sketch") is not None:             # another socket of this client opened one meanwhile
                 raise SketchError("a sketch is already open for this client; commit or cancel it first")
         except BaseException:
             self._unclaim(claim, entry.client)
             raise
-        sk.claim, sk.holder = claim, entry.client
+        sk.claim, sk.holder, sk.person = claim, entry.client, person
+        if drafts is not None:
+            from .hosted.drafts import new_key
+            key = fid if fid is not None else new_key(plane, entry.client)
+            self._draft_start(sk, key, sk.changes)
         entry.data["sketch"] = sk
-        return {"type": "sketch.opened", **await self._off_loop(self._sketch_full, sk)}
+        out = {"type": "sketch.opened", **await self._off_loop(self._sketch_full, sk)}
+        if drafts is not None:
+            if restored[0]:
+                out["restored"] = draft.restored()
+                if draft.key != key:                             # another client's new-sketch draft: this one's now
+                    try:
+                        await self._off_loop(drafts.move, document, workspace, tab, draft.key, key)
+                    except Exception as e:                       # noqa: BLE001
+                        _log(f"sketch draft not taken over: {type(e).__name__}: {_clean(str(e), 200)}")
+                        sk.draft_written = -1                    # written under this key at the next change
+        return out
 
     async def _sketch_commit(self, entry, sk, client):
         from .sketch_session import SketchError
@@ -5277,6 +5514,7 @@ class _Server:
         if entry.data.get("sketch") is sk:
             del entry.data["sketch"]
             self._unclaim(getattr(sk, "claim", None), client)
+        await self._draft_drop(sk)                               # I4.4: the draft is in the model now
         return {"type": "sketch.committed", "document": d.id, "tab": sk.tab, "feature": fid, "rebuilt": rebuilt,
                 "revision": d.revisions.get(sk.tab)}
 

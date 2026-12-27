@@ -206,6 +206,7 @@ class SketchSession:
         self.drag_pending = None               # serve.py: the one move waiting for the solver (latest wins)
         self.drag_worker = None                # serve.py: the task that solves the waiting moves
         self.drag_solves = 0                   # moves solved so far (tests count them)
+        self.changes = 0                       # steps, undos and redos so far (hosted drafts write when it moves, I4.4)
         work = self.sk.copy()                  # the stored sketch is shown as stored; its status from a solved copy
         work.solve()
         self._status = status_of(work)
@@ -263,6 +264,7 @@ class SketchSession:
         return snap
 
     def _push_undo(self, snap):
+        self.changes += 1
         self.undo_stack.append(snap)
         if len(self.undo_stack) > MAX_UNDO:
             self.undo_stack.pop(0)
@@ -1189,6 +1191,7 @@ class SketchSession:
             raise SketchError("nothing to undo")
         self.redo_stack.append(self._snap())
         self._restore(self.undo_stack.pop())
+        self.changes += 1
 
     def redo(self):
         self._not_dragging()
@@ -1196,6 +1199,33 @@ class SketchSession:
             raise SketchError("nothing to redo")
         self.undo_stack.append(self._snap())
         self._restore(self.redo_stack.pop())
+        self.changes += 1
+
+    def draft(self):
+        """What a hosted draft keeps of the session (I4.4): {"name", "plane", "sketch"}, as sketch.state shows them."""
+        return {"name": self.name, "plane": copy.deepcopy(self.plane), "sketch": self.sk.to_dict()}
+
+    def restore_draft(self, data):
+        """Put a hosted draft (`draft()`'s dict) into the session as ONE undo step, so undo goes back to the sketch as
+        it was opened. Its plane comes with it (the caller asks for that plane's frame when it moved). A draft
+        that shows what the session already shows adds no step. SketchError for a draft that is not a sketch."""
+        self._not_dragging()
+        if not isinstance(data, dict) or not isinstance(data.get("sketch"), dict):
+            raise SketchError("the draft holds no sketch")
+        plane = data.get("plane", self.plane)
+        if data["sketch"] == self.sk.to_dict() and plane == self.plane:
+            return False
+        try:
+            restored = Sketch.from_dict(data["sketch"])
+        except (ValueError, KeyError, IndexError, TypeError) as e:
+            raise SketchError(f"the draft holds no sketch ({type(e).__name__})") from None
+        self._check_size(restored)
+        self._push_undo(self._snap())
+        self.sk, self.plane = restored, copy.deepcopy(plane)
+        work = self.sk.copy()
+        work.solve()
+        self._status = status_of(work)
+        return True
 
     def _restore(self, d):
         self.sk = Sketch.from_dict(d)          # exactly the state the step started from

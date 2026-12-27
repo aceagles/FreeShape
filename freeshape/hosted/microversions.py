@@ -50,10 +50,12 @@ class HostedSession(DocumentSession):
         ids."""
         return self.submit_edits(tab, [edit], person)
 
-    def submit_edits(self, tab, edits, person=None):
+    def submit_edits(self, tab, edits, person=None, *, prefix=None, summary=None):
         """Apply every edit of `edits` to `tab`, in order, and record one Microversion whose ops are all of them.
         Returns the rebuilt tab ids (`tab` first, then the consumers, each once). Raises SessionError when any edit
-        is refused; then no edit of the batch stays applied and nothing is committed."""
+        is refused; then no edit of the batch stays applied and nothing is committed. `prefix` (ops the engine never
+        sees, such as undo.py's {"op": "undo", "of": id}) goes before the edits in `ops`; `summary` replaces the
+        summary made from the edits."""
         edits = list(edits)
         if not edits:
             raise SessionError("submit_edits needs at least one edit")
@@ -67,13 +69,23 @@ class HostedSession(DocumentSession):
             self._roll_back(rebuilt or [tab])
             raise
         try:
-            self._commit(tab, edits, rebuilt, self.person if person is None else person)
+            self._commit(tab, edits, rebuilt, self.person if person is None else person, prefix, summary)
         except BaseException:
             self._roll_back(rebuilt)
             raise
         return rebuilt
 
-    def _commit(self, tab, edits, rebuilt, person):
+    def commit_marker(self, ops, person, summary):
+        """One Microversion whose `ops` change no tab (undo.py marks an edit with no inverse undone this way); its
+        inverse is []. Returns its id."""
+        self._need_alive()
+        return self.store.commit(list(ops), person, summary, OP_FORMAT_VERSION, [])
+
+    def tab_kind(self, tab):
+        """The kind of tab `tab` ("studio", "assembly", ...), or None for a tab the session does not have."""
+        return next((e["kind"] for e in self._entries if e["id"] == tab), None)
+
+    def _commit(self, tab, edits, rebuilt, person, prefix=None, summary=None):
         changed = {}
         for tid in rebuilt:
             if tid in self._failed:
@@ -86,8 +98,9 @@ class HostedSession(DocumentSession):
         for tid, data in changed.items():
             self.store.write_tab(tid, data)
         named = changed.get(tab) or head
-        summary = "; ".join(self._summary(tab, e, named) for e in edits)
-        self.store.commit(list(edits), person, summary, OP_FORMAT_VERSION, inverse)
+        if summary is None:
+            summary = "; ".join(self._summary(tab, e, named) for e in edits)
+        self.store.commit(list(prefix or []) + list(edits), person, summary, OP_FORMAT_VERSION, inverse)
         for tid in rebuilt:
             self._edited[tid] = 0
         for tid, data in changed.items():

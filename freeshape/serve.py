@@ -111,7 +111,11 @@ Routes (an exact table; no part of a request is ever joined to a file path):
   database; another host holding it answers the open 409 {"error", "holder": <that host's --host-id>}. The host renews
   the lease every 10 s (it lasts 30 s) and deletes it on close; a renewal that finds it gone closes the session and
   sends `closed` with reason "lease lost".
-  Under --hosted (I2.3, freeshape/hosted/access.py) every route with a Document id, and every socket subscribe, edit
+  Under --hosted (I5.4, freeshape/hosted/undo.py) the edit {"op": "undo"} or {"op": "redo"}, on any tab, reverts or
+  re-makes the person's own last edit in the Workspace, not the shared snapshot undo: one Microversion by them, a
+  `changed` push to all, and {"type": "undone", "of", "microversion", "summary", "applied", "skipped": [{tab,
+  feature, key, reason, by}]} in the reply and pushed to that person's sockets. Nothing to undo is a 400.
+  Under --hosted (I2.3,freeshape/hosted/access.py) every route with a Document id, and every socket subscribe, edit
   and sketch.* message, runs access.check first: an action (`_DOC_ACTIONS`: view, edit or delete) against the
   person's role. The owner and admins (the config's `admins`) may do everything, an edit grant gives view and edit, a
   view grant gives view. Without view the answer is 404 (a socket gets the error of a Document that is not open), so
@@ -2961,6 +2965,8 @@ class _Server:
         me = _PERSON.get()                                       # I2.2: the Microversion's person (hosted only)
         if me is not None and self.hosted is not None and _view_edit(edit):
             return await self._view_edit(d, tab, edit, me, client)
+        if me is not None and self.hosted is not None and isinstance(edit, dict) and edit.get("op") in ("undo", "redo"):
+            return await self._hosted_undo(d, edit["op"], me, client, base, reply)
 
         def work():
             d.check_writable()
@@ -2998,6 +3004,42 @@ class _Server:
             entry.last_edit = {"document": d.id, "tab": tab, "base": base, "revision": revisions.get(tab)}
         await self._announce(d, {"type": "changed", "document": d.id, "client": client, "base": base,
                                  "rebuilt": rebuilt, "revisions": revisions, "saved": []}, tabs)
+        return rebuilt
+
+    async def _hosted_undo(self, d, verb, me, client, base, reply):
+        """Hosted (I5.4, freeshape/hosted/undo.py): {"op": "undo" | "redo"} reverts or re-makes the person's own last
+        edit in the Workspace (whichever tab it was on) as a new Microversion by them. Everyone hears `changed`; the
+        person's own sockets hear {"type": "undone", applied, skipped, ...}, which is also put in `reply`. Nothing to
+        undo is a 400 naming the person."""
+        from .hosted import undo as U
+
+        def work():
+            d.check_writable()
+            try:
+                out = (U.undo if verb == "undo" else U.redo)(d.session, me.id)
+                d.seq += 1
+                return out, self._tab_view(d, d.tab_ids if d.session.cycle else out["rebuilt"])
+            except BaseException:
+                self._republish(d)
+                raise
+        try:
+            out, tabs = await self._in_session(d, work)
+        except DocumentLocked:
+            if d.lost:
+                await self._lost(d)
+            raise
+        rebuilt = out.pop("rebuilt")
+        self._arm_burst(d)
+        revisions = {t["id"]: t["revision"] for t in tabs if t["id"] in rebuilt}
+        await self._announce(d, {"type": "changed", "document": d.id, "client": client, "base": base,
+                                 "rebuilt": rebuilt, "revisions": revisions, "saved": []}, tabs)
+        msg = {**out, "document": d.id, "client": client, **self._ws_field(d)}
+        text = json.dumps(msg)
+        mine = [ws for ws in self._sockets if d.key in self._subs.get(ws, ()) and
+                getattr(self._ws_person.get(ws), "id", None) == me.id]
+        await asyncio.gather(*(ws.send_str(text) for ws in mine), return_exceptions=True)
+        if reply is not None:
+            reply.update(msg)
         return rebuilt
 
     async def _person_view(self, d, tab):

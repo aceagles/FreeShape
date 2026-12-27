@@ -49,15 +49,18 @@ const hover = rgb(sceneColor.hover)
 /** How far an Aimed surface goes toward the Aim colour: a little less than a selected one, so the orange stays orange (the outline and the casing do the rest). */
 export const HOVER_AMOUNT = 0.65
 
-/** Which look a surface has: selected (amber), Aimed (orange), or none. */
-export type Look = 'select' | 'hover' | null
+/** How far a surface another person has selected goes toward their colour: less than one's own, so one's own reads first. */
+export const OTHER_AMOUNT = 0.5
 
-/** Tint a shaded material for a look, or stop tinting it. */
-export function setLook(m: ShaderMaterial, look: Look): void {
+/** Which look a surface has: selected (amber), Aimed (orange), selected by someone else (their colour, card I3.6), or none. */
+export type Look = 'select' | 'hover' | 'other' | null
+
+/** Tint a shaded material for a look, or stop tinting it. `colour` is the other person's colour for the 'other' look. */
+export function setLook(m: ShaderMaterial, look: Look, colour?: Color): void {
   const tint = (m.uniforms['tint'] as { value: Vector3 }).value
-  const c = look === 'hover' ? hover : selection
+  const c = look === 'other' && colour ? colour : look === 'hover' ? hover : selection
   tint.set(c.r, c.g, c.b)
-  ;(m.uniforms['tintAmount'] as { value: number }).value = look === 'select' ? HIGHLIGHT_AMOUNT : look === 'hover' ? HOVER_AMOUNT : 0
+  ;(m.uniforms['tintAmount'] as { value: number }).value = look === 'select' ? HIGHLIGHT_AMOUNT : look === 'hover' ? HOVER_AMOUNT : look === 'other' ? OTHER_AMOUNT : 0
 }
 
 /** Tint (or stop tinting) a shaded material with the selection colour: the look of a selected part. */

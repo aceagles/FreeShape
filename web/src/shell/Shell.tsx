@@ -101,6 +101,8 @@ import { ViewOnlyBanner } from '../app/ViewOnlyBanner'
 import { ShareDialog } from '../share/ShareDialog'
 import { canShare, isViewOnly, useMe, VIEW_ONLY_REASON } from '../net/me'
 import type { Role } from '../net/me'
+import { othersOnTab, tabMarks } from '../presence/presence'
+import { usePeople, usePresenceSender } from '../presence/usePresence'
 import { LoadErrorBanner } from './LoadErrorBanner'
 import { holderPlace } from './holder'
 import { TextPrompt } from './TextPrompt'
@@ -222,6 +224,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
   // One selection for the view, the chip and the Parts list; a part is one kind of item in it (see ShellApi.selection)
   const [selection] = useState(() => new SelectionStore())
   const picked = useSelection(selection)
+  const people = usePeople(store)
   const [pickedFeature, setPickedFeature] = useState<{ tab: string; id: string; revision: number } | null>(null)
   const [collapsed, setCollapsed] = useState(false)
   // FS-78, a phone held upright: the column is a drawer over the view, shut until its button in the top bar opens it.
@@ -356,6 +359,10 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
   const desktop = mode === 'desktop'
   const column = desktop ? desktopColumnWidth(width, collapsed, leftWidth) : columnWidth(width, collapsed)
   const tabKind = tabs.find((t) => t.id === currentTab)?.kind ?? null
+  // presence (card I3.6): say where one is and what is selected; mark the tabs others are on; draw their selections under one's own
+  usePresenceSender(store, currentTab, picked.items)
+  const tabPresence = useMemo(() => tabMarks(people, me?.id ?? null), [people, me])
+  const othersHere = useMemo(() => othersOnTab(people, me?.id ?? null, currentTab), [people, me, currentTab])
   const variableStudio = useVariablesOutputs(store, currentTab, tabKind === 'variables')
   const drawingOutputs = useDrawingOutputs(store, currentTab, tabKind === 'drawing')
   // one edit of the Drawing on screen, from the drawing tools (card I4.5)
@@ -1478,6 +1485,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
                 images={canvasImages}
                 measureLine={measureLine}
                 onContext={onStudioContext}
+                others={othersHere}
               />
             )}
             {sketchHere && <SketchViewOptions store={sketchStore} />}
@@ -1510,6 +1518,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
             onRename={(tab) => setModal({ kind: 'rename', tab })}
             onDelete={(tab) => setModal({ kind: 'delete', tab })}
             strip={{ documentName: name, commands, state: menuState }}
+            marks={tabPresence}
           />
         )}
         {debug.open && <DebugPopover store={store} version={version} />}

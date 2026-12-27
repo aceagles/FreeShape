@@ -1,0 +1,49 @@
+/* who else is in the Workspace: round avatars in the top bar, overlapping a little to stay compact */
+.presence-strip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0 var(--sp-8);
+}
+.presence-avatar {
+  flex: none;
+  box-sizing: border-box;
+  width: 26px;
+  height: 26px;
+  margin-left: -6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--c-white);
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  user-select: none;
+}
+.presence-avatar:first-child {
+  margin-left: 0;
+}
+.presence-avatar[data-self] {
+  outline: 1px solid var(--c-ink);
+}
+.presence-more {
+  background: var(--c-line);
+  color: var(--c-ink);
+}
+/* a dot on a tab where somebody else is, in their colour */
+.presence-dots {
+  display: inline-flex;
+  margin-left: var(--sp-8);
+  vertical-align: middle;
+}
+.presence-dot {
+  width: 10px;
+  height: 10px;
+  margin-left: -3px;
+  border: 1.5px solid var(--c-white);
+  border-radius: 50%;
+}
+.presence-dot:first-child {
+  margin-left: 0;
+}

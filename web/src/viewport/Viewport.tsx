@@ -7,12 +7,15 @@ import type { StudioOutputs } from '../wire'
 import { ViewportController } from './controller'
 import type { PreviewLook } from './controller'
 import type { ImageFetcher } from './canvases'
+import type { OtherLook } from './looks'
 import type { MeasureEnds } from './measureLine'
 import { ViewCube } from './ViewCube'
 import { registerView } from './viewCommands'
 import { notDrawnText } from './notDrawn'
 import type { ViewState } from './visibility'
 import './viewport.css'
+
+const NO_OTHERS: readonly OtherLook[] = []
 
 /**
  * The 3D view of a Part Studio. Fills its parent; draws `outputs` and redraws when they change (a new revision
@@ -28,6 +31,7 @@ export function Viewport({
   images = null,
   measureLine = null,
   onContext,
+  others,
 }: {
   outputs: StudioOutputs | null
   selection?: SelectionStore
@@ -43,6 +47,8 @@ export function Viewport({
   measureLine?: MeasureEnds | null
   /** Desktop mode: a right click on the view, or in the open sketch (card I9.10). */
   onContext?: (e: ViewContextEvent) => void
+  /** What other people in the Workspace have selected, in their colours (card I3.6): drawn under one's own selection. */
+  others?: readonly OtherLook[]
 }) {
   // a viewport mounted on its own keeps its own selection; the shell passes the one it shares with the chip and the Parts list
   const [own] = useState(() => new SelectionStore())
@@ -101,6 +107,11 @@ export function Viewport({
   useEffect(() => {
     controller.current?.setMeasureLine(measureLine)
   }, [measureLine, store, failed])
+
+  // after the outputs: a rebuilt scene draws them too
+  useEffect(() => {
+    controller.current?.setOthers(others ?? NO_OTHERS)
+  }, [others, store, failed])
 
   // Desktop mode (I9.9): the mouse selects as on the desktop (click toggles, box select, count badge)
   const desktop = useMode() === 'desktop'

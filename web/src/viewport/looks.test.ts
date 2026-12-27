@@ -8,7 +8,7 @@ import type { PartMesh } from '../wire'
 import { LOOK_SIZE } from './looks'
 import type { LookItem } from './looks'
 import { buildScene } from './scene'
-import { HIGHLIGHT_AMOUNT, HOVER_AMOUNT } from './shading'
+import { HIGHLIGHT_AMOUNT, HOVER_AMOUNT, OTHER_AMOUNT } from './shading'
 
 // What the selection and the Aim draw: faces, edges, vertices and planes, selected (amber, outlined) and Aimed (orange).
 
@@ -135,6 +135,31 @@ describe('the overlay of the selection and the Aim', () => {
     const partMesh = b.root.getObjectByName(`part:${part.id}`) as Mesh
     expect(partMesh.geometry.getAttribute('position')).toBeTruthy()
     expect(partMesh.geometry.getAttribute('normal')).toBeTruthy()
+    b.dispose()
+  })
+
+  it("draws what others selected in their colour, below one's own selection", () => {
+    const b = buildScene(out)
+    b.setLook([face(3)], null, [{ colour: '#4363d8', items: [face(2), edge(mesh.edges.findIndex((p) => p.length >= 6))] }])
+    const kids = overlay(b)
+    const surfaces = kids.filter(isSurface)
+    const theirs = surfaces.find((s) => tint(s).amount === OTHER_AMOUNT)!
+    expect(tint(theirs).rgb).toEqual([67, 99, 216])
+    const own = surfaces.find((s) => tint(s).amount === HIGHLIGHT_AMOUNT)!
+    expect(theirs.renderOrder).toBeLessThan(own.renderOrder)
+    const lines = kids.filter((k): k is LineSegments2 => k instanceof LineSegments2)
+    expect(lines.filter((l) => l.material.color.getHex() === 0x4363d8)).toHaveLength(2) // the face's outline and the edge
+    expect(Math.max(...lines.filter((l) => l.material.color.getHex() === 0x4363d8).map((l) => l.renderOrder))).toBeLessThan(5)
+    b.dispose()
+  })
+
+  it("tints a whole part someone else selected, and puts it back when they let go", () => {
+    const b = buildScene(out)
+    const m = b.root.getObjectByName(`part:${part.id}`) as Mesh
+    b.setLook([], null, [{ colour: '#3cb44b', items: [{ kind: 'part', part: part.id, index: -1 }] }])
+    expect(tint(m)).toEqual({ amount: OTHER_AMOUNT, rgb: [60, 180, 75] })
+    b.setLook([], null, [])
+    expect(tint(m).amount).toBe(0)
     b.dispose()
   })
 })

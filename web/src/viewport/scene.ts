@@ -25,7 +25,7 @@ import { edgeColor, rgb } from './colors'
 import type { Bounds, Triple } from './camera'
 import { MIN_HALF } from './camera'
 import { LookOverlay } from './looks'
-import type { LookItem, LookSources } from './looks'
+import type { LookItem, LookSources, OtherLook } from './looks'
 import { buildSketchCurves } from './sketchCurves'
 import type { Eye, SketchCurves } from './sketchCurves'
 import { buildSketchRegions } from './sketchRegions'
@@ -208,7 +208,7 @@ export interface BuiltScene {
    * planes and axes as overlays. Items whose part is hidden or gone are not drawn. Returns the id of the first part drawn
    * with the selected look, or null.
    */
-  setLook(selected: readonly LookItem[], aimed: LookItem | null): string | null
+  setLook(selected: readonly LookItem[], aimed: LookItem | null, others?: readonly OtherLook[]): string | null
   /** Something is drawn: the camera and the planes have a model to follow. */
   hasModel: boolean
   /** Box round the drawn parts, never tighter than MIN_HALF; a default box when nothing is drawn. */
@@ -637,15 +637,16 @@ export function buildScene(outputs: StudioOutputs, opts: SceneOptions = {}): Bui
   root.add(overlay.root)
   let size: [number, number] = [1, 1]
 
-  const setLookOf = (selected: readonly LookItem[], aimed: LookItem | null): string | null => {
-    const on = overlay.set(selected, aimed)
+  const setLookOf = (selected: readonly LookItem[], aimed: LookItem | null, others: readonly OtherLook[] = []): string | null => {
+    const on = overlay.set(selected, aimed, others)
     let first: string | null = null
     for (const [id, look] of looks) {
-      const state = id === on.hover ? 'hover' : on.select.has(id) ? 'select' : null
+      const state = id === on.hover ? 'hover' : on.select.has(id) ? 'select' : on.other.has(id) ? 'other' : null
       if (state === 'select' && first === null) first = id
-      for (const m of look.shaders) setLook(m, state)
+      const theirs = state === 'other' ? rgb(on.other.get(id)!) : undefined
+      for (const m of look.shaders) setLook(m, state, theirs)
       if (look.line) {
-        look.line.color.copy(state ? rgb(HIGHLIGHT_EDGE) : look.edge)
+        look.line.color.copy(theirs ?? (state ? rgb(HIGHLIGHT_EDGE) : look.edge))
         look.line.linewidth = state ? HIGHLIGHT_EDGE_WIDTH : sceneDraw.edgeWidth
       }
     }

@@ -1,5 +1,5 @@
 import type { ConnectionStore, NewTabKind, TabInfo } from '../net/connection'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useConnection } from '../net/react'
 import { Icon, paths } from './icons'
 import { anchorOf, Popover, PopoverItem } from './Popover'
@@ -11,6 +11,10 @@ import { MENU_BAR } from './menus'
 import type { Commands, MenuState } from './menus'
 import { TabBar } from './TabBar'
 import { PersonChip } from '../app/PersonChip'
+import { PresenceStrip } from '../presence/PresenceStrip'
+import { tabMarks } from '../presence/presence'
+import { usePeople } from '../presence/usePresence'
+import { useMe } from '../net/me'
 import '../share/share.css'
 import { ConfigPicker } from './ConfigPicker'
 import type { ConfigPick } from './ConfigPicker'
@@ -123,6 +127,9 @@ export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, 
   const { document, tabs } = useConnection(store)
   const mode = useMode()
   const setMode = useSetMode()
+  const people = usePeople(store)
+  const me = useMe()
+  const marks = useMemo(() => tabMarks(people, me?.id ?? null), [people, me])
   const picker = configs && <ConfigPicker {...configs} />
   const dirty = tabs.some((t) => t.dirty)
   const undoRedoSave = (
@@ -151,6 +158,7 @@ export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, 
   // hosted mode: the Share button (owner and admins) and the signed-in person
   const person = (
     <>
+      <PresenceStrip store={store} />
       {onShare && (
         <button type="button" className="share-button" aria-label="Share" title="Share this Document" onClick={onShare}>
           Share
@@ -233,7 +241,7 @@ export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, 
           <Icon d={panel.open ? paths.collapse : paths.expand} />
         </button>
       )}
-      <TabBar tabs={tabs} currentTab={currentTab} readOnly={readOnly} readOnlyReason={readOnlyReason} onSelect={onSelectTab} onAdd={onAddTab} onRename={onRenameTab} onDelete={onDeleteTab} />
+      <TabBar marks={marks} tabs={tabs} currentTab={currentTab} readOnly={readOnly} readOnlyReason={readOnlyReason} onSelect={onSelectTab} onAdd={onAddTab} onRename={onRenameTab} onDelete={onDeleteTab} />
       <div className="top-bar-gap" />
       {picker}
       {undoRedoSave}

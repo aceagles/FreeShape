@@ -7,6 +7,7 @@ import { wireSelection } from '../selection/aimCommit'
 import type { BoxSource, ContextSink, ViewContextEvent } from '../selection/aimCommit'
 import { MouseOverlay } from '../selection/mouseOverlay'
 import type { SelectionItem, SelectionStore } from '../selection/store'
+import type { OtherLook } from './looks'
 import { BOX_KINDS, studioBoxHits } from './boxSelect'
 import type { StudioOutputs } from '../wire'
 import { SketchMode } from '../sketch/mode'
@@ -290,6 +291,16 @@ export class ViewportController implements NavHost {
     this.report()
   }
 
+  /** What other people have selected, in their colours (card I3.6): drawn under one's own selection. */
+  private others: readonly OtherLook[] = []
+
+  /** Draw what other people have selected (card I3.6); an empty list draws none. */
+  setOthers(others: readonly OtherLook[]): void {
+    if (this.disposed) return
+    this.others = others
+    this.drawLook()
+  }
+
   /** Draw the line between the two measured points (card F38), or none for null. */
   setMeasureLine(ends: MeasureEnds | null): void {
     if (this.disposed) return
@@ -383,7 +394,7 @@ export class ViewportController implements NavHost {
     if (this.disposed) return
     const state = this.selection.getState()
     this.overlay.setCount(state.items.length)
-    const first = this.built?.setLook(state.items, this.selection.getAimed()) ?? null
+    const first = this.built?.setLook(state.items, this.selection.getAimed(), this.others) ?? null
     this.highlighted = first
     this.looks++
     this.report()
@@ -440,7 +451,7 @@ export class ViewportController implements NavHost {
     this.scene.add(this.built.root)
     if (this.sketchMode) this.seeThrough(this.built.root, true)
     this.picker = new PickIndex(outputs, this.built)
-    this.highlighted = this.built.setLook(this.selection.getState().items, this.selection.getAimed())
+    this.highlighted = this.built.setLook(this.selection.getState().items, this.selection.getAimed(), this.others)
     if (this.built.hasModel) this.planeHalf = this.built.stats.planeHalf
     this.revision = outputs.revision
     this.outputs = outputs

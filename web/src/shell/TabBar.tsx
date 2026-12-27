@@ -8,6 +8,8 @@ import { createMenu } from './menus'
 import type { Commands, MenuState } from './menus'
 import { anchorOf, Popover, PopoverItem } from './Popover'
 import type { Anchor } from './Popover'
+import type { Person } from '../presence/presence'
+import '../presence/presence.css'
 
 interface Props {
   tabs: readonly TabInfo[]
@@ -25,11 +27,15 @@ interface Props {
    * tab switcher in the top bar.
    */
   strip?: { documentName: string; commands: Commands; state: MenuState }
+  /** The other people of the Workspace on each tab, by tab id (card I3.6): a dot in their colour marks the tab. Absent: no marks. */
+  marks?: ReadonlyMap<string, readonly Person[]>
 }
+
+const NOBODY: readonly Person[] = []
 
 type Open = { kind: 'tab'; tab: TabInfo; anchor: Anchor } | { kind: 'add'; anchor: Anchor }
 
-function TabButton({ tab, current, canMenu, icon, onSelect, onMenu, onContext }: { tab: TabInfo; current: boolean; canMenu: boolean; icon: boolean; onSelect: () => void; onMenu: (el: HTMLElement) => void; onContext: (x: number, y: number) => void }) {
+function TabButton({ tab, current, canMenu, icon, here, onSelect, onMenu, onContext }: { tab: TabInfo; current: boolean; here: readonly Person[]; canMenu: boolean; icon: boolean; onSelect: () => void; onMenu: (el: HTMLElement) => void; onContext: (x: number, y: number) => void }) {
   // read-only: no menu, as for the feature and part rows (every item would be off). Tablet: a long press; Desktop: a right click
   const press = useMenuPress(canMenu, onMenu, onContext)
   return (
@@ -44,6 +50,13 @@ function TabButton({ tab, current, canMenu, icon, onSelect, onMenu, onContext }:
     >
       {icon && <Icon d={tab.kind === 'assembly' ? paths.assembly : paths.tab} px={16} sw={1.5} />}
       {tab.name}
+      {here.length > 0 && (
+        <span className="presence-dots" data-testid="tab-presence" title={`Also here: ${here.map((p) => p.name).join(', ')}`} aria-hidden="true">
+          {here.map((p) => (
+            <span key={p.person} className="presence-dot" style={{ background: p.colour }} />
+          ))}
+        </span>
+      )}
     </button>
   )
 }
@@ -52,7 +65,7 @@ function TabButton({ tab, current, canMenu, icon, onSelect, onMenu, onContext }:
  * The tab switcher and the add-tab button of the top bar. A short press switches tab; a press held for 500 ms opens
  * the tab's menu (Rename, Delete); a read-only Document opens no menu. The add-tab button opens a choice between a Part Studio and an Assembly.
  */
-export function TabBar({ tabs, currentTab, readOnly, readOnlyReason, onSelect, onAdd, onRename, onDelete, strip }: Props) {
+export function TabBar({ tabs, currentTab, readOnly, readOnlyReason, onSelect, onAdd, onRename, onDelete, strip, marks }: Props) {
   const [open, setOpen] = useState<Open | null>(null)
   const close = () => setOpen(null)
   const context = useContextMenu()
@@ -67,6 +80,7 @@ export function TabBar({ tabs, currentTab, readOnly, readOnlyReason, onSelect, o
       key={t.id}
       tab={t}
       current={t.id === currentTab}
+      here={marks?.get(t.id) ?? NOBODY}
       canMenu={!readOnly}
       icon={strip !== undefined}
       onSelect={() => onSelect(t.id)}

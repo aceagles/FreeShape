@@ -1,4 +1,6 @@
 import { ApiError, fetchDocumentTabs, openDocument, postEdit } from './api'
+import { parsePeople } from '../presence/presence'
+import type { Person, Pick } from '../presence/presence'
 import type { DocumentReply, Holder } from './api'
 import { getClientId } from './clientId'
 import { RttLog, type RttSummary } from './rtt'
@@ -156,6 +158,8 @@ export class ConnectionStore {
   private previewListeners = new Set<(m: PreviewMessage) => void>()
   private sketchListeners = new Set<(m: Record<string, unknown>) => void>()
   private helloListeners = new Set<() => void>()
+  private presenceListeners = new Set<() => void>()
+  private presence: readonly Person[] = []
   private retry: ReturnType<typeof setTimeout> | null = null
   private pinger: ReturnType<typeof setInterval> | null = null
   private attempts = 0
@@ -258,6 +262,31 @@ export class ConnectionStore {
     }
   }
 
+  /** Call `listener` whenever the server lists the people of the Workspace anew (card I3.6); an arrow property, so a React store can hold it. */
+  readonly onPresence = (listener: () => void): (() => void) => {
+    this.presenceListeners.add(listener)
+    return () => {
+      this.presenceListeners.delete(listener)
+    }
+  }
+
+  /** The people the server last listed for the Document being watched (oneself included); none in folder mode. */
+  people(): readonly Person[] {
+    return this.presence
+  }
+
+  /** Tell the server which tab one has open and what is selected in it. False when the socket is not open or no Document is watched. */
+  sendPresence(tab: string | null, selection: readonly Pick[]): boolean {
+    if (this.wanted === null) return false
+    return this.send({ type: 'presence', document: this.wanted, tab, selection })
+  }
+
+  private setPresence(people: readonly Person[]): void {
+    if (people.length === 0 && this.presence.length === 0) return
+    this.presence = people
+    this.presenceListeners.forEach((l) => l())
+  }
+
   /** Send one JSON message on the socket. False when the socket is not open (nothing is queued). */
   send(msg: Record<string, unknown>): boolean {
     if (!this.socket || this.socket.readyState !== OPEN) return false
@@ -289,6 +318,7 @@ export class ConnectionStore {
    */
   watch(id: string, seed?: DocumentReply): void {
     const same = this.state.document?.id === id
+    if (!same) this.setPresence([])
     this.wanted = id
     this.update(same ? { ended: null } : { document: null, tabs: [], revisions: {}, readOnly: false, holder: null, ended: null })
     if (seed) this.apply(seed, false)
@@ -299,6 +329,7 @@ export class ConnectionStore {
   unwatch(): void {
     const id = this.wanted
     this.wanted = null
+    this.setPresence([])
     if (id !== null) this.sendJson({ type: 'unsubscribe', document: id })
     this.update({ document: null, tabs: [], revisions: {}, readOnly: false, holder: null, ended: null })
   }
@@ -506,7 +537,11 @@ export class ConnectionStore {
       case 'lock':
         if (typeof m.read_only === 'boolean') this.update({ readOnly: m.read_only, holder: parseHolder(m.holder) })
         break
+      case 'presence':
+        this.setPresence(parsePeople(m.people))
+        break
       case 'closed':
+        this.setPresence([])
         this.update({ document: null, tabs: [], revisions: {}, readOnly: false, holder: null, ended: m.reason === 'idle' ? 'idle' : 'closed' })
         break
       case 'error':

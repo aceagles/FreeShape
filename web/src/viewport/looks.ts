@@ -33,6 +33,13 @@ export interface LookItem {
   readonly key?: string | null
 }
 
+/** What another person in the Workspace has selected, in their colour (card I3.6): drawn below one's own selection and Aim. */
+export interface OtherLook {
+  /** Their colour, as a hex string. */
+  readonly colour: string
+  readonly items: readonly LookItem[]
+}
+
 export const lookKey = (i: LookItem): string => `${i.kind}|${i.part ?? ''}|${i.index}|${i.key ?? ''}`
 
 /** The drawn things an overlay is made from. */
@@ -51,10 +58,12 @@ export const LOOK_SIZE = {
   edgeCore: 5,
   edgeCasing: 9,
   edgeHover: 7.5,
+  edgeOther: 6,
   faceOutline: 3,
   vertexCore: 14,
   vertexCasing: 21,
   vertexHover: 18,
+  vertexOther: 16,
   planeOutline: 3.5,
 } as const
 
@@ -85,16 +94,25 @@ export class LookOverlay {
   private height = 1
   private readonly lines: LineMaterial[] = []
   private readonly materials: Material[] = []
+  /** The colour of the person whose items `set` is drawing, for the 'other' look. */
+  private otherColour = rgb(color.selection)
 
   constructor(private readonly sources: LookSources) {
     this.root.name = 'looks'
   }
 
-  /** Redraw the overlay for these selected items and the Aimed one. Returns the part ids whose whole-part look is on, by look. */
-  set(selected: readonly LookItem[], aimed: LookItem | null): { select: Set<string>; hover: string | null } {
+  /**
+   * Redraw the overlay for these selected items and the Aimed one, and under them what `others` have selected, each in their own
+   * colour. Returns the part ids whose whole-part look is on, by look (`other` maps a part to the colour of the person who selected it).
+   */
+  set(selected: readonly LookItem[], aimed: LookItem | null, others: readonly OtherLook[] = []): { select: Set<string>; hover: string | null; other: Map<string, string> } {
     this.clear()
     const aimedKey = aimed ? lookKey(aimed) : null
-    const parts = { select: new Set<string>(), hover: null as string | null }
+    const parts = { select: new Set<string>(), hover: null as string | null, other: new Map<string, string>() }
+    for (const o of others) {
+      this.otherColour = rgb(o.colour)
+      for (const item of o.items) this.add(item, 'other', parts, o.colour)
+    }
     for (const item of selected) {
       if (lookKey(item) === aimedKey) continue
       this.add(item, 'select', parts)
@@ -131,11 +149,12 @@ export class LookOverlay {
     this.lines.length = 0
   }
 
-  private add(item: LookItem, look: Exclude<Look, null>, parts: { select: Set<string>; hover: string | null }): void {
+  private add(item: LookItem, look: Exclude<Look, null>, parts: { select: Set<string>; hover: string | null; other: Map<string, string> }, colour = ''): void {
     switch (item.kind) {
       case 'part':
         if (item.part !== null && this.sources.parts.has(item.part)) {
           if (look === 'select') parts.select.add(item.part)
+          else if (look === 'other') parts.other.set(item.part, colour)
           else parts.hover = item.part
         }
         return
@@ -157,7 +176,7 @@ export class LookOverlay {
   }
 
   private colour(look: Exclude<Look, null>) {
-    return rgb(look === 'select' ? color.selection : sceneColor.hover)
+    return look === 'other' ? this.otherColour : rgb(look === 'select' ? color.selection : sceneColor.hover)
   }
 
   /**
@@ -211,15 +230,15 @@ export class LookOverlay {
     geo.setIndex(new BufferAttribute(tri, 1))
     const base = src.part.faceColors?.get(item.index) ?? (src.part.color.length >= 3 ? src.part.color : sceneColor.part)
     const m = shadedMaterial(rgb(base))
-    setLook(m, look)
+    setLook(m, look, this.otherColour)
     m.polygonOffsetFactor = 0
     m.polygonOffsetUnits = 0
     const o = new Mesh(geo, m)
     o.userData['sharesBuffers'] = true
-    o.renderOrder = 0.5
+    o.renderOrder = look === 'other' ? 0.4 : 0.5
     this.materials.push(m)
     this.root.add(o)
-    this.wide(boundary(tri, mesh.positions), look === 'select' ? rgb(CASING) : this.colour(look), LOOK_SIZE.faceOutline, 5)
+    this.wide(boundary(tri, mesh.positions), look === 'select' ? rgb(CASING) : this.colour(look), LOOK_SIZE.faceOutline, look === 'other' ? 4 : 5)
   }
 
   private edge(item: LookItem, look: Exclude<Look, null>): void {
@@ -230,7 +249,7 @@ export class LookOverlay {
     if (look === 'select') {
       this.wide(pairs, rgb(CASING), LOOK_SIZE.edgeCasing, 5)
       this.wide(pairs, this.colour(look), LOOK_SIZE.edgeCore, 6)
-    } else this.wide(pairs, this.colour(look), LOOK_SIZE.edgeHover, 6)
+    } else this.wide(pairs, this.colour(look), look === 'other' ? LOOK_SIZE.edgeOther : LOOK_SIZE.edgeHover, look === 'other' ? 4 : 6)
   }
 
   private vertex(item: LookItem, look: Exclude<Look, null>): void {
@@ -241,7 +260,7 @@ export class LookOverlay {
     if (look === 'select') {
       this.dots(at, rgb(CASING), LOOK_SIZE.vertexCasing, 5)
       this.dots(at, this.colour(look), LOOK_SIZE.vertexCore, 6)
-    } else this.dots(at, this.colour(look), LOOK_SIZE.vertexHover, 6)
+    } else this.dots(at, this.colour(look), look === 'other' ? LOOK_SIZE.vertexOther : LOOK_SIZE.vertexHover, look === 'other' ? 4 : 6)
   }
 
   private plane(item: LookItem, look: Exclude<Look, null>): void {
@@ -257,7 +276,7 @@ export class LookOverlay {
     fill.setIndex([0, 1, 2, 0, 2, 3])
     const m = new MeshBasicMaterial({ color: this.builtIn(this.colour(look)), transparent: true, opacity: (look === 'select' ? 0.42 : 0.3) * tint, depthWrite: false, side: DoubleSide })
     const o = new Mesh(fill, m)
-    o.renderOrder = 3.5
+    o.renderOrder = look === 'other' ? 3.4 : 3.5
     this.materials.push(m)
     this.root.add(o)
     const loop: number[] = []
@@ -267,7 +286,7 @@ export class LookOverlay {
       loop.push(p.x, p.y, p.z, q.x, q.y, q.z)
     }
     if (look === 'select') this.wide(loop, rgb(CASING), LOOK_SIZE.planeOutline, 5)
-    else this.wide(loop, this.colour(look), LOOK_SIZE.planeOutline, 5)
+    else this.wide(loop, this.colour(look), LOOK_SIZE.planeOutline, look === 'other' ? 4 : 5)
   }
 
   private region(item: LookItem, look: Exclude<Look, null>): void {
@@ -276,13 +295,13 @@ export class LookOverlay {
     const fill = new BufferGeometry()
     fill.setAttribute('position', new BufferAttribute(r.positions, 3))
     fill.setIndex(new BufferAttribute(r.indices, 1))
-    const m = new MeshBasicMaterial({ color: this.builtIn(this.colour(look)), transparent: true, opacity: look === 'select' ? 0.5 : 0.36, depthWrite: false, side: DoubleSide })
+    const m = new MeshBasicMaterial({ color: this.builtIn(this.colour(look)), transparent: true, opacity: look === 'select' ? 0.5 : look === 'other' ? 0.3 : 0.36, depthWrite: false, side: DoubleSide })
     const o = new Mesh(fill, m)
-    o.renderOrder = 3.6
+    o.renderOrder = look === 'other' ? 3.5 : 3.6
     this.materials.push(m)
     this.root.add(o)
     if (look === 'select') this.wide(r.outline, rgb(CASING), LOOK_SIZE.faceOutline, 5)
-    else this.wide(r.outline, this.colour(look), LOOK_SIZE.faceOutline, 5)
+    else this.wide(r.outline, this.colour(look), LOOK_SIZE.faceOutline, look === 'other' ? 4 : 5)
   }
 
   private axis(item: LookItem, look: Exclude<Look, null>): void {
@@ -292,7 +311,7 @@ export class LookOverlay {
     if (look === 'select') {
       this.wide(pts, rgb(CASING), LOOK_SIZE.edgeCasing, 5)
       this.wide(pts, this.colour(look), LOOK_SIZE.edgeCore, 6)
-    } else this.wide(pts, this.colour(look), LOOK_SIZE.edgeHover, 6)
+    } else this.wide(pts, this.colour(look), look === 'other' ? LOOK_SIZE.edgeOther : LOOK_SIZE.edgeHover, look === 'other' ? 4 : 6)
   }
 }
 

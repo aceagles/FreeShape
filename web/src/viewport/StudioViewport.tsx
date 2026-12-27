@@ -4,6 +4,7 @@ import type { SketchStore } from '../sketch/store'
 import type { StudioOutputs } from '../wire'
 import type { PreviewLook } from './controller'
 import type { ImageFetcher } from './canvases'
+import type { OtherLook } from './looks'
 import type { MeasureEnds } from './measureLine'
 import { Viewport } from './Viewport'
 import type { ViewState } from './visibility'
@@ -24,6 +25,7 @@ export function StudioViewport({
   images,
   measureLine,
   onContext,
+  others,
 }: {
   outputs: StudioOutputs | null
   selection?: SelectionStore
@@ -37,6 +39,8 @@ export function StudioViewport({
   measureLine?: MeasureEnds | null
   /** Desktop mode: a right click on the view (card I9.10). */
   onContext?: (e: ViewContextEvent) => void
+  /** What other people have selected, in their colours (card I3.6). */
+  others?: readonly OtherLook[]
 }) {
-  return <Viewport outputs={outputs} selection={selection} tabKind={tabKind} preview={preview} sketch={sketch} visibility={visibility} images={images} measureLine={measureLine} onContext={onContext} />
+  return <Viewport outputs={outputs} selection={selection} tabKind={tabKind} preview={preview} sketch={sketch} visibility={visibility} images={images} measureLine={measureLine} onContext={onContext} others={others} />
 }

@@ -122,6 +122,12 @@ Routes (an exact table; no part of a request is ever joined to a file path):
   "selection": [pick, ...]} (view is enough; 10 a second per client, the latest wins). Every socket of the Workspace
   gets {"type": "presence", document, workspace, people: [{person, name, colour, clients, tab, selection}]} on
   join, leave and change. Folder mode answers it as an unknown message.
+  Feature claims (I4.1, hosted only, freeshape/hosted/claims.py): sketch.open of an existing sketch and POST
+  .../features/<fid>/dialog take the claim on (Document, Workspace, tab, feature) for the client. Another client is
+  refused with {"type": "claimed", document, workspace, tab, feature, holder: {person, name}, since} on the socket
+  (with "id" and "for"), or 409 with that body and an "error" over HTTP. The claim ends when the sketch or dialog
+  closes, the client expires or the Document closes, and 30 s after the client's last socket closes unless the same
+  client id reconnects. A new sketch on a plane and a new-feature dialog claim nothing.
   Sharing (I2.4, hosted only): GET /documents/<id>/shares (view) -> {"owner": {id, name, email}, "grants": [{kind,
   id, name, email, role}]}; PUT /documents/<id>/shares (the share action: owner or admin) body {"grants": [{"kind":
   "person", "email", "role"} | {"kind": "team", "id", "role"}]} replaces the list (role view|edit; 400 on anything
@@ -1548,6 +1554,10 @@ class _Server:
         if hosted is not None:
             from .hosted.presence import Presence
             self._presence = Presence(self._presence_send, self._spawn)
+        self.claims = None                                       # hosted: one holder per feature (I4.1)
+        if hosted is not None:
+            from .hosted.claims import ClaimRegistry
+            self.claims = ClaimRegistry(self._claim_released)
         self._loop = None
         self._stop = None
         self._stop_asked = False
@@ -2785,6 +2795,8 @@ class _Server:
             task.cancel()
         self.docs.pop(d.key, None)
         self.drop_dialogs(d.key)
+        if self.claims is not None:
+            self.claims.release_session(d.id, d.workspace)       # I4.1
         await self._keep_sketches(d)                             # I7.3: unfinished sketches go to the autosave
         self._closing.add(d.key)
         message = {"type": "closed", "document": d.id}
@@ -3881,6 +3893,7 @@ class _Server:
         if verb == "cancel":
             table.pop(did, None)
             dialog.preview = None                                # the preview goes with the dialog
+            self._unclaim(getattr(dialog, "claim", None), client)
             return self._json(200, {"cancelled": True})
         if verb in ("update", "calibrate"):
             def work():
@@ -3913,6 +3926,7 @@ class _Server:
             rebuilt = await self._edit(d, tab, edit, client, None)
         table.pop(did, None)
         dialog.preview = None
+        self._unclaim(getattr(dialog, "claim", None), client)
         return self._json(200, {"rebuilt": rebuilt, "revision": d.revisions.get(tab)})
 
     async def _deliver_preview(self, d, tab, did, dialog, client, n, fut):
@@ -3989,7 +4003,16 @@ class _Server:
             dialog = d.session.open_dialog(tab, fid) if fid is not None else \
                 d.session.start_dialog(tab, ftype, picks, image)
             return dialog, self._dialog_view(dialog), d.revisions.get(tab)
-        dialog, view, revision = await self._in_session(d, work)
+        try:                                                     # I4.1: an existing feature's dialog takes its claim
+            claim = self._claim(d, tab, fid, _PERSON.get(), client) if fid is not None else None
+        except self._claimed_error() as e:
+            return self._json(409, {**e.message(), "error": str(e)})
+        try:
+            dialog, view, revision = await self._in_session(d, work)
+        except BaseException:
+            self._unclaim(claim, client)
+            raise
+        dialog.claim = claim
         if getattr(d.session, "hosted", False) and not dialog.is_new:   # I3.3: what the accept is diffed against
             from .hosted.diff import opened_feature
             dialog.opened = opened_feature(dialog)
@@ -4189,6 +4212,8 @@ class _Server:
             return self._fail(400, "a WebSocket upgrade is required")
         await ws.prepare(request)
         self.clients.attach(client)
+        if self.claims is not None:
+            self.claims.reconnect(client)                        # I4.1: the same client id keeps its claims
         self._sockets[ws] = client
         self._subs[ws] = set()
         self._ws_person[ws] = _PERSON.get()
@@ -4214,6 +4239,7 @@ class _Server:
                 for key in left:
                     self._presence.leave(key, ws)
             self.clients.detach(client)
+            self._claims_disconnected(client)
             for doc_id in left:
                 if doc_id in self.docs:
                     self._arm_idle(self.docs[doc_id])
@@ -4332,6 +4358,45 @@ class _Server:
         else:
             await self._push(ws, {"type": "error", "message": "unknown message"})
 
+    # ------------------------------------------------------------------ feature claims (I4.1, hosted/claims.py)
+    def _claim(self, d, tab, fid, person, client):
+        """Hosted: take the claim on feature `fid` of tab `tab` of session `d` for `client`; its key, or None in
+        folder mode. Raises claims.Claimed when another client holds it."""
+        if self.claims is None:
+            return None
+        key = (d.id, d.workspace, tab, fid)
+        self.claims.claim(key, person, client)
+        return key
+
+    def _claimed_error(self):
+        """claims.Claimed under --hosted; in folder mode () (an except clause that catches nothing), so folder mode
+        loads no freeshape.hosted module."""
+        if self.claims is None:
+            return ()
+        from .hosted.claims import Claimed
+        return Claimed
+
+    def _unclaim(self, key, client):
+        """`client` closed what it opened under the claim `key` (None: it took none)."""
+        if self.claims is not None and key is not None:
+            self.claims.release(key, client)
+
+    def _claim_released(self, claim, reason):
+        """The registry's on_release. A lapsed or expired claim is logged; the holder's open sketch or dialog is
+        left as it is (I4.4 commits it here)."""
+        if reason in ("lapsed", "expired"):
+            _log(f"claim {reason}: tab {_clean(str(claim.key[2]), 64)} feature {_clean(str(claim.key[3]), 64)} "
+                 f"client {_clean(claim.client, 16)}")
+
+    def _claims_disconnected(self, client):
+        """`client`'s socket closed: when it was the last one, its claims lapse in claims.LAPSE seconds."""
+        entry = self.clients.get(client)
+        if self.claims is None or (entry is not None and entry.sockets > 0):
+            return
+        from .hosted.claims import LAPSE
+        if self.claims.lapse_after_disconnect(client, LAPSE):
+            asyncio.get_running_loop().call_later(LAPSE + 0.1, self.claims.sweep)
+
     # ------------------------------------------------------------------ sketch sessions (I7.3)
     def _sketch_expiry(self, then):
         """The registry's on_expire: an expired client's unfinished sketch is kept for the autosave (on the event
@@ -4346,6 +4411,8 @@ class _Server:
             sk = (entry.data or {}).pop("sketch", None)
             if sk is not None:
                 self._spawn(self._keep_expired(sk))
+            if self.claims is not None:
+                self.claims.release_client(entry.client)         # I4.1: its sketch's and dialogs' claims
             if then is not None:
                 then(entry)
         return expired
@@ -4399,6 +4466,7 @@ class _Server:
         """One `sketch.*` message; the answer goes to `ws` only. Every failure is an `error` message naming the
         request (`for`), never a closed socket."""
         from .sketch_session import SketchError
+        Claimed = self._claimed_error()
         kind = msg["type"]
         ident = msg.get("id")
         if not (ident is None or (isinstance(ident, int) and not isinstance(ident, bool) and abs(ident) < 2 ** 53)
@@ -4411,6 +4479,8 @@ class _Server:
         except DocumentLocked as e:
             await self._push(ws, {"type": "error", "id": ident, "for": kind, "document": e.document,
                                   "message": str(e), "locked": True, "holder": e.holder})
+        except Claimed as e:                                     # I4.1: another client holds the feature
+            await self._push(ws, {**e.message(), "id": ident, "for": kind})
         except (self.session_error, SketchError) as e:
             self._log_refused(client, kind, e)
             await self._push(ws, {"type": "error", "id": ident, "for": kind[:40], "message": str(e)})
@@ -4468,7 +4538,7 @@ class _Server:
         if kind == "sketch.open":
             if self.hosted is not None and isinstance(doc_id, str):
                 await self._sketch_may(split_key(doc_id)[0])
-            return await self._sketch_open(entry, msg, doc_id)
+            return await self._sketch_open(entry, msg, doc_id, self._ws_person.get(ws))
         sk = entry.data.get("sketch")
         if sk is None:
             raise SketchError("no sketch is open for this client")
@@ -4483,6 +4553,7 @@ class _Server:
         if kind == "sketch.cancel":
             if entry.data.get("sketch") is sk:
                 del entry.data["sketch"]
+                self._unclaim(getattr(sk, "claim", None), client)
             return {"type": "sketch.cancelled", "document": sk.document, "tab": sk.tab, "feature": sk.feature}
         if kind == "sketch.commit":
             if sk.drag is not None:
@@ -4707,7 +4778,7 @@ class _Server:
         if refused is not None:
             raise SketchError("document: the message must name an open Document" if refused[0] == 404 else refused[1])
 
-    async def _sketch_open(self, entry, msg, doc_id):
+    async def _sketch_open(self, entry, msg, doc_id, person=None):
         from .sketch_session import SketchError, SketchSession
         if entry.data.get("sketch") is not None:
             raise SketchError("a sketch is already open for this client; commit or cancel it first")
@@ -4745,9 +4816,15 @@ class _Server:
             sk.key = d.key                                       # I1.10: its session's key (Document and Workspace)
             self._take_frame(sk, frame, d.revisions.get(tab))
             return sk, d.revisions.get(tab)
-        sk, _ = await self._in_session(d, work)
-        if entry.data.get("sketch") is not None:                 # another socket of this client opened one meanwhile
-            raise SketchError("a sketch is already open for this client; commit or cancel it first")
+        claim = self._claim(d, tab, fid, person, entry.client) if fid is not None else None   # I4.1
+        try:
+            sk, _ = await self._in_session(d, work)
+            if entry.data.get("sketch") is not None:             # another socket of this client opened one meanwhile
+                raise SketchError("a sketch is already open for this client; commit or cancel it first")
+        except BaseException:
+            self._unclaim(claim, entry.client)
+            raise
+        sk.claim = claim
         entry.data["sketch"] = sk
         return {"type": "sketch.opened", **await self._off_loop(self._sketch_full, sk)}
 
@@ -4766,6 +4843,7 @@ class _Server:
             sk.committing = False
         if entry.data.get("sketch") is sk:
             del entry.data["sketch"]
+            self._unclaim(getattr(sk, "claim", None), client)
         return {"type": "sketch.committed", "document": d.id, "tab": sk.tab, "feature": fid, "rebuilt": rebuilt,
                 "revision": d.revisions.get(sk.tab)}
 

@@ -953,6 +953,14 @@ def _vec(a):
     return [float(x) for x in a]
 
 
+def _view_edit(edit):
+    """True for an edit, or a batch of edits, that sets only per-person view settings (I5.5)."""
+    from .hosted import view as V
+    if isinstance(edit, list):
+        return bool(edit) and all(V.is_view_edit(e) for e in edit)
+    return V.is_view_edit(edit)
+
+
 def mesh_document(out):
     """The mesh JSON for a tab's outputs (a StudioOutputs or an AssemblyOutputs), or None for any other kind.
 
@@ -1337,6 +1345,7 @@ class _Published:
         self.out = out
         self._lock = threading.Lock()        # many readers of a new revision encode it once
         self._wire = self._mesh = None
+        self._views = {}                     # View.key() -> _Published with that View laid over `out` (I5.5)
 
     def wire(self):
         """`out` as engine wire bytes."""
@@ -1345,6 +1354,20 @@ class _Published:
             if self._wire is None:
                 self._wire = bytes(wire.to_wire(self.out))
             return self._wire
+
+    def for_view(self, view):
+        """The `_Published` of this tab as a person with `view` sees it (I5.5): `self` when the view changes nothing.
+        Made once per distinct view, so a person's polls cost one encoding."""
+        from .hosted import view as V
+        if view is None or view.empty():
+            return self
+        with self._lock:
+            hit = self._views.get(view.key())
+            if hit is None:
+                hit = self._views[view.key()] = _Published(V.apply(self.out, view))
+                if len(self._views) > 8:
+                    self._views.pop(next(iter(self._views)))
+            return hit
 
     def mesh(self):
         """The mesh JSON bytes (`mesh_document`), or None for a kind of tab that has no mesh."""
@@ -2458,6 +2481,7 @@ class _Server:
             return await self._delete_tab(d, tab)
         if route == "outputs":
             pub, engine_s = await self._read(d, tab)
+            pub = pub.for_view(await self._person_view(d, tab))
             t0 = time.perf_counter()
             data = await asyncio.get_running_loop().run_in_executor(None, pub.wire)
             took = {"engine": engine_s, "encode": time.perf_counter() - t0}
@@ -2467,6 +2491,7 @@ class _Server:
             return resp
         if route == "mesh.json":
             pub, _ = await self._read(d, tab)
+            pub = pub.for_view(await self._person_view(d, tab))
             data = await asyncio.get_running_loop().run_in_executor(None, pub.mesh)
             if data is None:
                 return self._fail(404, f"tab {tab!r} ({pub.out.kind}) has no mesh")
@@ -2934,6 +2959,8 @@ class _Server:
         (`changed`, the HTTP reply, the socket's `edited`) is sent before that, so an acknowledged edit is durable."""
         moving = reply is not None and isinstance(edit, dict) and edit.get("op") == "move_to"
         me = _PERSON.get()                                       # I2.2: the Microversion's person (hosted only)
+        if me is not None and self.hosted is not None and _view_edit(edit):
+            return await self._view_edit(d, tab, edit, me, client)
 
         def work():
             d.check_writable()
@@ -2972,6 +2999,30 @@ class _Server:
         await self._announce(d, {"type": "changed", "document": d.id, "client": client, "base": base,
                                  "rebuilt": rebuilt, "revisions": revisions, "saved": []}, tabs)
         return rebuilt
+
+    async def _person_view(self, d, tab):
+        """The View of the request's person on `tab` (I5.5); None in folder mode or with no person."""
+        me = _PERSON.get()
+        if me is None or self.hosted is None:
+            return None
+        from .hosted import view as V
+        return await self._off_loop(V.load, self.hosted._connect, me.id, d.id, d.workspace, tab)
+
+    async def _view_edit(self, d, tab, edit, me, client):
+        """Hosted (I5.5): a view edit (or a batch of them) writes the person's `person_view` row. No Microversion, no
+        `changed`; only that person's own sockets hear `view`, so another tab of theirs redraws."""
+        from .hosted import view as V
+        edits = edit if isinstance(edit, list) else [edit]
+        pub, _ = await self._read(d, tab)
+        view = await self._off_loop(V.load, self.hosted._connect, me.id, d.id, d.workspace, tab)
+        for e in edits:
+            view = V.change(view, pub.out, e)
+        await self._off_loop(V.save, self.hosted._connect, me.id, d.id, d.workspace, tab, view)
+        text = json.dumps({"type": "view", "document": d.id, "tab": tab, "client": client, **self._ws_field(d)})
+        mine = [ws for ws in self._sockets if d.key in self._subs.get(ws, ()) and
+                getattr(self._ws_person.get(ws), "id", None) == me.id]
+        await asyncio.gather(*(ws.send_str(text) for ws in mine), return_exceptions=True)
+        return []
 
     async def _tabs_changed(self, d, work):
         """Run `work` (a tab-list change on the session) under the session lock after `check_writable`; refresh the

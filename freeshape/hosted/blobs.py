@@ -53,6 +53,38 @@ class ObjectBlobStore:
         except BlobError:
             return False
 
+    def list(self):
+        """[(key, size, last modified)] of every object under this store's prefix whose name is a valid key (stray
+        names are skipped), oldest first (I3.6). Never looks outside the prefix."""
+        from botocore.exceptions import BotoCoreError, ClientError
+        found, token = [], None
+        try:
+            while True:
+                args = {"Bucket": self.bucket, "Prefix": self.prefix}
+                if token:
+                    args["ContinuationToken"] = token
+                page = self._client.list_objects_v2(**args)
+                for o in page.get("Contents", []):
+                    name = o["Key"][len(self.prefix):]
+                    try:
+                        found.append((_check_key(name), o["Size"], o["LastModified"]))
+                    except BlobError:
+                        pass
+                if not page.get("IsTruncated"):
+                    break
+                token = page.get("NextContinuationToken")
+        except (ClientError, BotoCoreError) as e:
+            raise BlobError(f"object store error: {e}") from None
+        return sorted(found, key=lambda f: (f[2], f[0]))
+
+    def delete(self, key) -> None:
+        """Remove the object of a valid key (no error when it is absent)."""
+        from botocore.exceptions import BotoCoreError, ClientError
+        try:
+            self._client.delete_object(Bucket=self.bucket, Key=self._name(key))
+        except (ClientError, BotoCoreError) as e:
+            raise BlobError(f"object store error: {e}") from None
+
     def put(self, data: bytes, key: str | None = None) -> str:
         """Store `data`; returns its key. Idempotent: an existing key is not uploaded again. With no `key` it is the
         sha256 hex of `data`. A caller-chosen `key` (a valid one) names derived data whose key is not its bytes' hash,

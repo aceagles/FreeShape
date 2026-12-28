@@ -81,6 +81,7 @@ class BlobStore:
         path = os.path.join(root, key)
         try:
             if self.get(key, max_bytes=len(data), verify=not named) == data:
+                self.touch(key)
                 return key
         except BlobError:
             pass  # missing, corrupt or a symlink: replace it below (os.replace swaps the link, not its target)
@@ -130,6 +131,44 @@ class BlobStore:
         except (BlobError, OSError):
             return []
         return sorted(n for n in names if _KEY_RE.fullmatch(n) and self.has(n))
+
+    def touch(self, key) -> None:
+        """Mark the blob as used now (its modification time), so `trim` drops it last. No error when it is absent."""
+        try:
+            path = os.path.join(self._check_root(), _check_key(key))
+            if stat.S_ISREG(os.lstat(path).st_mode):
+                os.utime(path, follow_symlinks=False)
+        except (BlobError, OSError):
+            pass
+
+    def trim(self, max_bytes: int, keep=()) -> tuple:
+        """Delete the least recently used blobs (oldest modification time first) until the regular files named by a
+        valid key total at most `max_bytes`; those in `keep` go last. Stray names and `.tmp` files are left alone.
+        Returns (blobs deleted, bytes freed). For a store of derived data (the display cache, I3.6): never use it on
+        one whose blobs cannot be made again."""
+        try:
+            root = self._check_root()
+            names = [n for n in os.listdir(root) if _KEY_RE.fullmatch(n)]
+        except (BlobError, OSError):
+            return 0, 0
+        found = []
+        for n in names:
+            try:
+                st = os.lstat(os.path.join(root, n))
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                found.append((n in keep, st.st_mtime, n, st.st_size))
+        total, gone, freed = sum(f[3] for f in found), 0, 0
+        for _, _, n, size in sorted(found):
+            if total <= max_bytes:
+                break
+            try:
+                os.unlink(os.path.join(root, n))
+            except OSError:
+                continue
+            total, gone, freed = total - size, gone + 1, freed + size
+        return gone, freed
 
 
 def store_for(tab_path) -> BlobStore:

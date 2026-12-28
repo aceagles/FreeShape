@@ -892,6 +892,20 @@ _MESH_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/meshes/([^?]{1,200})
 _MESH_LOG = os.environ.get("FREESHAPE_MESH_LOG") or None
 
 
+_DISPLAY_CACHE_MAX_MB = 2048
+
+
+def _display_cache_cap():
+    """Folder mode (I3.6): the most bytes display-cache/ may hold when a Document opens, from $FS_DISPLAY_CACHE_MAX_MB
+    (megabytes, default 2048; an unreadable value is the default)."""
+    raw = os.environ.get("FS_DISPLAY_CACHE_MAX_MB")
+    try:
+        mb = _DISPLAY_CACHE_MAX_MB if not raw else float(raw)
+    except ValueError:
+        mb = _DISPLAY_CACHE_MAX_MB
+    return max(0, int(mb * 2 ** 20))
+
+
 def _tab_load_delay():
     """Test hook (I3.2): with FREESHAPE_TEST=1 and FS_TAB_LOAD_DELAY=<seconds> in the environment, each tab's background
     load waits that long first, so a test can act while a Document is loading. Inert in every real run (0)."""
@@ -1651,9 +1665,11 @@ class _DisplayCache:
         if self.store is None:
             return None
         try:
-            return self.store.get(key, verify=False)
+            data = self.store.get(key, verify=False)
         except (OSError, blobstore.BlobError):
             return None
+        self.store.touch(key)                # the least recently used go first when the folder is over its cap
+        return data
 
     def get(self, key):
         """The block, or None when it is not held."""
@@ -1665,9 +1681,11 @@ class _DisplayCache:
         if self.store is None:
             return self.mem.get(key)
         try:
-            return self.store.get(key, verify=False)
+            data = self.store.get(key, verify=False)
         except blobstore.BlobError:
             return None
+        self.store.touch(key)
+        return data
 
     def tris_of(self, key):
         if key not in self.tris:
@@ -3402,6 +3420,13 @@ class _Server:
             except doc_lock.LockHeld as e:
                 holder = e.holder
         lock_s = time.perf_counter() - t0
+        if self.hosted is None and folder is not None and holder is None:   # I3.6: display-cache/ stays under its cap
+            try:
+                gone, freed = blobstore.BlobStore(os.path.join(folder, "display-cache")).trim(_display_cache_cap())
+                if gone:
+                    _log(f"display-cache of {_clean(doc_id)}: dropped {gone} least recently used entries ({freed} bytes)")
+            except (OSError, blobstore.BlobError):
+                pass
         lazy = {"defer": True, "load_delay": _tab_load_delay()}     # I3.2: the tabs load after the open answers
         try:
             session = (self.hosted.session(doc_id, folder, workspace, **lazy) if self.hosted is not None

@@ -1501,6 +1501,16 @@ class _HostedBackend:
         finally:
             store.close()
 
+    def keep_display(self, store, tab, manifest):
+        """I3.3: store `tab`'s display manifest for the head Microversion of `store`'s Workspace (hosted/display.py).
+        The reply does not wait on the database: a failure is logged and the manifest is built again next time."""
+        from .hosted import display
+        try:
+            if store.head is not None:
+                display.keep(self._connect, self.display_blobs, store._workspace(), tab, store.head, manifest)
+        except Exception as e:                                   # noqa: BLE001 -- the stored copy is an optimisation
+            _log(f"display manifest not stored for {tab}: {type(e).__name__}: {_clean(str(e), 200)}", "warning")
+
     def workspace_exists(self, doc_id, workspace):
         """True when the Document has a Workspace called `workspace` (I1.10)."""
         with self._connect() as conn:
@@ -2930,6 +2940,8 @@ class _Server:
                 p.tris = cache.tris_of(p.mesh)
         made = _Display(bytes(wire.to_wire(out)), {p.mesh for p in shown}, d.published.get(tab))
         d.displays[tab] = made
+        if self.hosted is not None:
+            self.hosted.keep_display(d.session.store, tab, made.data)
         cache.keep_only(set().union(*(x.keys for x in d.displays.values())))
         return made
 

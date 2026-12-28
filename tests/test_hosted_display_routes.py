@@ -1,6 +1,7 @@
 """I1.4: the display manifest and mesh block routes under `serve --hosted`: blocks live in the object store under
 `display/`, both routes need view access, and a mesh key is served only through a Document whose manifest names it.
 Run decision: the card's tests/hosted/test_display_routes.py lives beside the other hosted tests."""
+import hashlib
 import http.client
 import json
 
@@ -53,7 +54,8 @@ def test_owner_gets_display_and_all_12_meshes_from_the_object_store(hosted, s3_e
         assert status == 200 and D.decode_mesh(block).tris.shape[0] > 0, key
     held = {o["Key"] for o in s3_endpoint.client().list_objects_v2(Bucket=s3_endpoint.bucket, Prefix="display/")
             .get("Contents", [])}
-    assert held == {"display/" + k for k in keys}
+    manifest = hashlib.sha256(raw).hexdigest()            # I3.3: the manifest is stored beside the blocks
+    assert held == {"display/" + k for k in keys} | {"display/" + manifest}
 
 
 def test_a_second_person_is_refused_on_both_routes_until_the_document_is_shared(hosted, tmp_path):

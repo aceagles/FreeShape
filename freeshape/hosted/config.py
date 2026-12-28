@@ -10,6 +10,7 @@ from the environment, never from the file: `FS_S3_KEY`, `FS_S3_SECRET`, and a DS
     admins = ["ops@example.com"]                                   # emails that may read /metrics (I7.3)
     metrics_token_env = "FS_METRICS_TOKEN"                         # env var holding the /metrics bearer token
     import_timeout = 1800                                          # seconds an import edit may take (others: 300)
+    import_memory_mb = 3000                                        # an Import job is killed past this resident memory
 
     [identity]
     mode = "jwt"                     # "jwt", "header" or "dev"
@@ -31,7 +32,9 @@ import tomllib
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-KNOWN_KEYS = {"allow_origins", "identity", "admins", "metrics_token_env", "import_timeout"}
+from ..importjob import IMPORT_MEMORY_MB
+
+KNOWN_KEYS = {"allow_origins", "identity", "admins", "metrics_token_env", "import_timeout", "import_memory_mb"}
 IMPORT_TIMEOUT = 1800.0          # seconds an import edit may take by default (microversions.IMPORT_TIMEOUT)
 IDENTITY_MODES = ("jwt", "header", "dev")
 IDENTITY_KEYS = {"jwt": {"mode", "jwks_url", "aud", "iss"}, "header": {"mode"},
@@ -61,6 +64,7 @@ class HostedConfig:
     admins: tuple = ()                                           # emails (lower case) that may read /metrics (I7.3)
     metrics_token_env: str = "FS_METRICS_TOKEN"                  # the environment variable holding the bearer token
     import_timeout: float = IMPORT_TIMEOUT                       # seconds an import edit may take
+    import_memory_mb: float = IMPORT_MEMORY_MB                   # an Import job's memory budget (importjob.py)
 
 
 @dataclass(frozen=True)
@@ -101,9 +105,12 @@ def load(path) -> HostedConfig:
     import_timeout = raw.get("import_timeout", IMPORT_TIMEOUT)
     if isinstance(import_timeout, bool) or not isinstance(import_timeout, (int, float)) or not import_timeout > 0:
         raise ConfigError(f"{os.fspath(path)!r}: import_timeout must be a number of seconds above 0")
+    memory = raw.get("import_memory_mb", IMPORT_MEMORY_MB)
+    if isinstance(memory, bool) or not isinstance(memory, (int, float)) or not memory > 0:
+        raise ConfigError(f"{os.fspath(path)!r}: import_memory_mb must be a number of MB above 0")
     return HostedConfig(allow_origins=tuple(origins), identity=identity,
                         admins=tuple(a.strip().lower() for a in admins), metrics_token_env=env_name,
-                        import_timeout=float(import_timeout))
+                        import_timeout=float(import_timeout), import_memory_mb=float(memory))
 
 
 def _identity(where, table) -> IdentityConfig:

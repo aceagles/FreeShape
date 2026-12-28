@@ -269,6 +269,37 @@ export interface StudioOutputs {
   readonly activeConfig: number
 }
 
+/**
+ * A part as a display manifest lists it (freeshape/engine/contract.py DisplayPart): what a window needs to place and
+ * draw it, with the mesh named by key (`mesh`) and fetched apart as an FSM1 block (see mesh.ts), and no BREP.
+ */
+export interface DisplayPart {
+  readonly id: string
+  readonly name: string
+  /** r g b in 0..1 (an engine colour with an alpha keeps it as a fourth entry). */
+  readonly color: readonly number[]
+  readonly hidden: boolean
+  /** Hash of the part encoded placed (covers geometry and `loc`). */
+  readonly hash: string
+  readonly names: ElementNames
+  /** Per-face colour override: 0-based face index -> r g b. Null when no face has one. */
+  readonly faceColors: ReadonlyMap<number, Vec3> | null
+  /**
+   * The transform that places the mesh: 16 numbers ROW-MAJOR exactly as the server sends the 4 x 4 (element
+   * 4 * row + column; the last row is 0 0 0 1), or null when the mesh is the part as it sits. A three.js Matrix4
+   * wants column-major: use `Matrix4.set(...loc)` (it takes row-major), not `fromArray`.
+   */
+  readonly loc: readonly number[] | null
+  /** The mesh key: the FSM1 block to draw this part with. Copies of one geometry share it. */
+  readonly mesh: string
+  /** Triangle count of the mesh, for ordering loads; 0 when the server did not count it. */
+  readonly tris: number
+  /** [min, max] corners of the part where it sits (placed), mm. */
+  readonly bbox: readonly [Vec3, Vec3]
+  /** The unplaced geometry's hash: copies of one part share it. */
+  readonly group: string
+}
+
 /** One configuration row: variable expressions by name, and the ids of the features it suppresses. */
 export interface ConfigRow {
   readonly name: string
@@ -297,6 +328,12 @@ export interface Manipulator {
   readonly min: number | null
   /** The value as the desktop prints it, with its unit. */
   readonly label: string
+}
+
+/** A Part Studio's display manifest: its outputs with `parts` and `context` as {@link DisplayPart}s. */
+export type StudioDisplay = Omit<StudioOutputs, 'parts' | 'context'> & {
+  readonly parts: readonly DisplayPart[]
+  readonly context: readonly DisplayPart[]
 }
 
 /** Any other tab kind: the common fields only. */
@@ -394,6 +431,12 @@ export interface AssemblyOutputs {
   readonly dof: number
 }
 
+/** An Assembly's display manifest: its outputs with `parts` (hash -> part) as {@link DisplayPart}s. Instances keep their `T`;
+ * a DisplayPart's `loc` places its mesh in the part's own frame, then the instance's `T` places that. */
+export type AssemblyDisplay = Omit<AssemblyOutputs, 'parts'> & {
+  readonly parts: Readonly<Record<string, DisplayPart>>
+}
+
 /** One row of a Variable Studio, in evaluation order. */
 export interface VariableRow {
   readonly name: string
@@ -485,6 +528,9 @@ export interface DrawingOutputs {
 }
 
 export type TabOutputs = StudioOutputs | AssemblyOutputs | VariablesOutputs | DrawingOutputs | OtherOutputs
+
+/** What decodeDisplay gives: a Part Studio's or an Assembly's manifest, or the ordinary outputs of any other tab kind. */
+export type TabDisplay = StudioDisplay | AssemblyDisplay | VariablesOutputs | DrawingOutputs | OtherOutputs
 
 export function isStudio(o: TabOutputs): o is StudioOutputs {
   return o.kind === 'studio'

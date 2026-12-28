@@ -8,6 +8,7 @@ export type WireErrorCode =
   | 'trailing-bytes' // bytes after the buffer region
   | 'bad-node' // a node inside the header breaks the format
   | 'unsupported' // valid, but this reader does not handle it (dtype, endianness)
+  | 'bad-mesh' // an FSM1 mesh block that is wrong or cut short (the message names the mesh key)
   | 'bad-structure' // valid wire, but not the outputs shape the client expects
 
 export class WireError extends Error {

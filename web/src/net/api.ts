@@ -184,6 +184,11 @@ export async function fetchOutputsBytes(doc: string, tab: string, signal?: Abort
   return (await request('GET', `${tabPath(doc, tab)}/outputs`, { signal })).arrayBuffer()
 }
 
+/** One mesh block (FSM1) of the Document by key. A plain GET: the server marks it immutable, so the browser's own cache serves repeats. */
+export async function fetchMeshBytes(doc: string, key: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+  return (await request('GET', `${docPath(doc)}/meshes/${seg(key)}`, { signal })).arrayBuffer()
+}
+
 /** One mate type of GET .../assembly/types: its id, label and help (freeshape/assembly.py MATE_TYPES) and the names of its Mate values (MATE_VALUE_DOFS). */
 export interface MateTypeInfo {
   id: string

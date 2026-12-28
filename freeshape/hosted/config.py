@@ -9,6 +9,7 @@ from the environment, never from the file: `FS_S3_KEY`, `FS_S3_SECRET`, and a DS
     allow_origins = ["https://freeshape.example.com"]
     admins = ["ops@example.com"]                                   # emails that may read /metrics (I7.3)
     metrics_token_env = "FS_METRICS_TOKEN"                         # env var holding the /metrics bearer token
+    import_timeout = 1800                                          # seconds an import edit may take (others: 300)
 
     [identity]
     mode = "jwt"                     # "jwt", "header" or "dev"
@@ -30,7 +31,8 @@ import tomllib
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-KNOWN_KEYS = {"allow_origins", "identity", "admins", "metrics_token_env"}
+KNOWN_KEYS = {"allow_origins", "identity", "admins", "metrics_token_env", "import_timeout"}
+IMPORT_TIMEOUT = 1800.0          # seconds an import edit may take by default (microversions.IMPORT_TIMEOUT)
 IDENTITY_MODES = ("jwt", "header", "dev")
 IDENTITY_KEYS = {"jwt": {"mode", "jwks_url", "aud", "iss"}, "header": {"mode"},
                  "dev": {"mode", "dev_email", "dev_name"}}
@@ -58,6 +60,7 @@ class HostedConfig:
     identity: IdentityConfig | None = None                       # None: no [identity] table; serve --hosted refuses
     admins: tuple = ()                                           # emails (lower case) that may read /metrics (I7.3)
     metrics_token_env: str = "FS_METRICS_TOKEN"                  # the environment variable holding the bearer token
+    import_timeout: float = IMPORT_TIMEOUT                       # seconds an import edit may take
 
 
 @dataclass(frozen=True)
@@ -95,8 +98,12 @@ def load(path) -> HostedConfig:
     env_name = raw.get("metrics_token_env", "FS_METRICS_TOKEN")
     if not isinstance(env_name, str) or not env_name.isidentifier():
         raise ConfigError(f"{os.fspath(path)!r}: metrics_token_env must name an environment variable")
+    import_timeout = raw.get("import_timeout", IMPORT_TIMEOUT)
+    if isinstance(import_timeout, bool) or not isinstance(import_timeout, (int, float)) or not import_timeout > 0:
+        raise ConfigError(f"{os.fspath(path)!r}: import_timeout must be a number of seconds above 0")
     return HostedConfig(allow_origins=tuple(origins), identity=identity,
-                        admins=tuple(a.strip().lower() for a in admins), metrics_token_env=env_name)
+                        admins=tuple(a.strip().lower() for a in admins), metrics_token_env=env_name,
+                        import_timeout=float(import_timeout))
 
 
 def _identity(where, table) -> IdentityConfig:

@@ -855,11 +855,12 @@ class AssemblyDoc:
             cb()
 
     # ------------------------------------------------------------------ parts
-    def _blob_get(self, key):
-        """A blob of this Assembly: held in memory, else read from its store (blobstore.read_held). Raises
-        blobstore.BlobError naming the key."""
+    def _blob_get(self, key, max_bytes=None):
+        """A blob of this Assembly: held in memory, else read from its store (blobstore.read_held) with at most
+        `max_bytes` (None: the usual limit). Raises blobstore.BlobError naming the key."""
         from . import blobstore
-        return blobstore.read_held(self.blobs, key, self.blob_view, self.path)
+        return blobstore.read_held(self.blobs, key, self.blob_view, self.path,
+                                   blobstore.DEFAULT_MAX_BYTES if max_bytes is None else max_bytes)
 
     def _step_parts(self, src):
         from . import blobstore
@@ -867,7 +868,7 @@ class AssemblyDoc:
         if key not in self._step_cache:
             import tempfile
             try:
-                data = self._blob_get(key)
+                data = self._blob_get(key, blobstore.IMPORT_MAX_BYTES)   # a STEP file can be big, as a Part Studio's
             except blobstore.BlobError as e:
                 raise K.KernelError(f"The imported STEP file {src.get('filename') or ''} is missing: {e}") from e
             fd, path = tempfile.mkstemp(suffix=".step")

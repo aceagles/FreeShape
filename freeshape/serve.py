@@ -124,7 +124,11 @@ Routes (an exact table; no part of a request is ever joined to a file path):
   database; another host holding it answers the open 409 {"error", "holder": <that host's --host-id>}. The host renews
   the lease every 10 s (it lasts 30 s) and deletes it on close; a renewal that finds it gone closes the session and
   sends `closed` with reason "lease lost".
-  Under --hosted (I2.3, freeshape/hosted/access.py) every route with a Document id, and every socket subscribe, edit
+  Under --hosted (I5.4, freeshape/hosted/undo.py) the edit {"op": "undo"} or {"op": "redo"}, on any tab, reverts or
+  re-makes the person's own last edit in the Workspace, not the shared snapshot undo: one Microversion by them, a
+  `changed` push to all, and {"type": "undone", "of", "microversion", "summary", "applied", "skipped": [{tab,
+  feature, key, reason, by}]} in the reply and pushed to that person's sockets. Nothing to undo is a 400.
+  Under --hosted (I2.3,freeshape/hosted/access.py) every route with a Document id, and every socket subscribe, edit
   and sketch.* message, runs access.check first: an action (`_DOC_ACTIONS`: view, edit or delete) against the
   person's role. The owner and admins (the config's `admins`) may do everything, an edit grant gives view and edit, a
   view grant gives view. Without view the answer is 404 (a socket gets the error of a Document that is not open), so
@@ -1050,6 +1054,20 @@ def _vec(a):
     return [float(x) for x in a]
 
 
+def _at_kw(at):
+    """{"at": at} when a new feature or sketch goes at a person's own bar (I5.8); {} otherwise, so folder mode calls
+    the session exactly as before."""
+    return {} if at is None else {"at": at}
+
+
+def _view_edit(edit):
+    """True for an edit, or a batch of edits, that sets only per-person view settings (I5.5)."""
+    from .hosted import view as V
+    if isinstance(edit, list):
+        return bool(edit) and all(V.is_view_edit(e) for e in edit)
+    return V.is_view_edit(edit)
+
+
 def mesh_document(out):
     """The mesh JSON for a tab's outputs (a StudioOutputs or an AssemblyOutputs), or None for any other kind.
 
@@ -1221,6 +1239,10 @@ class DocumentLocked(Exception):
                          f"(take the lock over to edit)")
 
 
+class LinkRefused(Exception):
+    """Hosted (I6.2): an edit adds or changes a link to a Document the person may not view (HTTP 403). The message names it."""
+
+
 class NoAutosave(Exception):
     """recover or discard-autosave on a Document with no recoverable autosave (HTTP 404)."""
 
@@ -1296,15 +1318,18 @@ class _HostedBackend:
     """The store factory of `serve --hosted` (I1.8): a Document is a row of the hosted database, opened by id as a
     HostedSession on a PostgresStore. `freeshape.hosted` is imported here, when one is made, never at module load."""
 
-    def __init__(self, dsn, blobs, admins=(), metrics_token=None, host_id=None, clock=None):
+    def __init__(self, dsn, blobs, admins=(), metrics_token=None, host_id=None, clock=None, import_timeout=None):
         import functools
         from .hosted import db
         from .hosted.blobs import ObjectBlobStore
         self._db = db
         self.admins = frozenset(admins)                          # I7.3: emails that may read /metrics
         self.metrics_token = metrics_token or None               # I7.3: the bearer token for /metrics, or None
+        self.import_timeout = import_timeout                     # hosted.toml: an import edit's limit (None: default)
         self._connect = functools.partial(db.connect, dsn)
         self._blobs = ObjectBlobStore(blobs.url, blobs.bucket, blobs.access_key, blobs.secret_key)
+        from .hosted.resolver import HostedResolver
+        self.resolver = HostedResolver(self._connect, self._blobs)     # I6.2: cross-Document links, read as the service
         from .hosted.people import PeopleCache
         self._people = PeopleCache(self._connect)
         from .hosted.access import Access
@@ -1387,6 +1412,11 @@ class _HostedBackend:
         from .hosted import documents
         return documents.delete_document(self._connect, doc_id)
 
+    def import_archive(self, data, name, person, data_dir):
+        """Pool thread. The ImportReport of the `.fsdoc` bytes `data` imported as a new Document owned by `person` (I6.5)."""
+        from .hosted import importer
+        return importer.import_archive(data, name, person, self._connect, self._blobs, {}, data_dir)
+
     def pack(self, doc_id, workspace):
         """Pool thread. `(archive bytes, Document name)` of the head of one (Document, Workspace), read through a store
         of its own, or None when the Document or Workspace is gone (I6.6). Raises doc_archive.ArchiveError."""
@@ -1421,7 +1451,8 @@ class _HostedBackend:
         from .hosted.store_pg import PostgresStore
         store = PostgresStore(self._connect, self._blobs, doc_id, workspace)
         try:
-            return HostedSession(store)
+            kw = {} if self.import_timeout is None else {"import_timeout": self.import_timeout}
+            return HostedSession(store, sources=self.resolver, **kw)
         except BaseException:
             store.close()
             raise
@@ -1436,6 +1467,7 @@ class _Published:
         self.out = out
         self._lock = threading.Lock()        # many readers of a new revision encode it once
         self._wire = self._mesh = None
+        self._views = {}                     # View.key() -> _Published with that View laid over `out` (I5.5)
 
     def wire(self):
         """`out` as engine wire bytes."""
@@ -1444,6 +1476,20 @@ class _Published:
             if self._wire is None:
                 self._wire = bytes(wire.to_wire(self.out))
             return self._wire
+
+    def for_view(self, view):
+        """The `_Published` of this tab as a person with `view` sees it (I5.5): `self` when the view changes nothing.
+        Made once per distinct view, so a person's polls cost one encoding."""
+        from .hosted import view as V
+        if view is None or view.empty():
+            return self
+        with self._lock:
+            hit = self._views.get(view.key())
+            if hit is None:
+                hit = self._views[view.key()] = _Published(V.apply(self.out, view))
+                if len(self._views) > 8:
+                    self._views.pop(next(iter(self._views)))
+            return hit
 
     def mesh(self):
         """The mesh JSON bytes (`mesh_document`), or None for a kind of tab that has no mesh."""
@@ -1477,6 +1523,7 @@ class _Open:
         self.tab_ids = frozenset(t["id"] for t in session.tabs())     # changes only through `refresh_tab_ids`
         self.revisions = {}                  # tab id -> last known revision (under `lock`)
         self.published = {}                  # tab id -> _Published; written under `lock`, read without it
+        self.at_cache = None                 # hosted: view.AtCache of rollback reads, made at the first (I5.7)
         self.tabs_sig = None                 # last pushed tab states, to push `tabs` on change
         self.refresher = None                # the asyncio task that refreshes the lock file
         self.leased = False                  # hosted: this host holds the placement lease of (id, workspace) (I7.1)
@@ -2133,6 +2180,8 @@ class _Server:
             resp = self._fail(423, str(e), document=e.document, holder=e.holder)
         except NoAutosave as e:
             resp = self._fail(404, str(e))
+        except LinkRefused as e:
+            resp = self._fail(403, str(e))
         except self.session_error as e:
             resp = self._fail(400, str(e))
         except Exception as e:                                   # noqa: BLE001
@@ -2276,7 +2325,7 @@ class _Server:
         else:
             return self._fail(404, "not found")
         document = doc_id                                        # I2.3: the Document id itself, never a session key
-        if doc_id is not None and not (self.hosted is not None and route in ("document.delete", "rename")):
+        if doc_id is not None and not (self.hosted is not None and route in ("document.delete", "rename") and tab is None):
             workspace = self._query_workspace(request)           # I1.10: ?workspace=<name>, default main
             if not isinstance(workspace, str):
                 return workspace                                 # the refusal response
@@ -2516,7 +2565,7 @@ class _Server:
         d = None
         if doc_id is None:                                       # an old route: it means the single Document
             d = self._single
-        elif route in ("document.delete", "rename") and self.hosted is not None:
+        elif route in ("document.delete", "rename") and self.hosted is not None and tab is None:
             if route == "rename":
                 return await self._hosted_rename(doc_id, body)
             return await self._hosted_delete(doc_id)
@@ -2578,7 +2627,7 @@ class _Server:
         if route == "tab":
             return await self._delete_tab(d, tab)
         if route == "outputs":
-            pub, engine_s = await self._read(d, tab)
+            pub, engine_s = await self._person_read(d, tab)
             t0 = time.perf_counter()
             data = await asyncio.get_running_loop().run_in_executor(None, pub.wire)
             took = {"engine": engine_s, "encode": time.perf_counter() - t0}
@@ -2587,7 +2636,7 @@ class _Server:
             resp[_GZIP_KEY] = None                               # meshes are raw floats: about a quarter the size gzipped
             return resp
         if route == "mesh.json":
-            pub, _ = await self._read(d, tab)
+            pub, _ = await self._person_read(d, tab)
             data = await asyncio.get_running_loop().run_in_executor(None, pub.mesh)
             if data is None:
                 return self._fail(404, f"tab {tab!r} ({pub.out.kind}) has no mesh")
@@ -2620,6 +2669,51 @@ class _Server:
             try:
                 t0 = time.perf_counter()
                 made = d.publish(tab)
+                return made, time.perf_counter() - t0
+            finally:
+                d.lock.release()
+        return await self._off_loop(work)
+
+    async def _person_read(self, d, tab):
+        """`_read` as the request's person sees it: at their own rollback bar when they have one (I5.7), with their
+        hidden items and open folders laid over (I5.5). Folder mode, or no person: `_read`."""
+        view = await self._person_view(d, tab)
+        if view is None or view.rollback is None:
+            pub, engine_s = await self._read(d, tab)
+        else:
+            pub, engine_s = await self._read_at(d, tab, view.rollback)
+        return pub.for_view(view), engine_s
+
+    async def _read_at(self, d, tab, index):
+        """Hosted (I5.7): (`tab` built from features[:index] as a _Published, seconds in the engine). Like `_read`:
+        while another call holds the session lock this is the cached build at the last published revision, if
+        there is one; otherwise the tab is published and its build at `index` read from `d.at_cache`, keyed by
+        (tab, revision, index), or asked of the engine (`outputs_at`) and cached."""
+        from .hosted import view as V
+        if d.at_cache is None:
+            d.at_cache = V.AtCache()
+        cache = d.at_cache
+
+        def cached():
+            held = d.published.get(tab)
+            return None if held is None else cache.get(tab, held.out.revision, index)
+        hit = cached()
+        if hit is not None and d.lock.locked():
+            return hit, 0.0
+
+        def work():
+            if not d.lock.acquire(blocking=False):
+                held = cached()
+                if held is not None:
+                    return held, 0.0
+                d.lock.acquire()
+            try:
+                t0 = time.perf_counter()
+                revision = d.publish(tab).out.revision
+                made = cache.get(tab, revision, index)
+                if made is None:
+                    made = _Published(V.session_outputs_at(d.session, tab, index))
+                    cache.put(tab, revision, index, made)
                 return made, time.perf_counter() - t0
             finally:
                 d.lock.release()
@@ -3156,15 +3250,33 @@ class _Server:
         a typed amount. Hosted (I7.5): submit_edit returns only after the Microversion's transaction has committed,
         and nothing below (`changed`, the HTTP reply, the socket's `edited`) is sent before that, so an acknowledged
         edit is durable."""
+        from .hosted import view as V
         moving = reply is not None and isinstance(edit, dict) and (
             edit.get("op") in ("move_to", "move_end")
             or (edit.get("op") == "move_begin" and any(k in edit for k in ("T", "point", "turn", "slide"))))
         me = _PERSON.get()                                       # I2.2: the Microversion's person (hosted only)
         notices = []                                             # I3.4: (person id, overwritten message)
+        if me is not None and self.hosted is not None and _view_edit(edit):
+            return await self._view_edit(d, tab, edit, me, client)
+        if me is not None and self.hosted is not None and isinstance(edit, list) and \
+                any(isinstance(e, dict) and e.get("op") == "set_rollback" for e in edit):
+            from .session import SessionError                    # I5.7: the shared bar never moves in hosted mode
+            raise SessionError("set_rollback moves only your own rollback bar: send it alone or with view edits")
+        if me is not None and self.hosted is not None and isinstance(edit, dict) and edit.get("op") in ("undo", "redo"):
+            return await self._hosted_undo(d, edit["op"], me, client, base, reply)
+        if me is not None and self.hosted is not None:
+            await self._check_link_view(d, edit)
+        placing = None                                           # I5.8: the person's View when adding a feature
+        if me is not None and self.hosted is not None and V.adds_feature(edit):
+            placing = await self._person_view(d, tab)
+        moved = None
 
         def work():
+            nonlocal edit, moved
             d.check_writable()
             try:
+                if placing is not None:                          # I5.8: at the person's bar, read with the lock held
+                    edit, moved = V.place_adds(edit, placing, d.session.outputs(tab))
                 before = _placements(d.session.outputs(tab)) if moving else None
                 extra = () if me is None else (me.id,)        # I2.2: the person; I3.3: a list is one batch
                 rebuilt = (d.session.submit_edits(tab, edit, *extra) if isinstance(edit, list)
@@ -3195,6 +3307,9 @@ class _Server:
             if d.lost:
                 await self._lost(d)
             raise
+        if placing is not None and moved != placing.rollback:  # I5.8: the bar moves past the new feature
+            await self._off_loop(V.save, self.hosted._connect, me.id, d.id, d.workspace, tab,
+                                 V.with_rollback(placing, moved))
         if self.edit_seconds is not None:                        # I7.3: hosted only
             took = time.perf_counter() - t0
             self.edit_seconds.observe(took)
@@ -3210,6 +3325,80 @@ class _Server:
         for person, message in notices:
             await self._push_person(d, person, message)
         return rebuilt
+
+    async def _hosted_undo(self, d, verb, me, client, base, reply):
+        """Hosted (I5.4, freeshape/hosted/undo.py): {"op": "undo" | "redo"} reverts or re-makes the person's own last
+        edit in the Workspace (whichever tab it was on) as a new Microversion by them. Everyone hears `changed`; the
+        person's own sockets hear {"type": "undone", applied, skipped, ...}, which is also put in `reply`. Nothing to
+        undo is a 400 naming the person."""
+        from .hosted import undo as U
+
+        def work():
+            d.check_writable()
+            try:
+                out = (U.undo if verb == "undo" else U.redo)(d.session, me.id)
+                d.seq += 1
+                return out, self._tab_view(d, d.tab_ids if d.session.cycle else out["rebuilt"])
+            except BaseException:
+                self._republish(d)
+                raise
+        try:
+            out, tabs = await self._in_session(d, work)
+        except DocumentLocked:
+            if d.lost:
+                await self._lost(d)
+            raise
+        rebuilt = out.pop("rebuilt")
+        self._arm_burst(d)
+        revisions = {t["id"]: t["revision"] for t in tabs if t["id"] in rebuilt}
+        await self._announce(d, {"type": "changed", "document": d.id, "client": client, "base": base,
+                                 "rebuilt": rebuilt, "revisions": revisions, "saved": []}, tabs)
+        msg = {**out, "document": d.id, "client": client, **self._ws_field(d)}
+        text = json.dumps(msg)
+        mine = [ws for ws in self._sockets if d.key in self._subs.get(ws, ()) and
+                getattr(self._ws_person.get(ws), "id", None) == me.id]
+        await asyncio.gather(*(ws.send_str(text) for ws in mine), return_exceptions=True)
+        if reply is not None:
+            reply.update(msg)
+        return rebuilt
+
+    async def _check_link_view(self, d, edit):
+        """Hosted (I6.2): an edit that creates or changes a link to another Document needs view on that Document, or it
+        is refused (LinkRefused, 403) naming it. Reading the link later runs as the service, so those who can view
+        this Document need no grant on the source. An unchanged link carried by a replace_feature is checked too."""
+        from . import links
+        for e in edit if isinstance(edit, list) else [edit]:
+            src = links.source_edit(e)
+            if src is None or not links.is_cross_link(src, split_key(d.id)[0]):
+                continue
+            target = src["document"]
+            if not isinstance(target, str) or await self._refused(target, "view") is not None:
+                raise LinkRefused(f"you may not link to Document {_clean(str(target), 64)}: you need view on it")
+
+    async def _person_view(self, d, tab):
+        """The View of the request's person on `tab` (I5.5); None in folder mode or with no person."""
+        me = _PERSON.get()
+        if me is None or self.hosted is None:
+            return None
+        from .hosted import view as V
+        return await self._off_loop(V.load, self.hosted._connect, me.id, d.id, d.workspace, tab)
+
+    async def _view_edit(self, d, tab, edit, me, client):
+        """Hosted (I5.5): a view edit (or a batch of them) writes the person's `person_view` row. No Microversion, no
+        `changed`; only that person's own sockets hear `view`, so another tab of theirs redraws. I5.7: `set_rollback`
+        is one of them; it sets the row's `rollback`, and that person's reads come from `_read_at`."""
+        from .hosted import view as V
+        edits = edit if isinstance(edit, list) else [edit]
+        pub, _ = await self._read(d, tab)
+        view = await self._off_loop(V.load, self.hosted._connect, me.id, d.id, d.workspace, tab)
+        for e in edits:
+            view = V.change(view, pub.out, e)
+        await self._off_loop(V.save, self.hosted._connect, me.id, d.id, d.workspace, tab, view)
+        text = json.dumps({"type": "view", "document": d.id, "tab": tab, "client": client, **self._ws_field(d)})
+        mine = [ws for ws in self._sockets if d.key in self._subs.get(ws, ()) and
+                getattr(self._ws_person.get(ws), "id", None) == me.id]
+        await asyncio.gather(*(ws.send_str(text) for ws in mine), return_exceptions=True)
+        return []
 
     async def _tabs_changed(self, d, work):
         """Run `work` (a tab-list change on the session) under the session lock after `check_writable`; refresh the
@@ -3312,7 +3501,9 @@ class _Server:
         MAX_ROOT_IMPORT instead, never to MAX_UPLOAD.
         On an Assembly tab (I11.6) the body is a STEP file only: one `insert_step` edit, one instance per solid, one
         undo step; 200 {"document", "tab", "rebuilt", "tabs", "instances": [{"id", "name"}]}; 400 with new_tab=1,
-        415 for a body that is not STEP (BREP too), 400 for a STEP that cannot be read or has no solid."""
+        415 for a body that is not STEP (BREP too), 400 for a STEP that cannot be read or has no solid.
+        Hosted, the file is written to the object store as a blob of the tab first and the edit names its key (the
+        feature's `params.blob`, insert_step's `blob`), so the Microversion never holds the bytes (ADR 0018)."""
         from . import step_import
         ctype = (request.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
         by_ref = ctype == "application/json"                         # I11.2: {root, entry} instead of the bytes
@@ -3366,21 +3557,33 @@ class _Server:
             return self._fail(415, "an Assembly takes a STEP file (ISO-10303-21;) only")
         fname = step_import.clean_file_name(name, fmt)
         client, _ = self._edit_meta(request.headers.get("X-Client-Id"), None)
-        # The edit carries the file as base64 text. The bytes are let go of first, and the encoder's own bytes before
-        # the edit runs, so only the text (4/3 of the file) is held here while the engine works.
-        text = base64.b64encode(data)
-        del data
-        text = text.decode("ascii")
+        # Hosted: the bytes go to the object store as a blob of the tab and the edit names the key, so the
+        # Microversion stays small (ADR 0018). Folder mode: the edit carries the file as base64 text; the bytes
+        # are let go of first, and the encoder's own bytes, so only the text (4/3 of the file) is held here.
+        hosted = getattr(d.session, "hosted", False)
+        if not hosted:
+            text = base64.b64encode(data)
+            del data
+            text = text.decode("ascii")
         if kind == "assembly":                                       # I11.6: the solids become instances
-            return await self._import_step_into_assembly(d, tab, fname, text, client)
+            if hosted:
+                key = await self._in_session(d, lambda: d.session.keep_import_blob(tab, data))
+                del data
+                return await self._import_step_into_assembly(d, tab, fname, {"blob": key}, client)
+            return await self._import_step_into_assembly(d, tab, fname, {"data": text}, client)
         if new_tab == "1":
             if len(d.tab_ids) >= MAX_TABS:
                 return self._fail(409, f"a Document holds at most {MAX_TABS} tabs")
             stem = os.path.splitext(fname)[0]
             tab, _ = await self._tabs_changed(d, lambda: d.session.add_tab("studio", stem))
         before = await self._in_session(d, lambda: d.session.outputs(tab))
-        feature = step_import.import_feature_base64(fname, text)
-        del text
+        if hosted:
+            key = await self._in_session(d, lambda: d.session.keep_import_blob(tab, data))
+            del data
+            feature = step_import.import_feature_blob(fname, key)
+        else:
+            feature = step_import.import_feature_base64(fname, text)
+            del text
         rebuilt = await self._edit(d, tab, {"op": "add_feature", "feature": feature}, client, None)
         del feature
         after, tabs = await self._in_session(d, lambda: (d.session.outputs(tab), self._tab_view(d)))
@@ -3465,12 +3668,13 @@ class _Server:
                  "A bigger file can be imported from a server folder: start serve with --file-root NAME=PATH.")
         return (f"the file is {FR.size_text(n)}; an upload can be at most {FR.size_text(MAX_UPLOAD)}. {where}")
 
-    async def _import_step_into_assembly(self, d, tab, fname, text, client):
-        """The Assembly branch of `_import` (I11.6): one `insert_step` edit carrying the file as base64 `text` (inside
-        the engine only; the HTTP body was octet-stream, so MAX_BODY does not apply). A refused edit changes nothing."""
+    async def _import_step_into_assembly(self, d, tab, fname, file, client):
+        """The Assembly branch of `_import` (I11.6): one `insert_step` edit naming the file by `file`, {"data": the
+        base64 text} (inside the engine only; the HTTP body was octet-stream, so MAX_BODY does not apply) or, hosted,
+        {"blob": its key}. A refused edit changes nothing."""
         before = await self._in_session(d, lambda: d.session.outputs(tab))
-        edit = {"op": "insert_step", "data": text, "filename": fname}
-        del text
+        edit = {"op": "insert_step", **file, "filename": fname}
+        del file
         rebuilt = await self._edit(d, tab, edit, client, None)      # a refusal is the usual 400
         del edit
         after, tabs = await self._in_session(d, lambda: (d.session.outputs(tab), self._tab_view(d)))
@@ -3675,7 +3879,9 @@ class _Server:
     async def _archive_upload(self, request):
         """POST /documents/archive?name=<name>, the body the .fsdoc bytes (see "Archive" in the module docstring)."""
         from . import doc_archive as DA
-        if self.registry is None:
+        import dataclasses
+        from . import kernel as K
+        if self.registry is None and self.hosted is None:
             return self._fail(404, "this server serves a single Document; it cannot open an archive")
         q = request.query
         for k in q:
@@ -3708,6 +3914,15 @@ class _Server:
             return self._fail(408, "request body too slow")
         except asyncio.IncompleteReadError:
             return self._fail(400, "body shorter than Content-Length")
+
+        if self.hosted is not None:                              # I6.5: a new hosted Document owned by the uploader
+            try:
+                report = await self._off_loop(self.hosted.import_archive, data, name, _PERSON.get(), self.data_dir)
+            except DA.ArchiveError as e:
+                return self._fail(422, str(e))
+            except K.KernelError as e:
+                return self._fail(422, f"the archive's Document is refused: {e}")
+            return self._json(201, {"id": report.document_id, "name": report.name, "report": dataclasses.asdict(report)})
 
         def work():
             with self._create_lock:
@@ -4211,9 +4426,17 @@ class _Server:
             return self._fail(409, f"a client may hold at most {MAX_DIALOGS} open dialogs")
         if sum(len((self.clients.get(c).data.get("dialogs") or {})) for c in self.clients.ids()) >= MAX_DIALOGS_TOTAL:
             return self._fail(409, "too many open dialogs")
+        pview = None if fid is not None else await self._person_view(d, tab)    # I5.8: hosted, a new feature
+
         def work():
-            dialog = d.session.open_dialog(tab, fid) if fid is not None else \
-                d.session.start_dialog(tab, ftype, picks, image)
+            if fid is not None:
+                dialog = d.session.open_dialog(tab, fid)
+            elif pview is None:
+                dialog = d.session.start_dialog(tab, ftype, picks, image)
+            else:                                                # at the person's own bar
+                from .hosted import view as V
+                at = V.insert_index(pview, d.session.outputs(tab))
+                dialog = d.session.start_dialog(tab, ftype, picks, image, **_at_kw(at))
             return dialog, self._dialog_view(dialog), d.revisions.get(tab)
         try:                                                     # I4.1: an existing feature's dialog takes its claim
             claim = self._claim(d, tab, fid, _PERSON.get(), client) if fid is not None else None
@@ -4562,7 +4785,7 @@ class _Server:
             except DocumentLocked as e:
                 await self._push(ws, {"type": "error", "id": ident, "document": e.document, "message": str(e),
                                       "locked": True, "holder": e.holder})
-            except self.session_error as e:
+            except (self.session_error, LinkRefused) as e:
                 await self._push(ws, {"type": "error", "id": ident, "message": str(e)})
             else:
                 await self._push(ws, {"type": "edited", "id": ident, "document": d.id, **self._ws_field(d),
@@ -5166,7 +5389,7 @@ class _Server:
                     on[0] = plane
                 if seen is not None and seen != d.revisions.get(sk.tab):
                     raise SketchError("pick: the model has changed since this edge was shown; pick the edge again")
-                return d.session.project_edge(sk.tab, plane, pick)
+                return d.session.project_edge(sk.tab, plane, pick, **_at_kw(getattr(sk, "at", None)))
             got = await self._in_session(d, project)
 
         def step():
@@ -5227,7 +5450,7 @@ class _Server:
         def ask():
             with sk.lock:
                 on, ref = sk.plane, sk.frame_ref()
-            return d.session.sketch_frame(sk.tab, ref), d.revisions.get(sk.tab), on
+            return d.session.sketch_frame(sk.tab, ref, **_at_kw(getattr(sk, "at", None))), d.revisions.get(sk.tab), on
         try:
             frame, revision, on = await self._in_session(d, ask)
         except Exception:
@@ -5264,7 +5487,7 @@ class _Server:
                 if sk.committing:
                     raise SketchError("the sketch is being committed")
                 sk.check_replane()
-            return d.session.sketch_frame(sk.tab, plane), d.revisions.get(sk.tab)
+            return d.session.sketch_frame(sk.tab, plane, **_at_kw(getattr(sk, "at", None))), d.revisions.get(sk.tab)
         frame, revision = await self._in_session(d, work)
 
         def move():
@@ -5378,7 +5601,7 @@ class _Server:
                 # a stored sketch is asked for by its id (its plane as built), unless sketch.plane moved it since
                 with sk.lock:
                     on, ref = sk.plane, sk.frame_ref()
-                return d.session.sketch_frame(sk.tab, ref), d.revisions.get(sk.tab), on
+                return d.session.sketch_frame(sk.tab, ref, **_at_kw(getattr(sk, "at", None))), d.revisions.get(sk.tab), on
             try:
                 for _ in range(3):                               # the sketch moved while the engine worked: ask again
                     frame, revision, on = await self._in_session(d, work)
@@ -5458,6 +5681,7 @@ class _Server:
             raise SketchError("feature: must be a feature id")
         if plane is not None:
             plane = self._plane_ref(plane)
+        pview = None if plane is None else await self._person_view(d, tab)    # I5.8: hosted, a new sketch
 
         draft, restored = None, [False]
 
@@ -5470,15 +5694,20 @@ class _Server:
                 sk.stored = stored
             else:
                 names = set(d.session.feature_names(tab).values())
-                frame = d.session.sketch_frame(tab, plane)
+                at = None
+                if pview is not None:                            # at the person's own bar
+                    from .hosted import view as V
+                    at = V.insert_index(pview, d.session.outputs(tab))
+                frame = d.session.sketch_frame(tab, plane, **_at_kw(at))
                 n = 1
                 while f"Sketch {n}" in names:
                     n += 1
                 sk = SketchSession(d.id, tab, None, plane, None, name=f"Sketch {n}")
+                sk.at = at                                       # I5.8: kept for its frame and Use edge
             if use_draft:                                        # I4.4: the draft goes in as one undo step
                 restored[0] = sk.restore_draft(draft.data)
                 if sk.replaned:                                  # the draft lies on another plane: ask for its frame
-                    frame = d.session.sketch_frame(tab, sk.frame_ref())
+                    frame = d.session.sketch_frame(tab, sk.frame_ref(), **_at_kw(getattr(sk, "at", None)))
             return sk, frame
 
         def work():
@@ -5858,7 +6087,7 @@ def _main_hosted(args, origins, file_roots, export_roots, hosted_cfg):
     global _JSON_LOG
     _JSON_LOG = True                                             # I7.3: hosted log lines are JSON objects
     backend = _HostedBackend(args.db, blobs, hosted_cfg.admins, os.environ.get(hosted_cfg.metrics_token_env),
-                              args.host_id)
+                              args.host_id, import_timeout=hosted_cfg.import_timeout)
     try:
         backend.migrate()
     except db.SchemaTooNew as e:

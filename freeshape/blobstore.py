@@ -172,10 +172,11 @@ def hold_base64(data: dict, text):
         return None
 
 
-def read_held(held: dict, key, view=None, path=None) -> bytes:
+def read_held(held: dict, key, view=None, path=None, max_bytes=DEFAULT_MAX_BYTES) -> bytes:
     """A tab's blob: from `held` (bytes migrated from an old file or made since the last save), else from the
     tab's store -- `view` (a docstore.BlobView or BlobStore handed to `from_data`), then the blobs folder beside
-    `path` -- and kept in `held` so a save elsewhere can write it. Raises BlobError naming the key."""
+    `path` -- read with at most `max_bytes`, and kept in `held` so a save elsewhere can write it. Raises BlobError
+    naming the key."""
     data = held.get(key) if isinstance(key, str) else None
     if data is not None:
         return data
@@ -185,7 +186,7 @@ def read_held(held: dict, key, view=None, path=None) -> bytes:
     why = None
     for store in stores:
         try:
-            data = store.get(key)
+            data = store.get(key, max_bytes=max_bytes)
             break
         except BlobError as e:
             why = why or e

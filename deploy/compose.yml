@@ -1,0 +1,103 @@
+# Hosted Mode on one Document host (ADR 0018, 0020). Run from this folder:
+#   docker compose --env-file .env up -d                          serve + Cloudflare tunnel
+#   docker compose --env-file .env --profile oauth2-proxy up -d   also oauth2-proxy
+# serve publishes no port. cloudflared and oauth2-proxy share serve's network namespace, so they reach its
+# loopback listener (127.0.0.1:8765) and nothing else can. All secrets come from .env (see .env.example).
+name: freeshape
+
+services:
+  serve:
+    image: freeshape-hosted
+    build:
+      context: ..
+      dockerfile: Dockerfile.hosted
+    restart: unless-stopped
+    command:
+      - --db
+      - postgresql://freeshape@postgres:5432/freeshape
+      - --blobs
+      - http://seaweedfs:8333/freeshape
+      - --hosted-config
+      - /etc/freeshape/hosted.toml
+      - --data-dir
+      - /var/lib/freeshape
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      FS_S3_KEY: ${FS_S3_KEY}
+      FS_S3_SECRET: ${FS_S3_SECRET}
+      FS_METRICS_TOKEN: ${FS_METRICS_TOKEN}
+    volumes:
+      - ./hosted.toml:/etc/freeshape/hosted.toml:ro
+      - serve-data:/var/lib/freeshape
+    depends_on:
+      postgres:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    network_mode: "service:serve"
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARED_TUNNEL_TOKEN}
+    depends_on:
+      serve:
+        condition: service_healthy
+
+  oauth2-proxy:
+    image: quay.io/oauth2-proxy/oauth2-proxy:latest
+    profiles: ["oauth2-proxy"]
+    restart: unless-stopped
+    network_mode: "service:serve"
+    environment:
+      OAUTH2_PROXY_PROVIDER: ${OAUTH2_PROXY_PROVIDER}
+      OAUTH2_PROXY_OIDC_ISSUER_URL: ${OAUTH2_PROXY_OIDC_ISSUER_URL}
+      OAUTH2_PROXY_CLIENT_ID: ${OAUTH2_PROXY_CLIENT_ID}
+      OAUTH2_PROXY_CLIENT_SECRET: ${OAUTH2_PROXY_CLIENT_SECRET}
+      OAUTH2_PROXY_COOKIE_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET}
+      OAUTH2_PROXY_EMAIL_DOMAINS: ${OAUTH2_PROXY_EMAIL_DOMAINS}
+      OAUTH2_PROXY_HTTP_ADDRESS: 127.0.0.1:4180
+      OAUTH2_PROXY_UPSTREAMS: http://127.0.0.1:8765
+      OAUTH2_PROXY_SET_XAUTHREQUEST: "true"
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+    depends_on:
+      serve:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:15-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: freeshape
+      POSTGRES_DB: freeshape
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U freeshape -d freeshape"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.59
+    restart: unless-stopped
+    command: server -dir=/data -s3 -s3.port=8333 -master.volumeSizeLimitMB=1024
+    environment:
+      AWS_ACCESS_KEY_ID: ${FS_S3_KEY}
+      AWS_SECRET_ACCESS_KEY: ${FS_S3_SECRET}
+    volumes:
+      - seaweed-data:/data
+
+volumes:
+  pgdata:
+  seaweed-data:
+  serve-data:

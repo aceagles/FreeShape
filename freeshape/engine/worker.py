@@ -358,6 +358,8 @@ class _Worker:
         if op == "measure":                       # a query: the measurement of a selection (F38), changes nothing
             return self.engine.measure(self.tab, arg)
         if op == "base":                          # a query: the model a feature dialog picks against (F3)
+            if isinstance(arg, dict):             # I5.8: {"feature", "at"}, a new feature at one person's bar
+                return self.engine.base_outputs(self.tab, arg["feature"], arg["at"])
             return self.engine.base_outputs(self.tab, arg)
         if op == "outputs_at":                    # a query: the studio built to a rollback index, bar unmoved (I5.6)
             return self.engine.outputs_at(self.tab, arg)
@@ -368,16 +370,18 @@ class _Worker:
         if op == "feature":                       # a query: one stored feature and the variables, changes nothing
             return self.engine.feature(self.tab, arg)
         if op == "start_feature":                 # a query: a new feature seeded from picks (I6.1)
-            return self.engine.start_feature(self.tab, arg["type"], arg["picks"])
+            return self.engine.start_feature(self.tab, arg["type"], arg["picks"], arg.get("at"))
         if op == "startable":                     # a query: which types can start with these picks (I6.1)
             return self.engine.startable(self.tab, arg)
         if op == "preview":                       # a query: the model with proposed params, changes nothing (I5.4)
-            got = self.engine._get(self.tab).preview(arg["feature"], arg["type"], arg["params"])
+            got = self.engine._get(self.tab).preview(arg["feature"], arg["type"], arg["params"], arg.get("at"))
             return {"preview": arg["number"], **got}
         if op == "sketch_frame":                  # a query: a sketch plane's frame and the model edges (I7.1)
+            if isinstance(arg, dict) and "at" in arg:     # I5.8: {"plane", "at"}, a new sketch at one person's bar
+                return self.engine.sketch_frame(self.tab, arg["plane"], arg["at"])
             return self.engine.sketch_frame(self.tab, arg)
         if op == "project_edge":                  # a query: one model edge as the sketch entity it gives (I7.1)
-            return self.engine.project_edge(self.tab, arg["plane"], arg["pick"])
+            return self.engine.project_edge(self.tab, arg["plane"], arg["pick"], arg.get("at"))
         if op == "mate_dialog":                   # an Assembly's mate dialog session (I10.5): a query, kept in this worker
             return self.engine._get(self.tab).mate_dialog(arg["verb"], arg["dialog"], arg.get("arg"))
         if op == "relation_dialog":               # an Assembly's relation dialog session (I2.4): a query, kept in this worker

@@ -269,7 +269,7 @@ class _Tab:
     def measure(self, picks):
         raise EngineError(f"only a Part Studio or an Assembly has elements to measure (this tab is a {self.kind})")
 
-    def base_outputs(self, fid):
+    def base_outputs(self, fid, at=None):
         raise EngineError(f"only a Part Studio has a feature dialog (this tab is a {self.kind})")
 
     def outputs_at(self, index):
@@ -284,19 +284,19 @@ class _Tab:
     def feature_info(self, fid):
         raise EngineError(f"only a Part Studio has features (this tab is a {self.kind})")
 
-    def start_feature(self, ftype, picks):
+    def start_feature(self, ftype, picks, at=None):
         raise EngineError(f"only a Part Studio has features (this tab is a {self.kind})")
 
     def startable(self, picks):
         raise EngineError(f"only a Part Studio has features (this tab is a {self.kind})")
 
-    def preview(self, fid, ftype, params):
+    def preview(self, fid, ftype, params, at=None):
         raise EngineError(f"only a Part Studio has a feature preview (this tab is a {self.kind})")
 
-    def sketch_frame(self, plane):
+    def sketch_frame(self, plane, at=None):
         raise EngineError(f"only a Part Studio has sketch planes (this tab is a {self.kind})")
 
-    def project_edge(self, plane, pick):
+    def project_edge(self, plane, pick, at=None):
         raise EngineError(f"only a Part Studio has edges to project (this tab is a {self.kind})")
 
     def mate_dialog(self, verb, dialog, arg=None):
@@ -593,14 +593,15 @@ class StudioTab(_Tab):
         except blobstore.BlobError as e:
             raise EngineError(f"no blob {str(key)[:64]!r} in this tab: {e}") from e
 
-    def start_feature(self, ftype, picks):
+    def start_feature(self, ftype, picks, at=None):
         """`Engine.start_feature`: a new feature of `ftype` as a dialog starts it, its fields seeded from `picks` by
-        dialog_schema.apply_preselection on this tab's built state. A query: nothing is changed, no id is taken."""
+        dialog_schema.apply_preselection on this tab's built state. A query: nothing is changed, no id is taken.
+        With `at` (I5.8) the feature goes at index `at`, and the picks read the model before it."""
         if not isinstance(ftype, str) or ftype not in DSC.startable_feature_types():
             raise EngineError(f"no feature type {ftype!r} can be started here")
         self.sync()
         doc = self.doc
-        base = doc.state_before(doc.insert_index())
+        base = doc.state_before(self._insert_at(at))
         try:
             params = plain(F.default_params(ftype, base))
         except Exception as e:                                # noqa: BLE001
@@ -608,7 +609,7 @@ class StudioTab(_Tab):
         fields = DSC.params_to_fields(ftype, params)
         got = DSC.Preselected(fields, {})
         if picks:
-            state, keys = _StudioStart(doc).state(picks)
+            state, keys = _StudioStart(doc, None if at is None else base).state(picks)
             got = DSC.apply_preselection(ftype, fields, keys, state, params)
         return {"feature": {"type": ftype, "name": doc.next_name(ftype), "suppressed": False,
                             "params": params},
@@ -646,10 +647,10 @@ class StudioTab(_Tab):
         if base is None:
             st = self.doc.state
         else:
-            if not isinstance(base, dict) or set(base) != {"feature"} \
+            if not isinstance(base, dict) or set(base) - {"at"} != {"feature"} \
                     or not (base["feature"] is None or isinstance(base["feature"], str)):
-                raise EngineError("base: must be {\"feature\": a feature id or None}")
-            st = self._base_state(base["feature"])
+                raise EngineError("base: must be {\"feature\": a feature id or None, \"at\"?: an index}")
+            st = self._base_state(base["feature"], base.get("at"))
         reader = _StudioRefs(self.doc, st)
         return [reader.one(i, p) for i, p in enumerate(picks)]
 
@@ -667,16 +668,25 @@ class StudioTab(_Tab):
                 names.append(st.parts[key[0]].name if kind == "part" else None)
         return _measured(items, names)
 
-    def _base_state(self, fid):
+    def _insert_at(self, at):
+        """Where a new feature goes: the rollback bar, or with `at` (I5.8: one person's own bar in hosted mode) index
+        `at`, clamped to the feature count."""
+        if at is None:
+            return self.doc.insert_index()
+        if isinstance(at, bool) or not isinstance(at, int) or at < 0:
+            raise EngineError(f"at: must be an int from 0 (got {at!r})")
+        return min(at, len(self.doc.features))
+
+    def _base_state(self, fid, at=None):
         """The model a dialog on feature `fid` picks against (F3): the state before it, or for None (a new feature)
-        the state at the rollback bar, where a new feature goes. Reads only (compute adds to the rebuild cache)."""
+        the state where a new feature goes (`_insert_at(at)`). Reads only (compute adds to the rebuild cache)."""
         self.sync()
         doc = self.doc
-        index = doc.insert_index() if fid is None else doc.features.index(self._feature(fid))
+        index = self._insert_at(at) if fid is None else doc.features.index(self._feature(fid))
         return doc.state_before(index)
 
-    def base_outputs(self, fid):
-        return self._outputs_of(self._base_state(fid), {}, {})
+    def base_outputs(self, fid, at=None):
+        return self._outputs_of(self._base_state(fid, at), {}, {})
 
     def outputs(self):
         self.sync()
@@ -734,9 +744,10 @@ class StudioTab(_Tab):
                        rollback=rollback, can_undo=bool(doc.can_undo()), can_redo=bool(doc.can_redo()))
 
     # ------------------------------------------------------------------ the sketch session's queries (I7.1)
-    def _sketch_plane(self, plane):
+    def _sketch_plane(self, plane, at=None):
         """(the K.Plane, the model before the sketch) for `plane`: a plane reference dict (std / plane feature /
-        face, as a sketch feature's `plane` param stores it) or the id of a sketch feature. Reads only."""
+        face, as a sketch feature's `plane` param stores it) or the id of a sketch feature. Reads only. With `at`
+        (I5.8, a new sketch only) the plane is found on the model before index `at`, which is returned."""
         self.sync()
         if isinstance(plane, str):
             f = self._feature(plane)
@@ -748,8 +759,9 @@ class StudioTab(_Tab):
             return sr.plane, self.doc.state_before(self.doc.features.index(f))
         if not isinstance(plane, dict):
             raise EngineError("plane: must be a plane reference (an object) or a sketch feature id (a string)")
+        model = self.doc.state if at is None else self.doc.state_before(self._insert_at(at))
         try:
-            return F.resolve_plane(self.doc.state, plane), self.doc.state
+            return F.resolve_plane(model, plane), model
         except (K.KernelError, KeyError) as e:
             if str(e) == "Face is not planar":
                 face = plane.get("face") or {}
@@ -757,12 +769,14 @@ class StudioTab(_Tab):
                                   f"not planar: a sketch needs a flat face") from None
             raise EngineError(f"plane: {e}") from None
 
-    def sketch_frame(self, plane):
-        pl, base = self._sketch_plane(plane)
-        if not isinstance(plane, str):                        # a new sketch is inserted at the rollback bar
+    def sketch_frame(self, plane, at=None):
+        at = None if isinstance(plane, str) else at
+        pl, base = self._sketch_plane(plane, at)
+        model = self.doc.state if at is None else base       # I5.8: a new sketch at `at` sees the model before it
+        if not isinstance(plane, str) and at is None:         # a new sketch is inserted at the rollback bar
             base = self.doc.state_before(self.doc.insert_index())
         edges = []
-        for pid, part in self.doc.state.parts.items():
+        for pid, part in model.parts.items():
             seams = K.seam_edge_indices(part.shape)
             for i, e in enumerate(K.edges(part.shape)):
                 if i in seams:
@@ -778,15 +792,17 @@ class StudioTab(_Tab):
         return plain({"origin": pl.origin, "xdir": pl.xdir, "ydir": pl.ydir, "normal": pl.normal, "edges": edges,
                       "variables": dict(base.vars)})
 
-    def project_edge(self, plane, pick):
-        pl, base = self._sketch_plane(plane)
+    def project_edge(self, plane, pick, at=None):
+        at = None if isinstance(plane, str) else at
+        pl, base = self._sketch_plane(plane, at)
+        model = self.doc.state if at is None else base
         try:
             pk = PK.parse_pick(0, {"want": ["edge"], **pick} if isinstance(pick, dict) else pick)
         except ValueError as e:
             raise BadPick(str(e)) from None
         if pk["kind"] != "edge":
             raise BadPick(f"picks[0].kind: project_edge takes an edge (got {pk['kind']})")
-        part = self.doc.state.parts.get(pk["part"])
+        part = model.parts.get(pk["part"])
         if part is None:
             raise BadPick(f"picks[0].part: no part {pk['part']!r} in this tab")
         edges = K.edges(part.shape)
@@ -812,7 +828,7 @@ class StudioTab(_Tab):
         src = OPS.edge_src(base, pk["part"], edge, part.shape)
         return plain({"kind": got[0], "entity": dict(ent, fixed=True), "ref": src})
 
-    def preview(self, fid, ftype, params):
+    def preview(self, fid, ftype, params, at=None):
         """`Engine.preview` without its number: the model rebuilt with the proposed params (PartStudioDoc.preview,
         the desktop dialog's replay). Reads only: the features, revision, undo stack and built state stay as they
         are (compute only adds to the doc's rebuild cache). A failure is an answer, never an exception."""
@@ -821,7 +837,7 @@ class StudioTab(_Tab):
         if fid is None:
             if not isinstance(ftype, str) or not ftype:
                 raise EngineError("preview: a new feature needs its type")
-            index = doc.insert_index()
+            index = self._insert_at(at)                   # I5.8: `at`, else the rollback bar
             used = {f["id"] for f in doc.features}
             new_id = next(f"P{n}" for n in itertools.count(1) if f"P{n}" not in used)
             feat = {"id": new_id, "type": ftype, "name": doc.next_name(ftype), "suppressed": False}
@@ -1274,16 +1290,29 @@ class AssemblyTab(_ConsumerTab):
         import base64
         import binascii
         from .. import step_import
-        text = _need(edit, "data")
-        try:
-            raw = base64.b64decode(text, validate=True) if isinstance(text, str) else None
-        except (binascii.Error, ValueError):
-            raw = None
-        if raw is None or step_import.sniff(raw) != "step":
-            raise EngineError("insert_step: the data is not a STEP file (ISO-10303-21;)")
-        fname = step_import.clean_file_name(edit.get("filename"), "step")
         doc = self.doc
         kept = set(doc.blobs)
+        if ("data" in edit) == ("blob" in edit):
+            raise EngineError("insert_step needs data (the file, base64) or blob (its key among the tab's blobs)")
+        if "blob" in edit:                               # hosted mode: the file is in the tab's blobs already
+            key = edit["blob"]
+            try:
+                raw = doc._blob_get(key, blobstore.IMPORT_MAX_BYTES) if isinstance(key, str) else None
+            except blobstore.BlobError as e:
+                raise EngineError(f"insert_step: no STEP file under blob {str(key)[:64]!r}: {e}") from e
+            if raw is None or step_import.sniff(raw) != "step":
+                if isinstance(key, str) and key not in kept:
+                    doc.blobs.pop(key, None)             # read_held kept it; it is not inserted
+                raise EngineError("insert_step: the blob is not a STEP file (ISO-10303-21;)")
+        else:
+            text = edit["data"]
+            try:
+                raw = base64.b64decode(text, validate=True) if isinstance(text, str) else None
+            except (binascii.Error, ValueError):
+                raw = None
+            if raw is None or step_import.sniff(raw) != "step":
+                raise EngineError("insert_step: the data is not a STEP file (ISO-10303-21;)")
+        fname = step_import.clean_file_name(edit.get("filename"), "step")
         key = doc.add_step_blob(raw)
 
         def refuse(text):
@@ -2458,6 +2487,7 @@ class InProcessEngine(Engine):
             doc.resolver = self.inputs.part
             doc.connector_resolver = self.inputs.connectors
             doc.named_resolver = self.inputs.part_named
+            doc.blob_view = blobs          # as from_data: a STEP file an edit names by key is read from here
         else:
             doc = D.DrawingDoc()
             doc.resolver = self.inputs.drawing_shape
@@ -2542,8 +2572,8 @@ class InProcessEngine(Engine):
     def measure(self, tab, picks):
         return self._get(tab).measure(picks)
 
-    def base_outputs(self, tab, feature):
-        return self._get(tab).base_outputs(feature)
+    def base_outputs(self, tab, feature, at=None):
+        return self._get(tab).base_outputs(feature, at)
 
     def outputs_at(self, tab, index):
         return self._get(tab).outputs_at(index)
@@ -2554,11 +2584,11 @@ class InProcessEngine(Engine):
     def get_blob(self, tab, key):
         return self._get(tab).get_blob(key)
 
-    def sketch_frame(self, tab, plane):
-        return self._get(tab).sketch_frame(plane)
+    def sketch_frame(self, tab, plane, at=None):
+        return self._get(tab).sketch_frame(plane, at)
 
-    def project_edge(self, tab, plane, pick):
-        return self._get(tab).project_edge(plane, pick)
+    def project_edge(self, tab, plane, pick, at=None):
+        return self._get(tab).project_edge(plane, pick, at)
 
     def feature(self, tab, feature):
         return self._get(tab).feature_info(feature)
@@ -2593,16 +2623,16 @@ class InProcessEngine(Engine):
     def plan_standard(self, tab, type, picks, params=None):
         return self._get(tab).plan_standard(type, picks, params)
 
-    def start_feature(self, tab, type, picks):
-        return self._get(tab).start_feature(type, picks)
+    def start_feature(self, tab, type, picks, at=None):
+        return self._get(tab).start_feature(type, picks, at)
 
     def startable(self, tab, picks):
         return self._get(tab).startable(picks)
 
-    def submit_preview(self, tab, feature, type, params):
+    def submit_preview(self, tab, feature, type, params, at=None):
         """Built here and now (the in-process executor has no queue to supersede in)."""
         t = self._get(tab)
-        got = t.preview(feature, type, params)
+        got = t.preview(feature, type, params, at)
         t.preview_count = n = getattr(t, "preview_count", 0) + 1
         fut = Future()
         fut.set_result({"preview": n, **got})

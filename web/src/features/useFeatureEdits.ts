@@ -1,6 +1,11 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
+import type { EditReply } from '../net/api'
 import type { ConnectionStore } from '../net/connection'
 import { explainError } from '../shell/errors'
+import { undoNotice } from '../notices/undoNotice'
+
+/** Edits that write only this person's view in hosted mode (I5.5, I5.7). */
+const VIEW_OPS = new Set(['set_rollback', 'set_features_hidden', 'set_part_override', 'set_folder_open'])
 
 export interface FeatureEdits {
   /** An edit is on its way to the server. Edits are sent one at a time, each on the revision the last one made. */
@@ -38,6 +43,10 @@ interface Options {
   documentName: string
   /** A refusal to show the person. */
   onError: (title: string, message: string) => void
+  /** Hosted mode (a person is signed in): the bar and the eyes are this person's own view, so a reply, not a `changed`, redraws. */
+  hosted?: boolean
+  /** The name of a feature for a notice; the id when unknown. */
+  featureName?: (id: string) => string
 }
 
 /**
@@ -45,20 +54,22 @@ interface Options {
  * set_rollback, undo and redo, and the parts' set_part_override (hidden, name, color), as the engine contract names them. The panel redraws from the outputs the next
  * revision brings, never from what was sent.
  */
-export function useFeatureEdits({ store, tab, readOnly, documentName, onError }: Options): FeatureEdits {
+export function useFeatureEdits({ store, tab, readOnly, documentName, onError, hosted = false, featureName = (id) => id }: Options): FeatureEdits {
   const [busy, setBusy] = useState(false)
   const inFlight = useRef(false)
   const disabled = readOnly || tab === null
 
   /** Sends one edit; null when it was not sent, else the refusal (undefined when it went through). */
   const send = useCallback(
-    async (edit: Record<string, unknown>): Promise<{ sent: false } | { sent: true; error: unknown }> => {
+    async (edit: Record<string, unknown>): Promise<{ sent: false } | { sent: true; error: unknown; reply?: EditReply }> => {
       if (tab === null || inFlight.current) return { sent: false }
       inFlight.current = true
       setBusy(true)
       try {
-        await store.edit(tab, edit)
-        return { sent: true, error: undefined }
+        const reply = await store.edit(tab, edit)
+        // a hosted view setting or rollback bar broadcasts no `changed`: draw from the reply instead
+        if (hosted && VIEW_OPS.has(String(edit.op))) store.reload()
+        return { sent: true, error: undefined, reply }
       } catch (e) {
         return { sent: true, error: e }
       } finally {
@@ -66,7 +77,7 @@ export function useFeatureEdits({ store, tab, readOnly, documentName, onError }:
         setBusy(false)
       }
     },
-    [store, tab],
+    [store, tab, hosted],
   )
 
   return useMemo<FeatureEdits>(() => {
@@ -77,6 +88,16 @@ export function useFeatureEdits({ store, tab, readOnly, documentName, onError }:
       if (r.error === undefined) return true
       onError(title, explainError(r.error, documentName))
       return false
+    }
+    /** Undo or redo; a hosted reply that left values alone is shown as a notice. */
+    const history = async (verb: 'Undo' | 'Redo', op: 'undo' | 'redo'): Promise<void> => {
+      if (disabled) return
+      const r = await send({ op })
+      if (!r.sent) return
+      if (r.error !== undefined) return onError(`Could not ${op}`, explainError(r.error, documentName))
+      if (!hosted || r.reply?.type !== 'undone') return
+      const n = undoNotice(verb, r.reply.skipped, featureName)
+      if (n !== null) onError(n.title, n.text)
     }
     return {
       busy,
@@ -101,8 +122,8 @@ export function useFeatureEdits({ store, tab, readOnly, documentName, onError }:
       },
       setPartColor: (part, color) => act('Could not change the colour', { op: 'set_part_override', part, color: color === null ? null : [...color] }),
       setRollback: (index) => act('Could not move the rollback bar', { op: 'set_rollback', index }),
-      undo: () => void act('Could not undo', { op: 'undo' }),
-      redo: () => void act('Could not redo', { op: 'redo' }),
+      undo: () => void history('Undo', 'undo'),
+      redo: () => void history('Redo', 'redo'),
     }
-  }, [busy, disabled, send, onError, documentName])
+  }, [busy, disabled, send, onError, documentName, hosted, featureName])
 }

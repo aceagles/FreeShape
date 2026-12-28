@@ -176,7 +176,8 @@ RULES = {
         "set_fixed": "set_value [fixed] with the old value, and T of any instance the solve moved",
         "set_suppressed": "set_value [suppressed] of the mate with the old value, and what the solve moved",
         "insert": "remove_items of the inserted instances, expect_hashes of each",
-        "insert_step": "remove_items of the inserted instances, expect_hashes of each (the held STEP blob stays)",
+        "insert_step": ("remove_items of the inserted instances, expect_hashes of each (the held STEP blob stays; "
+                        "the same for data or blob)"),
         "add_origin_connector": "remove_items of the added connector",
         "insert_standard": "remove_items of the fastened Mates it made, then of the inserted instances (one per hole, "
                            "or `quantity` free ones), expect_hashes of each; set_value of what the solve moved",

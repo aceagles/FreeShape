@@ -1,7 +1,7 @@
 import { ApiError, fetchDocumentTabs, openDocument, postEdit } from './api'
 import { parsePeople } from '../presence/presence'
 import type { Person, Pick } from '../presence/presence'
-import type { DocumentReply, Holder } from './api'
+import type { DocumentReply, EditReply, Holder } from './api'
 import { getClientId } from './clientId'
 import { RttLog, type RttSummary } from './rtt'
 import { DRAG_POST_EVERY, DragLatency, type DragSample, type DragSummary } from '../sketch/latency'
@@ -125,7 +125,7 @@ interface ParkedEdit {
   tab: string
   edit: Record<string, unknown>
   base: number | null
-  resolve: (r: { rebuilt: string[] }) => void
+  resolve: (r: EditReply) => void
   reject: (e: unknown) => void
 }
 
@@ -376,7 +376,7 @@ export class ConnectionStore {
    * One edit of `tab`, made by this client on the revision it last heard of. When the server does not answer at all,
    * the edit waits for the host to come back and is sent once more, with the same base (I7.5); that answer settles the promise.
    */
-  async edit(tab: string, edit: Record<string, unknown>): Promise<{ rebuilt: string[] }> {
+  async edit(tab: string, edit: Record<string, unknown>): Promise<EditReply> {
     const doc = this.wanted ?? this.state.document?.id
     if (!doc) throw new Error('no Document is open')
     const base = this.state.revisions[tab] ?? null
@@ -557,6 +557,11 @@ export class ConnectionStore {
         else this.resendParked()
         break
       }
+      case 'view':
+      case 'undone':
+        // hosted: this person's own view or undo changed what their reads show, and no `changed` comes for it
+        this.reload()
+        break
       case 'tabs':
         this.onTabs(m.tabs, {})
         break

@@ -13,6 +13,12 @@ An edit the engine refuses writes nothing. When a batch (`submit_edits`) fails p
 fails, the tabs the batch touched are reopened in the engine from the store's head data and nothing is staged, so
 the engine never holds an edit the database does not.
 
+An imported file is never put in a Microversion: `keep_import_blob` writes it to the object store as a blob of the
+tab first, and the import edit names its key (an "import" feature's `params.blob`, `insert_step`'s `blob`), so
+`ops` and `inverse` stay small (ADR 0018). Rows written before this hold the base64 inline; the tab data they name
+held the blob key already, so they reopen the same way. An import edit waits up to `import_timeout` (hosted.toml,
+default IMPORT_TIMEOUT); every other edit waits `edit_timeout`.
+
 Every edit is committed as it lands, so `save()` has nothing to write: it returns [] and the server answers
 {"saved": []}. The server does not commit open sketches on save for a hosted session (`hosted` is True); drafts
 hold them (I4.4).
@@ -29,8 +35,10 @@ import hashlib
 import json
 from dataclasses import dataclass
 
+from .. import document as D
 from ..session import DocumentSession, SessionError
 from .inverse import inverse_ops
+from .store_pg import content_hash
 
 INVERSE_KINDS = ("studio", "assembly", "variables")     # the tab kinds inverse_ops covers
 OP_FORMAT_VERSION = 1           # microversion.op_format: the shape of the edit dicts in `ops`
@@ -56,20 +64,43 @@ def key_path(key):
     return None
 
 
+IMPORT_TIMEOUT = 1800.0         # seconds an import edit may take: a 177 MB STEP took over 300 s on a small box
+
+
+def is_import_edit(edit) -> bool:
+    """True for an edit that reads an imported file: add_feature of an "import" feature, or insert_step."""
+    if not isinstance(edit, dict):
+        return False
+    if edit.get("op") == "insert_step":
+        return True
+    f = edit.get("feature")
+    return edit.get("op") == "add_feature" and isinstance(f, dict) and f.get("type") == "import"
+
+
 class HostedSession(DocumentSession):
     """A DocumentSession over `store` (a PostgresStore) whose edits are committed as Microversions. `person` is the
     default author of each Microversion (None: no person); an edit names its own through `person` (the id of a
-    people.Person, I2.2); the other arguments go to DocumentSession. Workers mint ids with the
-    "hosted" policy (I1.6)."""
+    people.Person, I2.2); `import_timeout` the seconds an import edit may take (None for no limit); the other
+    arguments go to DocumentSession. Workers mint ids with the "hosted" policy (I1.6)."""
 
     hosted = True
 
-    def __init__(self, store, person=None, **kw):
+    def __init__(self, store, person=None, import_timeout=IMPORT_TIMEOUT, **kw):
         kw.setdefault("id_policy", "hosted")
         self.person = person
         self.set_values = {}            # (tab, feature, key path) -> SetValue of the latest set_param on it (I3.4)
         self.pending_sets = []          # [((tab, feature, key path), new SetValue, replaced SetValue or None)]
+        self.import_timeout = import_timeout
         super().__init__(store, **kw)
+
+    def _edit_timeout(self, edit):
+        return self.import_timeout if is_import_edit(edit) else self.edit_timeout
+
+    def keep_import_blob(self, tab, data):
+        """Write an imported file's bytes `data` to the object store as a blob of `tab` (a blob_ref row) and return
+        its key, for the import edit to name. Nothing is committed: a blob no Microversion names is unused."""
+        self._need_open(tab)
+        return self.store.write_blob(data, tab)
 
     # ------------------------------------------------------------------ edits
     def submit_edit(self, tab, edit, person=None):
@@ -77,10 +108,12 @@ class HostedSession(DocumentSession):
         ids."""
         return self.submit_edits(tab, [edit], person)
 
-    def submit_edits(self, tab, edits, person=None):
+    def submit_edits(self, tab, edits, person=None, *, prefix=None, summary=None):
         """Apply every edit of `edits` to `tab`, in order, and record one Microversion whose ops are all of them.
         Returns the rebuilt tab ids (`tab` first, then the consumers, each once). Raises SessionError when any edit
-        is refused; then no edit of the batch stays applied and nothing is committed."""
+        is refused; then no edit of the batch stays applied and nothing is committed. `prefix` (ops the engine never
+        sees, such as undo.py's {"op": "undo", "of": id}) goes before the edits in `ops`; `summary` replaces the
+        summary made from the edits."""
         edits = list(edits)
         if not edits:
             raise SessionError("submit_edits needs at least one edit")
@@ -94,13 +127,23 @@ class HostedSession(DocumentSession):
             self._roll_back(rebuilt or [tab])
             raise
         try:
-            self._commit(tab, edits, rebuilt, self.person if person is None else person)
+            self._commit(tab, edits, rebuilt, self.person if person is None else person, prefix, summary)
         except BaseException:
             self._roll_back(rebuilt)
             raise
         return rebuilt
 
-    def _commit(self, tab, edits, rebuilt, person):
+    def commit_marker(self, ops, person, summary):
+        """One Microversion whose `ops` change no tab (undo.py marks an edit with no inverse undone this way); its
+        inverse is []. Returns its id."""
+        self._need_alive()
+        return self.store.commit(list(ops), person, summary, OP_FORMAT_VERSION, [])
+
+    def tab_kind(self, tab):
+        """The kind of tab `tab` ("studio", "assembly", ...), or None for a tab the session does not have."""
+        return next((e["kind"] for e in self._entries if e["id"] == tab), None)
+
+    def _commit(self, tab, edits, rebuilt, person, prefix=None, summary=None):
         changed = {}
         for tid in rebuilt:
             if tid in self._failed:
@@ -113,8 +156,9 @@ class HostedSession(DocumentSession):
         for tid, data in changed.items():
             self.store.write_tab(tid, data)
         named = changed.get(tab) or head
-        summary = "; ".join(self._summary(tab, e, named) for e in edits)
-        self.store.commit(list(edits), person, summary, OP_FORMAT_VERSION, inverse)
+        if summary is None:
+            summary = "; ".join(self._summary(tab, e, named) for e in edits)
+        self.store.commit(list(prefix or []) + list(edits), person, summary, OP_FORMAT_VERSION, inverse)
         self.pending_sets = self._record_sets(tab, edits, person)
         for tid in rebuilt:
             self._edited[tid] = 0
@@ -183,6 +227,59 @@ class HostedSession(DocumentSession):
             parts.append(edit["key"])
         return " ".join(parts)
 
+    # ------------------------------------------------------------------ the tab list
+    def add_tab(self, kind, name=None):
+        """DocumentSession.add_tab, then one Microversion with the op `add_tab` {tab, kind, name, manifest}: the new
+        tab's data and the manifest are committed. Returns the tab id."""
+        old = D._id_policy                           # the manifest folder mints the tab id in this process
+        D.set_id_policy("hosted")                    # (the workers' policy is their own): T<n>-<4 base32>
+        try:
+            tid = DocumentSession.add_tab(self, kind, name)
+        finally:
+            D._id_policy = old
+        entry = next(e for e in self._entries if e["id"] == tid)
+        self._commit_tab_list("add_tab", {"tab": tid, "kind": kind, "name": entry["name"]}, f"add_tab {entry['name']}", tid)
+        return tid
+
+    def rename_tab(self, tab, name):
+        """DocumentSession.rename_tab, then one Microversion with the op `rename_tab` {tab, name, manifest}."""
+        DocumentSession.rename_tab(self, tab, name)
+        new = next(e["name"] for e in self._entries if e["id"] == tab)
+        self._commit_tab_list("rename_tab", {"tab": tab, "name": new}, f"rename_tab {new}", tab)
+
+    def delete_tab(self, tab):
+        """DocumentSession.delete_tab (refused with TabLinked while another tab links to it), then one Microversion
+        with the op `delete_tab` {tab, name, manifest}."""
+        entry = next((e for e in self._entries if e["id"] == tab), None)
+        DocumentSession.delete_tab(self, tab)
+        self._commit_tab_list("delete_tab", {"tab": tab, "name": entry["name"]}, f"delete_tab {entry['name']}", tab,
+                              delete=True)
+
+    def _commit_tab_list(self, op, fields, summary, tab, delete=False):
+        """Stage the manifest (and the data of `tab`, or its delete) and commit one Microversion. A tab-list change
+        has no inverse (None): the inverse rules cover the contract ops of a tab's data."""
+        if delete:
+            self.store.delete_tab(tab)
+            self._base.pop(tab, None)
+        elif tab not in self._failed:
+            data = self._tab_bytes(tab, self.store.blobs(tab))
+            self.store.write_tab(tab, data)
+            self._base[tab] = hashlib.sha256(data).hexdigest()
+        for t in self._fd.tabs:                      # the manifest's name of each tab is the session's
+            t.name = next(e["name"] for e in self._entries if e["id"] == t.id)
+        self._fd.save()                              # no tab has a document: this writes the manifest only
+        manifest = bytes(self.store.read_manifest())
+        self.store.commit([{"op": op, **fields, "manifest": content_hash(manifest)}], self.person, summary,
+                          OP_FORMAT_VERSION, None)
+        self._manifest_base = hashlib.sha256(manifest).hexdigest()
+        self._manifest_dirty = False
+        self._added.clear()
+        self._deleted.clear()
+        if delete:
+            self._edited.pop(tab, None)
+        else:
+            self._edited[tab] = 0
+
     # ------------------------------------------------------------------ save
     def save(self):
         """Nothing to write: every edit is a Microversion already. Returns []."""
@@ -190,8 +287,8 @@ class HostedSession(DocumentSession):
         return []
 
     def has_unsaved(self):
-        """Only a tab-list change (not committed by this card) is unsaved; edits are committed as they land."""
-        return self._manifest_dirty
+        """Nothing: edits and tab-list changes are committed as they land."""
+        return False
 
 
 def _feature_name(data, fid):

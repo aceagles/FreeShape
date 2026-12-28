@@ -177,6 +177,31 @@ def test_the_inverse_puts_the_assembly_back(op, setup, edit, tmp_path):
     assert restored == before
 
 
+def test_insert_step_naming_a_blob_and_its_inverse_put_the_assembly_back(tmp_path):
+    """insert_step with `blob` (hosted mode: the file is in the tab's blobs, the edit names its key) inserts as
+    `data` does, and the same rule undoes it; the edit and its inverse never carry the file."""
+    from freeshape import blobstore
+    eng = _hinge(tmp_path)
+    raw = base64.b64decode(_step_data(tmp_path))
+    key = blobstore.store_for(str(tmp_path / "Hinge" / "hinge.fasm")).put(raw)
+    before = _data(eng)
+    eng.submit_edit(ASM, {"op": "insert_step", "blob": key, "filename": "box.step"})
+    after = _data(eng)
+    new = [i for i in after["instances"] if i["id"] not in {j["id"] for j in before["instances"]}]
+    assert [i["source"]["blob"] for i in new] == [key]
+    inv = inverse_ops(before, after, "assembly")
+    assert len(json.dumps(inv)) < 4096
+    for o in json.loads(json.dumps(inv)):
+        eng.submit_edit(ASM, o)
+    restored = _data(eng)
+    assert restored.pop("id_counter") > before.get("id_counter", 0)
+    assert restored == before
+    for bad in ({"blob": "0" * 64}, {"blob": key, "data": _step_data(tmp_path)}, {}):
+        with pytest.raises(EngineError, match="insert_step"):
+            eng.submit_edit(ASM, {"op": "insert_step", "filename": "x.step", **bad})
+    assert _data(eng)["instances"] == before["instances"]
+
+
 # FS-78 (browser-client): the drag ops' newer forms. move_begin may carry the first move, move_to may be a point, a
 # typed turn or a typed slide, and move_end may cancel the drag; each changes the data, and the diff puts it back.
 # The hinge's I2 turns about z through (15, 20, 13) and cannot slide, so a slide or a point may move nothing.

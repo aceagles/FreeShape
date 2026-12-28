@@ -25,6 +25,7 @@ import type {
   SketchRegion,
   ConfigRow,
   DrawingOutputs,
+  OtherOutputs,
   DrawingPart,
   SheetGroup,
   SheetItem,
@@ -38,38 +39,38 @@ import type {
 
 type Fields = Readonly<Record<string, unknown>>
 
-function fail(what: string): never {
+export function fail(what: string): never {
   throw new WireError('bad-structure', what)
 }
 
-function dc(x: unknown, cls: string, where: string): Fields {
+export function dc(x: unknown, cls: string, where: string): Fields {
   if (!isDataclass(x) || x.cls !== cls) fail(`${where}: expected ${cls}`)
   return (x as DataclassNode).fields
 }
 
-function str(x: unknown, where: string): string {
+export function str(x: unknown, where: string): string {
   return typeof x === 'string' ? x : fail(`${where}: expected a string`)
 }
 
-function num(x: unknown, where: string): number {
+export function num(x: unknown, where: string): number {
   return typeof x === 'number' ? x : fail(`${where}: expected a number`)
 }
 
-function bool(x: unknown, where: string): boolean {
+export function bool(x: unknown, where: string): boolean {
   return typeof x === 'boolean' ? x : fail(`${where}: expected a boolean`)
 }
 
-function list(x: unknown, where: string): unknown[] {
+export function list(x: unknown, where: string): unknown[] {
   return Array.isArray(x) ? x : fail(`${where}: expected a list`)
 }
 
-function record(x: unknown, where: string): Record<string, unknown> {
+export function record(x: unknown, where: string): Record<string, unknown> {
   return typeof x === 'object' && x !== null && !Array.isArray(x) && !(x instanceof Map)
     ? (x as Record<string, unknown>)
     : fail(`${where}: expected an object`)
 }
 
-function vec3(x: unknown, where: string): Vec3 {
+export function vec3(x: unknown, where: string): Vec3 {
   const a = list(x, where)
   if (a.length !== 3) fail(`${where}: expected 3 numbers`)
   return [num(a[0], where), num(a[1], where), num(a[2], where)]
@@ -82,11 +83,11 @@ function span(x: unknown, where: string): readonly [number, number] | null {
   return [num(a[0], where), num(a[1], where)]
 }
 
-function numbers(x: unknown, where: string): number[] {
+export function numbers(x: unknown, where: string): number[] {
   return list(x, where).map((v) => num(v, where))
 }
 
-function strings(x: unknown, where: string): string[] {
+export function strings(x: unknown, where: string): string[] {
   return list(x, where).map((v) => str(v, where))
 }
 
@@ -104,7 +105,7 @@ const namesOf = new WeakMap<object, ElementNames>()
 const meshOf = new WeakMap<object, PartMesh>()
 
 /** Engine 1-based element names -> 0-based. */
-function names(x: unknown, where: string): ElementNames {
+export function names(x: unknown, where: string): ElementNames {
   const r = record(x, where)
   const known = namesOf.get(r)
   if (known) return known
@@ -121,7 +122,7 @@ function names(x: unknown, where: string): ElementNames {
   return out
 }
 
-function mesh(x: unknown, where: string): PartMesh {
+export function mesh(x: unknown, where: string): PartMesh {
   const f = dc(x, 'MeshOut', where)
   const known = meshOf.get(f)
   if (known) return known
@@ -150,15 +151,19 @@ function mesh(x: unknown, where: string): PartMesh {
   return out
 }
 
+/** `face_colors` (1-based face -> r g b, or null) as a 0-based map. */
+export function faceColorsOf(x: unknown, where: string): Map<number, Vec3> | null {
+  if (x === null || x === undefined) return null
+  const out = new Map<number, Vec3>()
+  for (const [i, c] of intKeyMap(x)) out.set(i - 1, vec3(c, `${where}.face_colors`))
+  return out
+}
+
 function part(x: unknown, where: string): Part {
   const f = dc(x, 'PartOut', where)
   const brep = f['brep']
   if (!(brep instanceof Uint8Array)) fail(`${where}.brep: expected bytes`)
-  let faceColors: Map<number, Vec3> | null = null
-  if (f['face_colors'] !== null && f['face_colors'] !== undefined) {
-    faceColors = new Map()
-    for (const [i, c] of intKeyMap(f['face_colors'])) faceColors.set(i - 1, vec3(c, `${where}.face_colors`))
-  }
+  const faceColors = faceColorsOf(f['face_colors'], where)
   return {
     id: str(f['id'], `${where}.id`),
     name: str(f['name'], `${where}.name`),
@@ -296,13 +301,13 @@ function mapOf<T>(x: unknown, where: string, each: (v: Record<string, unknown>, 
   return out
 }
 
-function studio(f: Fields, common: Common): StudioOutputs {
+export function studio<P>(f: Fields, common: Common, mk: (x: unknown, where: string) => P): Omit<StudioOutputs, 'parts' | 'context'> & { readonly parts: readonly P[]; readonly context: readonly P[] } {
   const w = 'StudioOutputs'
   return {
     kind: 'studio',
     ...common,
-    parts: list(f['parts'], `${w}.parts`).map((p, i) => part(p, `${w}.parts[${i}]`)),
-    context: list(f['context'], `${w}.context`).map((p, i) => part(p, `${w}.context[${i}]`)),
+    parts: list(f['parts'], `${w}.parts`).map((p, i) => mk(p, `${w}.parts[${i}]`)),
+    context: list(f['context'], `${w}.context`).map((p, i) => mk(p, `${w}.context[${i}]`)),
     sketches: list(f['sketches'], `${w}.sketches`).map((s, i) => sketch(s, `${w}.sketches[${i}]`)),
     connectors: list(f['connectors'], `${w}.connectors`).map((c, i) => connector(c, `${w}.connectors[${i}]`)),
     // an older payload (a recorded fixture from before card I12.1) has no canvases
@@ -464,10 +469,10 @@ function relation(x: unknown, where: string): RelationEntry {
   }
 }
 
-function assembly(f: Fields, common: Common): AssemblyOutputs {
+export function assembly<P>(f: Fields, common: Common, mk: (x: unknown, where: string) => P): Omit<AssemblyOutputs, 'parts'> & { readonly parts: Readonly<Record<string, P>> } {
   const w = 'AssemblyOutputs'
-  const parts: Record<string, Part> = {}
-  for (const [k, v] of Object.entries(record(f['parts'], `${w}.parts`))) parts[k] = part(v, `${w}.parts.${k}`)
+  const parts: Record<string, P> = {}
+  for (const [k, v] of Object.entries(record(f['parts'], `${w}.parts`))) parts[k] = mk(v, `${w}.parts.${k}`)
   return {
     kind: 'assembly',
     ...common,
@@ -480,7 +485,7 @@ function assembly(f: Fields, common: Common): AssemblyOutputs {
   }
 }
 
-type Common = Pick<StudioOutputs, 'tab' | 'name' | 'revision' | 'errors' | 'consumes'>
+export type Common = Pick<StudioOutputs, 'tab' | 'name' | 'revision' | 'errors' | 'consumes'>
 
 function recordOfLists(x: unknown): Record<string, readonly unknown[]> {
   const out: Record<string, readonly unknown[]> = {}
@@ -586,12 +591,12 @@ function drawingSnap(x: unknown, where: string): Record<string, ViewSnap> {
   return out
 }
 
-/** Decode a GET /tabs/<id>/outputs payload. A Part Studio is fully typed; other tab kinds give the common fields. */
-export function decodeOutputs(input: WireInput): TabOutputs {
+/** The root of an outputs or display payload: its class name, fields and the fields every tab kind has. */
+export function tabRoot(input: WireInput): { cls: string; f: Fields; common: Common } {
   const root = decodeWire(input)
-  if (!isDataclass(root)) fail('root: expected a TabOutputs dataclass')
+  if (!isDataclass(root)) fail('root: expected an outputs or display dataclass')
   const { cls, fields: f } = root as DataclassNode
-  if (!cls.endsWith('Outputs')) fail(`root: ${cls} is not an outputs class`)
+  if (!cls.endsWith('Outputs') && !cls.endsWith('Display')) fail(`root: ${cls} is not an outputs or display class`)
   const errors: Record<string, string> = {}
   for (const [k, v] of Object.entries(record(f['errors'] ?? {}, 'errors'))) errors[k] = str(v, `errors.${k}`)
   const common: Common = {
@@ -601,11 +606,23 @@ export function decodeOutputs(input: WireInput): TabOutputs {
     errors,
     consumes: strings(f['consumes'], 'consumes'),
   }
-  if (cls === 'StudioOutputs') return studio(f, common)
-  if (cls === 'AssemblyOutputs') return assembly(f, common)
+  return { cls, f, common }
+}
+
+/** The tab kinds that have no parts, decoded from their common fields (and their own); null for a studio or assembly. */
+export function otherTab(cls: string, f: Fields, common: Common): VariablesOutputs | DrawingOutputs | OtherOutputs | null {
   if (cls === 'VariablesOutputs') return variables(f, common)
   if (cls === 'DrawingOutputs') return drawing(f, common)
+  if (cls === 'StudioOutputs' || cls === 'AssemblyOutputs' || cls.endsWith('Display')) return null
   return { kind: str(f['kind'], 'kind'), ...common }
+}
+
+/** Decode a GET /tabs/<id>/outputs payload. A Part Studio is fully typed; other tab kinds give the common fields. */
+export function decodeOutputs(input: WireInput): TabOutputs {
+  const { cls, f, common } = tabRoot(input)
+  if (cls === 'StudioOutputs') return studio(f, common, part) as StudioOutputs
+  if (cls === 'AssemblyOutputs') return assembly(f, common, part) as AssemblyOutputs
+  return otherTab(cls, f, common) as TabOutputs
 }
 
 /** The Element name of face / edge / vertex `index` (0-based) of `part`, or undefined if it has none. */

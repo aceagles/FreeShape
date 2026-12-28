@@ -64,7 +64,13 @@ def call_json(port, method, path, body=None, ctype=None, want=(200, 201)):
 
 
 def start_server(folder):
-    env = dict(os.environ, PYTHONPATH=ROOT + os.pathsep + os.environ.get("PYTHONPATH", ""), QT_QPA_PLATFORM="offscreen")
+    # Hermetic: serve keeps its Document registry under HOME / XDG_DATA_HOME, so point them into the temp folder.
+    # A registry left in the real HOME by an earlier run (run_all.sh runs this on two venvs) must not matter.
+    env = dict(os.environ, PYTHONPATH=ROOT + os.pathsep + os.environ.get("PYTHONPATH", ""), QT_QPA_PLATFORM="offscreen",
+               FREESHAPE_DATA_DIR=os.path.join(TMP, "appdata"), XDG_DATA_HOME=os.path.join(TMP, "xdg"),
+               HOME=os.path.join(TMP, "home"), FREESHAPE_PLUGIN_DIR=os.path.join(TMP, "plugins"))
+    for d in ("appdata", "xdg", "home", "plugins"):
+        os.makedirs(os.path.join(TMP, d), exist_ok=True)
     proc = subprocess.Popen([sys.executable, "-m", "freeshape", "serve", folder, "--port", "0"],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=TMP, env=env,
                             start_new_session=True)

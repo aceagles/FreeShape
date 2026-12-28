@@ -1676,8 +1676,9 @@ class _Display:
     publishes new outputs before it tells the clients, so a manifest whose `source` is no longer what is published
     is older than what they have been told (I2.4)."""
 
-    def __init__(self, data, keys, source=None):
+    def __init__(self, data, keys, source=None, head=None):
         import hashlib
+        self.head = head                     # I3.4: the Microversion it was stored for, when read from storage; else None
         self.data = data
         self.etag = '"' + hashlib.sha256(data).hexdigest() + '"'
         self.keys = frozenset(keys)
@@ -1709,6 +1710,7 @@ class _Open:
         self.published = {}                  # tab id -> _Published; written under `lock`, read without it
         self.displays = {}                   # tab id -> _Display, the same way (I1.3)
         self.display_cache = None            # the _DisplayCache, made by the first display
+        self.seeded = set()                  # tabs whose stored mesh keys were told to the cache (I3.4)
         self.display_built = 0               # mesh blocks the worker has made for display (tessellations it ran)
         self.at_cache = None                 # hosted: view.AtCache of rollback reads, made at the first (I5.7)
         self.tabs_sig = None                 # last pushed tab states, to push `tabs` on change
@@ -2888,7 +2890,7 @@ class _Server:
         changed, and the client asking now must not be given the manifest from before it (I2.4)."""
         def current(held):
             return held is not None and held.source is d.published.get(tab)
-        stored = self._stored_display(d, tab)
+        stored = await self._off_loop(self._stored_display, d, tab)     # the database and the object store
         hit = stored if stored is not None else d.displays.get(tab)
         if stored is not None:
             took = 0.0
@@ -2917,18 +2919,63 @@ class _Server:
 
     def _stored_display(self, d, tab):
         """The `_Display` of `tab` that can be given without its model, or None (I3.2). The display route asks this
-        first, so it does not wait for a loading tab when one is stored. Nothing is stored yet: the stored display
-        data (I3.4, I3.5) is read here."""
-        return None
+        first, so it does not wait for a loading tab when one is stored. Hosted (I3.4): the manifest stored for the
+        head Microversion (hosted/display.py), whatever the worker is doing; its mesh keys are told to the worker as
+        known (`_seed_known`) and, being in `d.displays`, may be fetched from `/meshes/<key>`. A manifest built in
+        this process, or one stored for an older head, is not answered from here. Folder mode (I3.5) reads its own
+        stored display below."""
+        if self.hosted is None:
+            return None
+        held = d.displays.get(tab)
+        head = d.session.store.head
+        if head is None or (held is not None and held.head is None):    # built here: the ordinary path
+            return None
+        if held is not None and held.head == head:
+            return held
+        from .hosted import display
+        data = display.manifest(self.hosted._connect, self.hosted.display_blobs, d.session.store._workspace(), tab, head)
+        keys = None if data is None else self._manifest_keys(data)
+        if keys is None:
+            return None
+        made = _Display(data, keys, None, head)
+        self._display_cache(d).held |= keys
+        d.displays[tab] = made
+        return made
+
+    @staticmethod
+    def _manifest_keys(data):
+        """The mesh keys a stored manifest names, or None when it cannot be read."""
+        from .engine import wire
+        try:
+            return frozenset(p.mesh for p in _display_parts(wire.from_wire(data)))
+        except (ValueError, KeyError, TypeError):
+            return None
+
+    def _display_cache(self, d):
+        if d.display_cache is None:
+            d.display_cache = _DisplayCache(None if d.is_read_only() else d.folder,
+                                            None if self.hosted is None else self.hosted.display_blobs)
+        return d.display_cache
+
+    def _seed_known(self, d, tab):
+        """Hosted, session lock held: every mesh key any stored manifest of `tab` names is one the object store holds,
+        so the worker is told them as known and tessellates none of them (I3.4). Read once per tab and process."""
+        if self.hosted is None or tab in d.seeded:
+            return
+        d.seeded.add(tab)
+        from .hosted import display
+        try:
+            for data in display.manifests(self.hosted._connect, self.hosted.display_blobs, d.session.store._workspace(), tab):
+                self._display_cache(d).held |= self._manifest_keys(data) or frozenset()
+        except Exception as e:                                   # noqa: BLE001 -- only an optimisation
+            _log(f"stored display not read for {tab}: {type(e).__name__}: {_clean(str(e), 200)}", "warning")
 
     def _build_display(self, d, tab):
         """Document's session lock held. Ask the worker for `tab`'s manifest, keep the new mesh blocks, give each part
         the triangle count of its block (the worker leaves 0 for a mesh it was told the caller holds) and publish the
         manifest."""
-        if d.display_cache is None:
-            d.display_cache = _DisplayCache(None if d.is_read_only() else d.folder,
-                                            None if self.hosted is None else self.hosted.display_blobs)
-        cache = d.display_cache
+        cache = self._display_cache(d)
+        self._seed_known(d, tab)
         from .engine import wire
         out, blocks = d.session.display(tab, cache.keys())
         for key, block in blocks.items():
@@ -3535,7 +3582,12 @@ class _Server:
                 d.published.pop(tid, None)
             if tid in rebuilt or tid not in d.revisions:
                 try:
-                    d.revisions[tid] = None if down else d.publish(tid).out.revision
+                    if down:
+                        d.revisions[tid] = None
+                    elif self.hosted is not None and tid not in rebuilt:
+                        d.revisions[tid] = d.session.revision(tid)    # I3.4: a tab seen first is not built, so not meshed
+                    else:
+                        d.revisions[tid] = d.publish(tid).out.revision
                 except Exception:                                # noqa: BLE001  (a tab that cannot answer has none)
                     d.revisions[tid] = None
                     d.published.pop(tid, None)

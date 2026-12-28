@@ -824,6 +824,15 @@ class DocumentSession:
         self._note(tab, out)
         return out
 
+    def revision(self, tab):
+        """The tab's revision, from the worker's `state` (I3.4): what `outputs(tab).revision` says, with no part
+        encoded and no mesh built. Raises SessionError as `outputs` does."""
+        self._need_open(tab)
+        try:
+            return self._retry(tab, lambda: self._eng.state(tab)["revision"])
+        except EngineError as e:
+            raise SessionError(f"tab {tab!r}: {e}") from e
+
     def display(self, tab, known):
         """(contract.StudioDisplay or AssemblyDisplay, {mesh key: FSM1 bytes}) of a tab (`engine.Engine.display`): the
         outputs with every part named by mesh key, and a block for each key not in `known`. Any other kind of tab

@@ -81,6 +81,27 @@ def test_mesh_key_is_the_stable_geometry_hash_at_the_model_size(studio):
     assert len({next(iter(v)) for v in by_group.values()}) == SHAPES
 
 
+def test_hash_and_group_do_not_depend_on_meshing(studio):
+    e, tab = studio
+    parts = list(e._tabs[tab].doc.state.parts.values())
+    cold = Encoder()
+    cold.model_diag = e.encoder.model_diag      # the engine's deflection: meshing the shared shapes must match it
+    meshed = [cold.display_part(p)[0] for p in parts]                      # meshes each geometry
+    keys = {d.mesh for d in meshed}
+    warm = Encoder()
+    warm.model_diag = e.encoder.model_diag
+    known = [warm.display_part(p, known=keys)[0] for p in parts]           # meshes nothing
+    assert warm.meshes_built == 0 and cold.meshes_built > 0
+    assert [(d.hash, d.group) for d in known] == [(d.hash, d.group) for d in meshed]
+    again = [cold.display_part(p, known=keys)[0] for p in reversed(parts)]  # same encoder, now meshed
+    assert {d.id: (d.hash, d.group) for d in again} == {d.id: (d.hash, d.group) for d in meshed}
+    by_mesh = {}
+    for d in meshed:                         # copies of one geometry share a group, and it is the mesh key's hash
+        by_mesh.setdefault(d.mesh, set()).add(d.group)
+    assert all(len(v) == 1 for v in by_mesh.values()) and len(by_mesh) == SHAPES
+    assert len({d.hash for d in meshed}) == PARTS and all(d.hash != d.group for d in meshed)
+
+
 def test_known_keys_are_not_tessellated(studio):
     e, tab = studio
     keys = {p.mesh for p in e.display(tab, set())[0].parts}     # by now every geometry has been meshed

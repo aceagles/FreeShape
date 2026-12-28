@@ -279,14 +279,14 @@ class DisplayPart:
     name: str
     color: tuple
     hidden: bool
-    hash: str                # PartOut.hash of the part encoded placed (covers geometry and loc)
+    hash: str                # sha256(group + json(loc)) for a placed copy, else group; from encode.stable_hash, so it does not depend on meshing (unlike PartOut.hash)
     names: dict              # as PartOut.names
     face_colors: dict | None   # as PartOut.face_colors
     loc: list | None         # 4x4 transform (rows) that places the mesh; None: the mesh is the part as it sits
     mesh: str                # the mesh key: display.mesh_key(encode.stable_hash(geometry), Encoder.model_diag)
     tris: int                # triangle count of the mesh, for ordering loads (0: not counted, see encode.display_part)
     bbox: list               # [[x, y, z] min, [x, y, z] max] of the part where it sits (placed), mm
-    group: str               # the unplaced geometry's hash: PartOut.base for a placed copy, else `hash`
+    group: str               # encode.stable_hash of the unplaced geometry (else of the shape as it sits): copies of one geometry share it, and it does not depend on meshing
 
 
 @dataclass

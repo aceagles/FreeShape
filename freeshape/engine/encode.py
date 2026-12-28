@@ -280,9 +280,14 @@ class Encoder:
         """(contract.DisplayPart, FSM1 mesh block or None) of a features.Part, always placed (as
         `part(placed=True)` encodes it, whatever `self.placed` says). The block is None, and nothing is
         tessellated, when the part's mesh key is in `known`. `tris` is then the count this encoder last saw for
-        that key, or 0 if it never meshed it (the caller holds the block, whose header has the count)."""
-        geo, group, _, digest, loc, _ = self._geometry(part, True)
-        key = D.mesh_key(self.stable(geo), self.model_diag)   # not `group`: that hash moves when geo is meshed
+        that key, or 0 if it never meshed it (the caller holds the block, whose header has the count).
+        `hash` and `group` come from the meshing-independent `stable_hash`, not `brep_text` (PartOut keeps those)."""
+        geo, group, _, _, loc, _ = self._geometry(part, True)
+        stable = self.stable(geo)
+        key = D.mesh_key(stable, self.model_diag)   # not `group`: that hash moves when geo is meshed
+        # What DisplayPart carries is named from `stable`, so a part keeps its hash and group whether or not this
+        # encoder meshed it (a `known` key skips meshing, which is what moves the brep_text hashes).
+        digest = stable if loc is None else hashlib.sha256((stable + json.dumps(loc)).encode()).hexdigest()
         block = None
         if key in known:
             cached = self._mesh.get((group, self.model_diag))
@@ -297,7 +302,7 @@ class Encoder:
         return DisplayPart(id=str(part.id), name=str(part.name), color=tuple(float(c) for c in part.color),
                            hidden=bool(hidden), hash=digest, names=self.names(part),
                            face_colors=self._face_colors(part), loc=loc, mesh=key, tris=int(tris),
-                           bbox=[[float(v) for v in lo], [float(v) for v in hi]], group=group), block
+                           bbox=[[float(v) for v in lo], [float(v) for v in hi]], group=stable), block
 
 
 def sketch_out(fid, name, result) -> SketchOut:

@@ -1,8 +1,7 @@
-import { DoubleSide, Ray, Mesh, Vector3 } from 'three'
-import type { Object3D } from 'three'
+import { DoubleSide, Matrix4, Ray, Mesh, Vector3 } from 'three'
+import type { Intersection, Object3D } from 'three'
 import type { MeshBVH } from 'three-mesh-bvh'
-import { elementName } from '../wire'
-import type { Part, StudioOutputs, Vec3 } from '../wire'
+import type { DisplayPart, ElementKind, Part, PartMesh, StudioDisplay, StudioOutputs, Vec3 } from '../wire'
 import { inRegion, visibleRegions } from '../sketch/regions'
 import type { RegionShape } from '../sketch/regions'
 import type { ViewCamera } from './camera'
@@ -207,6 +206,12 @@ export function rayPoint(root: Object3D, ray: Ray): Vector3 | null {
   return best
 }
 
+/** The Element name of a part's face, edge or vertex (wire elementName, for a Part Studio part or a {@link DisplayPart}). */
+const nameOf = (part: Pick<Part, 'names'>, kind: ElementKind, index: number): string | null => part.names[kind].get(index) ?? null
+
+/** What a picker reads of a studio: its outputs, or its display manifest (parts by mesh key, drawn by placedParts.ts). */
+export type PickOutputs = StudioOutputs | StudioDisplay
+
 /** Two screen distances closer than this (pixels) are equal; two depths closer than this (mm) are level. */
 const TIE_PX = 1e-6
 const TIE_MM = 1e-7
@@ -235,8 +240,11 @@ export function crowdedOut(d1: number, ux: number, uy: number, d2: number, vx: n
 
 interface PartEntry {
   readonly id: string
-  readonly part: Part
+  readonly part: Part | DisplayPart
   readonly bvh: MeshBVH
+  /** Where the part's object places its mesh (a Repeated part drawn by placement), and the inverse; null when the mesh is already where it sits. */
+  readonly matrix: Matrix4 | null
+  readonly inverse: Matrix4 | null
   /** A Context body: drawn translucent, picked only when nothing of the studio's own parts is (the desktop's "select through context"). */
   readonly context: boolean
   readonly triangleFace: Int32Array
@@ -268,6 +276,29 @@ interface DatumAxis {
   readonly key: string
   readonly a: Vector3
   readonly b: Vector3
+}
+
+const IDENTITY = new Matrix4()
+
+/**
+ * The hits of a world-space ray on a part, in world space. A part drawn by placement casts the ray in its mesh's own
+ * frame (the BVH is the shared mesh's) and its hits are placed back: `point` where it sits, `distance` along the world
+ * ray. `faceIndex` is the triangle's own number either way, so the mesh's triangleFace still names the face.
+ */
+function castAll(part: PartEntry, ray: Ray): Intersection[] {
+  if (part.matrix === null) return part.bvh.raycast(ray, DoubleSide)
+  return part.bvh.raycast(ray.clone().applyMatrix4(part.inverse!), DoubleSide).map((h) => toWorld(h, part.matrix!, ray))
+}
+
+function castFirst(part: PartEntry, ray: Ray): Intersection | null {
+  if (part.matrix === null) return part.bvh.raycastFirst(ray, DoubleSide)
+  const hit = part.bvh.raycastFirst(ray.clone().applyMatrix4(part.inverse!), DoubleSide)
+  return hit ? toWorld(hit, part.matrix, ray) : null
+}
+
+function toWorld(h: Intersection, matrix: Matrix4, ray: Ray): Intersection {
+  const point = h.point.clone().applyMatrix4(matrix)
+  return { ...h, point, distance: point.clone().sub(ray.origin).dot(ray.direction) }
 }
 
 /**
@@ -308,11 +339,11 @@ export class PickIndex {
   /** The entities of the shown sketches (FS-78), as the view draws them. */
   private readonly sketches: readonly SketchCurves[]
 
-  constructor(outputs: StudioOutputs, built: Pick<BuiltScene, 'root' | 'stats'> & Partial<Pick<BuiltScene, 'triads' | 'canvases' | 'sketchCurves'>>) {
+  constructor(outputs: PickOutputs, built: Pick<BuiltScene, 'root' | 'stats'> & Partial<Pick<BuiltScene, 'triads' | 'canvases' | 'sketchCurves'>>) {
     this.triads = built.triads ?? []
     this.sketches = built.sketchCurves ?? []
     this.canvases = (built.canvases ?? []).filter((c) => c.selectable)
-    const byId = new Map<string, Part>()
+    const byId = new Map<string, Part | DisplayPart>()
     const contextIds = new Set<string>()
     for (const p of outputs.parts) byId.set(p.id, p)
     for (const p of outputs.context) {
@@ -328,14 +359,28 @@ export class PickIndex {
     const vertexPart: number[] = []
     const vertexOfPart: number[] = []
     const vertexPoints: number[] = []
-    // the scene lists the studio's parts first and the Context bodies after them
-    for (const o of built.root.children) {
+    // the scene lists the studio's parts first and the Context bodies after them; a group marked `placedParts` (the
+    // placed-parts layer, placedParts.ts) holds parts drawn by mesh key under their own placement
+    built.root.updateMatrixWorld(true)
+    const objects = built.root.children.flatMap((o) => (o.userData['placedParts'] === true ? o.children : [o]))
+    const at = new Vector3()
+    for (const o of objects) {
       const bvh = o.userData['bvh'] as MeshBVH | undefined
       const id = o.userData['partId'] as string | undefined
       if (!(o instanceof Mesh) || !bvh || id === undefined) continue
       const part = byId.get(id)
-      const mesh = part?.mesh
+      // a part drawn by placement carries its mesh on its object: the manifest names it only by key
+      const mesh = (o.userData['mesh'] as PartMesh | undefined) ?? (typeof part?.mesh === 'object' ? part.mesh : null)
       if (!part || !mesh) continue
+      const matrix = o.matrixWorld.equals(IDENTITY) ? null : o.matrixWorld.clone()
+      // edge points and vertices go in the tables where they sit, so the screen cache and every pick read them unchanged
+      const push = (out: number[], src: ArrayLike<number>, i: number): void => {
+        if (matrix === null) out.push(src[i] as number, src[i + 1] as number, src[i + 2] as number)
+        else {
+          at.set(src[i] as number, src[i + 1] as number, src[i + 2] as number).applyMatrix4(matrix)
+          out.push(at.x, at.y, at.z)
+        }
+      }
       const pi = this.parts.length
       const edgeStart = edgeFirst.length
       for (let e = 0; e < mesh.edges.length; e++) {
@@ -344,18 +389,20 @@ export class PickIndex {
         edgeCount.push(Math.floor(poly.length / 3))
         edgePart.push(pi)
         edgeOfPart.push(e)
-        for (let k = 0; k < poly.length; k++) points.push(poly[k] as number)
+        for (let k = 0; k + 2 < poly.length; k += 3) push(points, poly, k)
       }
       const vertexStart = vertexPart.length
       for (let v = 0; v * 3 + 2 < mesh.vertices.length; v++) {
         vertexPart.push(pi)
         vertexOfPart.push(v)
-        vertexPoints.push(mesh.vertices[3 * v] as number, mesh.vertices[3 * v + 1] as number, mesh.vertices[3 * v + 2] as number)
+        push(vertexPoints, mesh.vertices, 3 * v)
       }
       this.parts.push({
         id,
         part,
         bvh,
+        matrix,
+        inverse: matrix ? matrix.clone().invert() : null,
         context: contextIds.has(id),
         triangleFace: mesh.triangleFace,
         edgeStart,
@@ -380,7 +427,9 @@ export class PickIndex {
       return { key, o: new Vector3(...o), x: xv, y, n: nv.clone().normalize() }
     }
     // default planes that P switched off are not picked either
-    const hid = eyeHidden(outputs)
+    // planes, axes, features and sketches are the same in outputs and a display manifest
+    const studio = outputs as StudioOutputs
+    const hid = eyeHidden(studio)
     for (const p of DEFAULT_PLANES) if (!(built.stats.hiddenDefaultPlanes ?? []).includes(p.name)) this.planes.push(frame(p.name, p.o, p.x, p.n))
     for (const [key, p] of Object.entries(outputs.planes)) if (!hid.has(key)) this.planes.push(frame(key, p.o, p.x, p.n))
     for (const [key, a] of Object.entries(outputs.axes)) {
@@ -388,7 +437,7 @@ export class PickIndex {
       const [pa, pb] = axisEnds(a.o, a.d, a.span)
       this.axes.push({ key, a: pa, b: pb })
     }
-    for (const r of visibleRegions(outputs)) {
+    for (const r of visibleRegions(studio)) {
       const names = outputs.sketches.find((s) => s.id === r.sketch)?.regionNames ?? []
       this.regions.push({ sketch: r.sketch, o: new Vector3(...r.origin), x: new Vector3(...r.x), y: new Vector3(...r.y), n: new Vector3(...r.normal), shapes: r.shapes, names })
     }
@@ -486,7 +535,7 @@ export class PickIndex {
     const ray = viewRay(view, at.x, at.y)
     const depth = new Vector3(p[0], p[1], p[2]).sub(ray.origin).dot(ray.direction)
     for (const part of this.parts) {
-      const hit = part.bvh.raycastFirst(ray, DoubleSide)
+      const hit = castFirst(part, ray)
       if (hit && hit.distance < depth - view.scale * LEVEL_PX) return true
     }
     return false
@@ -553,7 +602,7 @@ export class PickIndex {
     if (allowed.has('face') || allowed.has('part') || allowed.has('edge') || allowed.has('vertex')) {
       for (const part of this.parts) {
         if (!live(part)) continue
-        const hits = part.bvh.raycast(ray, DoubleSide)
+        const hits = castAll(part, ray)
         if (hits.length === 0) continue
         let near = Infinity
         for (const h of hits) if (h.distance < near) near = h.distance
@@ -607,7 +656,7 @@ export class PickIndex {
           kind: 'vertex',
           part: part.id,
           index,
-          name: elementName(part.part, 'vertex', index) ?? null,
+          name: nameOf(part.part, 'vertex', index),
           point: [p[best.v * 3] as number, p[best.v * 3 + 1] as number, p[best.v * 3 + 2] as number],
           distancePx: best.d,
         }
@@ -701,7 +750,7 @@ export class PickIndex {
             }
           }
         }
-        if (!crowded) return { kind: 'edge', part: part.id, index, name: elementName(part.part, 'edge', index) ?? null, point, distancePx: best.d }
+        if (!crowded) return { kind: 'edge', part: part.id, index, name: nameOf(part.part, 'edge', index), point, distancePx: best.d }
       }
     }
     // no edge took the squeezed vertex's place and no face can: it keeps the pick
@@ -790,7 +839,7 @@ export class PickIndex {
       const point: Vec3 = [face.point.x, face.point.y, face.point.z]
       if (!allowed.has('face')) return { kind: 'part', part: face.part.id, index: -1, name: null, point, distancePx: null }
       if (face.index >= 0) {
-        return { kind: 'face', part: face.part.id, index: face.index, name: elementName(face.part.part, 'face', face.index) ?? null, point, distancePx: null }
+        return { kind: 'face', part: face.part.id, index: face.index, name: nameOf(face.part.part, 'face', face.index), point, distancePx: null }
       }
     }
     return null

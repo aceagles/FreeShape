@@ -449,6 +449,14 @@ function boundsOf(parts: readonly Part[]): Bounds {
       }
     }
   }
+  return paddedBounds(lo, hi)
+}
+
+/**
+ * The drawn box for the corners `lo` and `hi` of what is drawn: never tighter than MIN_HALF about its centre, and the
+ * default box when nothing is drawn (`lo` not finite). Shared by the placed-parts layer (placedParts.ts).
+ */
+export function paddedBounds(lo: readonly number[], hi: readonly number[]): Bounds {
   if (!lo.every(Number.isFinite)) {
     const h = sceneDraw.planeHalf
     return { lo: [-h, -h, -h], hi: [h, h, h] }

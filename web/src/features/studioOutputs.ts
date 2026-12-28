@@ -1,18 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ConnectionStore } from '../net/connection'
-import { fetchDisplayBytes, fetchOutputsBytes } from '../net/api'
+import { fetchDisplayBytes } from '../net/api'
 import { MeshStore } from '../net/meshStore'
 import type { MeshProgress, MeshStoreOptions } from '../net/meshStore'
 import { useConnection, useRefetchOnRevision } from '../net/react'
 import type { MeshSource } from '../viewport/placedParts'
-import { decodeDisplay, decodeOutputs, isStudio } from '../wire'
-import type { DisplayPart, PartMesh, StudioDisplay, StudioOutputs, TabDisplay } from '../wire'
-
-/** Fetch and decode a tab's outputs from `/documents/<document>/tabs/<tab>/outputs`. */
-export async function fetchStudio(document: string, tab: string, signal?: AbortSignal): Promise<StudioOutputs | null> {
-  const out = decodeOutputs(await fetchOutputsBytes(document, tab, signal))
-  return isStudio(out) ? out : null
-}
+import { decodeDisplay } from '../wire'
+import type { DisplayPart, PartMesh, StudioDisplay, TabDisplay } from '../wire'
 
 /**
  * The load timings the benchmark script (scripts/bench_large.py) reads from the page as `window.__fsLoadTimings`.

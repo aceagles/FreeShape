@@ -1,7 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { stubFetch } from '../test/fakes'
 import { ApiError, addTab, closeDocument, deleteTab, fetchOutputsBytes, openDocument, postEdit, postThumbnail, renameTab, saveDocument, thumbnailUrl } from './api'
-import { fetchStudio } from '../viewport/StudioViewport'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -11,9 +10,9 @@ it('asks for outputs under the Document and the tab', async () => {
   expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual(['GET /documents/doc-1/tabs/T1/outputs'])
 })
 
-it('fetchStudio uses the Document route, not the old /tabs one', async () => {
+it('fetchOutputsBytes uses the Document route, not the old /tabs one', async () => {
   const calls = stubFetch(() => ({ status: 500 }))
-  await expect(fetchStudio('doc-1', 'T2')).rejects.toBeInstanceOf(ApiError)
+  await expect(fetchOutputsBytes('doc-1', 'T2')).rejects.toBeInstanceOf(ApiError)
   expect(calls[0]!.url).toBe('/documents/doc-1/tabs/T2/outputs')
 })
 

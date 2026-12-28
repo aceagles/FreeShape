@@ -2,7 +2,7 @@ import { idOfItem, planeItem } from '../selection/store'
 import type { SelectionItem } from '../selection/store'
 import type { PickKind } from '../viewport/pick'
 import { DEFAULT_PLANES } from '../viewport/scene'
-import type { ElementKind, StudioOutputs } from '../wire'
+import type { ElementKind, StudioModel } from '../wire'
 import { json, tabPath } from '../net/api'
 import type { SelItem } from './dialogApi'
 
@@ -73,7 +73,7 @@ export function refPick(item: SelectionItem, want: readonly string[]): Record<st
  * be in `base`, the model the dialog's feature is built on; null when it is not (the feature that makes it comes later), and
  * `undefined` when the base has not arrived. A default plane needs no model.
  */
-export function planeFieldItem(item: SelectionItem, base: StudioOutputs | null): SelItem | null | undefined {
+export function planeFieldItem(item: SelectionItem, base: StudioModel | null): SelItem | null | undefined {
   if (item.kind !== 'plane' || item.key === null) return null
   if (DEFAULT_PLANES.some((p) => p.name === item.key)) return { ok: true, kind: 'plane', ref: { kind: 'std', name: item.key }, name: null }
   if (base === null) return undefined
@@ -91,7 +91,7 @@ export const BASE_LOADING = 'The model this feature is built on has not arrived 
  * feature itself made it), and `undefined` when there is no base yet. An element without a name keeps its index only on
  * the base itself: elsewhere there is nothing to go by.
  */
-export function baseIndex(item: SelectionItem, drawn: StudioOutputs | null, base: StudioOutputs | null): number | null | undefined {
+export function baseIndex(item: SelectionItem, drawn: StudioModel | null, base: StudioModel | null): number | null | undefined {
   if (base === null) return undefined
   // a connector is found in the base by its feature id: the base model has it, or the feature that makes it comes later
   if (item.kind === 'connector') return base.connectors.some((c) => c.id === item.key) ? item.index : null
@@ -207,7 +207,7 @@ function sketchPlace(ref: Record<string, unknown>): string {
 }
 
 /** Index of the region of `sketch` that the reference's centroid and area point at (0-based), or -1. */
-function regionIndex(ref: Record<string, unknown>, outputs: StudioOutputs, sketchId: string): number {
+function regionIndex(ref: Record<string, unknown>, outputs: StudioModel, sketchId: string): number {
   const sketch = outputs.sketches.find((s) => s.id === sketchId)
   if (!sketch) return -1
   const name = ref['name']
@@ -236,7 +236,7 @@ function regionIndex(ref: Record<string, unknown>, outputs: StudioOutputs, sketc
  * reference against the sketch's regions. Sketch geometry (FS-78) says where on it and in which sketch: "Centre of circle
  * in Sketch 3". A plane or axis by feature shows the feature's name, and so does a feature. Anything else is its kind.
  */
-export function itemLabel(item: SelItem, outputs: StudioOutputs | null, fallback: StudioOutputs | null = null): string {
+export function itemLabel(item: SelItem, outputs: StudioModel | null, fallback: StudioModel | null = null): string {
   const ref = asRecord(item.ref)
   const featureName = (id: unknown): string | null => (typeof id === 'string' ? (outputs?.features.find((f) => f.id === id)?.name ?? null) : null)
   // a feature (Mirror and the patterns repeat features): its reference is the feature's id, and the chip says its name
@@ -288,7 +288,7 @@ export const countOf = (n: number): string => (n === 0 ? 'Nothing selected' : n 
 type NameIndex = Map<string, Map<ElementKind, Map<string, number>>>
 
 /** Part id -> kind -> Element name -> 0-based index, for the parts of these outputs. */
-export function nameIndex(outputs: StudioOutputs): NameIndex {
+export function nameIndex(outputs: StudioModel): NameIndex {
   const out: NameIndex = new Map()
   for (const p of outputs.parts) {
     const kinds = new Map<ElementKind, Map<string, number>>()
@@ -306,7 +306,7 @@ export function nameIndex(outputs: StudioOutputs): NameIndex {
  * or axis taken from a face highlights that face. A region is matched to its sketch's regions (by name, else by its centroid
  * and area), sketch geometry to its sketch's entity by id. An item without a name (a legacy reference, a face's edges, a part) is listed in the chips and not highlighted: nothing in the outputs says which element it is.
  */
-export function highlightItems(items: readonly SelItem[], outputs: StudioOutputs | null): SelectionItem[] {
+export function highlightItems(items: readonly SelItem[], outputs: StudioModel | null): SelectionItem[] {
   if (outputs === null) return []
   const index = nameIndex(outputs)
   const out: SelectionItem[] = []

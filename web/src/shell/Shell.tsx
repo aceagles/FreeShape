@@ -1428,8 +1428,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
                 create={editingHere.create}
                 variables={variables}
                 selection={selection}
-                // the dialog reads features, sketches and Element names, never a mesh: a manifest serves (card I2.6 types it so)
-                outputs={drawn as StudioOutputs | null}
+                outputs={drawn}
                 base={base}
                 revision={studio?.revision ?? null}
                 onPreview={(p) => setPreview(p === null ? null : { ...p, feature: editingHere.id, tab: editingHere.tab })}

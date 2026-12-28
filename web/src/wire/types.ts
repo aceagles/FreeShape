@@ -542,6 +542,11 @@ export function isStudio(o: TabOutputs): o is StudioOutputs {
   return o.kind === 'studio'
 }
 
+/** A Part Studio's manifest or full outputs, from a display reply. */
+export function isStudioModel(o: TabDisplay): o is StudioDisplay {
+  return o.kind === 'studio'
+}
+
 export function isVariables(o: TabOutputs): o is VariablesOutputs {
   return o.kind === 'variables' && 'rows' in o
 }

@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ConnectionStore } from '../net/connection'
-import { fetchOutputsBytes } from '../net/api'
+import { fetchDisplayBytes } from '../net/api'
 import { cssColor } from '../features/partPalette'
 import { Icon, paths } from '../shell/icons'
 import { useMode } from '../shell/mode'
 import { size } from '../theme/tokens'
-import { decodeOutputs, isStudio } from '../wire'
+import { decodeDisplay, isStudioModel } from '../wire'
 import '../features/features.css'
 import './insert.css'
 
@@ -100,7 +100,7 @@ interface Loaded {
 }
 
 /**
- * The parts of each Part Studio tab in `tabs` (a tab of another kind is skipped), read from the tab's outputs and read again when
+ * The parts of each Part Studio tab in `tabs` (a tab of another kind is skipped), read from the tab's display manifest (no meshes) and read again when
  * its revision rises. A tab whose outputs have not arrived has `parts` null; one that cannot be read has none. The list follows
  * the tabs' order.
  */
@@ -114,10 +114,10 @@ export function useStudioParts(store: ConnectionStore, documentId: string, tabs:
     const ctl = new AbortController()
     const load = (tab: string): void => {
       const turn = ++latest.current
-      void fetchOutputsBytes(documentId, tab, ctl.signal).then(
-        (bytes) => {
-          const out = decodeOutputs(bytes)
-          if (ctl.signal.aborted || !isStudio(out) || turn < (seen.get(tab) ?? 0)) return
+      void fetchDisplayBytes(documentId, tab, null, ctl.signal).then(
+        (got) => {
+          const out = got === null ? null : decodeDisplay(got.bytes)
+          if (ctl.signal.aborted || out === null || !isStudioModel(out) || turn < (seen.get(tab) ?? 0)) return
           seen.set(tab, turn)
           setLoaded((l) => ({ ...l, [tab]: { parts: out.parts.map((p) => ({ id: p.id, name: p.name, color: p.color })), configs: out.configNames, active: out.activeConfig } }))
         },

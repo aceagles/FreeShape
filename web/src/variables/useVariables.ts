@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ConnectionStore } from '../net/connection'
-import { fetchOutputsBytes } from '../net/api'
+import { fetchDisplayBytes } from '../net/api'
 import { useConnection, useRefetchOnRevision } from '../net/react'
-import { decodeOutputs, isVariables } from '../wire'
+import { decodeDisplay, isVariables } from '../wire'
 import type { VariablesOutputs } from '../wire'
 
 /** The outputs of the Variable Studio `tab`, loaded again whenever its revision rises; null for any other tab kind or before the first load. */
@@ -15,10 +15,10 @@ export function useVariablesOutputs(store: ConnectionStore, tab: string | null, 
     (id: string) => {
       if (!documentId || !enabled) return
       const mine = ++latest.current
-      fetchOutputsBytes(documentId, id).then(
-        (bytes) => {
-          const out = decodeOutputs(bytes)
-          if (mine === latest.current && isVariables(out)) setOutputs(out)
+      fetchDisplayBytes(documentId, id, null).then(
+        (got) => {
+          const out = got === null ? null : decodeDisplay(got.bytes)
+          if (mine === latest.current && out !== null && isVariables(out)) setOutputs(out)
         },
         () => undefined,
       )

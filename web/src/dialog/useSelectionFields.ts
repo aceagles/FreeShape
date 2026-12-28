@@ -1,19 +1,19 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { SelectionItem, SelectionStore } from '../selection/store'
 import { explainError } from '../shell/errors'
-import type { StudioOutputs } from '../wire'
+import type { StudioModel } from '../wire'
 import type { FieldSpec, SelItem } from './dialogApi'
 import { addedByBox, afterPick, asSent, BASE_LOADING, baseIndex, NOT_IN_MODEL, fetchRefs, highlightItems, itemsOfAnswer, MAX_FIELD_ITEMS, pickKinds, planeFieldItem, refPick } from './selectionFields'
 
 interface Options {
   selection: SelectionStore
   /** The model the view draws (the dialog's base once it has arrived): Element names are matched against it to highlight a field's items. */
-  outputs: StudioOutputs | null
+  outputs: StudioModel | null
   /**
    * The dialog's base (card F3): the model before the edited feature, which the refs route resolves the dialog's picks
    * against. A pick made on another drawn model is found in it by Element name first. Null until it has arrived.
    */
-  base: StudioOutputs | null
+  base: StudioModel | null
   /** The open dialog and the client it belongs to, sent with each pick so the server reads the base; null until it opens. */
   dialog: { id: string; client: string } | null
   documentId: string

@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo } from 'react'
 import { featureIcon } from '../features/featureIcons'
 import { Icon, paths } from '../shell/icons'
-import type { FeatureEntry, StudioOutputs } from '../wire'
+import type { FeatureEntry, StudioModel } from '../wire'
 import type { FieldSpec, SelItem } from './dialogApi'
 import type { SelectionFields } from './useSelectionFields'
 import './featureField.css'
@@ -28,7 +28,7 @@ export const featureItem = (id: string): SelItem => ({ ok: true, kind: 'feature'
  * before this one (and aren't suppressed)"). It does not say which types change a part, so a sketch or a plane is listed
  * too and the server's message explains such a choice.
  */
-export function featureCandidates(model: Pick<StudioOutputs, 'features' | 'rollback'> | null, edited: string | null): FeatureEntry[] {
+export function featureCandidates(model: Pick<StudioModel, 'features' | 'rollback'> | null, edited: string | null): FeatureEntry[] {
   if (model === null) return []
   const at = edited === null ? -1 : model.features.findIndex((f) => f.id === edited)
   const end = Math.min(model.rollback, at < 0 ? model.features.length : at)
@@ -58,7 +58,7 @@ interface Options {
   /** The dialog's rows; null until it has opened. */
   specs: readonly FieldSpec[] | null
   /** A model with the committed feature list (what the view draws). */
-  model: StudioOutputs | null
+  model: StudioModel | null
   /** The edited feature's id; null for a dialog that creates one. */
   edited: string | null
 }

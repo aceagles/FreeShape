@@ -2,7 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { CalibrateControls, endRuler, rulerRunning } from '../canvas/Ruler'
 import type { ConnectionStore } from '../net/connection'
 import type { SelectionStore } from '../selection/store'
-import type { StudioOutputs } from '../wire'
+import type { StudioModel, StudioOutputs } from '../wire'
 import { DialogArea } from '../shell/DialogArea'
 import { Icon, paths } from '../shell/icons'
 import { useMode } from '../shell/mode'
@@ -37,9 +37,9 @@ export interface FeatureDialogProps {
   /** The view's selection: while the dialog is open its picks go to the active selection field (see useSelectionFields). */
   selection: SelectionStore
   /** The model the view draws (the dialog's base once it has arrived): the names of a field's items are matched against it to highlight them, and a sketch region is named from it. */
-  outputs: StudioOutputs | null
+  outputs: StudioModel | null
   /** The dialog's base (card F3), the model the refs route resolves the dialog's picks against; null until it has arrived. */
-  base: StudioOutputs | null
+  base: StudioModel | null
   /** The committed revision on screen: the base is fetched again when it moves. */
   revision: number | null
   onPreview: (p: PreviewState | null) => void

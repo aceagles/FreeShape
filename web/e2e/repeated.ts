@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { APIRequestContext } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
+import { closeAll } from './support/docs.ts'
 import { buildRepeatedStep, pythonCommand } from './support/docs.ts'
 
 /**
@@ -22,7 +23,13 @@ export async function makeRepeatedDocument(request: APIRequestContext, name: str
     const made = await request.post('/documents', { data: { name } })
     if (made.status() !== 201) throw new Error(`creating the Document failed: ${made.status()}`)
     const id = (await made.json()).id as string
-    const opened = await request.post(`/documents/${id}/open`, { data: {} })
+    let opened = await request.post(`/documents/${id}/open`, { data: {} })
+    // The folder server holds one open Document and answers 409 while another is open (an earlier slice of the shard left it):
+    // close that one, throwing away what was not saved, and open this one.
+    if (opened.status() === 409) {
+      await closeAll(request)
+      opened = await request.post(`/documents/${id}/open`, { data: {} })
+    }
     if (!opened.ok()) throw new Error(`opening the Document failed: ${opened.status()}`)
     // A new Document starts with a Part Studio (T1); make one only if the open reply lists none.
     const tabs = ((await opened.json()) as { tabs?: { id: string; kind: string }[] }).tabs ?? []

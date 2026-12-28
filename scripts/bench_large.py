@@ -10,8 +10,10 @@ It makes a Document, imports the file into its first Part Studio, and prints ONE
     first_picture_s     headless WebKit (Playwright, run through node): from tapping the Document on the home page to the first part drawn
     full_s              the same, to the last part drawn (both read from window.__fsLoadTimings, see
                         web/src/features/studioOutputs.ts, so a loader that draws in steps needs no edit here)
-    wire_bytes          bytes on the wire for that first load (fresh browser context, nothing cached)
-    wire_bytes_reload   the same after a reload of the page (HTTP cache warm; the app reopens the Document it had)
+    wire_bytes          bytes on the wire from the tap on the Document onwards (fresh browser context, nothing cached;
+                        the app's own files, loaded before the tap, are not counted)
+    wire_bytes_reload   the whole load after a reload of the page, with the HTTP cache warm: the app resumes this Document, now
+                        the only one open
     peak_rss_mb         highest memory seen while the script ran: serve plus its worker processes (/proc, from --pid or
                         the process listening on the base url's port), or `docker stats` with --container
     parts               parts the import made
@@ -221,8 +223,9 @@ BROWSER_JS = r"""
 const { webkit } = require('@playwright/test')
 const fs = require('fs')
 const [base, person, name, parts, waitMs, debugDir] = JSON.parse(process.argv[1])
-const WIRE = () => performance.getEntriesByType('resource').concat(performance.getEntriesByType('navigation'))
-  .reduce((n, e) => n + (e.transferSize || e.encodedBodySize || 0), 0)
+// Bytes of the resource and navigation entries that started at or after `since` ms (performance.now() time).
+const WIRE = (since) => performance.getEntriesByType('resource').concat(performance.getEntriesByType('navigation'))
+  .filter((e) => e.startTime >= since).reduce((n, e) => n + (e.transferSize || e.encodedBodySize || 0), 0)
 const t00 = Date.now()
 let page = null
 // --debug-dir: browser.log gets console messages, page errors, failed requests and the URL; a PNG is saved at the marks.
@@ -242,20 +245,35 @@ const snap = async (why) => {
     const ctx = await browser.newContext({ viewport: { width: 1024, height: 768 }, hasTouch: true,
       extraHTTPHeaders: person ? { 'X-Dev-Person': person } : {} })
     page = await ctx.newPage()
+    await page.addInitScript(() => performance.setResourceTimingBufferSize(5000))
     page.on('console', (m) => log(`console.${m.type()}: ${m.text().slice(0, 300)}`))
     page.on('pageerror', (e) => log(`pageerror: ${String(e).slice(0, 500)}`))
     page.on('requestfailed', (r) => log(`requestfailed: ${r.method()} ${r.url()} ${r.failure() && r.failure().errorText}`))
     page.on('response', (r) => { if (r.status() >= 400) log(`response ${r.status()}: ${r.request().method()} ${r.url()}`) })
     page.on('framenavigated', (f) => { if (f === page.mainFrame()) log(`navigated: ${f.url()}`) })
-    const drawn = (ms) => page.waitForFunction((n) => { const t = window.__fsLoadTimings; return !!t && t.parts > 0 && t.parts >= n },
-      parts, { timeout: ms })
-    // The home page has no search and no route per Document; the list is newest first and a long one scrolls. The row is
-    // looked for by exact name, scrolled to, and the page is loaded again a few times in case the list came back stale.
+    // `since`: only timings from a part drawn at or after it count, so a Document the app resumed earlier never does.
+    const drawn = (ms, since) => page.waitForFunction(([n, s0]) => { const t = window.__fsLoadTimings; return !!t && t.parts >= n && t.firstPart >= s0 },
+      [parts, since], { timeout: ms })
+    // The app resumes the Document when exactly one is open on the server (web/src/App.tsx), a trial left open by an
+    // earlier run included, so `/` may show that Document, not the list. Either the list or the Back control comes up
+    // first: Back leaves the Document (the server closes it) and the list follows. The row is then looked for by exact
+    // name in the list (there is no search box and no route per Document) and scrolled to; up to 3 tries.
+    const BACK = 'button[aria-label="Home"], button[aria-label="Back to Documents"]'
     const findRow = async () => {
       for (let attempt = 1; attempt <= 3; attempt++) {
         await page.goto(base + '/')
-        const row = page.getByRole('list', { name: 'Documents' }).getByRole('button', { name: name }).first()
+        const list = page.getByRole('list', { name: 'Documents' })
+        const row = list.getByRole('button', { name: name }).first()
         try {
+          const first = await Promise.race([
+            row.waitFor({ state: 'attached', timeout: 30000 }).then(() => 'row'),
+            page.locator(BACK).first().waitFor({ state: 'visible', timeout: 30000 }).then(() => 'back'),
+          ])
+          if (first === 'back') {
+            log('the app resumed a Document: going back to the list')
+            await snap('resumed')
+            await page.locator(BACK).first().click({ timeout: 10000 })
+          }
           await row.waitFor({ state: 'attached', timeout: 30000 })
           await row.scrollIntoViewIfNeeded({ timeout: 10000 })
           return row
@@ -267,13 +285,14 @@ const snap = async (why) => {
       throw new Error('the Document row was not found on the home page')
     }
     const row = await findRow()
+    await page.evaluate(() => { window.__fsLoadTimings = undefined })
     const t0 = await page.evaluate(() => performance.now())
     await row.tap()
     await snap('after-tap')
     // Wait in slices of 60 s: a snapshot each, and a second tap if the home page is still showing the row (the tap did not open it).
     const deadline = Date.now() + waitMs
     for (;;) {
-      try { await drawn(Math.min(60000, Math.max(1000, deadline - Date.now()))); break } catch (e) {
+      try { await drawn(Math.min(60000, Math.max(1000, deadline - Date.now())), t0); break } catch (e) {
         if (Date.now() >= deadline) throw e
         await snap('waiting')
         const again = await row.isVisible().catch(() => false)
@@ -282,11 +301,12 @@ const snap = async (why) => {
       }
     }
     const t = await page.evaluate(() => window.__fsLoadTimings)
-    const wire = await page.evaluate(WIRE)
-    // The app comes back to the Document it had open, so a reload needs no tap: only the bytes are read from it.
+    const wire = await page.evaluate(WIRE, t0)
+    // This Document is now the one open on the server, so after a reload the app resumes it with no tap: the page's whole
+    // load (app files from the cache, then the Document) is what wire_bytes_reload measures.
     await page.reload()
-    await drawn(waitMs)
-    const again = await page.evaluate(WIRE)
+    await drawn(waitMs, 0)
+    const again = await page.evaluate(WIRE, 0)
     console.log(JSON.stringify({ first_picture_s: (t.firstPart - t0) / 1000, full_s: (t.lastPart - t0) / 1000, wire_bytes: wire,
       wire_bytes_reload: again }))
   } catch (e) {

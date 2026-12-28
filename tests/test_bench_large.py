@@ -251,3 +251,16 @@ def test_main_takes_debug_dir(fake, step, monkeypatch, capsys):
     monkeypatch.setattr(bench, "run", lambda *a, **k: seen.append(k) or real(*a, browser=browser_ok))
     bench.main([fake.url, step, "--debug-dir", "/x"])
     assert seen[0]["debug_dir"] == "/x" and len(capsys.readouterr().out.splitlines()) == 1
+
+
+def test_browser_program_is_valid_javascript_and_handles_a_resumed_document(tmp_path):
+    import shutil
+    import subprocess
+    assert 'aria-label="Back to Documents"' in bench.BROWSER_JS and "e.startTime >= since" in bench.BROWSER_JS
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    f = tmp_path / "b.cjs"
+    f.write_text(bench.BROWSER_JS)
+    done = subprocess.run([node, "--check", str(f)], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr

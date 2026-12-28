@@ -3901,13 +3901,16 @@ class _Server:
 
     async def _tabs_changed(self, d, work):
         """Run `work` (a tab-list change on the session) under the session lock after `check_writable`; refresh the
-        tab ids, push `tabs` to the Document's sockets; returns (work's result, the tab views)."""
+        tab ids, push `tabs` to the Document's sockets; returns (work's result, the tab views). A tab the change made
+        (an added or imported one) is published, as an edited one is: it was built here, so a read during the next
+        edit answers at once. Only a tab loaded from the files takes its revision from the worker's state unmeshed."""
         def run():
             d.check_writable()
+            before = d.tab_ids
             out = work()
             d.seq += 1
             d.refresh_tab_ids()
-            return out, self._tab_view(d)
+            return out, self._tab_view(d, d.tab_ids - before)
         try:
             out, tabs = await self._in_session(d, run)
         except DocumentLocked:

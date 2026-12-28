@@ -768,6 +768,11 @@ class ProcessEngine(Engine):
         (contract.Engine.hold_blob). Not an edit: no revision moves, the tab is not dirty."""
         return self._call(self._get(tab), "hold_blob", bytes(data))
 
+    def display(self, tab, known):
+        """(StudioDisplay, {mesh key: FSM1 bytes}) of a Part Studio tab, from its worker (contract.Engine.display).
+        A query: `known` (mesh keys the caller holds) goes as a sorted list."""
+        return self._call(self._get(tab), "display", sorted(known))
+
     def get_blob(self, tab, key):
         """The bytes under `key` in the tab's blobs, from its worker (contract.Engine.get_blob). A query."""
         return self._call(self._get(tab), "get_blob", key)

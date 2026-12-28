@@ -361,6 +361,8 @@ class _Worker:
             if isinstance(arg, dict):             # I5.8: {"feature", "at"}, a new feature at one person's bar
                 return self.engine.base_outputs(self.tab, arg["feature"], arg["at"])
             return self.engine.base_outputs(self.tab, arg)
+        if op == "display":                       # a query: the display manifest and missing mesh blocks (I1.2)
+            return self.engine.display(self.tab, set(arg or ()))
         if op == "outputs_at":                    # a query: the studio built to a rollback index, bar unmoved (I5.6)
             return self.engine.outputs_at(self.tab, arg)
         if op == "hold_blob":                     # keeps bytes in this tab's blobs, changes no edit or revision (I12.2)
@@ -486,7 +488,7 @@ def call(op, arg=None, upstream=None, key=None, blobs=None):
     w.add_blobs(blobs)
     out = w.call(op, arg)
     _busy_s += time.perf_counter() - t0
-    if op == "outputs" and _busy_s >= RELEASE_AFTER_S:
+    if op in ("outputs", "display") and _busy_s >= RELEASE_AFTER_S:
         # an import or full rebuild just finished: hand back what it freed, so the worker does not sit at its peak.
         # A small edit stays under the bar and pays nothing.
         _busy_s = 0.0

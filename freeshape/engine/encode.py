@@ -27,9 +27,10 @@ from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
 from OCP.BRepTools import BRepTools
 from OCP.TopTools import TopTools_FormatVersion
 
+from .. import display as D
 from .. import features as F
 from .. import kernel as K
-from .contract import FeatureOut, FolderOut, MateConnectorOut, MeshOut, PartOut, SketchOut, plain
+from .contract import DisplayPart, FeatureOut, FolderOut, MateConnectorOut, MeshOut, PartOut, SketchOut, plain
 
 _BREP_VERSION = TopTools_FormatVersion.TopTools_FormatVersion_VERSION_1
 _KIND_OF_LETTER = {"F": "face", "E": "edge", "V": "vertex"}
@@ -117,11 +118,13 @@ class Encoder:
         self._names = OrderedDict()      # name content -> the one shared dict (see `names`)
         self._mesh_bases = OrderedDict()  # unplaced geometry -> its mesh, so a placed copy is not meshed again
         #                                   (K.tessellate)
+        self._tris = OrderedDict()       # display mesh key -> triangle count, for a mesh the caller already holds
+        self.meshes_built = 0            # tessellations this encoder actually ran (cache misses of `mesh`)
 
     def fit(self, parts):
         """Size the caches for a model of `parts` parts (StudioTab.outputs calls it before encoding)."""
         self.limit = max(_CACHE_MIN, 2 * int(parts))
-        for cache in (self._brep, self._mesh, self._bases, self._mesh_bases, self._names):
+        for cache in (self._brep, self._mesh, self._bases, self._mesh_bases, self._names, self._tris):
             self._trim(cache)
 
     def set_model(self, shapes):
@@ -167,10 +170,16 @@ class Encoder:
     def mesh(self, shape, digest):
         if not self.meshes:
             return None
+        return self._meshed(shape, digest)
+
+    def _meshed(self, shape, digest):
+        """The display mesh of `shape` (BREP hash `digest`) in the current model, cached; meshes even when
+        `self.meshes` is off (a display manifest always carries meshes)."""
         key = (digest, self.model_diag)       # the same geometry in a bigger model is meshed coarser
         hit = _touch(self._mesh, key)
         if hit is None:
             hit = mesh_out(shape, self._mesh_bases, self.model_diag)
+            self.meshes_built += 1
             self._put(self._mesh, key, hit)
             self._trim(self._mesh_bases)
             if self.release:
@@ -210,28 +219,58 @@ class Encoder:
             self._put(self._names, key, hit)
         return hit
 
+    def _geometry(self, part, placed):
+        """(geometry shape, its BREP hash, its compressed BREP, the part's hash, loc, base) of a part as `part`
+        sends it: with `placed` and a placed copy, the unplaced geometry and the 4x4 `loc` rows that place it
+        (base = the geometry's hash); else the shape as it sits, loc None and base "" (a mirror always)."""
+        place = self._placement(part.shape) if placed else None
+        if place is None:
+            data, digest = self.brep(part.shape)
+            return part.shape, digest, data, digest, None, ""
+        geo, M = place
+        data, base = self.base(geo)
+        loc = [[float(x) for x in row] for row in M]
+        digest = hashlib.sha256((base + json.dumps(loc)).encode()).hexdigest()
+        return geo, base, data, digest, loc, base
+
+    @staticmethod
+    def _face_colors(part):
+        if not part.face_colors:   # kept 0-based by features.py; 1-based here, like every output index
+            return None
+        return {int(i) + 1: tuple(float(c) for c in rgb) for i, rgb in part.face_colors.items()}
+
     def part(self, part, hidden=False, mesh=True, placed=False) -> PartOut:
         """A features.Part as output, in its own coordinates (`mesh=False`: without its display mesh).
         `placed=True`: a part whose shape is a placed copy goes as its unplaced geometry plus `loc` (see
         contract.PartOut), so an assembly's hundred identical screws are written, meshed and sent once."""
-        place = self._placement(part.shape) if placed else None
-        loc = base = None
-        if place is None:
-            data, digest = self.brep(part.shape)
-            geo, geo_digest = part.shape, digest
-        else:
-            geo, M = place
-            data, base = self.base(geo)
-            geo_digest = base
-            loc = [[float(x) for x in row] for row in M]
-            digest = hashlib.sha256((base + json.dumps(loc)).encode()).hexdigest()
-        fc = None
-        if part.face_colors:      # kept 0-based by features.py; 1-based here, like every output index
-            fc = {int(i) + 1: tuple(float(c) for c in rgb) for i, rgb in part.face_colors.items()}
+        geo, geo_digest, data, digest, loc, base = self._geometry(part, placed)
         return PartOut(id=str(part.id), name=str(part.name), color=tuple(float(c) for c in part.color),
                        hidden=bool(hidden), brep=data, hash=digest, names=self.names(part),
-                       mesh=self.mesh(geo, geo_digest) if mesh else None, face_colors=fc, loc=loc,
-                       base=base or "")
+                       mesh=self.mesh(geo, geo_digest) if mesh else None, face_colors=self._face_colors(part),
+                       loc=loc, base=base)
+
+    def display_part(self, part, hidden=False, known=()):
+        """(contract.DisplayPart, FSM1 mesh block or None) of a features.Part, always placed (as
+        `part(placed=True)` encodes it, whatever `self.placed` says). The block is None, and nothing is
+        tessellated, when the part's mesh key is in `known`. `tris` is then the count this encoder last saw for
+        that key, or 0 if it never meshed it (the caller holds the block, whose header has the count)."""
+        geo, group, _, digest, loc, _ = self._geometry(part, True)
+        key = D.mesh_key(group, self.model_diag)
+        block = None
+        if key in known:
+            cached = self._mesh.get((group, self.model_diag))
+            tris = len(cached.tris) if cached is not None else self._tris.get(key, 0)
+        else:
+            m = self._meshed(geo, group)
+            tris = len(m.tris)
+            block = D.encode_mesh(m)
+        if tris:
+            self._put(self._tris, key, tris)
+        lo, hi = K.bbox(part.shape)
+        return DisplayPart(id=str(part.id), name=str(part.name), color=tuple(float(c) for c in part.color),
+                           hidden=bool(hidden), hash=digest, names=self.names(part),
+                           face_colors=self._face_colors(part), loc=loc, mesh=key, tris=int(tris),
+                           bbox=[[float(v) for v in lo], [float(v) for v in hi]], group=group), block
 
 
 def sketch_out(fid, name, result) -> SketchOut:

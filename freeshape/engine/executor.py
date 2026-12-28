@@ -29,7 +29,8 @@ from .. import features as F
 from ..document import PartStudioDoc
 from ..variable_studio import VariableStudioDoc
 from .contract import (ASSEMBLY_OPS, BadPick, DRAWING_OPS, STUDIO_OPS, VARIABLES_OPS, AssemblyOutputs, ConnectorOut,
-                       DrawingOutputs, Engine, EngineError, InstanceConnectorOut, InstanceOut, MateOut, RelationOut, StudioOutputs,
+                       DrawingOutputs, Engine, EngineError, InstanceConnectorOut, InstanceOut, MateOut, RelationOut, StudioDisplay,
+                       StudioOutputs,
                        VariablesOutputs, plain)
 from .encode import Encoder, connector_out, element_names, feature_list, mesh_out, sketch_out
 from .inputs import CrossTabInputs
@@ -274,6 +275,9 @@ class _Tab:
 
     def outputs_at(self, index):
         raise EngineError(f"only a Part Studio has a rollback bar (this tab is a {self.kind})")
+
+    def display(self, known):
+        raise EngineError(f"only a Part Studio has a display manifest (this tab is a {self.kind})")
 
     def hold_blob(self, data):
         raise EngineError(f"only a Part Studio holds images (this tab is a {self.kind})")
@@ -692,6 +696,23 @@ class StudioTab(_Tab):
         self.sync()
         return self._outputs_of(self.doc.state, dict(self.doc.errors), getattr(self.doc, "error_refs", {}))
 
+    def display(self, known):
+        """`Engine.display`: (StudioDisplay, {mesh key: FSM1 bytes}) of the tab as `outputs` reads it, every part
+        encoded placed, with a block only for each mesh key not in `known` (sent once, however many parts share it)."""
+        self.sync()
+        enc, have, blocks = self.engine.encoder, set(known), {}
+
+        def encode(p, hidden):
+            dp, block = enc.display_part(p, hidden=hidden, known=have)
+            if block is not None:
+                blocks[dp.mesh] = block
+                have.add(dp.mesh)
+            return dp
+
+        out = self._outputs_of(self.doc.state, dict(self.doc.errors), getattr(self.doc, "error_refs", {}),
+                               encode=encode, cls=StudioDisplay)
+        return out, blocks
+
     # ------------------------------------------------------------------ one person's rollback view (I5.6)
     def _at_index(self, index):
         """`index` as outputs_at reads it: an int from 0, clamped to the feature count; None is every feature."""
@@ -884,17 +905,22 @@ class StudioTab(_Tab):
         except Exception:                            # noqa: BLE001
             return None
 
-    def _outputs_of(self, st, errors, error_refs):
+    def _outputs_of(self, st, errors, error_refs, encode=None, cls=StudioOutputs):
+        """The `cls` (StudioOutputs, or StudioDisplay for `display`) of built state `st`; `encode(part, hidden)`
+        encodes each part (default: the PartOut of `Encoder.part`, placed as the engine says)."""
         doc, enc = self.doc, self.engine.encoder
+        if encode is None:
+            def encode(p, hidden):
+                return enc.part(p, hidden=hidden, placed=enc.placed)
         # I1.2: caches big enough that this model stays in them (a preview's `st` may hold more parts than the tabs)
         enc.fit(max(self.engine.studio_part_count(), len(st.parts)))
         enc.set_model([p.shape for p in st.parts.values()])     # I2.3: small parts are meshed relative to it
         for p in st.parts.values():     # I3.7: hand each part its element-name map (encode.element_names reads it)
             if getattr(p, "named", None) is None:
                 p.named = st.named(p.id)
-        parts = [enc.part(p, hidden=p.id in doc.hidden_parts, placed=enc.placed) for p in st.parts.values()
+        parts = [encode(p, p.id in doc.hidden_parts) for p in st.parts.values()
                  if not p.reference]     # I5.3: a Context body never leaves the studio ...
-        context = [enc.part(p, hidden=p.id in doc.hidden_parts, placed=enc.placed) for p in st.parts.values()
+        context = [encode(p, p.id in doc.hidden_parts) for p in st.parts.values()
                    if p.reference]       # ... except to its own window, in `context`, so it can show and mark them
         sketches = []
         for fid, res in st.sketches.items():
@@ -909,13 +935,13 @@ class StudioTab(_Tab):
         features, folders, rollback = feature_list(doc)
         rows = plain(list(doc.configs.get("rows", [])))      # I1.5: the configuration table
         active = min(max(int(doc.configs.get("active", 0)), 0), len(rows) - 1) if rows else 0
-        return StudioOutputs(tab=self.tab, kind=self.kind, name=str(doc.name), revision=self.revision,
-                             errors=plain(dict(errors)), consumes=self.consumes, parts=parts, context=context,
-                             sketches=sketches, connectors=connectors, variables=plain(dict(st.vars)),
-                             planes=planes, axes=axes, error_refs=plain(dict(error_refs)),
-                             features=features, folders=folders, rollback=rollback,
-                             can_undo=bool(doc.can_undo()), can_redo=bool(doc.can_redo()), canvases=canvases,
-                             configs=rows, config_names=list(doc.config_names()), active_config=active)
+        return cls(tab=self.tab, kind=self.kind, name=str(doc.name), revision=self.revision,
+                   errors=plain(dict(errors)), consumes=self.consumes, parts=parts, context=context,
+                   sketches=sketches, connectors=connectors, variables=plain(dict(st.vars)),
+                   planes=planes, axes=axes, error_refs=plain(dict(error_refs)),
+                   features=features, folders=folders, rollback=rollback,
+                   can_undo=bool(doc.can_undo()), can_redo=bool(doc.can_redo()), canvases=canvases,
+                   configs=rows, config_names=list(doc.config_names()), active_config=active)
 
 
 def _need_index(at, what, n, index):
@@ -2577,6 +2603,9 @@ class InProcessEngine(Engine):
 
     def outputs_at(self, tab, index):
         return self._get(tab).outputs_at(index)
+
+    def display(self, tab, known):
+        return self._get(tab).display(known)
 
     def hold_blob(self, tab, data):
         return self._get(tab).hold_blob(data)

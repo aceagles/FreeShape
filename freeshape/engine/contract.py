@@ -270,6 +270,26 @@ class PartOut:
 
 
 @dataclass
+class DisplayPart:
+    """A part as a display manifest lists it (I1.2, ADR 0021): what a window needs to place and draw it, with its
+    mesh named by key (`display.mesh_key`) and fetched as an FSM1 block, never inline, and no BREP. Always placed:
+    a placed copy is its geometry's mesh plus `loc`; a part that is not a placed copy (a mirror among them) is its
+    own geometry, `loc` None."""
+    id: str
+    name: str
+    color: tuple
+    hidden: bool
+    hash: str                # PartOut.hash of the part encoded placed (covers geometry and loc)
+    names: dict              # as PartOut.names
+    face_colors: dict | None   # as PartOut.face_colors
+    loc: list | None         # 4x4 transform (rows) that places the mesh; None: the mesh is the part as it sits
+    mesh: str                # the mesh key: display.mesh_key(group, the model's Encoder.model_diag)
+    tris: int                # triangle count of the mesh, for ordering loads (0: not counted, see encode.display_part)
+    bbox: list               # [[x, y, z] min, [x, y, z] max] of the part where it sits (placed), mm
+    group: str               # the unplaced geometry's hash: PartOut.base for a placed copy, else `hash`
+
+
+@dataclass
 class SketchOut:
     id: str
     name: str
@@ -458,6 +478,15 @@ class StudioOutputs(TabOutputs):
     configs: list = field(default_factory=list)
     config_names: list = field(default_factory=list)
     active_config: int = 0
+
+
+@dataclass
+class StudioDisplay(StudioOutputs):
+    """A Part Studio's display manifest (I1.2, `Engine.display`): its StudioOutputs with `parts` and `context` as
+    [DisplayPart] (no BREP, no mesh arrays; meshes travel as FSM1 blocks by key). Every other field is as `outputs`
+    gives it."""
+    parts: list = field(default_factory=list)          # [DisplayPart], in the studio's part order
+    context: list = field(default_factory=list)        # [DisplayPart] of the Context bodies
 
 
 @dataclass
@@ -684,6 +713,13 @@ class Engine(abc.ABC):
         like `refs`: nothing changes. Its revision, features, can_undo and can_redo are the committed tab's; `errors`
         and `error_refs` are empty. `refs(tab, picks, {"feature": feature})` reads this model, with the same
         element indices. EngineError for an unknown feature or a tab that is not a Part Studio."""
+
+    def display(self, tab, known) -> tuple:
+        """(StudioDisplay, {mesh key: FSM1 bytes}) of a Part Studio tab (I1.2): its outputs with every part encoded
+        placed (`encode.Encoder.display_part`), plus the encoded mesh of each key not in `known` (a set of mesh
+        keys the caller already holds). A mesh whose key is in `known` is not tessellated. A QUERY: the ordinary
+        outputs are unchanged. EngineError for a tab that is not a Part Studio."""
+        raise EngineError(f"{type(self).__name__} does not build display manifests")
 
     @abc.abstractmethod
     def outputs_at(self, tab, index) -> "StudioOutputs":

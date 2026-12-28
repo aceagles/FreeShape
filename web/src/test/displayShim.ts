@@ -1,6 +1,6 @@
 import { decodeOutputs } from '../wire/outputs'
 import type { WireInput } from '../wire/decode'
-import type { DisplayPart, Part, PartMesh, StudioDisplay, StudioOutputs, TabDisplay, Vec3 } from '../wire/types'
+import type { AssemblyDisplay, AssemblyOutputs, DisplayPart, Part, PartMesh, StudioDisplay, StudioOutputs, TabDisplay, Vec3 } from '../wire/types'
 
 /**
  * Card I2.4 moved the Part Studio loader from GET .../outputs to the display manifest and its mesh blocks. The unit tests
@@ -48,6 +48,11 @@ export function outputsAsDisplay(o: StudioOutputs): StudioDisplay {
   return { ...o, parts: o.parts.map(partAsDisplay), context: o.context.map(partAsDisplay) }
 }
 
+/** An Assembly's full outputs as the manifest they stand for: each part's mesh keyed by its hash (card I2.5). */
+export function assemblyAsDisplay(o: AssemblyOutputs): AssemblyDisplay {
+  return { ...o, parts: Object.fromEntries(Object.entries(o.parts).map(([h, p]) => [h, partAsDisplay(p)])) }
+}
+
 /** decodeDisplay for unit tests: the real one, or for full outputs, the manifest they stand for. */
 export function shimDecodeDisplay(real: (input: WireInput) => TabDisplay, input: WireInput): TabDisplay {
   try {
@@ -55,6 +60,6 @@ export function shimDecodeDisplay(real: (input: WireInput) => TabDisplay, input:
   } catch (e) {
     if (!(e instanceof Error) || !e.message.includes('not a display manifest')) throw e
     const o = decodeOutputs(input)
-    return (o.kind === 'studio' ? outputsAsDisplay(o as StudioOutputs) : o) as TabDisplay
+    return (o.kind === 'studio' ? outputsAsDisplay(o as StudioOutputs) : o.kind === 'assembly' ? assemblyAsDisplay(o as AssemblyOutputs) : o) as TabDisplay
   }
 }

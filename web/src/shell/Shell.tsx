@@ -1570,6 +1570,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
             )}
             {sketchHere && <SketchViewOptions store={sketchStore} />}
             {tabKind === 'studio' && studio !== null && <PartsLoading feed={studioMeshes} />}
+            {tabKind === 'assembly' && assembly.outputs !== null && <PartsLoading feed={assembly.meshes} />}
             <WatchView store={claims} nameOf={claimNames} />
             {tabKind !== 'variables' && tabKind !== 'drawing' && (
               <div className="chip-slot" data-testid="chip-slot" data-region="selection-chip">

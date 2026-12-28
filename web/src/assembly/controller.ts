@@ -306,9 +306,15 @@ export class AssemblyController implements NavHost {
   }
 
   private fitIfShown(): void {
-    if (this.fitFor === null || this.latest === null) return
-    const drawn = new Set(this.latest.instances.map((i) => i.id))
-    if (![...this.fitFor].every((id) => drawn.has(id))) return
+    if (this.fitFor === null || this.latest === null || this.built === null) return
+    // an instance is in the scene once its part's mesh has arrived (card I2.5); one that draws nothing (hidden, no part) is not waited for
+    const here = new Map(this.latest.instances.map((i) => [i.id, i]))
+    const built = this.built
+    const ready = (id: string): boolean => {
+      const i = here.get(id)
+      return i !== undefined && (built.objects.has(id) || i.hidden || i.part === null)
+    }
+    if (![...this.fitFor].every(ready)) return
     this.fitFor = null
     this.fit()
   }

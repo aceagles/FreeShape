@@ -1,16 +1,47 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { fetchDisplay, PartsFeed, resetLoadTimings } from '../features/studioOutputs'
+import type { PartsLoad } from '../features/studioOutputs'
 import type { ConnectionStore } from '../net/connection'
-import { fetchOutputsBytes } from '../net/api'
 import { useConnection, useRefetchOnRevision } from '../net/react'
 import { explainError, explainLoadError } from '../shell/errors'
-import { decodeOutputs, isAssembly } from '../wire'
-import type { AssemblyOutputs } from '../wire'
+import { placeMesh, placementOf } from '../viewport/placedParts'
+import type { AssemblyDisplay, AssemblyOutputs, DisplayPart, Part, PartMesh } from '../wire'
 import type { DragSender, PointGoal, SolvedListener, TypedAmount } from './gizmo'
 
-/** Fetch and decode an Assembly's outputs from `/documents/<document>/tabs/<tab>/outputs`; null when the tab is not an Assembly. */
-export async function fetchAssembly(document: string, tab: string, signal?: AbortSignal): Promise<AssemblyOutputs | null> {
-  const out = decodeOutputs(await fetchOutputsBytes(document, tab, signal))
-  return isAssembly(out) ? out : null
+const NO_BREP = new Uint8Array(0)
+
+/** How long meshes that arrive close together wait to be drawn in one scene build (a scene is built whole, so a build per mesh would be quadratic). */
+const MESH_BATCH_MS = 50
+
+/**
+ * The Assembly's outputs as the scene builder reads them, from its display manifest and the meshes held so far (card I2.5):
+ * each part carries the mesh of its key placed by its `loc` (the part's own frame; the instance's `T` is applied by the
+ * scene, so a point is placed by loc, then T), or null while the mesh has not arrived, and an instance whose part has no mesh
+ * yet draws nothing. `placed` keeps the placed mesh of a key between calls, so a mesh arriving does not place the others again.
+ */
+export function assemblyWithMeshes(
+  display: AssemblyDisplay,
+  get: (key: string) => PartMesh | undefined,
+  placed: Map<string, { source: PartMesh; mesh: PartMesh }> = new Map(),
+): AssemblyOutputs {
+  const parts: Record<string, Part> = {}
+  for (const [hash, d] of Object.entries(display.parts)) parts[hash] = partWithMesh(d, get, placed)
+  return { ...display, parts }
+}
+
+function partWithMesh(d: DisplayPart, get: (key: string) => PartMesh | undefined, placed: Map<string, { source: PartMesh; mesh: PartMesh }>): Part {
+  const source = get(d.mesh)
+  let mesh: PartMesh | null = null
+  if (source !== undefined) {
+    const id = `${d.mesh}|${d.loc === null ? '' : d.loc.join(',')}`
+    let hit = placed.get(id)
+    if (hit === undefined || hit.source !== source) {
+      hit = { source, mesh: d.loc === null ? source : placeMesh(source, placementOf(d)) }
+      placed.set(id, hit)
+    }
+    mesh = hit.mesh
+  }
+  return { id: d.id, name: d.name, color: d.color, hidden: d.hidden, brep: NO_BREP, hash: d.hash, names: d.names, mesh, faceColors: d.faceColors }
 }
 
 export interface AssemblyEdits {
@@ -40,12 +71,17 @@ export interface AssemblyEdits {
 }
 
 export interface AssemblyState {
-  /** The outputs of the Assembly tab on screen, or null while they load (or when the tab is not an Assembly). */
+  /**
+   * The outputs of the Assembly tab on screen, or null while its manifest loads (or when the tab is not an Assembly). A part
+   * whose mesh has not arrived has `mesh` null: its instances draw when it does (the object changes as meshes arrive).
+   */
   outputs: AssemblyOutputs | null
   /** Why the newest load of the Assembly on screen failed, in plain words, or null when it did not. */
   loadError: string | null
   /** Ask for the Assembly's outputs again. */
   retry: () => void
+  /** The parts' meshes as they arrive, and how many have (one object for the life of the hook): the count line reads it. */
+  meshes: PartsFeed
   edits: AssemblyEdits
 }
 
@@ -59,6 +95,8 @@ interface Options {
   documentName: string
   /** A refusal to show the person. */
   onError: (title: string, message: string) => void
+  /** Stand-ins for the server, for tests. */
+  load?: PartsLoad
 }
 
 /**
@@ -68,7 +106,7 @@ interface Options {
  * outputs on screen is dropped. A fetch that fails (or an answer that cannot be decoded) is handed to `failed`, and the next
  * answer for the same question, or a reset, hands it null: a failure is said, never dropped (FS-78).
  */
-export class AssemblyLoader {
+export class AssemblyLoader<T extends { tab: string; revision: number } = AssemblyOutputs> {
   private gen = 0
   private busy = -1
   private again = false
@@ -76,8 +114,8 @@ export class AssemblyLoader {
   private want: { doc: string; tab: string } | null = null
 
   constructor(
-    private readonly fetch: (document: string, tab: string) => Promise<AssemblyOutputs | null>,
-    private readonly show: (outputs: AssemblyOutputs) => void,
+    private readonly fetch: (document: string, tab: string) => Promise<T | null>,
+    private readonly show: (outputs: T) => void,
     private readonly failed: (error: { error: unknown } | null) => void = () => {},
   ) {}
 
@@ -263,18 +301,63 @@ export function insertEdit(tab: string, part: string | null, config?: string): R
   return { op: 'insert', tab, ...(part === null ? {} : { part }), ...(config ? { config } : {}) }
 }
 
-export function useAssembly({ store, tab, tabKind, readOnly, documentName, onError }: Options): AssemblyState {
+export function useAssembly({ store, tab, tabKind, readOnly, documentName, onError, load }: Options): AssemblyState {
   const { document, epoch } = useConnection(store)
   const documentId = document?.id ?? null
   const mine = tabKind === 'assembly' ? tab : null
-  const [loaded, setLoaded] = useState<AssemblyOutputs | null>(null)
+  const [loaded, setLoaded] = useState<AssemblyDisplay | null>(null)
   const [failure, setFailure] = useState<{ error: unknown } | null>(null)
-  const [loader] = useState(() => new AssemblyLoader(fetchAssembly, setLoaded, setFailure))
+  const [meshes] = useState(() => new PartsFeed(load?.meshes))
+  // (state, not refs: the loader below is made once and reads them when it fetches)
+  const [fetcher] = useState(() => load?.fetchDisplay ?? fetchDisplay)
+  /** The manifest asked for last: its ETag goes with the next request for the same tab (a 304 changes nothing). */
+  const [held] = useState<{ current: { document: string; tab: string; etag: string | null } | null }>(() => ({ current: null }))
+  const [loader] = useState(
+    () =>
+      new AssemblyLoader<AssemblyDisplay>(
+        async (doc, id) => {
+          const h = held.current
+          const r = await fetcher(doc, id, h !== null && h.document === doc && h.tab === id ? h.etag : null)
+          if (r === null || r.display.kind !== 'assembly') return null
+          held.current = { document: doc, tab: id, etag: r.etag }
+          return r.display as AssemblyDisplay
+        },
+        (display) => {
+          setLoaded(display)
+          // the manifest is on screen at once; its meshes load largest first and the instances draw as each arrives
+          if (held.current !== null) meshes.load(held.current.document, Object.values(display.parts))
+        },
+        setFailure,
+      ),
+  )
+  useEffect(() => {
+    resetLoadTimings()
+  }, [mine, documentId])
+  useEffect(() => () => meshes.abort(), [meshes, documentId])
   useEffect(() => {
     if (mine && documentId) loader.reset(documentId, mine)
   }, [loader, mine, documentId, epoch])
   useRefetchOnRevision(store, mine ?? '', () => mine && documentId && loader.load(documentId, mine))
-  const outputs = loaded !== null && loaded.tab === mine ? loaded : null
+  // a mesh that arrives builds the outputs again, a batch at a time
+  const [arrived, setArrived] = useState(0)
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const off = meshes.subscribe(() => {
+      timer ??= setTimeout(() => {
+        timer = undefined
+        setArrived((n) => n + 1)
+      }, MESH_BATCH_MS)
+    })
+    return () => {
+      off()
+      clearTimeout(timer)
+    }
+  }, [meshes])
+  const [placed] = useState(() => new Map<string, { source: PartMesh; mesh: PartMesh }>())
+  const outputs = useMemo(() => {
+    void arrived
+    return loaded !== null && loaded.tab === mine ? assemblyWithMeshes(loaded, (k) => meshes.get(k), placed) : null
+  }, [loaded, mine, meshes, placed, arrived])
   const loadError = mine !== null && failure !== null ? explainLoadError(failure.error) : null
   const retry = useCallback(() => {
     if (mine && documentId) loader.reset(documentId, mine)
@@ -344,5 +427,5 @@ export function useAssembly({ store, tab, tabKind, readOnly, documentName, onErr
     }),
     [busy, disabled, act, drag, store, mine, documentName],
   )
-  return { outputs, loadError, retry, edits }
+  return { outputs, loadError, retry, meshes, edits }
 }

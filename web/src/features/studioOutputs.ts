@@ -170,11 +170,12 @@ export interface StudioLoad {
   meshes: PartsFeed
 }
 
-/** Stand-ins for the server, for tests. */
-export interface StudioLoadOptions {
+/** Stand-ins for the server, for tests (the Part Studio's and the Assembly's loaders both take them). */
+export interface PartsLoad {
   fetchDisplay?: typeof fetchDisplay
   meshes?: ConstructorParameters<typeof PartsFeed>[0]
 }
+export type StudioLoadOptions = PartsLoad
 
 /**
  * The display manifest of the Part Studio `tab` (card I2.4), loaded again whenever the tab's revision rises (or `epoch`

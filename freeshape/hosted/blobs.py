@@ -159,3 +159,85 @@ class _ViewReader(io.RawIOBase):
         chunk = self._view[self._pos:end].tobytes()
         self._pos += len(chunk)
         return chunk
+
+
+class ObjectStaging(ObjectBlobStore):
+    """Staging for chunked uploads (I4.1, freeshape/uploads.py): objects under `uploads/<doc>/<upload>/<name>`. It is
+    its own store instance on its own prefix, so the blob store's `list` and `delete` never see a chunk. Names and
+    ids are checked by the caller's rules (`uploads._ID`); a name here never contains `/`."""
+
+    def __init__(self, url: str, bucket: str, access_key: str, secret_key: str, prefix: str = "uploads/"):
+        super().__init__(url, bucket, access_key, secret_key, prefix=prefix)
+
+    def _object(self, doc, up, name):
+        from ..uploads import _ID, UploadError
+        if not _ID.match(doc) or not _ID.match(up) or "/" in name:
+            raise UploadError(404, "not found")
+        return f"{self.prefix}{doc}/{up}/{name}"
+
+    def write(self, doc, up, name, data):
+        from botocore.exceptions import BotoCoreError, ClientError
+        try:
+            self._client.put_object(Bucket=self.bucket, Key=self._object(doc, up, name), Body=bytes(data))
+        except (ClientError, BotoCoreError) as e:
+            raise BlobError(f"object store error: {e}") from None
+
+    def read(self, doc, up, name):
+        from botocore.exceptions import BotoCoreError, ClientError
+        try:
+            body = self._client.get_object(Bucket=self.bucket, Key=self._object(doc, up, name))["Body"]
+            try:
+                return body.read()
+            finally:
+                body.close()
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+                return None
+            raise BlobError(f"object store error: {e}") from None
+        except BotoCoreError as e:
+            raise BlobError(f"object store error: {e}") from None
+
+    def _list(self, prefix):
+        """[(object key, size, last modified as seconds)] under `prefix` (inside this store's prefix)."""
+        from botocore.exceptions import BotoCoreError, ClientError
+        found, token = [], None
+        try:
+            while True:
+                args = {"Bucket": self.bucket, "Prefix": prefix}
+                if token:
+                    args["ContinuationToken"] = token
+                page = self._client.list_objects_v2(**args)
+                found.extend((o["Key"], o["Size"], o["LastModified"].timestamp()) for o in page.get("Contents", []))
+                if not page.get("IsTruncated"):
+                    return found
+                token = page.get("NextContinuationToken")
+        except (ClientError, BotoCoreError) as e:
+            raise BlobError(f"object store error: {e}") from None
+
+    def files(self, doc, up):
+        """{name: (size, modification time)} of the upload's objects."""
+        base = self._object(doc, up, "x")[:-1]
+        return {key[len(base):]: (size, t) for key, size, t in self._list(base)}
+
+    def uploads(self, doc=None):
+        """[(doc, upload)] held, for one Document or all."""
+        from ..uploads import _ID
+        base = self.prefix + (f"{doc}/" if doc is not None else "")
+        seen = set()
+        for key, _, _ in self._list(base):
+            parts = key[len(self.prefix):].split("/")
+            if len(parts) == 3 and _ID.match(parts[0]) and _ID.match(parts[1]):
+                seen.add((parts[0], parts[1]))
+        return sorted(seen)
+
+    def remove(self, doc, up):
+        from botocore.exceptions import BotoCoreError, ClientError
+        base = self._object(doc, up, "x")[:-1]
+        try:
+            for key, _, _ in self._list(base):
+                self._client.delete_object(Bucket=self.bucket, Key=key)
+        except (ClientError, BotoCoreError) as e:
+            raise BlobError(f"object store error: {e}") from None
+
+    def close(self):
+        pass

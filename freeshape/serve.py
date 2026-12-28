@@ -85,6 +85,14 @@ Routes (an exact table; no part of a request is ever joined to a file path):
                                 (I11.1); reply
                                 {"document", "tab", "feature", "parts", "rebuilt", "tabs"}; 415 not STEP/BREP, 413, 423;
                                 or the body {"root", "entry"} (application/json): the entry of a file root (I11.2)
+    POST /documents/<id>/uploads               body: {"name", "size"}; reply {"upload", "chunk_bytes"} (I4.1: a file too
+                                big for one request, up to blobstore.IMPORT_MAX_BYTES, in chunks of 32 MiB; see
+                                freeshape/uploads.py); 413 over the limit, 409 at 2 open uploads per person, 423
+    PUT  /documents/<id>/uploads/<upload>/<n>  body: chunk n's bytes (application/octet-stream, exactly the chunk's length;
+                                the same chunk again is accepted); reply {"upload", "chunk"}; 413 over chunk_bytes
+    GET  /documents/<id>/uploads/<upload>      {"received": [n, ...], "size", "chunk_bytes"}, to resume; DELETE drops it
+    POST /documents/<id>/uploads/<upload>/complete  join the chunks into a blob of the Document: reply {"blob"}; 409 naming
+                                a missing chunk, 415 (and the upload is removed) unless the file is STEP or BREP
     GET  /files                                the file roots: {"roots": [{"name", "files", "max_upload"}],
                                 "max_upload", "export_roots": [{"name", "max_bytes"}]} (I11.2, I11.13; see "File roots"
                                 below); "max_upload" is MAX_UPLOAD, the most an upload from a device may be (each root
@@ -845,6 +853,7 @@ from . import doc_thumbs
 from . import export_roots as ER
 from . import file_roots as FR
 from . import gitstore as G
+from . import uploads
 
 BIND_HOST = "127.0.0.1"
 MAX_BODY = 1024 * 1024
@@ -957,6 +966,8 @@ _DOC_ACTIONS = {
     "drawing.svg": "view", "drawing.dxf": "view", "drawing.pdf": "view",     # I4.10, I4.11: a download, as export is
     "assembly/standard-parts": "view", "assembly/standard-plan": "view",     # I2.6, I2.8: queries, allowed read-only
     "take-over": "edit", "save": "edit", "recover": "edit", "discard-autosave": "edit", "rename": "edit",
+    "uploads.start": "edit", "uploads.chunk": "edit", "uploads.complete": "edit", "uploads.drop": "edit",
+    "uploads.status": "edit",                                # I4.1: an upload is its starter's; a viewer has none
     "tabs.add": "edit", "tab": "edit", "edit": "edit", "import": "edit", "images.upload": "edit",
     "sketch/import": "edit",                                 # Parity I3.10: puts a file's curves in a sketch
     "export.save": "edit",
@@ -1394,7 +1405,7 @@ class _HostedBackend:
     def __init__(self, dsn, blobs, admins=(), metrics_token=None, host_id=None, clock=None, import_timeout=None):
         import functools
         from .hosted import db
-        from .hosted.blobs import ObjectBlobStore
+        from .hosted.blobs import ObjectBlobStore, ObjectStaging
         self._db = db
         self.admins = frozenset(admins)                          # I7.3: emails that may read /metrics
         self.metrics_token = metrics_token or None               # I7.3: the bearer token for /metrics, or None
@@ -1404,6 +1415,7 @@ class _HostedBackend:
         # I1.4: display mesh blocks, keyed by mesh key (not by their bytes' hash), under their own prefix
         self.display_blobs = ObjectBlobStore(blobs.url, blobs.bucket, blobs.access_key, blobs.secret_key,
                                              prefix="display/")
+        self.upload_staging = ObjectStaging(blobs.url, blobs.bucket, blobs.access_key, blobs.secret_key)   # I4.1
         from .hosted.resolver import HostedResolver
         self.resolver = HostedResolver(self._connect, self._blobs)     # I6.2: cross-Document links, read as the service
         from .hosted.people import PeopleCache
@@ -1829,6 +1841,9 @@ ARCHIVE_DEADLINE = 300.0        # seconds for the whole body of that upload
 MAX_IMAGE = 20 * 1024 * 1024    # the body limit of POST .../images (I12.2), the third one besides MAX_UPLOAD and MAX_ARCHIVE
 IMAGE_DEADLINE = 60.0           # seconds for the whole body of that upload
 MAX_IMAGES = 16                 # uploaded images one client keeps a record of (the oldest goes first)
+# I4.1: chunked uploads. /uploads starts one; /uploads/<upload> reads or drops it; /uploads/<upload>/<n> is chunk n;
+# /uploads/<upload>/complete joins them.
+_UPLOAD_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/uploads(?:/([A-Za-z0-9_-]{1,64})(?:/(complete|[0-9]{1,6}))?)?$")
 _IMAGE_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/tabs/([A-Za-z0-9_-]{1,64})/images(?:/([0-9a-f]{64}))?$")
 _IMAGE_TYPES = {"png": "image/png", "jpeg": "image/jpeg"}
 CALIBRATE_KEYS = ("p0", "p1", "distance", "centre", "snap")
@@ -1894,6 +1909,10 @@ class _Server:
         self.pool = ThreadPoolExecutor(max_workers=SESSION_THREADS, thread_name_prefix="serve-session")
         self.docs = {}                                           # open Document id -> _Open
         self._open_lock = None                                   # asyncio.Lock, made on the loop
+        # I4.1: where chunks wait. Hosted: the object store's uploads/ prefix. Folder mode: <data dir>/uploads, or a
+        # temporary folder (removed at close) when the server has no data folder.
+        self._uploads = uploads.Uploads(hosted.upload_staging if hosted is not None else uploads.FolderStaging(
+            os.path.join(self.data_dir, "uploads") if self.data_dir is not None else None))
         self._create_lock = threading.Lock()                     # one new Document folder at a time
         if session is not None:
             self._adopt(session, folder, lock_program)
@@ -2010,6 +2029,7 @@ class _Server:
                 self._start_refresh(d)
             if self.warm_worker:
                 self._loop.run_in_executor(self.pool, self._warm)
+            self._loop.run_in_executor(self.pool, self._sweep_uploads)        # I4.1: uploads nobody finished
             self._started.set()
             if not self._stop_asked:
                 await self._stop.wait()
@@ -2044,6 +2064,7 @@ class _Server:
     def server_close(self):
         self.socket.close()
         self.pool.shutdown(wait=False)
+        self._uploads.staging.close()
 
     def close_documents(self, wait=10.0):
         """After `shutdown` and `server_close`: release every lock this server holds and close every open
@@ -2465,6 +2486,14 @@ class _Server:
         m = _IMPORT_PATH.match(path)
         if m is not None:
             return "import", m.group(1), m.group(2), "POST"  # the body is the file's bytes, not JSON
+        m = _UPLOAD_PATH.match(path)
+        if m is not None:                                    # I4.1: the body of a chunk is bytes, the others JSON
+            if m.group(2) is None:
+                return "uploads.start", m.group(1), None, "POST"
+            if m.group(3) is None:
+                return "uploads.status", m.group(1), None, "GET"      # DELETE drops it (see `_respond`)
+            return ("uploads.complete", m.group(1), None, "POST") if m.group(3) == "complete" else \
+                ("uploads.chunk", m.group(1), None, "PUT")
         m = _IMAGE_PATH.match(path)
         if m is not None:                                    # I12.2: the upload's body is the image's bytes, not JSON
             return ("images.get", m.group(1), m.group(2), "GET") if m.group(3) else \
@@ -2529,7 +2558,8 @@ class _Server:
                 ctx["person"] = person.email
             if self.hosted is not None and person is not None:   # I2.2: the person row, on the request and its socket
                 _PERSON.set(await self._off_loop(self.hosted.person, person))
-        if method not in ("GET", "POST", "DELETE") and not (method == "PUT" and self.hosted is not None):
+        if method not in ("GET", "POST", "DELETE") and not (method == "PUT" and (
+                self.hosted is not None or _UPLOAD_PATH.match(raw_path) is not None)):
             return self._fail(405, "method not allowed", [("Allow", "GET, POST")])      # PUT only under --hosted (I2.4)
         # the route comes from the raw request target, never from a decoded or normalised path
         path = request.raw_path.split("?", 1)[0]
@@ -2561,6 +2591,8 @@ class _Server:
                 route, want = "shares.put", "PUT"
             if route == "thumbnail" and method == "POST":          # FS-78: POST replaces the picture
                 route, want = "thumbnail.put", "POST"
+            if route == "uploads.status" and method == "DELETE":   # I4.1: DELETE drops the upload
+                route, want = "uploads.drop", "DELETE"
             if route == "tabs" and method == "POST":               # POST adds a tab, GET lists them
                 route, want = "tabs.add", "POST"
             if route == "export" and method == "POST":             # I11.13: POST saves it into an export root
@@ -2599,7 +2631,7 @@ class _Server:
             return self._fail(403, "only an admin may do that")  # I2.4: the team routes are admin only
         body = None
         if method in ("POST", "PUT") and route not in ("import", "archive.upload", "images.upload", "sketch/import",
-                                                       "thumbnail.put"):
+                                                       "thumbnail.put", "uploads.chunk"):
             body = await self._body(request, DRAG_BODY if route == "diagnostics.drag" else MAX_BODY)
             if not isinstance(body, dict):
                 return body                                        # the refusal response
@@ -2861,6 +2893,8 @@ class _Server:
             return await self._measure(d, tab, body)
         if route == "import":
             return await self._import(d, tab, request)
+        if route.startswith("uploads."):
+            return await self._upload_route(route[8:], d, request, body)
         if route == "images.upload":
             return await self._image_upload(d, tab, request)
         if route == "sketch/import":
@@ -4205,6 +4239,84 @@ class _Server:
             if owner == client and d.id in self._subs.get(ws, ()):
                 await self._push(ws, out)
         return self._json(200, out)
+
+    def _sweep_uploads(self):
+        """Pool thread. Remove the uploads nothing was written to for a day (I4.1)."""
+        try:
+            gone = self._uploads.sweep()
+            if gone:
+                _log(f"removed {gone} abandoned upload(s)")
+        except Exception as e:                                   # noqa: BLE001 -- a sweep never stops the server
+            _log(f"upload sweep failed: {type(e).__name__}: {_clean(str(e), 200)}", "error")
+
+    def _upload_person(self, request):
+        """Whose uploads these are: the hosted person's id, an identified person's email, else the one local user."""
+        me = _PERSON.get()
+        if me is not None:
+            return str(me.id)
+        who = request.get(self._identity_key) if self.identity is not None else None
+        return getattr(who, "email", None) or "local"
+
+    async def _upload_route(self, route, d, request, body):
+        """The chunked upload routes of /documents/<id>/uploads (I4.1; freeshape/uploads.py). `route` is the part
+        after "uploads.": start, chunk, status, complete or drop. 404 for an upload that is not the person's."""
+        doc, person = str(d.id), self._upload_person(request)
+        try:
+            if route == "start":
+                await self._in_session(d, d.check_writable)
+                return self._json(200, await self._off_loop(
+                    self._uploads.start, doc, person, body.get("name"), body.get("size")))
+            m = _UPLOAD_PATH.match(request.raw_path.split("?", 1)[0])
+            up = m.group(2)
+            if route == "status":
+                return self._json(200, await self._off_loop(self._uploads.status, doc, up, person))
+            if route == "drop":
+                await self._off_loop(self._uploads.drop, doc, up, person)
+                return self._json(200, {"upload": up, "dropped": True})
+            if route == "chunk":
+                return await self._upload_chunk(d, doc, up, int(m.group(3)), person, request)
+            # complete: join, store as a blob of the Document, remove the chunks
+            await self._in_session(d, d.check_writable)
+            data, _name = await self._off_loop(self._uploads.join, doc, up, person)
+            try:
+                key = await self._in_session(d, lambda: d.session.store.write_blob(data))
+            except blobstore.BlobError as e:
+                _log(f"upload {up}: storing the blob failed: {_clean(str(e), 200)}", "error")
+                return self._fail(500, "the file could not be stored; try complete again")
+            finally:
+                del data
+            await self._off_loop(self._uploads.drop, doc, up, person)
+            return self._json(200, {"blob": key})
+        except uploads.UploadError as e:
+            return self._fail(e.status, str(e))
+
+    async def _upload_chunk(self, d, doc, up, n, person, request):
+        """PUT .../uploads/<upload>/<n>: the body is the chunk's bytes. Refused from the headers, before any of it
+        is read: 413 over `uploads.CHUNK_BYTES`, 400 for a length the chunk may not have."""
+        ctype = (request.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype != "application/octet-stream":
+            return self._fail(415, "Content-Type must be application/octet-stream")
+        raw = request.headers.get("Content-Length")
+        if request.headers.get("Transfer-Encoding") is not None or raw is None:
+            return self._fail(411, "Content-Length is required")
+        raw = raw.strip()
+        if not raw.isascii() or not raw.isdigit():
+            return self._fail(400, "Content-Length is not a number")
+        length = int(raw)
+        if length > self._uploads.chunk_bytes:
+            return self._fail(413, f"a chunk is at most {self._uploads.chunk_bytes} bytes")
+        await self._in_session(d, d.check_writable)
+        want = await self._off_loop(self._uploads.expected, doc, up, person, n)
+        if length != want:
+            return self._fail(400, f"chunk {n} must be {want} bytes; Content-Length is {length}")
+        try:
+            data = await asyncio.wait_for(request.content.readexactly(length), UPLOAD_DEADLINE)
+        except asyncio.TimeoutError:
+            return self._fail(408, "request body too slow")
+        except asyncio.IncompleteReadError:
+            return self._fail(400, "body shorter than Content-Length")
+        await self._off_loop(self._uploads.put, doc, up, person, n, data)
+        return self._json(200, {"upload": up, "chunk": n})
 
     def _upload_too_big(self, n):
         """The 413 text for an uploaded file of `n` bytes: both sizes in MiB, and where a bigger file goes."""

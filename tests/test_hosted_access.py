@@ -23,6 +23,7 @@ BOB, ADMIN = "bob@example.test", "ops@example.test"
 AS_BOB = {"X-Dev-Person": BOB}
 DIALOG = "0123456789abcdef"
 IMAGE = "ab" * 32
+UPLOAD = "cd" * 16
 
 
 def _open(h):
@@ -206,11 +207,13 @@ _DOC_PATTERN_PATHS = {
     "_RELATION_PATH": lambda d, t: ([f"{t}/relations/dialog"]
                                     + [f"{t}/relations/dialog/{DIALOG}/{v}" for v in _verbs(SV._RELATION_PATH)]),
     "_THUMB_PATH": lambda d, t: [f"{d}/thumbnail"],
+    "_UPLOAD_PATH": lambda d, t: [f"{d}/uploads", f"{d}/uploads/{UPLOAD}", f"{d}/uploads/{UPLOAD}/complete",
+                                  f"{d}/uploads/{UPLOAD}/0"],
     "_MESH_PATH": lambda d, t: [f"{d}/meshes/{'a' * 64}"],
 }
 # `_respond` turns another method on these routes into a route of its own: route -> (that route, its method).
 _METHOD_ROUTES = {"tabs": ("tabs.add", "POST"), "export": ("export.save", "POST"), "shares": ("shares.put", "PUT"),
-                  "thumbnail": ("thumbnail.put", "POST")}
+                  "thumbnail": ("thumbnail.put", "POST"), "uploads.status": ("uploads.drop", "DELETE")}
 
 
 def _document_routes(doc="d0c"):

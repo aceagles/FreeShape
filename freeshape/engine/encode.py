@@ -47,6 +47,23 @@ def brep_text(shape) -> bytes:
     return buf.getvalue()
 
 
+def stable_hash(shape) -> str:
+    """sha256 hex of a shape's geometry that does not depend on its meshing history: `brep_text`'s copy with the
+    Checked flag cleared on every sub-shape before it is written. Meshing sets and clears that flag on the
+    shape's own TShapes, and BREP text carries it, so `brep_text` (and PartOut.hash) of one geometry differs
+    before and after it is meshed. Used only to name display meshes (display.mesh_key); stored blobs and
+    builds keep their `brep_text` hashes."""
+    clean = BRepBuilderAPI_Copy(shape, True, False).Shape()
+    subs = K.TopTools_IndexedMapOfShape()
+    K.TopExp.MapShapes_s(clean, subs)
+    clean.Checked(False)
+    for i in range(1, subs.Extent() + 1):
+        subs.FindKey(i).Checked(False)      # the flag lives on the TShape: this sets the copy's, not the part's
+    buf = io.BytesIO()
+    BRepTools.Write_s(clean, buf, False, False, _BREP_VERSION)
+    return hashlib.sha256(buf.getvalue()).hexdigest()
+
+
 def empty_names() -> dict:
     return {"face": {}, "edge": {}, "vertex": {}}
 
@@ -119,12 +136,13 @@ class Encoder:
         self._mesh_bases = OrderedDict()  # unplaced geometry -> its mesh, so a placed copy is not meshed again
         #                                   (K.tessellate)
         self._tris = OrderedDict()       # display mesh key -> triangle count, for a mesh the caller already holds
+        self._stable = OrderedDict()     # hash(shape) -> (shape, stable_hash): one per geometry, for mesh keys
         self.meshes_built = 0            # tessellations this encoder actually ran (cache misses of `mesh`)
 
     def fit(self, parts):
         """Size the caches for a model of `parts` parts (StudioTab.outputs calls it before encoding)."""
         self.limit = max(_CACHE_MIN, 2 * int(parts))
-        for cache in (self._brep, self._mesh, self._bases, self._mesh_bases, self._names, self._tris):
+        for cache in (self._brep, self._mesh, self._bases, self._mesh_bases, self._names, self._tris, self._stable):
             self._trim(cache)
 
     def set_model(self, shapes):
@@ -200,6 +218,15 @@ class Encoder:
             self._put(self._bases, key, hit)
         return hit[1], hit[2]
 
+    def stable(self, shape):
+        """`stable_hash(shape)`, cached per shape (TShape and location), so each geometry is hashed once."""
+        key = hash(shape)
+        hit = _touch(self._stable, key)
+        if hit is None or not hit[0].IsSame(shape):
+            hit = (shape, stable_hash(shape))
+            self._put(self._stable, key, hit)
+        return hit[1]
+
     def _placement(self, shape):
         """(unplaced shape, 4x4 matrix) of a placed shape (a rotation and/or a move, not a mirror), else None."""
         loc = shape.Location()
@@ -255,7 +282,7 @@ class Encoder:
         tessellated, when the part's mesh key is in `known`. `tris` is then the count this encoder last saw for
         that key, or 0 if it never meshed it (the caller holds the block, whose header has the count)."""
         geo, group, _, digest, loc, _ = self._geometry(part, True)
-        key = D.mesh_key(group, self.model_diag)
+        key = D.mesh_key(self.stable(geo), self.model_diag)   # not `group`: that hash moves when geo is meshed
         block = None
         if key in known:
             cached = self._mesh.get((group, self.model_diag))

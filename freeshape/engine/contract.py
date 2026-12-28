@@ -283,7 +283,7 @@ class DisplayPart:
     names: dict              # as PartOut.names
     face_colors: dict | None   # as PartOut.face_colors
     loc: list | None         # 4x4 transform (rows) that places the mesh; None: the mesh is the part as it sits
-    mesh: str                # the mesh key: display.mesh_key(group, the model's Encoder.model_diag)
+    mesh: str                # the mesh key: display.mesh_key(encode.stable_hash(geometry), Encoder.model_diag)
     tris: int                # triangle count of the mesh, for ordering loads (0: not counted, see encode.display_part)
     bbox: list               # [[x, y, z] min, [x, y, z] max] of the part where it sits (placed), mm
     group: str               # the unplaced geometry's hash: PartOut.base for a placed copy, else `hash`

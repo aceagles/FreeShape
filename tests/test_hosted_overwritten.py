@@ -71,6 +71,10 @@ async def _start(h):
     h.start()
     doc = str(h.document)
     assert h.request("POST", f"/documents/{doc}/open")[0] == 200
+    for _ in range(1200):                # I3.2: the tabs load after the open; the hello gives T1's revision once loaded
+        if all(t["state"] != "loading" for t in json.loads(h.request("GET", f"/documents/{doc}/tabs")[1])["tabs"]):
+            break
+        await asyncio.sleep(0.1)
     bob = h.grant(BOB, "edit")
     s = aiohttp.ClientSession()
     a = await s.ws_connect(f"http://127.0.0.1:{h.port}/ws?document={doc}&client=aaaaaaaa1")

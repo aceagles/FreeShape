@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { NewTabKind, TabInfo } from '../net/connection'
+import { isLoading, LOADING_MODEL } from '../net/connection'
 import { Icon, paths } from './icons'
 import { MenuButton, useContextMenu } from './Menu'
 import { tabMenu } from './contextMenus'
@@ -38,6 +39,7 @@ type Open = { kind: 'tab'; tab: TabInfo; anchor: Anchor } | { kind: 'add'; ancho
 function TabButton({ tab, current, canMenu, icon, here, onSelect, onMenu, onContext }: { tab: TabInfo; current: boolean; here: readonly Person[]; canMenu: boolean; icon: boolean; onSelect: () => void; onMenu: (el: HTMLElement) => void; onContext: (x: number, y: number) => void }) {
   // read-only: no menu, as for the feature and part rows (every item would be off). Tablet: a long press; Desktop: a right click
   const press = useMenuPress(canMenu, onMenu, onContext)
+  const loading = isLoading(tab)
   return (
     <button
       type="button"
@@ -45,11 +47,19 @@ function TabButton({ tab, current, canMenu, icon, here, onSelect, onMenu, onCont
       aria-current={current ? 'page' : undefined}
       aria-haspopup={canMenu ? 'menu' : undefined}
       data-kind={tab.kind}
+      aria-busy={loading || undefined}
+      title={loading ? `${tab.name}: ${LOADING_MODEL}` : undefined}
       onClick={onSelect}
       {...press}
     >
       {icon && <Icon d={tab.kind === 'assembly' ? paths.assembly : paths.tab} px={16} sw={1.5} />}
       {tab.name}
+      {/* I3.2: quiet, and out of the button's name (aria-busy says it), so a spec finding the tab by name still does */}
+      {loading && (
+        <span className="tab-loading-note" data-testid="tab-loading" aria-hidden="true">
+          {LOADING_MODEL}
+        </span>
+      )}
       {here.length > 0 && (
         <span className="presence-dots" data-testid="tab-presence" title={`Also here: ${here.map((p) => p.name).join(', ')}`} aria-hidden="true">
           {here.map((p) => (

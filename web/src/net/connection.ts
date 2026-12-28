@@ -14,10 +14,19 @@ export interface TabInfo {
   id: string
   kind: string
   name: string
+  /** "ok", "error", "crashed", "failed", or "loading": the server is still opening the tab's model (I3.2). */
   state: string
   error: string | null
   dirty: boolean
   revision: number | null
+}
+
+/** The note on a tab whose model the server is still loading, and why its tools are off (I3.2). */
+export const LOADING_MODEL = 'Loading the model'
+
+/** Whether `tab` is still loading on the server: a `tabs` push says when it is ready. */
+export function isLoading(tab: TabInfo | null | undefined): boolean {
+  return tab?.state === 'loading'
 }
 
 export interface ConnectionState {

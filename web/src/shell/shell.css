@@ -109,6 +109,13 @@ textarea,
   -webkit-user-select: none;
   user-select: none;
 }
+/* I3.2: a tab whose model is still loading on the server */
+.tab-loading-note {
+  margin-left: var(--sp-6);
+  font-size: 0.85em;
+  font-weight: 400;
+  opacity: 0.7;
+}
 .tab-button[aria-current='page'] {
   border-color: var(--c-accentLine);
   background: var(--c-accentSoft);

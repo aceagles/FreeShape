@@ -68,6 +68,7 @@ def _copy(tmp_path):
 def _open(r, doc):
     h, reply = r.ok("POST", f"/documents/{doc}/open")
     tab = reply["tabs"][0]["id"]
+    assert r.server.wait_loaded(doc)             # I3.2: the tab's worker starts in the background load
     return tab, r.server.docs[doc].session.pids()[tab]
 
 

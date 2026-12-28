@@ -113,6 +113,7 @@ def _open(srv, example="bracket", **kw):
     s = srv(**kw)
     doc_id, folder = s.document(example)
     s.ok("POST", f"/documents/{doc_id}/open")
+    assert s.server.wait_loaded(doc_id)  # I3.2: the tabs load after the open
     return s, doc_id, folder
 
 

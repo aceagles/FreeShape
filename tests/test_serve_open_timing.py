@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import threading
+import time
 
 import pytest
 
@@ -110,13 +111,24 @@ def test_an_open_reports_its_stages_in_server_timing_and_one_log_line(root, caps
     got = _timing(h)
     assert list(got) == OPEN_STAGES
     assert all(ms >= 0 for ms in got.values())
-    assert got["load"] > 0 and got["total"] >= got["load"]
+    assert got["load"] == 0 and got["outputs"] == 0       # I3.2: the tabs load after the open answers
     assert sum(ms for name, ms in got.items() if name != "total") <= got["total"] + 1.0
-    lines = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith("[serve] open ")]
+    err = capsys.readouterr().err
+    lines = [ln for ln in err.splitlines() if ln.startswith("[serve] open ")]
     assert len(lines) == 1 and lines[0].startswith(f"[serve] open {doc} ")
     for name in OPEN_STAGES[:-1]:
         assert f" {name}=" in lines[0]
     assert "(ms; 1 tabs)" in lines[0]
+    # the background load writes its own line when every tab is in: where the tabs' time went
+    end, loaded = time.monotonic() + 120, []
+    while not loaded and time.monotonic() < end:
+        time.sleep(0.1)
+        err += capsys.readouterr().err
+        loaded = [ln for ln in err.splitlines() if ln.startswith(f"[serve] loaded {doc} ")]
+    assert len(loaded) == 1, err
+    stages = dict(part.split("=") for part in loaded[0].split(": ", 1)[1].split(" (")[0].split())
+    assert list(stages) == ["worker", "load", "outputs"] and float(stages["load"]) > 0
+    assert loaded[0].endswith("(ms; 1 tabs)")
 
 
 def test_opening_an_open_document_again_logs_no_open_line_and_reports_only_the_total(root, capsys):

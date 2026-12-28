@@ -203,7 +203,7 @@ class HostedSession(DocumentSession):
         be reopened is marked failed, as a tab that did not open."""
         for tid in tabs:
             entry = next((e for e in self._entries if e["id"] == tid), None)
-            if entry is None or tid in self._failed or not self.store.has_tab(tid):
+            if entry is None or tid in self._failed or tid in self._pending or not self.store.has_tab(tid):
                 continue
             try:
                 raw = bytes(self.store.read_tab(tid))

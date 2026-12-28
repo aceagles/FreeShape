@@ -525,6 +525,12 @@ and then pushes, to every socket subscribed to that Document, each message carry
     {"type": "changed", "client": <id that made the edit or null>, "base": <its base revision or null>,
      "rebuilt": [tab ids], "revisions": {tab id: revision}, "saved": [tab ids]}   after an edit or a save
     {"type": "tabs", "tabs": [...]}                                               when a tab's state/error/dirty changed
+Background open (I3.2). POST .../open registers the Document as soon as its tab list is read and answers with every
+tab "loading"; a task then opens the tabs one at a time, each under the session lock, and pushes `tabs` as each moves
+to "ok", "error" or "failed". While it runs the tab list (the open reply, GET .../tabs, the hello) never waits for the
+lock: it is the last one built when a load holds it. A route that needs a tab's model (edit, refs, measure, outputs,
+display with no stored manifest, dialogs) loads that tab first under the lock, so it waits for the load, as it waits
+for any call holding the lock. Closing the Document stops the task and ends its workers.
 A client may send {"type": "hello"} (answered with hello), {"type": "ping", "t": x} (answered with
 {"type": "pong", "t": x}) and {"type": "edit", "id", "tab", "edit", "base"} (answered with {"type": "edited", "id",
 "rebuilt"} or {"type": "error", "id", "message"}). An HTTP edit names its sender with the headers X-Client-Id and
@@ -886,6 +892,17 @@ _MESH_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/meshes/([^?]{1,200})
 _MESH_LOG = os.environ.get("FREESHAPE_MESH_LOG") or None
 
 
+def _tab_load_delay():
+    """Test hook (I3.2): with FREESHAPE_TEST=1 and FS_TAB_LOAD_DELAY=<seconds> in the environment, each tab's background
+    load waits that long first, so a test can act while a Document is loading. Inert in every real run (0)."""
+    if os.environ.get("FREESHAPE_TEST") != "1":
+        return 0.0
+    try:
+        return max(0.0, min(float(os.environ.get("FS_TAB_LOAD_DELAY") or 0), 600.0))
+    except ValueError:
+        return 0.0
+
+
 def _log_mesh_request(request, resp):
     try:
         size = len(resp.body) if isinstance(resp.body, (bytes, bytearray)) else 0
@@ -1047,6 +1064,11 @@ def _ms(seconds):
 def _server_timing(stages):
     """A Server-Timing header value for [(name, seconds)]: `name;dur=<ms>`, comma separated (F42)."""
     return ", ".join(f"{name};dur={_ms(s)}" for name, s in stages)
+
+
+def _states(tabs):
+    """[(tab id, state, error)] of a tab list: what a `tabs` push changes for a client that holds an older list."""
+    return [(t.get("id"), t.get("state"), t.get("error")) for t in tabs]
 
 
 def open_stages(lock_s, timing):
@@ -1344,10 +1366,11 @@ def folder_name_for(name):
     return stem
 
 
-def _folder_session(doc_id, folder):
-    """The session factory of folder mode: the Document in `folder` (`doc_id` is only the registry's key)."""
+def _folder_session(doc_id, folder, **kw):
+    """The session factory of folder mode: the Document in `folder` (`doc_id` is only the registry's key); `kw` goes
+    to DocumentSession (`defer`, `load_delay`)."""
     from .session import DocumentSession
-    return DocumentSession(folder)
+    return DocumentSession(folder, **kw)
 
 
 class _HostedBackend:
@@ -1484,14 +1507,14 @@ class _HostedBackend:
             return conn.execute("SELECT 1 FROM workspace WHERE document = %s AND name = %s",
                                 (doc_id, workspace)).fetchone() is not None
 
-    def session(self, doc_id, folder=None, workspace="main"):
-        """A HostedSession on the head of one (Document, Workspace)."""
+    def session(self, doc_id, folder=None, workspace="main", **extra):
+        """A HostedSession on the head of one (Document, Workspace); `extra` goes to it (`defer`, `load_delay`)."""
         from .hosted.microversions import HostedSession
         from .hosted.store_pg import PostgresStore
         store = PostgresStore(self._connect, self._blobs, doc_id, workspace)
         try:
             kw = {} if self.import_timeout is None else {"import_timeout": self.import_timeout}
-            return HostedSession(store, sources=self.resolver, **kw)
+            return HostedSession(store, sources=self.resolver, **kw, **extra)
         except BaseException:
             store.close()
             raise
@@ -1686,6 +1709,10 @@ class _Open:
         self.burst = None                    # the timer handle that autosaves after a burst of edits
         self.idle = None                     # the timer handle that closes the Document when nobody is connected
         self.opened = []                     # [(stage, seconds)] of the open, for its log line (`open_stages`)
+        self.loading = False                 # I3.2: the background load of the tabs is running
+        self.loader = None                   # its asyncio task
+        self.tab_list = []                   # the last tab list `_tab_view` built, given while a load holds `lock`
+        self.offer = None                    # the last autosave offer, the same way
         self.seq = 0                         # counts changes made through the server (under `lock`)
         self.written = 0                     # `seq` as of the last autosave written or removed
 
@@ -1969,6 +1996,8 @@ class _Server:
         Document's session (waiting up to `wait` seconds for a call in flight)."""
         for d in list(self.docs.values()):
             self.docs.pop(d.key, None)
+            if hasattr(d.session, "cancel_loading"):
+                d.session.cancel_loading()                       # a tab waiting to load does not start (I3.2)
             got = d.lock.acquire(timeout=wait)
             try:
                 if got and d.file_lock is not None:
@@ -2250,6 +2279,9 @@ class _Server:
 
     async def _idle_fire(self, d):
         d.idle = None
+        if d.loading:                        # I3.2: still opening its tabs; the client may not have connected yet
+            self._arm_idle(d)
+            return
         await self._idle_close(d)
 
     async def _idle_close(self, d):
@@ -2747,7 +2779,7 @@ class _Server:
         if route == "take-over":
             return await self._take_over(d)
         if route in ("/tabs", "tabs"):
-            tabs = await self._in_session(d, lambda: self._tab_view(d))      # with each "revision", as open and the socket give
+            tabs, _ = await self._off_loop(self._tabs_now, d)    # with each "revision", as open and the socket give
             return self._json(200, {"document": {"id": d.session.id, "name": d.session.name}, "tabs": tabs,
                                     **await self._off_loop(d.lock_state)})
         if route == "tabs.add":
@@ -2846,8 +2878,11 @@ class _Server:
         changed, and the client asking now must not be given the manifest from before it (I2.4)."""
         def current(held):
             return held is not None and held.source is d.published.get(tab)
-        hit = d.displays.get(tab)
-        if not current(hit) or not d.lock.locked():
+        stored = self._stored_display(d, tab)
+        hit = stored if stored is not None else d.displays.get(tab)
+        if stored is not None:
+            took = 0.0
+        elif not current(hit) or not d.lock.locked():
             def work():
                 if not d.lock.acquire(blocking=False):           # taken since
                     held = d.displays.get(tab)
@@ -2869,6 +2904,12 @@ class _Server:
         resp = self._send(200, hit.data, "application/octet-stream", headers)
         resp[_GZIP_KEY] = None
         return resp
+
+    def _stored_display(self, d, tab):
+        """The `_Display` of `tab` that can be given without its model, or None (I3.2). The display route asks this
+        first, so it does not wait for a loading tab when one is stored. Nothing is stored yet: the stored display
+        data (I3.4, I3.5) is read here."""
+        return None
 
     def _build_display(self, d, tab):
         """Document's session lock held. Ask the worker for `tab`'s manifest, keep the new mesh blocks, give each part
@@ -3207,7 +3248,11 @@ class _Server:
                     d.lease_task = asyncio.get_running_loop().create_task(self._lease_loop(d))
             self._arm_idle(d)                                    # nobody is connected to it yet
         t1 = time.perf_counter()
-        tabs, offer = await self._in_session(d, lambda: (self._tab_view(d), self._offer(d)))
+        try:
+            tabs, offer = await self._off_loop(self._tabs_now, d, lambda: self._offer(d))
+        finally:
+            if stages:                                           # this call opened it: load the tabs now (I3.2)
+                self._start_loading(d)
         state = await self._off_loop(d.lock_state)
         if stages:                                               # this call opened it: one timing line (F42)
             stages = stages + [("tabs", time.perf_counter() - t1)]
@@ -3231,15 +3276,17 @@ class _Server:
             except doc_lock.LockHeld as e:
                 holder = e.holder
         lock_s = time.perf_counter() - t0
+        lazy = {"defer": True, "load_delay": _tab_load_delay()}     # I3.2: the tabs load after the open answers
         try:
-            session = (self.hosted.session(doc_id, folder, workspace) if self.hosted is not None
-                       else self.session_factory(doc_id, folder))
+            session = (self.hosted.session(doc_id, folder, workspace, **lazy) if self.hosted is not None
+                       else self.session_factory(doc_id, folder, **lazy))
         except BaseException:
             if file_lock is not None:
                 file_lock.release()
             raise
         d = _Open(doc_id, folder, session, file_lock, holder, workspace=workspace)
         d.opened = open_stages(lock_s, getattr(session, "open_timing", None) or {})
+        d.loading = True
         return d
 
     async def _close_document(self, doc_id, discard=False, client=None):
@@ -3311,6 +3358,7 @@ class _Server:
         """`_open_lock` held. Take `d` out of the table, tell its sockets (`closed`, with `reason` when given), then
         under the session lock: autosave unsaved changes (or remove this server's autosave when `discard`), release
         the lock file and close the session. The autosave is written before the lock goes."""
+        self._stop_loading(d)
         self._stop_refresh(d)
         self._disarm_idle(d)
         task, d.lease_task = d.lease_task, None
@@ -3384,6 +3432,17 @@ class _Server:
                 await self._release_document(d, reason="lease lost")
         return False
 
+    def wait_loaded(self, key, timeout=120.0):
+        """From any thread, for tests: wait until the background load of the open session `key` (I3.2) has finished and
+        pushed its last `tabs`; True when it has (or `key` is not open), False after `timeout` seconds."""
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            d = self.docs.get(key)
+            if d is None or not d.loading:
+                return True
+            time.sleep(0.02)
+        return False
+
     def beat_leases_now(self, timeout=60.0):
         """Renew the placement lease of every open hosted Document now, as the heartbeat would; {key: still ours}. From
         any thread, for tests."""
@@ -3454,6 +3513,11 @@ class _Server:
                 d.published.pop(tid, None)
         for t in tabs:
             tid = t["id"]
+            if t["state"] == "loading":     # I3.2: no model yet; reading its outputs would load it here
+                d.revisions.pop(tid, None)
+                d.published.pop(tid, None)
+                t["revision"] = None
+                continue
             down = t["state"] in ("failed", "crashed")
             if down:                        # the next read asks the engine, which restarts a dead worker or refuses
                 d.published.pop(tid, None)
@@ -3464,7 +3528,77 @@ class _Server:
                     d.revisions[tid] = None
                     d.published.pop(tid, None)
             t["revision"] = d.revisions.get(tid)
+        d.tab_list = [dict(t) for t in tabs]
         return tabs
+
+    def _tabs_now(self, d, also=None):
+        """Pool thread. (the tab list with revisions, `also()` or None), both under the session lock. While the tabs
+        load in the background (I3.2) the list never waits: when the lock is held it is the last list built, and
+        `also` gives what it gave last (`d.offer`; only the open reply passes one)."""
+        if not d.lock.acquire(blocking=not d.loading):
+            return [dict(t) for t in d.tab_list], (d.offer if also is not None else None)
+        try:
+            tabs = self._tab_view(d)
+            if also is None:
+                return tabs, None
+            d.offer = also()
+            return tabs, d.offer
+        finally:
+            d.lock.release()
+
+    def _start_loading(self, d):
+        """Start the background load of `d`'s tabs (I3.2), once."""
+        if d.loader is None and d.loading:
+            d.loader = asyncio.get_running_loop().create_task(self._load_tabs(d))
+
+    async def _load_tabs(self, d):
+        """Open `d`'s loading tabs one at a time in open order, each under the session lock so other calls get the lock
+        between tabs, and push `tabs` when the states move. A route that needed a tab sooner has loaded it already
+        (session._need_open); this skips it. Ends when every tab has loaded or the Document closes."""
+        t0, count = time.perf_counter(), 0
+
+        def step():
+            with d.lock:
+                tid = d.session.next_pending()
+                if tid is not None:
+                    d.session.load_tab(tid)
+                return tid, self._tab_view(d)
+        try:
+            while self.docs.get(d.key) is d:
+                tid, tabs = await self._off_loop(step)
+                await self._push_tabs(d, tabs)
+                if tid is None:                                  # one timing line, as the open's (F42)
+                    timing = {"tabs": list(getattr(d.session, "open_timing", {}).get("tabs", []))}
+                    stages = open_stages(0.0, timing)[2:]        # worker, load, outputs: lock and read were the open's
+                    _log(f"loaded {_clean(d.key, 80)} {_ms(time.perf_counter() - t0)} ms: "
+                         + " ".join(f"{name}={_ms(sec)}" for name, sec in stages) + f" (ms; {count} tabs)")
+                    break
+                count += 1
+        except Exception as e:                                   # noqa: BLE001  (closed under it, or a session fault)
+            if self.docs.get(d.key) is d:
+                _log(f"background load of {_clean(d.key, 80)}: {type(e).__name__}: {_clean(str(e), 200)}")
+        finally:
+            d.loading = False
+            d.loader = None
+
+    def _stop_loading(self, d):
+        """Stop `d`'s background load for a close: a load waiting to start refuses, and the task is cancelled (a tab
+        already opening in its worker finishes; the close takes the session lock after it)."""
+        try:
+            d.session.cancel_loading()
+        except AttributeError:                                   # a session made by a test without it
+            pass
+        task, d.loader = d.loader, None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+        d.loading = False
+
+    async def _push_tabs(self, d, tabs):
+        """Push `tabs` to `d`'s sockets when a state, error or dirty flag moved since the last push."""
+        sig = json.dumps([{k: v for k, v in t.items() if k != "revision"} for t in tabs], sort_keys=True)
+        if sig != d.tabs_sig:
+            d.tabs_sig = sig
+            await self._broadcast({"type": "tabs", "document": d.id, "tabs": tabs}, d)
 
     def _republish(self, d):
         """Document's session lock held. Read and publish every tab again: for a change that does not say all it
@@ -4811,10 +4945,7 @@ class _Server:
 
     async def _announce(self, d, changed, tabs):
         await self._broadcast(changed, d)
-        sig = json.dumps([{k: v for k, v in t.items() if k != "revision"} for t in tabs], sort_keys=True)
-        if sig != d.tabs_sig:
-            d.tabs_sig = sig
-            await self._broadcast({"type": "tabs", "document": d.id, "tabs": tabs}, d)
+        await self._push_tabs(d, tabs)
         if changed.get("rebuilt"):
             await self._refresh_sketch_frames(d, changed["rebuilt"])
 
@@ -4850,7 +4981,7 @@ class _Server:
         """The hello for Document `d`, or (no Document subscribed yet) one with `document` null."""
         if d is None:
             return {"type": "hello", "client": client, "document": None, "tabs": [], **_person_field()}
-        tabs = await self._in_session(d, lambda: self._tab_view(d))
+        tabs, _ = await self._off_loop(self._tabs_now, d)
         if d.tabs_sig is None:
             d.tabs_sig = json.dumps([{k: v for k, v in t.items() if k != "revision"} for t in tabs], sort_keys=True)
         state = await self._off_loop(d.lock_state)
@@ -4937,7 +5068,12 @@ class _Server:
             return
         self._subs[ws].add(d.key)
         self._disarm_idle(d)
-        await self._push(ws, await self._hello(client, d))
+        hello = await self._hello(client, d)
+        await self._push(ws, hello)
+        # I3.2: a background load may have pushed `tabs` to this socket while the hello was being made from the list
+        # before it; the hello then arrived last and says "loading" for a tab that is ready. Send the newest list again.
+        if _states(hello["tabs"]) != _states(d.tab_list):
+            await self._push(ws, {"type": "tabs", "document": d.id, **self._ws_field(d), "tabs": [dict(t) for t in d.tab_list]})
         if self.hosted is not None:
             self._presence.join(d.key, ws, self._ws_person.get(ws), client)
 

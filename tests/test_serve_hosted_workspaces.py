@@ -3,6 +3,7 @@ two sessions, an edit in one changes its outputs and not the other's, and a sock
 subscribed to. No route makes a Workspace yet (PRD 2 S2), so `add_workspace` inserts the row at main's head."""
 import asyncio
 import json
+import time
 import uuid
 
 import aiohttp
@@ -25,7 +26,20 @@ def _open(h, doc, workspace=None):
     q = "" if workspace is None else f"?workspace={workspace}"
     status, body = h.request("POST", f"/documents/{doc}/open{q}")
     assert status == 200, body
+    _loaded(h, doc, q)
     return json.loads(body)
+
+
+def _loaded(h, doc, q, timeout=120):
+    """Wait until no tab of the session is "loading" (I3.2: the tabs load after the open, and push `tabs` when ready)."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        status, body = h.request("GET", f"/documents/{doc}/tabs{q}")
+        assert status == 200, body
+        if all(t["state"] != "loading" for t in json.loads(body)["tabs"]):
+            return
+        time.sleep(0.1)
+    raise AssertionError(f"still loading after {timeout} s")
 
 
 def _outputs(h, doc, workspace):

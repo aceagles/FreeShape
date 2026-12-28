@@ -87,6 +87,7 @@ class _Srv:
             doc_id = json.load(fh)["id"]
         self.registry.register_created(doc_id, path)
         self.request("POST", f"/documents/{doc_id}/open", {})
+        assert self.server.wait_loaded(doc_id)  # I3.2: the tabs load after the open
         return doc_id
 
     def request(self, method, path, body=None, ctype="application/json", raw=None):

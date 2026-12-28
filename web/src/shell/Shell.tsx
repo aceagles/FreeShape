@@ -4,6 +4,7 @@ import type { ConnectionStore } from '../net/connection'
 import { addTab, ApiError, closeDocument, deleteTab, fetchDocumentTabs, postEdit, postThumbnail, renameTab, saveDocument, takeOver } from '../net/api'
 import { snapshot } from '../viewport/snapshot'
 import type { NewTabKind, TabInfo } from '../net/connection'
+import { isLoading, LOADING_MODEL } from '../net/connection'
 import { useConnection } from '../net/react'
 import { PadDemo, padResult } from '../pad/PadDemo'
 import type { PadDemoOptions, PadResult } from '../pad/PadDemo'
@@ -225,8 +226,8 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
   const me = useMe()
   // a view-only Document (hosted role view) is read-only for good: there is nobody to take it over from
   const viewOnly = isViewOnly(role)
-  const readOnly = lockReadOnly || viewOnly
-  const readOnlyWhy = viewOnly ? VIEW_ONLY_REASON : 'This Document is open read-only here'
+  // the Document itself takes no change here (the lock is elsewhere, or the role is view): the tab list, Save, the archive
+  const docReadOnly = lockReadOnly || viewOnly
   const [sharing, setSharing] = useState(false)
   const [selected, setSelected] = useState<string | null>(null)
   // One selection for the view, the chip and the Parts list; a part is one kind of item in it (see ShellApi.selection)
@@ -356,6 +357,10 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
   const { width, height } = useWindowSize()
 
   const currentTab = tabs.some((t) => t.id === selected) ? selected : (tabs[0]?.id ?? null)
+  // I3.2: the current tab's model is still loading on the server; every tool that needs it is off until it is ready
+  const tabLoading = isLoading(tabs.find((t) => t.id === currentTab))
+  const readOnly = docReadOnly || tabLoading
+  const readOnlyWhy = viewOnly ? VIEW_ONLY_REASON : lockReadOnly ? 'This Document is open read-only here' : LOADING_MODEL
   const currentTabRef = useRef(currentTab)
   const docId = useRef(doc?.id ?? null)
   useEffect(() => {
@@ -469,7 +474,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
   }, [api, sketchStore])
 
   const name = doc?.name ?? 'This Document'
-  const dirty = !readOnly && tabs.some((t) => t.dirty)
+  const dirty = !docReadOnly && tabs.some((t) => t.dirty)
   const closeModal = useCallback(() => setModal(null), [])
   const fail = (title: string, e: unknown) => setModal({ kind: 'message', title, text: explainError(e, name) })
   const failText = useCallback((title: string, text: string) => setModal({ kind: 'message', title, text }), [])
@@ -830,7 +835,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
   // leaves this Document for the new one as the file explorer's Documents root does (the unsaved-changes question included)
   const archiveDownload = useDocumentDownload(client)
   const archiveOpen = useArchiveOpen((made) => back({ id: made.id, name: made.name }), mode === 'desktop')
-  const downloadDocument = () => void archiveDownload.start({ id: documentId, name }, readOnly)
+  const downloadDocument = () => void archiveDownload.start({ id: documentId, name }, docReadOnly)
   const doTakeOver = async () => {
     setModal(null)
     try {
@@ -1260,7 +1265,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
         <TopBar
           store={store}
           currentTab={currentTab}
-          readOnly={readOnly}
+          readOnly={docReadOnly}
           saving={saving}
           canUndo={undoCmd.enabled}
           canRedo={redoCmd.enabled}
@@ -1278,7 +1283,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
           canExport={exportable}
           onToggleDebug={debug.toggle}
           onShare={me !== null && canShare(role) ? () => setSharing(true) : undefined}
-          readOnlyReason={readOnly ? readOnlyWhy : undefined}
+          readOnlyReason={docReadOnly ? readOnlyWhy : undefined}
           configs={studio !== null && studio.configNames.length > 0 ? { names: studio.configNames, active: studio.activeConfig, disabled: readOnly || edits.busy || editingHere !== null || sketch.open, pick: edits.setActiveConfig } : undefined}
           menu={{ commands, state: menuState }}
           palette={{ open: paletteOpen, toggle: () => setPaletteOpen((o) => !o), shortcuts: () => setModal({ kind: 'shortcuts' }) }}
@@ -1593,7 +1598,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
           <TabBar
             tabs={tabs}
             currentTab={currentTab}
-            readOnly={readOnly}
+            readOnly={docReadOnly}
             readOnlyReason={readOnlyWhy}
             onSelect={setSelected}
             onAdd={(kind) => void add(kind)}

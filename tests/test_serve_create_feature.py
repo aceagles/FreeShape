@@ -104,6 +104,7 @@ def _open(root):
     r = root()
     doc_id, folder = r.copy(BRACKET, "Doc")
     r.ok("POST", f"/documents/{doc_id}/open")
+    assert r.server.wait_loaded(doc_id)  # I3.2: the tabs load after the open
     return r, doc_id, folder
 
 

@@ -100,6 +100,7 @@ def _hinge(root):
     r = root()
     doc_id, folder = r.copy(HINGE, "Hinge")
     r.ok("POST", f"/documents/{doc_id}/open")
+    assert r.server.wait_loaded(doc_id)          # I3.2: the tabs load after the open; their `tabs` push is not a change here
     return r, doc_id, folder
 
 
@@ -155,6 +156,7 @@ def test_a_new_part_studio_is_listed_empty_and_survives_save_close_and_reopen(ro
     assert os.path.isfile(os.path.join(folder, "Plate.fshape"))
     r.ok("POST", f"/documents/{doc_id}/close")
     r.ok("POST", f"/documents/{doc_id}/open")
+    assert r.server.wait_loaded(doc_id)  # I3.2: the tabs load after the open
     again = r.ok("GET", f"/documents/{doc_id}/tabs")["tabs"]
     assert [(t["id"], t["name"], t["state"], t["dirty"]) for t in again] == \
         [("T1", "hinge_parts", "ok", False), ("T2", "hinge", "ok", False), (tid, "Plate", "ok", False)]
@@ -278,6 +280,7 @@ def test_a_file_deleted_on_save_is_not_one_a_later_tab_took_over(root):
     assert one not in entries and os.path.isfile(os.path.join(folder, entries[two]))
     r.ok("POST", f"/documents/{doc_id}/close")
     r.ok("POST", f"/documents/{doc_id}/open")
+    assert r.server.wait_loaded(doc_id)  # I3.2: the tabs load after the open
     assert r.ok("GET", f"/documents/{doc_id}/tabs")["tabs"][-1]["state"] == "ok"
 
 

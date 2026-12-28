@@ -23,6 +23,15 @@ State of a tab (`tabs()[i]["state"]`):
                `error` is the first message, `outputs(tab).errors` has them all
     "crashed"  the tab's worker process stopped; the next call restarts it once from its bytes and edit log
     "failed"   the tab did not open; it has no worker and no outputs
+    "loading"  (a session made with `defer=True`, I3.2) the tab is read but not yet opened in its worker; `load_tab`
+               opens it, and any call that needs the tab's model opens it first
+
+Deferred open (I3.2). With `defer=True` the session reads the manifest and every tab's bytes but opens no tab: each
+is "loading" until `load_tab(tid)` opens it (its upstream tabs first) and reads its state. `next_pending()` is the
+next tab to load in open order, so a caller can load them one at a time between other calls; `cancel_loading()`,
+from any thread, makes a load that has not started its worker refuse. Whole-Document calls treat a loading tab as
+one with no edits: `save` leaves its file alone, `delete_tab` has no worker to end, `restore_autosave` loads every
+tab first.
 
 Rebuilds. `submit_edit` applies the edit and then calls the engine's `rebuild_dependents`, synchronously: when
 `ProcessEngine.submit_edit` returns, every consumer whose consumed output changed has been rebuilt, each once,
@@ -58,6 +67,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 from concurrent.futures import TimeoutError as FutureTimeout
 
@@ -78,7 +88,7 @@ from .expr import ExprError, fmt, has_vars, parse_number
 from . import tabkinds as TK
 from .docstore import ChainedBlobs, HeldBlobs
 
-STATES = ("ok", "error", "crashed", "failed")
+STATES = ("ok", "error", "crashed", "failed", "loading")
 NEW_KINDS = ("studio", "assembly", "variables", "drawing")      # what `add_tab` makes
 MAX_TAB_NAME = 100                      # longest tab name `check_tab_name` accepts
 
@@ -583,7 +593,8 @@ class DocumentSession:
 
     hosted = False                              # True for a hosted session (freeshape.hosted.microversions)
 
-    def __init__(self, store, spares=1, meshes=True, edit_timeout=300.0, id_policy=None, sources=None):
+    def __init__(self, store, spares=1, meshes=True, edit_timeout=300.0, id_policy=None, sources=None, defer=False,
+                 load_delay=0.0):
         if isinstance(store, (str, os.PathLike)):
             store = DS.FolderStore(os.fspath(store))
         self.store = store
@@ -600,6 +611,10 @@ class DocumentSession:
         self._manifest_base = None              # sha256 of document.json as loaded or last saved
         self._closed = False
         self._eng = None
+        self._pending = {}                      # tab id -> bytes of a tab not opened yet, in open order (I3.2)
+        self._ups = {}                          # tab id -> ids of the tabs it consumes (`_order`)
+        self._cancel = threading.Event()        # set by cancel_loading(): no further tab loads
+        self.load_delay = float(load_delay)     # test hook (serve's FS_TAB_LOAD_DELAY): seconds before each load
         # F42: where the open went, in seconds: {"manifest", "read", "total", "tabs": [{"tab", "kind", "open",
         # "worker_wait", "outputs"}]}. `open` is the tab's load in its worker including `worker_wait`, the wait
         # for that worker to be warm; `outputs` the first read of its state (rebuilt, no mesh built: I3.1).
@@ -616,7 +631,7 @@ class DocumentSession:
         self._eng = ProcessEngine(meshes=meshes, spares=spares, id_policy=id_policy)
         try:
             self._eng.use_document(self.id, sources)
-            self._open_all()
+            self._open_all(defer)
         except BaseException:
             self.close()
             raise
@@ -651,7 +666,7 @@ class DocumentSession:
         fd._counter = max([int("".join(c for c in t.id if c.isdigit()) or 0) for t in fd.tabs] + [0])
         return fd
 
-    def _open_all(self):
+    def _open_all(self, defer=False):
         raw = {}
         timing, t0 = {}, time.perf_counter()
         for e in self._entries:
@@ -665,6 +680,9 @@ class DocumentSession:
             except Exception as ex:              # noqa: BLE001 -- a tab that cannot be read is that tab's failure
                 self._failed[tid] = f"{type(ex).__name__}: {ex}"
         self.open_timing["read"] = time.perf_counter() - t0
+        if defer:                                # I3.2: every readable tab is "loading" until load_tab
+            self._pending = {e["id"]: raw[e["id"]] for e in self._order(raw) if e["id"] not in self._failed}
+            return
         for e in self._order(raw):
             tid = e["id"]
             if tid in self._failed:
@@ -714,6 +732,7 @@ class DocumentSession:
                 if up and up != tid and up not in ups:
                     ups.append(up)
             edges[tid] = ups
+        self._ups.update(edges)
         out, done, active = [], set(), set()
 
         def visit(tid):
@@ -728,6 +747,53 @@ class DocumentSession:
         for e in self._entries:
             visit(e["id"])
         return out
+
+    def load_tab(self, tid):
+        """Open the loading tab `tid` in its worker (I3.2), after the loading tabs it consumes, and read its state; does
+        nothing for a tab that is not loading. A tab that does not open is "failed", as at a full open; that is not
+        raised. Raises SessionError when the session is closed or `cancel_loading` was called."""
+        if tid not in self._pending:
+            return
+        self._need_alive()
+        if self._cancel.is_set():
+            raise SessionError("the session is closing")
+        data = self._pending.pop(tid)                # out first: a link cycle back to it does not recurse
+        try:
+            for up in self._ups.get(tid, ()):
+                self.load_tab(up)
+            if self.load_delay > 0 and self._cancel.wait(self.load_delay):
+                raise SessionError("the session is closing")
+        except BaseException as ex:
+            self._failed[tid] = f"{type(ex).__name__}: {ex}"
+            raise
+        e = next(x for x in self._entries if x["id"] == tid)
+        t0 = time.perf_counter()
+        try:
+            self._eng.open_tab_data(e["kind"], data, tid, e["name"], blobs=self.store.blobs(tid))
+        except Exception as ex:                  # noqa: BLE001 -- that tab's failure
+            self._failed[tid] = f"{type(ex).__name__}: {ex}"
+            return
+        timing = {"tab": tid, "kind": e["kind"], "open": time.perf_counter() - t0,
+                  "worker_wait": self._eng.worker_wait(tid)}
+        self._edited.setdefault(tid, 0)
+        t0 = time.perf_counter()
+        self._refresh_state(tid)
+        timing["outputs"] = time.perf_counter() - t0
+        self.open_timing["tabs"].append(timing)
+
+    def next_pending(self):
+        """The id of the next loading tab in open order, or None when every tab has loaded (I3.2)."""
+        return next(iter(self._pending), None)
+
+    def load_all(self):
+        """`load_tab` every loading tab, in open order."""
+        while self._pending:
+            self.load_tab(next(iter(self._pending)))
+
+    def cancel_loading(self):
+        """From any thread, without the caller's lock: a load waiting on `load_delay` stops and no later load starts.
+        For a session about to close."""
+        self._cancel.set()
 
     # ------------------------------------------------------------------ reads
     def tabs(self):
@@ -1018,7 +1084,7 @@ class DocumentSession:
         out = {}
         for e in self._entries:
             state, err = self._tab_state(e["id"])
-            if state != "ok":
+            if state not in ("ok", "loading"):
                 out[e["id"]] = err or state
         if self.cycle:
             out[""] = self.cycle
@@ -1092,7 +1158,7 @@ class DocumentSession:
         written = []
         for e in self._entries:
             tid = e["id"]
-            if tid in self._failed:
+            if tid in self._failed or tid in self._pending:  # a loading tab has no edits: its file stands
                 continue
             data = self._tab_bytes(tid, self.store.blobs(tid))
             self.store.write_tab(tid, data)
@@ -1142,7 +1208,7 @@ class DocumentSession:
         tabs = {}
         for e in self._entries:
             tid = e["id"]
-            if tid in self._failed or not (tid in self._added or self._edited.get(tid, 0) > 0):
+            if tid in self._failed or tid in self._pending or not (tid in self._added or self._edited.get(tid, 0) > 0):
                 continue
             tabs[tid] = (self._tab_bytes(tid, sink), self._base.get(tid))
         return {"document": self.id, "name": self.name, "entries": [dict(e) for e in self._entries],
@@ -1164,6 +1230,7 @@ class DocumentSession:
         is a tab this Document does not have), renamed tabs take their names. Tabs it holds no data for are left as
         they are. Nothing is written to the store. Returns {"recovered": [ids], "skipped": [{"tab", "why"}]}."""
         self._need_alive()
+        self.load_all()                              # tabs it replaces are closed first: they must be open
         recovered, skipped = [], []
         have = lambda: {e["id"] for e in self._entries}          # noqa: E731
         for gone in snap["deleted"]:
@@ -1331,14 +1398,14 @@ class DocumentSession:
         if by:
             raise TabLinked(tab, by)
         entry = next(e for e in self._entries if e["id"] == tab)
-        if tab not in self._failed:
+        if tab not in self._failed and tab not in self._pending:
             try:
                 self._eng.close_tab(tab)
             except EngineError as ex:
                 raise SessionError(f"tab {tab!r}: {ex}") from ex
         self._entries.remove(entry)
         self._fd.tabs[:] = [t for t in self._fd.tabs if t.id != tab]
-        for table in (self._failed, self._state, self._edited):
+        for table in (self._failed, self._state, self._edited, self._pending):
             table.pop(tab, None)
         self._renamed.discard(tab)
         if tab in self._added:                       # never saved: nothing to remove
@@ -1393,6 +1460,10 @@ class DocumentSession:
             raise SessionError(f"tab {tab!r} did not open: {self._failed[tab]}")
         if tab not in {e["id"] for e in self._entries}:
             raise SessionError(f"no tab {tab!r} in this Document")
+        if tab in self._pending:                     # I3.2: a call that needs the model waits for the tab's load
+            self.load_tab(tab)
+            if tab in self._failed:
+                raise SessionError(f"tab {tab!r} did not open: {self._failed[tab]}")
 
     def _retry(self, tab, call):
         """`call()`, and once more on a fresh worker if the tab's worker died (the edit log replays onto its
@@ -1410,6 +1481,8 @@ class DocumentSession:
     def _tab_state(self, tid):
         if tid in self._failed:
             return "failed", self._failed[tid]
+        if tid in self._pending:
+            return "loading", None
         if self._eng is not None:
             try:
                 why = self._eng.errored(tid)
@@ -1430,7 +1503,7 @@ class DocumentSession:
         """The tab's state after an open or an edit, from the worker's `state` (I3.1): the tab is rebuilt but no part
         is encoded and no mesh built, so opening a Document or editing one tessellates nothing. `outputs` and
         `display` are built only when a client asks for them."""
-        if tid in self._failed or self._eng is None:
+        if tid in self._failed or tid in self._pending or self._eng is None:
             return
         try:
             self._note_errors(tid, self._eng.state(tid)["errors"])

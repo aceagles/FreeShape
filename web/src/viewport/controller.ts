@@ -36,6 +36,14 @@ import { TextureCache } from './canvases'
 import type { ImageFetcher } from './canvases'
 import { setSnapshotSource } from './snapshot'
 
+/**
+ * While a manifest's parts arrive, a frame waits at least this long after the last one, and at least this factor times
+ * the last frame's own time (the browser's compositing after a WebGL frame is not in that time, and costs as much
+ * again or more), so drawing takes a quarter of the main thread at most and the mesh responses are not held up.
+ */
+const LOAD_FRAME_GAP_MS = 250
+const LOAD_FRAME_GAP_FACTOR = 8
+
 /** What `window.__freeshapeViewport` reports, for tests that look at the page from outside. */
 export interface ViewportReport extends SceneStats {
   /** Revision of the outputs on screen; null before the first. */
@@ -231,6 +239,10 @@ export class ViewportController implements NavHost {
   private picker: PickIndex | null = null
   private frames = 0
   private pending = 0
+  /** The timer of a frame waiting for its turn while parts load (requestLoadRender), or 0. */
+  private loadTimer = 0
+  /** performance.now() before which a frame for arriving parts waits: the last frame's end plus a gap that grows with its cost. */
+  private nextLoadFrame = 0
   /** A fit has been made since the view was last cleared. */
   private fitted = false
   /** The camera as the fit of a scene with nothing drawn left it; null before that fit, and once a model has been drawn. */
@@ -604,7 +616,26 @@ export class ViewportController implements NavHost {
     }
     this.noteShown()
     this.report()
-    this.requestRender()
+    if (this.complete()) this.requestRender()
+    else this.requestLoadRender()
+  }
+
+  /**
+   * A frame for parts that arrived while more are still to come: drawn once the gap after the last frame has passed
+   * (see `nextLoadFrame`), so a load draws a few frames, not one per animation frame. In WebKit with a software GL,
+   * each frame of a large model costs about a second of the main thread, and the mesh responses wait behind it: drawing
+   * every frame made 600 meshes take 117 s, drawing none took 2 s (card I2.8). A frame asked for in any other way
+   * (the camera, the selection, the last part arriving) is drawn at the next animation frame as ever.
+   */
+  private requestLoadRender(): void {
+    if (this.pending || this.loadTimer || this.disposed) return
+    const wait = this.nextLoadFrame - performance.now()
+    if (wait <= 0) this.requestRender()
+    else
+      this.loadTimer = window.setTimeout(() => {
+        this.loadTimer = 0
+        this.requestRender()
+      }, wait)
   }
 
   /** Bring the placed layers to the manifest drawn now (empty for full outputs). Returns whether a part was added or removed. */
@@ -933,6 +964,11 @@ export class ViewportController implements NavHost {
 
   render(): void {
     if (this.disposed) return
+    if (this.loadTimer) {
+      clearTimeout(this.loadTimer)
+      this.loadTimer = 0
+    }
+    const started = performance.now()
     this.view.apply()
     this.sketchMode?.update()
     // the eye sits 12 depth radii from the target and the slab starts 2 from the eye: 4 toward it is well inside
@@ -942,6 +978,8 @@ export class ViewportController implements NavHost {
     this.contextParts.update(this.view.width, this.view.height)
     this.manipulators.update()
     this.renderer.render(this.scene, this.view.camera)
+    const done = performance.now()
+    this.nextLoadFrame = done + Math.max(LOAD_FRAME_GAP_MS, LOAD_FRAME_GAP_FACTOR * (done - started))
     this.frames++
     for (const fn of [...this.frameListeners]) fn()
     this.report()
@@ -990,6 +1028,7 @@ export class ViewportController implements NavHost {
     this.manipulators.dispose()
     this.overlay.dispose()
     if (this.pending) cancelAnimationFrame(this.pending)
+    if (this.loadTimer) clearTimeout(this.loadTimer)
     if (this.built) {
       this.scene.remove(this.built.root)
       this.built.dispose()

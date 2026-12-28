@@ -8,7 +8,7 @@ import { PlacedParts } from '../viewport/placedParts'
 import { decodeDisplay } from '../wire'
 import type { StudioDisplay } from '../wire'
 import { PartsLoading } from './PartsLoading'
-import { fetchDisplay, noteDrawn, partsCountText, resetLoadTimings, useStudioOutputs } from './studioOutputs'
+import { fetchDisplay, noteDrawn, PartsFeed, partsCountText, resetLoadTimings, useStudioOutputs } from './studioOutputs'
 import type { StudioLoad, StudioLoadOptions } from './studioOutputs'
 
 // the real requests and decoders (setup.ts stands full outputs in for the manifest for the shell's other tests)
@@ -251,4 +251,21 @@ it('keeps the first time and moves the last as parts are drawn in steps', () => 
   expect(window.__fsLoadTimings!.firstPart).toBe(first)
   noteDrawn(0)
   expect(window.__fsLoadTimings!.parts).toBe(10)
+})
+
+it('tells its listeners of the first mesh at once, then once for the meshes that arrive together (I2.8)', async () => {
+  // each mesh arriving used to mean a pass over every part and a count line drawn; meshes that come in one burst now
+  // share one, after the first, which is drawn as soon as it is here. The mesh listeners hear before the count.
+  const parts = studio().parts.map((p, i) => ({ ...p, mesh: `k${i}` }))
+  const keys = parts.map((p) => p.mesh)
+  const feed = new PartsFeed({ fetchBytes: (_doc, key) => Promise.resolve(read(`${KEYS[Number(key.slice(1)) % 2]}.fsm1`).slice().buffer) })
+  const told: string[] = []
+  feed.subscribe(() => told.push(`meshes ${keys.filter((k) => feed.get(k) !== undefined).length}`))
+  feed.subscribeProgress(() => told.push(`count ${feed.getProgress().loaded}`))
+  resetLoadTimings()
+  feed.load('d', parts)
+  expect(told).toEqual([])
+  await waitFor(() => expect(feed.getProgress().loaded).toBe(8))
+  expect(told).toEqual(['meshes 1', 'count 1', 'meshes 8', 'count 8'])
+  expect(window.__fsLoadTimings!.parts).toBe(8)
 })

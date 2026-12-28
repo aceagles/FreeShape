@@ -74,6 +74,11 @@ export function partsCountText(p: Pick<PartsProgress, 'loaded' | 'total'>): stri
  * line reads `getProgress` (`subscribeProgress`), so a mesh arriving re-renders the line and the view, not the shell.
  * Each new manifest cancels the requests of the last and asks only for the keys not held; the keys that did fail are
  * asked for again by `retry` (or by the next manifest that names them).
+ *
+ * The first mesh of a load is told at once, so the first part is drawn as soon as it can be. After it the listeners are
+ * told on a timer (0 ms), once for every mesh, failure and progress step that came before it: the meshes that arrive
+ * together (as they do while the page is busy drawing) are added in one pass over the parts, and the count line is
+ * drawn once for them (card I2.8). The mesh listeners hear first, so the count is what is drawn.
  */
 export class PartsFeed implements MeshSource {
   private store: MeshStore | null = null
@@ -82,6 +87,12 @@ export class PartsFeed implements MeshSource {
   private progress: PartsProgress = NO_PROGRESS
   private readonly meshListeners = new Set<() => void>()
   private readonly progressListeners = new Set<() => void>()
+  /** Told since the last flush: a mesh arrived or failed, and the newest progress; the flush timer while one is due. */
+  private meshesDue = false
+  private progressDue: MeshProgress | null = null
+  private flushTimer: ReturnType<typeof setTimeout> | undefined
+  /** No mesh of the newest load has been told yet: the first is told at once. */
+  private firstMesh = true
 
   constructor(private readonly options: Pick<MeshStoreOptions, 'fetchBytes' | 'backoffMs' | 'concurrency'> = {}) {}
 
@@ -112,15 +123,13 @@ export class PartsFeed implements MeshSource {
       this.doc = doc
       this.store = new MeshStore({
         ...this.options,
-        onMesh: () => this.emit(this.meshListeners),
-        onProgress: (p) => this.report(p),
-        onFail: () => {
-          this.report(this.progress)
-          this.emit(this.meshListeners)
-        },
+        onMesh: () => this.due(true, null),
+        onProgress: (p) => this.due(false, p),
+        onFail: () => this.due(true, this.progressDue ?? this.progress),
       })
     } else this.store.abort()
     this.parts = parts
+    this.firstMesh = true
     void this.store.load(doc, parts)
   }
 
@@ -132,6 +141,27 @@ export class PartsFeed implements MeshSource {
   /** Cancel the requests in flight. */
   abort(): void {
     this.store?.abort()
+  }
+
+  private due(mesh: boolean, progress: MeshProgress | null): void {
+    if (mesh) this.meshesDue = true
+    if (progress !== null) this.progressDue = progress
+    // the store tells the progress right after each mesh, so the first mesh's count goes with it
+    if (this.firstMesh && this.meshesDue && progress !== null) {
+      this.firstMesh = false
+      clearTimeout(this.flushTimer)
+      this.flush()
+    } else this.flushTimer ??= setTimeout(this.flush, 0)
+  }
+
+  private readonly flush = (): void => {
+    this.flushTimer = undefined
+    const mesh = this.meshesDue
+    const progress = this.progressDue
+    this.meshesDue = false
+    this.progressDue = null
+    if (mesh) this.emit(this.meshListeners)
+    if (progress !== null) this.report(progress)
   }
 
   private report(p: MeshProgress): void {

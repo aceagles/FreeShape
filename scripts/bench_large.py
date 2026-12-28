@@ -278,6 +278,11 @@ def measure_browser(base, person, doc_name, parts):
 
 # ---------------------------------------------------------------------------------------------------------- the run
 
+def first_studio(tabs):
+    """The id of the first Part Studio in a tab list from the server, or None."""
+    return next((t["id"] for t in tabs or [] if isinstance(t, dict) and t.get("kind") == "studio"), None)
+
+
 def run(base, step_file, person=None, label="", pid=None, container=None, browser=measure_browser):
     """Do the whole benchmark; returns the dict that is printed."""
     out = {k: None for k in FIELDS}
@@ -296,11 +301,18 @@ def run(base, step_file, person=None, label="", pid=None, container=None, browse
     try:
         try:
             doc_id = api.json("POST", "/documents", {"name": name}, want=(201,))["id"]
-            api.json("POST", f"/documents/{doc_id}/open", {})
-            tabs = api.json("GET", f"/documents/{doc_id}/tabs")["tabs"]
-            tab = next(t["id"] for t in tabs if t.get("kind") == "studio")
-        except (Step, KeyError, StopIteration) as e:
-            raise Step(f"making the Document: {e!r}" if not isinstance(e, Step) else str(e)) from None
+            opened = api.json("POST", f"/documents/{doc_id}/open", {})
+            # Folder mode starts a Document with a Part Studio; hosted starts with none, so one is added (as the
+            # browser specs do): look in the open reply, then the tab list, then make one.
+            tab = first_studio(opened.get("tabs"))
+            if tab is None:
+                tab = first_studio(api.json("GET", f"/documents/{doc_id}/tabs").get("tabs"))
+            if tab is None:
+                tab = api.json("POST", f"/documents/{doc_id}/tabs", {"kind": "studio"}, want=(201,))["tab"]["id"]
+        except Step as e:
+            raise Step(f"making the Document: {e}") from None
+        except Exception as e:  # a reply of an unexpected shape: say what it was
+            raise Step(f"making the Document: {type(e).__name__}: {e}") from None
         try:
             with open(step_file, "rb") as f:
                 data = f.read()

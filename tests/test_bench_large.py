@@ -20,8 +20,8 @@ STEP = b"ISO-10303-21;\nEND-ISO-10303-21;\n"
 class Fake:
     """A server that answers the routes the script uses; `fail` is a route name to answer 500."""
 
-    def __init__(self, fail=None, parts=7):
-        self.fail, self.parts, self.seen = fail, parts, []
+    def __init__(self, fail=None, parts=7, hosted=False):
+        self.fail, self.parts, self.seen, self.hosted = fail, parts, [], hosted
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -46,6 +46,12 @@ class Fake:
                     return self.reply(500, {"error": "boom"})
                 if (self.command, route) == ("POST", "/documents"):
                     return self.reply(201, {"id": "d1", "name": json.loads(body)["name"]})
+                if fake.hosted and route == "/documents/<id>/open":
+                    return self.reply(200, {"role": "owner", "tabs": []})
+                if fake.hosted and route == "/documents/<id>/tabs" and self.command == "GET":
+                    return self.reply(200, {"tabs": []})
+                if fake.hosted and route == "/documents/<id>/tabs":
+                    return self.reply(201, {"tab": {"id": "T1", "kind": "studio"}})
                 if route.endswith("/save"):
                     return self.reply(200, {"saved": []})
                 if route.endswith("/open") or route.endswith("/close"):
@@ -201,3 +207,23 @@ def test_failed_save_stops_the_browser_step(step, monkeypatch):
         f.close()
     assert not called and "save after import" in out["first_picture_s"]["failed"]
     assert set(out) == set(bench.FIELDS) | {"label"}
+
+
+def test_hosted_document_starts_with_no_tab_so_one_is_added(step, monkeypatch):
+    f = Fake(hosted=True)
+    fake_memory(monkeypatch)
+    try:
+        out = bench.run(f.url, step, person="a@b.test", browser=browser_ok)
+    finally:
+        f.close()
+    assert out["parts"] == 7 and isinstance(out["import_s"], float), out
+    assert ("POST", "/documents/d1/tabs", "a@b.test", 15) in f.seen or any(
+        s[0] == "POST" and s[1] == "/documents/d1/tabs" for s in f.seen)
+    assert any(s[1].startswith("/documents/d1/tabs/T1/import") for s in f.seen)
+
+
+def test_unexpected_reply_shape_reports_the_exception_text(step, monkeypatch):
+    fake_memory(monkeypatch)
+    monkeypatch.setattr(bench.Api, "json", lambda self, m, p, *a, **k: {"id": "d"} if m == "POST" and p == "/documents" else [])
+    out = bench.run("http://127.0.0.1:1", step, browser=browser_ok)
+    assert "AttributeError" in out["import_s"]["failed"]

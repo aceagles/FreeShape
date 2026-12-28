@@ -65,8 +65,9 @@ Routes (an exact table; no part of a request is ever joined to a file path):
     GET  /documents/<id>/tabs                  {"document": {"id", "name"}, "tabs": [...], "read_only", "holder"}
     GET  /documents/<id>/tabs/<tab>/outputs    the tab's outputs in the engine wire format (octet-stream)
     GET  /documents/<id>/tabs/<tab>/mesh.json  display meshes, see `mesh_document`
-    GET  /documents/<id>/tabs/<tab>/display    a Part Studio's display manifest (engine wire format, a StudioDisplay: its
-                                parts name their meshes by key, no BREP, no mesh arrays; gzipped when accepted) with an
+    GET  /documents/<id>/tabs/<tab>/display    a tab's display manifest (engine wire format; a Part Studio's StudioDisplay, an
+                                Assembly's AssemblyDisplay: parts name their meshes by key, no BREP, no mesh arrays;
+                                any other tab: its ordinary outputs, same bytes; gzipped when accepted) with an
                                 ETag (the sha256 of its bytes) and Cache-Control: no-cache; a matching If-None-Match
                                 gets an empty 304. Like outputs, it does not wait for the session lock during a rebuild
     GET  /documents/<id>/meshes/<key>  one FSM1 mesh block (freeshape/display.py) a manifest of the Document names;
@@ -1612,6 +1613,17 @@ class _DisplayCache:
             del self.mem[k]
 
 
+def _display_parts(out):
+    """The DisplayParts a display reply names: a Part Studio's parts and Context bodies, an Assembly's parts map;
+    none for any other kind of tab, whose display is its ordinary outputs (I1.5)."""
+    from .engine.contract import AssemblyDisplay, StudioDisplay
+    if isinstance(out, AssemblyDisplay):
+        return list(out.parts.values())
+    if isinstance(out, StudioDisplay):
+        return list(out.parts) + list(out.context)
+    return []
+
+
 class _Display:
     """One tab's display manifest as last built: its wire bytes, the ETag (sha256 of those bytes) and the mesh keys it
     names. Not changed afterwards."""
@@ -2849,10 +2861,11 @@ class _Server:
         for key, block in blocks.items():
             cache.put(key, block)
         d.display_built += len(blocks)
-        for p in list(out.parts) + list(out.context):
+        shown = _display_parts(out)
+        for p in shown:
             if not p.tris:
                 p.tris = cache.tris_of(p.mesh)
-        made = _Display(bytes(wire.to_wire(out)), {p.mesh for p in list(out.parts) + list(out.context)})
+        made = _Display(bytes(wire.to_wire(out)), {p.mesh for p in shown})
         d.displays[tab] = made
         cache.keep_only(set().union(*(x.keys for x in d.displays.values())))
         return made

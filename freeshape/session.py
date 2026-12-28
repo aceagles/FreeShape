@@ -759,10 +759,10 @@ class DocumentSession:
         return out
 
     def display(self, tab, known):
-        """(contract.StudioDisplay, {mesh key: FSM1 bytes}) of a Part Studio tab (`engine.Engine.display`): the
-        outputs with every part named by mesh key, and a block for each key not in `known`. A query. Raises
-        SessionError for an unknown tab, a tab that failed to open, a tab that is not a Part Studio, or a worker
-        that cannot be restarted."""
+        """(contract.StudioDisplay or AssemblyDisplay, {mesh key: FSM1 bytes}) of a tab (`engine.Engine.display`): the
+        outputs with every part named by mesh key, and a block for each key not in `known`. Any other kind of tab
+        gives its ordinary outputs and no blocks (I1.5). A query. Raises SessionError for an unknown tab, a tab that
+        failed to open, or a worker that cannot be restarted."""
         self._need_open(tab)
         try:
             return self._retry(tab, lambda: self._eng.display(tab, set(known)))

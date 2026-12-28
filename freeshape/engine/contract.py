@@ -500,6 +500,16 @@ class AssemblyOutputs(TabOutputs):
 
 
 @dataclass
+class AssemblyDisplay(AssemblyOutputs):
+    """An Assembly's display manifest (I1.5, `Engine.display`): its AssemblyOutputs with `parts` (still one entry per
+    distinct part, keyed by `DisplayPart.hash`) as [DisplayPart], so no BREP and no mesh arrays; meshes travel as
+    FSM1 blocks by key, shared with the Part Studio's. Instances keep their transforms; `InstanceOut.part` names the
+    DisplayPart's hash. A DisplayPart's `loc` places its mesh in the part's own frame, the instance's `T` then
+    places that. Every other field is as `outputs` gives it."""
+    parts: dict = field(default_factory=dict)          # hash -> DisplayPart
+
+
+@dataclass
 class VariablesOutputs(TabOutputs):
     """A Variable Studio tab. `errors` maps a row index (as a str) to its message."""
     variables: dict = field(default_factory=dict)      # name -> number, every row that evaluated
@@ -718,7 +728,8 @@ class Engine(abc.ABC):
         """(StudioDisplay, {mesh key: FSM1 bytes}) of a Part Studio tab (I1.2): its outputs with every part encoded
         placed (`encode.Encoder.display_part`), plus the encoded mesh of each key not in `known` (a set of mesh
         keys the caller already holds). A mesh whose key is in `known` is not tessellated. A QUERY: the ordinary
-        outputs are unchanged. EngineError for a tab that is not a Part Studio."""
+        outputs are unchanged. An Assembly tab gives an AssemblyDisplay the same way (I1.5); every other kind
+        (Drawing, Variable Studio) gives its ordinary outputs and no blocks, so one route serves every tab."""
         raise EngineError(f"{type(self).__name__} does not build display manifests")
 
     @abc.abstractmethod

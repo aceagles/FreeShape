@@ -28,7 +28,7 @@ from .. import drawing as D
 from .. import features as F
 from ..document import PartStudioDoc
 from ..variable_studio import VariableStudioDoc
-from .contract import (ASSEMBLY_OPS, BadPick, DRAWING_OPS, STUDIO_OPS, VARIABLES_OPS, AssemblyOutputs, ConnectorOut,
+from .contract import (ASSEMBLY_OPS, BadPick, DRAWING_OPS, STUDIO_OPS, VARIABLES_OPS, AssemblyDisplay, AssemblyOutputs, ConnectorOut,
                        DrawingOutputs, Engine, EngineError, InstanceConnectorOut, InstanceOut, MateOut, RelationOut, StudioDisplay,
                        StudioOutputs,
                        VariablesOutputs, plain)
@@ -277,7 +277,9 @@ class _Tab:
         raise EngineError(f"only a Part Studio has a rollback bar (this tab is a {self.kind})")
 
     def display(self, known):
-        raise EngineError(f"only a Part Studio has a display manifest (this tab is a {self.kind})")
+        """A tab with no part geometry (a Drawing, a Variable Studio) answers display with its ordinary outputs and
+        no mesh blocks (I1.5); a Part Studio and an Assembly override this."""
+        return self.outputs(), {}
 
     def hold_blob(self, data):
         raise EngineError(f"only a Part Studio holds images (this tab is a {self.kind})")
@@ -1701,6 +1703,26 @@ class AssemblyTab(_ConsumerTab):
         return out
 
     def outputs(self):
+        return self._outputs_of(None, AssemblyOutputs)
+
+    def display(self, known):
+        """`Engine.display`: (AssemblyDisplay, {mesh key: FSM1 bytes}) of the tab as `outputs` reads it, every distinct
+        part encoded placed as a DisplayPart, with a block only for each mesh key not in `known`. The mesh key
+        carries the encoder's model size as it stands (an Assembly does not set it, as `outputs` does not)."""
+        enc, have, blocks = self.engine.encoder, set(known), {}
+
+        def encode(p):
+            dp, block = enc.display_part(p, hidden=False, known=have)
+            if block is not None:
+                blocks[dp.mesh] = block
+                have.add(dp.mesh)
+            return dp
+
+        return self._outputs_of(encode, AssemblyDisplay), blocks
+
+    def _outputs_of(self, encode, cls):
+        """The `cls` (AssemblyOutputs, or AssemblyDisplay for `display`) of the tab; `encode(part)` makes each
+        distinct part's entry (default: the PartOut of `Encoder.part`)."""
         self.sync()
         doc, enc = self.doc, self.engine.encoder
         parts, instances, mates = {}, [], []
@@ -1709,7 +1731,7 @@ class AssemblyTab(_ConsumerTab):
             p = doc.parts.get(inst["id"])
             key = None
             if p is not None:
-                po = enc.part(p)
+                po = enc.part(p) if encode is None else encode(p)
                 if po.hash not in parts:
                     # the part's Element names, as the Part Studio it links to has them (a STEP part has none)
                     src = inst.get("source") or {}
@@ -1739,10 +1761,10 @@ class AssemblyTab(_ConsumerTab):
                                  ratio=float(r.get("ratio", 1.0)), reverse=bool(r.get("reverse")),
                                  suppressed=bool(r.get("suppressed")), error=doc.errors.get(r["id"]))
                      for r in doc.relations]
-        return AssemblyOutputs(tab=self.tab, kind=self.kind, name=str(doc.name), revision=self.revision,
-                               errors=plain(dict(doc.errors)), consumes=self.consumes, parts=parts,
-                               instances=instances, mates=mates, relations=relations, dof=int(doc.dof),
-                               travel=getattr(self, "_travel", None))
+        return cls(tab=self.tab, kind=self.kind, name=str(doc.name), revision=self.revision,
+                   errors=plain(dict(doc.errors)), consumes=self.consumes, parts=parts,
+                   instances=instances, mates=mates, relations=relations, dof=int(doc.dof),
+                   travel=getattr(self, "_travel", None))
 
     # -- a drag by a Drag handle (I8.2): move_to is absolute against the placements move_begin remembered, so a
     # dropped (stale) move_to loses nothing; move_begin opens the one undo step and move_end closes it.

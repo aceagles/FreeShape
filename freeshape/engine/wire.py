@@ -342,6 +342,18 @@ class _Reader:
         return cls(**{k: self.node(v, depth + 1) for k, v in fields.items()})
 
 
+def readable(data) -> bool:
+    """True when `data` begins as a payload of the wire format this code reads: the magic and a header whose version is
+    `VERSION`. Says nothing of the rest of the bytes. For a stored manifest the code may have outlived (I3.4, I3.5)."""
+    try:
+        if bytes(data[:4]) != MAGIC:
+            return False
+        (hlen,) = struct.unpack_from("<I", data, 4)
+        return json.loads(bytes(data[8:8 + hlen])).get("version") == VERSION
+    except (ValueError, TypeError, AttributeError, struct.error):
+        return False
+
+
 def from_wire(data):
     """The object `to_wire` was given. ValueError, with a specific message, for any malformed payload. Never
     unpickles and never imports a name from the payload."""

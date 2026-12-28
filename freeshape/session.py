@@ -613,6 +613,7 @@ class DocumentSession:
         self._eng = None
         self._pending = {}                      # tab id -> bytes of a tab not opened yet, in open order (I3.2)
         self._ups = {}                          # tab id -> ids of the tabs it consumes (`_order`)
+        self._outside = set()                   # tab ids that consume another Document or a Version (`_order`)
         self._cancel = threading.Event()        # set by cancel_loading(): no further tab loads
         self.load_delay = float(load_delay)     # test hook (serve's FS_TAB_LOAD_DELAY): seconds before each load
         # F42: where the open went, in seconds: {"manifest", "read", "total", "tabs": [{"tab", "kind", "open",
@@ -727,6 +728,7 @@ class DocumentSession:
                 srcs = []
             for s in srcs:
                 if s.get("document") or s.get("version"):
+                    self._outside.add(tid)
                     continue
                 up = s.get("tab") if s.get("tab") in by_id else uids.get(s.get("uid"))
                 if up and up != tid and up not in ups:
@@ -832,6 +834,26 @@ class DocumentSession:
             return self._retry(tab, lambda: self._eng.state(tab)["revision"])
         except EngineError as e:
             raise SessionError(f"tab {tab!r}: {e}") from e
+
+    def saved_basis(self, tab):
+        """What `tab`'s display is a function of when nothing is unsaved (I3.5): a sha256 hex over the saved file of
+        the tab and of every tab it consumes, directly or not. None when that is not known or not true: the tab or
+        one it consumes was added or edited here since the last save, did not open, or the tab reads another Document
+        or a Version (whose content is not in these files). Needs no model: a loading tab has one."""
+        seen, todo = set(), [tab]
+        while todo:
+            tid = todo.pop()
+            if tid in seen:
+                continue
+            seen.add(tid)
+            if (tid in self._failed or tid in self._added or self._edited.get(tid, 0) > 0
+                    or tid in self._outside or tid not in self._base):
+                return None
+            todo.extend(self._ups.get(tid, ()))
+        h = hashlib.sha256()
+        for tid in sorted(seen):
+            h.update(f"{tid}\0{self._base[tid]}\0".encode())
+        return h.hexdigest()
 
     def display(self, tab, known):
         """(contract.StudioDisplay or AssemblyDisplay, {mesh key: FSM1 bytes}) of a tab (`engine.Engine.display`): the

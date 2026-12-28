@@ -1622,6 +1622,10 @@ class _DisplayCache:
         if self.store is None:
             self.mem[key] = bytes(block)
             return
+        self._ignore_folder()
+        self.store.put(block, key=key)
+
+    def _ignore_folder(self):
         if not self.ignored:                 # the folder is made by the first put: git must not see it
             self.ignored = True
             try:
@@ -1629,7 +1633,27 @@ class _DisplayCache:
                     G.ensure_ignore(self.folder)
             except OSError:
                 pass
-        self.store.put(block, key=key)
+
+    def put_manifest(self, key, data):
+        """Folder mode (I3.5): file a tab's manifest under `key` beside the mesh blocks. Only the folder's own store
+        takes one (memory is wiped to the keys the manifests name, and hosted keeps manifests in the database). A
+        failed write is no error: the entry is derived data."""
+        if self.store is None:
+            return
+        try:
+            self._ignore_folder()
+            self.store.put(data, key=key)
+        except (OSError, blobstore.BlobError):
+            pass
+
+    def get_manifest(self, key):
+        """The manifest filed under `key` by `put_manifest`, or None when there is none or it cannot be read."""
+        if self.store is None:
+            return None
+        try:
+            return self.store.get(key, verify=False)
+        except (OSError, blobstore.BlobError):
+            return None
 
     def get(self, key):
         """The block, or None when it is not held."""
@@ -2922,10 +2946,9 @@ class _Server:
         first, so it does not wait for a loading tab when one is stored. Hosted (I3.4): the manifest stored for the
         head Microversion (hosted/display.py), whatever the worker is doing; its mesh keys are told to the worker as
         known (`_seed_known`) and, being in `d.displays`, may be fetched from `/meshes/<key>`. A manifest built in
-        this process, or one stored for an older head, is not answered from here. Folder mode (I3.5) reads its own
-        stored display below."""
+        this process, or one stored for an older head, is not answered from here. Folder mode: `_stored_folder_display`."""
         if self.hosted is None:
-            return None
+            return self._stored_folder_display(d, tab)
         held = d.displays.get(tab)
         head = d.session.store.head
         if head is None or (held is not None and held.head is None):    # built here: the ordinary path
@@ -2943,12 +2966,52 @@ class _Server:
         return made
 
     @staticmethod
+    def _folder_display_key(d, tab):
+        """Folder mode (I3.5): the name of `tab`'s manifest in display-cache/: a hash of the wire format version and of
+        the saved files the display is a function of (`DocumentSession.saved_basis`); None when there is no such
+        thing (an edit not saved, a tab that did not open, a Document without a folder)."""
+        import hashlib
+        from .engine import wire
+        basis = d.session.saved_basis(tab)
+        if basis is None or d.folder is None:
+            return None
+        return hashlib.sha256(f"fs-display\0{wire.VERSION}\0{basis}".encode()).hexdigest()
+
+    def _stored_folder_display(self, d, tab):
+        """Folder mode (I3.5): the manifest filed in display-cache/ under the hash of the tab's saved content, as
+        `_stored_display` answers hosted: with no model and whatever the worker is doing. None, so the worker is asked,
+        when there is no such entry: no file, one that cannot be read, of an older wire format, naming a mesh block the
+        cache lacks, or content that is not what is saved now (an edit made here, a file changed by hand). A stored
+        display that no longer matches is dropped, so it is never the one `_display` falls back on."""
+        from .engine import wire
+        held = d.displays.get(tab)
+        if held is not None and held.head is None:              # built here: the ordinary path
+            return None
+        key = self._folder_display_key(d, tab)
+        if key is None:
+            d.displays.pop(tab, None)
+            return None
+        if held is not None and held.head == key:
+            return held
+        d.displays.pop(tab, None)
+        cache = self._display_cache(d)
+        data = cache.get_manifest(key)
+        if data is None or not wire.readable(data):
+            return None
+        keys = self._manifest_keys(data)
+        if keys is None or not keys <= set(cache.keys()):
+            return None
+        made = _Display(data, keys, None, key)
+        d.displays[tab] = made
+        return made
+
+    @staticmethod
     def _manifest_keys(data):
         """The mesh keys a stored manifest names, or None when it cannot be read."""
         from .engine import wire
         try:
             return frozenset(p.mesh for p in _display_parts(wire.from_wire(data)))
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError):
             return None
 
     def _display_cache(self, d):
@@ -2989,6 +3052,10 @@ class _Server:
         d.displays[tab] = made
         if self.hosted is not None:
             self.hosted.keep_display(d.session.store, tab, made.data)
+        else:                                                    # I3.5: filed under the saved content it was built from
+            key = self._folder_display_key(d, tab)
+            if key is not None:
+                cache.put_manifest(key, made.data)
         cache.keep_only(set().union(*(x.keys for x in d.displays.values())))
         return made
 
@@ -3584,8 +3651,8 @@ class _Server:
                 try:
                     if down:
                         d.revisions[tid] = None
-                    elif self.hosted is not None and tid not in rebuilt:
-                        d.revisions[tid] = d.session.revision(tid)    # I3.4: a tab seen first is not built, so not meshed
+                    elif tid not in rebuilt:
+                        d.revisions[tid] = d.session.revision(tid)    # I3.4, I3.5: a tab seen first is not built, so not meshed
                     else:
                         d.revisions[tid] = d.publish(tid).out.revision
                 except Exception:                                # noqa: BLE001  (a tab that cannot answer has none)

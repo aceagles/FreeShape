@@ -17,8 +17,6 @@ whose wire format version is not the code's is ignored (the caller rebuilds and 
 from __future__ import annotations
 
 import hashlib
-import json
-import struct
 
 
 def keep(connect, blobs, workspace, tab, microversion, manifest: bytes) -> str:
@@ -63,16 +61,10 @@ def unpin(connect, microversion) -> int:
 
 
 def readable(data: bytes) -> bool:
-    """True when `data` is a manifest of the wire format this code reads: the magic and a header whose version is
-    `wire.VERSION`. An older (or newer) one is not: the display is rebuilt instead (I3.4)."""
+    """True when `data` is a manifest of the wire format this code reads (`wire.readable`). An older (or newer) one is
+    not: the display is rebuilt instead (I3.4)."""
     from ..engine import wire
-    try:
-        if bytes(data[:4]) != wire.MAGIC:
-            return False
-        (hlen,) = struct.unpack_from("<I", data, 4)
-        return json.loads(bytes(data[8:8 + hlen])).get("version") == wire.VERSION
-    except (ValueError, TypeError, AttributeError, struct.error):
-        return False
+    return wire.readable(data)
 
 
 def manifest(connect, blobs, workspace, tab, microversion):

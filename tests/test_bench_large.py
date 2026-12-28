@@ -81,7 +81,7 @@ def step(tmp_path):
     return str(p)
 
 
-def browser_ok(base, person, name, parts):
+def browser_ok(base, person, name, parts, *debug):
     return {"first_picture_s": 0.5, "full_s": 1.5, "wire_bytes": 1000, "wire_bytes_reload": 10}
 
 
@@ -114,7 +114,7 @@ def test_every_field_is_numeric_on_a_good_run(fake, step, monkeypatch):
 def test_main_prints_one_json_line(fake, step, monkeypatch, capsys):
     fake_memory(monkeypatch)
     real = bench.run
-    monkeypatch.setattr(bench, "run", lambda *a: real(*a, browser=browser_ok))
+    monkeypatch.setattr(bench, "run", lambda *a, **k: real(*a, browser=browser_ok))
     assert bench.main([fake.url, step, "--label", "x"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 1 and json.loads(lines[0])["label"] == "x"
@@ -227,3 +227,27 @@ def test_unexpected_reply_shape_reports_the_exception_text(step, monkeypatch):
     monkeypatch.setattr(bench.Api, "json", lambda self, m, p, *a, **k: {"id": "d"} if m == "POST" and p == "/documents" else [])
     out = bench.run("http://127.0.0.1:1", step, browser=browser_ok)
     assert "AttributeError" in out["import_s"]["failed"]
+
+
+def test_debug_dir_is_passed_to_the_browser_step(fake, step, monkeypatch):
+    fake_memory(monkeypatch)
+    got = []
+    out = bench.run(fake.url, step, debug_dir="/d", browser=lambda *a: got.append(a) or browser_ok(*a))
+    assert got[0][4] == "/d" and out["full_s"] == 1.5
+
+
+def test_debug_dir_made_even_when_node_is_missing(fake, step, tmp_path, monkeypatch):
+    fake_memory(monkeypatch)
+    monkeypatch.setattr(bench.shutil, "which", lambda name: None)
+    d = tmp_path / "dbg"
+    out = bench.run(fake.url, step, debug_dir=str(d))
+    assert d.is_dir() and "failed" in out["full_s"]
+
+
+def test_main_takes_debug_dir(fake, step, monkeypatch, capsys):
+    fake_memory(monkeypatch)
+    seen = []
+    real = bench.run
+    monkeypatch.setattr(bench, "run", lambda *a, **k: seen.append(k) or real(*a, browser=browser_ok))
+    bench.main([fake.url, step, "--debug-dir", "/x"])
+    assert seen[0]["debug_dir"] == "/x" and len(capsys.readouterr().out.splitlines()) == 1

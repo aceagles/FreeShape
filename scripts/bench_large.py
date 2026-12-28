@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Benchmark loading a large STEP model through a running FreeShape serve (folder or hosted).
 
-    python scripts/bench_large.py <base url> <step file> [--person NAME] [--label TEXT] [--pid N | --container NAME]
+    python scripts/bench_large.py <base url> <step file> [--person NAME] [--label TEXT] [--pid N | --container NAME] [--debug-dir DIR]
 
 It makes a Document, imports the file into its first Part Studio, and prints ONE JSON line:
 
@@ -219,31 +219,80 @@ def memory_reader(api, pid, container):
 # by `node`; it prints one JSON object. It reads window.__fsLoadTimings, which the client keeps (studioOutputs.ts).
 BROWSER_JS = r"""
 const { webkit } = require('@playwright/test')
-const [base, person, name, parts, waitMs] = JSON.parse(process.argv[1])
+const fs = require('fs')
+const [base, person, name, parts, waitMs, debugDir] = JSON.parse(process.argv[1])
 const WIRE = () => performance.getEntriesByType('resource').concat(performance.getEntriesByType('navigation'))
   .reduce((n, e) => n + (e.transferSize || e.encodedBodySize || 0), 0)
+const t00 = Date.now()
+let page = null
+// --debug-dir: browser.log gets console messages, page errors, failed requests and the URL; a PNG is saved at the marks.
+const log = (line) => { if (debugDir) fs.appendFileSync(debugDir + '/browser.log', `[${((Date.now() - t00) / 1000).toFixed(1)}s] ${line}\n`) }
+let shots = 0
+const snap = async (why) => {
+  if (!debugDir || !page) return
+  const file = `${debugDir}/${String(++shots).padStart(2, '0')}-${why}.png`
+  try {
+    await page.screenshot({ path: file, fullPage: true, timeout: 20000 })
+    log(`${why}: screenshot ${file}; url ${page.url()}; timings ${JSON.stringify(await page.evaluate(() => window.__fsLoadTimings).catch(() => null))}`)
+  } catch (e) { log(`${why}: screenshot failed: ${String(e.message).split('\n')[0]}`) }
+}
 ;(async () => {
   const browser = await webkit.launch()
   try {
     const ctx = await browser.newContext({ viewport: { width: 1024, height: 768 }, hasTouch: true,
       extraHTTPHeaders: person ? { 'X-Dev-Person': person } : {} })
-    const page = await ctx.newPage()
-    const drawn = () => page.waitForFunction((n) => { const t = window.__fsLoadTimings; return !!t && t.parts > 0 && t.parts >= n },
-      parts, { timeout: waitMs })
-    await page.goto(base + '/')
-    const row = page.locator('ul.doc-list button.doc-row', { hasText: name }).first()
-    await row.waitFor({ timeout: 60000 })
+    page = await ctx.newPage()
+    page.on('console', (m) => log(`console.${m.type()}: ${m.text().slice(0, 300)}`))
+    page.on('pageerror', (e) => log(`pageerror: ${String(e).slice(0, 500)}`))
+    page.on('requestfailed', (r) => log(`requestfailed: ${r.method()} ${r.url()} ${r.failure() && r.failure().errorText}`))
+    page.on('response', (r) => { if (r.status() >= 400) log(`response ${r.status()}: ${r.request().method()} ${r.url()}`) })
+    page.on('framenavigated', (f) => { if (f === page.mainFrame()) log(`navigated: ${f.url()}`) })
+    const drawn = (ms) => page.waitForFunction((n) => { const t = window.__fsLoadTimings; return !!t && t.parts > 0 && t.parts >= n },
+      parts, { timeout: ms })
+    // The home page has no search and no route per Document; the list is newest first and a long one scrolls. The row is
+    // looked for by exact name, scrolled to, and the page is loaded again a few times in case the list came back stale.
+    const findRow = async () => {
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        await page.goto(base + '/')
+        const row = page.getByRole('list', { name: 'Documents' }).getByRole('button', { name: name }).first()
+        try {
+          await row.waitFor({ state: 'attached', timeout: 30000 })
+          await row.scrollIntoViewIfNeeded({ timeout: 10000 })
+          return row
+        } catch (e) {
+          log(`row not found (attempt ${attempt}): ${String(e.message).split('\n')[0]}`)
+          await snap(`no-row-${attempt}`)
+        }
+      }
+      throw new Error('the Document row was not found on the home page')
+    }
+    const row = await findRow()
     const t0 = await page.evaluate(() => performance.now())
     await row.tap()
-    await drawn()
+    await snap('after-tap')
+    // Wait in slices of 60 s: a snapshot each, and a second tap if the home page is still showing the row (the tap did not open it).
+    const deadline = Date.now() + waitMs
+    for (;;) {
+      try { await drawn(Math.min(60000, Math.max(1000, deadline - Date.now()))); break } catch (e) {
+        if (Date.now() >= deadline) throw e
+        await snap('waiting')
+        const again = await row.isVisible().catch(() => false)
+        const started = await page.evaluate(() => !!window.__fsLoadTimings).catch(() => false)
+        if (again && !started) { log('home page still shows the row: tapping again'); await row.tap({ timeout: 10000 }).catch((e2) => log(`re-tap failed: ${String(e2.message).split('\n')[0]}`)) }
+      }
+    }
     const t = await page.evaluate(() => window.__fsLoadTimings)
     const wire = await page.evaluate(WIRE)
     // The app comes back to the Document it had open, so a reload needs no tap: only the bytes are read from it.
     await page.reload()
-    await drawn()
+    await drawn(waitMs)
     const again = await page.evaluate(WIRE)
     console.log(JSON.stringify({ first_picture_s: (t.firstPart - t0) / 1000, full_s: (t.lastPart - t0) / 1000, wire_bytes: wire,
       wire_bytes_reload: again }))
+  } catch (e) {
+    await snap('failure')
+    log(`failed: ${String(e && e.message || e).split('\n')[0]}`)
+    console.log(JSON.stringify({ failed: String(e && e.message || e).split('\n')[0] }))
   } finally {
     await browser.close()
   }
@@ -251,17 +300,19 @@ const WIRE = () => performance.getEntriesByType('resource').concat(performance.g
 """
 
 
-def measure_browser(base, person, doc_name, parts):
+def measure_browser(base, person, doc_name, parts, debug_dir=None):
     """Time the first picture and the full picture of the Document `doc_name` in headless WebKit, and the bytes on the
     wire for the first load and for a reload. Returns {field: value}; a failure is {"failed": reason} for each field."""
     def fail(why):
         return {k: {"failed": why} for k in BROWSER_FIELDS}
+    if debug_dir:
+        os.makedirs(debug_dir, exist_ok=True)
     node = shutil.which("node")
     modules = os.path.join(ROOT, "web", "node_modules")
     if not node or not os.path.isdir(os.path.join(modules, "@playwright", "test")):
         return fail("Playwright is not available (needs node and web/node_modules/@playwright/test)")
     try:
-        r = subprocess.run([node, "-e", BROWSER_JS, json.dumps([base, person or "", doc_name, parts, BROWSER_WAIT_S * 1000])],
+        r = subprocess.run([node, "-e", BROWSER_JS, json.dumps([base, person or "", doc_name, parts, BROWSER_WAIT_S * 1000, debug_dir or ""])],
                            capture_output=True, text=True, timeout=BROWSER_WAIT_S + 300,
                            env={**os.environ, "NODE_PATH": modules})
     except (OSError, subprocess.SubprocessError) as e:
@@ -283,7 +334,7 @@ def first_studio(tabs):
     return next((t["id"] for t in tabs or [] if isinstance(t, dict) and t.get("kind") == "studio"), None)
 
 
-def run(base, step_file, person=None, label="", pid=None, container=None, browser=measure_browser):
+def run(base, step_file, person=None, label="", pid=None, container=None, browser=measure_browser, debug_dir=None):
     """Do the whole benchmark; returns the dict that is printed."""
     out = {k: None for k in FIELDS}
     out["label"] = label
@@ -349,7 +400,7 @@ def run(base, step_file, person=None, label="", pid=None, container=None, browse
     else:
         out["open_s"] = {"failed": "no imported Document to reopen"}
     if isinstance(out["parts"], int) and not saved:
-        out.update(browser(api.base, person, name, out["parts"]))
+        out.update(browser(api.base, person, name, out["parts"], debug_dir) if debug_dir else browser(api.base, person, name, out["parts"]))
     else:
         out.update({k: {"failed": saved or "no imported Document to load"} for k in BROWSER_FIELDS})
     if memory is not None:
@@ -363,11 +414,13 @@ def main(argv=None):
     ap.add_argument("step", help="the STEP file to import")
     ap.add_argument("--person", help="sent as X-Dev-Person (hosted serve in dev identity)")
     ap.add_argument("--label", default="", help="text copied to the label field")
+    ap.add_argument("--debug-dir", metavar="DIR", help="on the browser step: save screenshots (PNG) and browser.log "
+                    "(console, page errors, failed requests, url) here; the JSON line is unchanged")
     where = ap.add_mutually_exclusive_group()
     where.add_argument("--pid", type=int, help="serve's pid (default: the process listening on the base url's port)")
     where.add_argument("--container", help="read memory from `docker stats` for this container instead of /proc")
     a = ap.parse_args(argv)
-    print(json.dumps(run(a.base, a.step, a.person, a.label, a.pid, a.container)), flush=True)
+    print(json.dumps(run(a.base, a.step, a.person, a.label, a.pid, a.container, debug_dir=a.debug_dir)), flush=True)
     return 0
 
 

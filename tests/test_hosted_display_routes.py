@@ -1,0 +1,84 @@
+"""I1.4: the display manifest and mesh block routes under `serve --hosted`: blocks live in the object store under
+`display/`, both routes need view access, and a mesh key is served only through a Document whose manifest names it.
+Run decision: the card's tests/hosted/test_display_routes.py lives beside the other hosted tests."""
+import http.client
+import json
+
+from freeshape import display as D
+from freeshape.engine import wire
+from tests.fixtures import repeated_parts as RP
+from test_serve_hosted import hosted  # noqa: F401  (a fixture)
+
+BOB = "bob@example.test"
+SHAPES = 12
+
+
+def call(h, method, path, who=None, data=None):
+    c = http.client.HTTPConnection("127.0.0.1", h.port, timeout=300)
+    try:
+        headers = {"X-Client-Id": "client-aaaa1111"}
+        if who:
+            headers["X-Dev-Person"] = who
+        if method == "POST":
+            headers["Content-Type"] = "application/octet-stream" if isinstance(data, bytes) else "application/json"
+            if not isinstance(data, bytes):
+                data = json.dumps(data or {})
+        c.request(method, path, body=data, headers=headers)
+        r = c.getresponse()
+        return r.status, r.read()
+    finally:
+        c.close()
+
+
+def _loaded(hosted, tmp_path):
+    """Start the server; the owner opens the Bracket and imports the 12-shape fixture into T1."""
+    hosted.start()
+    doc = str(hosted.document)
+    assert call(hosted, "POST", f"/documents/{doc}/open")[0] == 200
+    step = RP.build(tmp_path / "repeated.step")
+    with open(step, "rb") as fh:
+        status, raw = call(hosted, "POST", f"/documents/{doc}/tabs/T1/import?name=repeated.step", data=fh.read())
+    assert status == 200, raw[:300]
+    return doc
+
+
+def test_owner_gets_display_and_all_12_meshes_from_the_object_store(hosted, s3_endpoint, tmp_path):
+    doc = _loaded(hosted, tmp_path)
+    status, raw = call(hosted, "GET", f"/documents/{doc}/tabs/T1/display")
+    assert status == 200
+    keys = sorted({p.mesh for p in wire.from_wire(raw).parts})
+    assert len(keys) == SHAPES + 1                     # the 12 shapes and the Bracket's own part, already on T1
+    for key in keys:
+        status, block = call(hosted, "GET", f"/documents/{doc}/meshes/{key}")
+        assert status == 200 and D.decode_mesh(block).tris.shape[0] > 0, key
+    held = {o["Key"] for o in s3_endpoint.client().list_objects_v2(Bucket=s3_endpoint.bucket, Prefix="display/")
+            .get("Contents", [])}
+    assert held == {"display/" + k for k in keys}
+
+
+def test_a_second_person_is_refused_on_both_routes_until_the_document_is_shared(hosted, tmp_path):
+    doc = _loaded(hosted, tmp_path)
+    _, raw = call(hosted, "GET", f"/documents/{doc}/tabs/T1/display")
+    key = wire.from_wire(raw).parts[0].mesh
+    call(hosted, "GET", "/me", BOB)
+    shown = f"/documents/{doc}/tabs/T1/display", f"/documents/{doc}/meshes/{key}"
+    refused = [call(hosted, "GET", p, BOB) for p in shown]
+    assert [r[0] for r in refused] == [404, 404], refused
+    assert refused[0] == call(hosted, "GET", f"/documents/{doc}/tabs/T1/outputs", BOB)    # the refusal outputs gives
+    hosted.grant(BOB, "view")
+    assert [call(hosted, "GET", p, BOB)[0] for p in shown] == [200, 200]
+
+
+def test_a_mesh_key_of_an_unshared_document_is_refused_through_any_document(hosted, tmp_path):
+    doc = _loaded(hosted, tmp_path)
+    _, raw = call(hosted, "GET", f"/documents/{doc}/tabs/T1/display")
+    key = wire.from_wire(raw).parts[0].mesh
+    call(hosted, "GET", "/me", BOB)
+    status, made = call(hosted, "POST", "/documents", BOB, {"name": "Bobs"})
+    assert status == 201, made
+    mine = json.loads(made)["id"]
+    assert call(hosted, "POST", f"/documents/{mine}/open", BOB)[0] == 200
+    # through the owner's Document (no access) and through her own (a Document whose manifests do not name the key)
+    assert call(hosted, "GET", f"/documents/{doc}/meshes/{key}", BOB)[0] == 404
+    assert call(hosted, "GET", f"/documents/{mine}/meshes/{key}", BOB)[0] == 404
+    assert call(hosted, "GET", f"/documents/{doc}/meshes/{key}")[0] == 200

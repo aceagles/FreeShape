@@ -53,10 +53,12 @@ class ObjectBlobStore:
         except BlobError:
             return False
 
-    def put(self, data: bytes) -> str:
-        """Store `data`; returns its sha256 hex. Idempotent: an existing key is not uploaded again."""
+    def put(self, data: bytes, key: str | None = None) -> str:
+        """Store `data`; returns its key. Idempotent: an existing key is not uploaded again. With no `key` it is the
+        sha256 hex of `data`. A caller-chosen `key` (a valid one) names derived data whose key is not its bytes' hash,
+        such as a display mesh block; read it back with `get(key, verify=False)`."""
         view = memoryview(data)
-        key = hashlib.sha256(view).hexdigest()
+        key = hashlib.sha256(view).hexdigest() if key is None else _check_key(key)
         if self._head(key) is not None:
             return key
         from botocore.exceptions import BotoCoreError, ClientError
@@ -69,7 +71,7 @@ class ObjectBlobStore:
             raise BlobError(f"object store error: {e}") from None
         return key
 
-    def get(self, key, max_bytes: int = DEFAULT_MAX_BYTES) -> bytes:
+    def get(self, key, max_bytes: int = DEFAULT_MAX_BYTES, verify: bool = True) -> bytes:
         name = self._name(key)
         head = self._head(key)
         if head is None:
@@ -88,7 +90,7 @@ class ObjectBlobStore:
             raise BlobError(f"cannot read blob: {e}") from None
         if len(data) > max_bytes:
             raise BlobError(f"blob is over the {max_bytes} byte limit")
-        if hashlib.sha256(data).hexdigest() != key:
+        if verify and hashlib.sha256(data).hexdigest() != key:
             raise BlobError("blob content does not match its key")
         return data
 

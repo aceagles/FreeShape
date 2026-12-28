@@ -1350,6 +1350,9 @@ class _HostedBackend:
         self.import_timeout = import_timeout                     # hosted.toml: an import edit's limit (None: default)
         self._connect = functools.partial(db.connect, dsn)
         self._blobs = ObjectBlobStore(blobs.url, blobs.bucket, blobs.access_key, blobs.secret_key)
+        # I1.4: display mesh blocks, keyed by mesh key (not by their bytes' hash), under their own prefix
+        self.display_blobs = ObjectBlobStore(blobs.url, blobs.bucket, blobs.access_key, blobs.secret_key,
+                                             prefix="display/")
         from .hosted.resolver import HostedResolver
         self.resolver = HostedResolver(self._connect, self._blobs)     # I6.2: cross-Document links, read as the service
         from .hosted.people import PeopleCache
@@ -1543,21 +1546,32 @@ def _block_tris(block):
 
 class _DisplayCache:
     """The FSM1 mesh blocks of one Document, by mesh key: files in `<folder>/display-cache/` (a blobstore.BlobStore
-    filed by key; git ignores the folder), or in memory for a Document with no folder (or one opened read-only, which
-    is not written to). Derived data: anything here can be made again by the worker."""
+    filed by key; git ignores the folder), objects under `display/` in the object store (`objects`, an
+    hosted.blobs.ObjectBlobStore, I1.4), or in memory for a Document with no folder (or one opened read-only, which
+    is not written to). Derived data: anything here can be made again by the worker. Whether a key may be served is
+    not decided here: the route serves only keys a manifest of the requested Document names."""
 
-    def __init__(self, folder):
+    def __init__(self, folder, objects=None):
         self.folder = folder
-        self.store = None if folder is None else blobstore.BlobStore(os.path.join(folder, "display-cache"))
+        self.objects = objects
+        self.held = set()                    # objects mode: the keys this process has put, told to the worker
+        self.store = None if folder is None or objects is not None else \
+            blobstore.BlobStore(os.path.join(folder, "display-cache"))
         self.mem = {}
         self.tris = {}                       # mesh key -> triangle count, read from a block's header once
         self.ignored = False
 
     def keys(self):
+        if self.objects is not None:
+            return set(self.held)
         return set(self.mem) if self.store is None else set(self.store.keys())
 
     def put(self, key, block):
         self.tris[key] = _block_tris(block)
+        if self.objects is not None:
+            self.objects.put(block, key=key)
+            self.held.add(key)
+            return
         if self.store is None:
             self.mem[key] = bytes(block)
             return
@@ -1572,6 +1586,11 @@ class _DisplayCache:
 
     def get(self, key):
         """The block, or None when it is not held."""
+        if self.objects is not None:
+            try:
+                return self.objects.get(key, verify=False)
+            except blobstore.BlobError:
+                return None
         if self.store is None:
             return self.mem.get(key)
         try:
@@ -1586,7 +1605,9 @@ class _DisplayCache:
         return self.tris[key]
 
     def keep_only(self, keys):
-        """Memory only: drop the blocks no manifest names any more."""
+        """Memory and object mode: forget the blocks no manifest names any more (an object stays in the store: another
+        Document's manifest may name it)."""
+        self.held &= set(keys)
         for k in [k for k in self.mem if k not in keys]:
             del self.mem[k]
 
@@ -2820,7 +2841,8 @@ class _Server:
         the triangle count of its block (the worker leaves 0 for a mesh it was told the caller holds) and publish the
         manifest."""
         if d.display_cache is None:
-            d.display_cache = _DisplayCache(None if d.is_read_only() else d.folder)
+            d.display_cache = _DisplayCache(None if d.is_read_only() else d.folder,
+                                            None if self.hosted is None else self.hosted.display_blobs)
         cache = d.display_cache
         from .engine import wire
         out, blocks = d.session.display(tab, cache.keys())

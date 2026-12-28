@@ -2329,14 +2329,16 @@ class _Server:
         self._disarm_idle(d)
         if d.single or self._watched(d) or self.docs.get(d.key) is not d:
             return
-        d.idle = asyncio.get_running_loop().call_later(self.clients.ttl, lambda: self._spawn(self._idle_fire(d)))
+        d.idle = asyncio.get_running_loop().call_later(self.clients.ttl, self._idle_fire, d)
 
-    async def _idle_fire(self, d):
+    def _idle_fire(self, d):
+        """The idle timer ran out. Done in the timer's callback, not in a task it spawns, so the end of a load
+        (`_load_tabs`, which re-arms a pending timer) cannot fall between the timer and this check."""
         d.idle = None
         if d.loading:                        # I3.2: still opening its tabs; the client may not have connected yet
             self._arm_idle(d)
             return
-        await self._idle_close(d)
+        self._spawn(self._idle_close(d))
 
     async def _idle_close(self, d):
         """Autosave `d`, close its session and release its lock, when no client is connected to it; True when closed."""
@@ -3736,6 +3738,10 @@ class _Server:
         finally:
             d.loading = False
             d.loader = None
+            # The client expiry counts from when the Document is ready, not from the last re-arm during the load
+            # (`_idle_fire`), which may be about to run out: a client gets the whole expiry to connect after a load.
+            if self.docs.get(d.key) is d and d.idle is not None:
+                self._arm_idle(d)
 
     def _stop_loading(self, d):
         """Stop `d`'s background load for a close: a load waiting to start refuses, and the task is cancelled (a tab
@@ -5212,21 +5218,27 @@ class _Server:
     async def _subscribe(self, ws, client, doc_id):
         """Subscribe `ws` to open Document `doc_id` and send its hello, or send an error when it is not open. Under
         --hosted the person needs view (I2.3); without it they get the error of a Document that is not open."""
-        d = self.docs.get(doc_id) if isinstance(doc_id, str) and _DOC_ID.fullmatch(split_key(doc_id)[0]) else None
         named = {"document": split_key(doc_id)[0], **({"workspace": split_key(doc_id)[1]} if self.hosted is not None
                                                       else {})} if isinstance(doc_id, str) else {"document": None}
         if self.hosted is not None and isinstance(doc_id, str) \
                 and await self._refused(split_key(doc_id)[0], "view") is not None:
             await self._push(ws, {"type": "error", **named, "message": "the Document is not open"})
             return
+        # The Document is looked up, and the socket subscribed, under the open lock and after the access check's await:
+        # an idle close (which holds the lock and closes only an unwatched Document) either ends before this, and the
+        # client hears `closed`, or sees this socket and leaves the Document open. Never a hello for a closed session.
+        async with self._open_lock:
+            d = self.docs.get(doc_id) if isinstance(doc_id, str) and _DOC_ID.fullmatch(split_key(doc_id)[0]) else None
+            if d is not None:
+                self._subs[ws].add(d.key)
+                self._disarm_idle(d)
+            reason = self.closed_reasons.get(doc_id) if d is None and isinstance(doc_id, str) else None
         if d is None:
-            if isinstance(doc_id, str) and doc_id in self.closed_reasons:       # a client that comes back after the idle close
-                await self._push(ws, {"type": "closed", **named, "reason": self.closed_reasons[doc_id]})
+            if reason is not None:                               # a client that comes back after the idle close
+                await self._push(ws, {"type": "closed", **named, "reason": reason})
                 return
             await self._push(ws, {"type": "error", **named, "message": "the Document is not open"})
             return
-        self._subs[ws].add(d.key)
-        self._disarm_idle(d)
         hello = await self._hello(client, d)
         await self._push(ws, hello)
         # I3.2: a background load may have pushed `tabs` to this socket while the hello was being made from the list

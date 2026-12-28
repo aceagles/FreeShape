@@ -98,3 +98,57 @@ it('draws an instance only once its part has a mesh, placing the mesh by its loc
   expect(Array.from(out.parts['pa']!.mesh!.positions.slice(0, 3))).toEqual([5, 0, 0])
   expect(Array.from(out.parts['pb']!.mesh!.positions.slice(0, 3))).toEqual([0, 0, 0])
 })
+
+it('keeps an instance drawn with its old part until the new part mesh arrives, then draws the new one', async () => {
+  const one = (part: string, revision: number): AssemblyDisplay => {
+    const d = display(1, revision)
+    return { ...d, instances: [{ ...d.instances[0]!, id: 'I1', part }] } as AssemblyDisplay
+  }
+  const fetchDisplay = vi.fn(async (...args: [string, string, string | null]) => (void args, { display: one('pa', 1), etag: '"v1"' }))
+  let release: (() => void) | null = null
+  const held = new Promise<void>((r) => (release = r))
+  const { store, sock } = makeStore()
+  store.watch('d')
+  sock.say({ type: 'hello', client: 'abcdefgh', document: { id: 'd', name: 'A' }, tabs: [{ id: 'T2', kind: 'assembly', name: 'A', state: 'ok', error: null, dirty: false, revision: 1 }], read_only: false, holder: null })
+  let state: AssemblyState | null = null
+  function Probe() {
+    state = useAssembly({
+      store,
+      tab: 'T2',
+      tabKind: 'assembly',
+      readOnly: false,
+      documentName: 'D',
+      onError: () => {},
+      load: {
+        fetchDisplay,
+        meshes: {
+          // part B's mesh request stays open until released
+          fetchBytes: async (_doc, key) => {
+            if (key === 'k-pb') await held
+            return new ArrayBuffer(0)
+          },
+        },
+      },
+    })
+    return <PartsLoading feed={state.meshes} />
+  }
+  render(<Probe />)
+  const width = () => {
+    const out = state?.outputs
+    if (!out) return null
+    const scene = buildAssemblyScene(out)
+    if (!scene.stats.drawnIds.includes('I1')) return null
+    const part = out.parts[out.instances.find((i) => i.id === 'I1')!.part!]!
+    return part.mesh!.positions[3]
+  }
+  await waitFor(() => expect(width()).toBe(1))
+  // manifest 2 moves I1 to part B, whose mesh is still on its way
+  fetchDisplay.mockImplementation(async () => ({ display: one('pb', 2), etag: '"v2"' }))
+  sock.say({ type: 'changed', revisions: { T2: 2 } })
+  await waitFor(() => expect(state!.outputs!.revision).toBe(2))
+  await new Promise((r) => setTimeout(r, 120))
+  expect(state!.outputs!.parts['pb']!.mesh).toBeNull()
+  expect(width()).toBe(1)
+  release!()
+  await waitFor(() => expect(width()).toBe(2))
+})

@@ -16,15 +16,31 @@ const MESH_BATCH_MS = 50
  * each part carries the mesh of its key placed by its `loc` (the part's own frame; the instance's `T` is applied by the
  * scene, so a point is placed by loc, then T), or null while the mesh has not arrived, and an instance whose part has no mesh
  * yet draws nothing. `placed` keeps the placed mesh of a key between calls, so a mesh arriving does not place the others again.
+ *
+ * `previous` is the outputs built last for this tab: an instance whose part has no mesh yet keeps drawing the part it
+ * had there (the same id, a part that had a mesh) until its new mesh arrives, as the Part Studio view does (card I2.5).
  */
 export function assemblyWithMeshes(
   display: AssemblyDisplay,
   get: (key: string) => PartMesh | undefined,
   placed: Map<string, { source: PartMesh; mesh: PartMesh }> = new Map(),
+  previous: AssemblyOutputs | null = null,
 ): AssemblyOutputs {
   const parts: Record<string, Part> = {}
   for (const [hash, d] of Object.entries(display.parts)) parts[hash] = partWithMesh(d, get, placed)
-  return { ...display, parts }
+  if (previous === null) return { ...display, parts }
+  const before = new Map(previous.instances.map((i) => [i.id, i]))
+  let changed = false
+  const instances = display.instances.map((inst) => {
+    if (inst.part === null || parts[inst.part]?.mesh) return inst
+    const was = before.get(inst.id)
+    const old = was?.part == null ? undefined : previous.parts[was.part]
+    if (was?.part == null || !old?.mesh) return inst
+    parts[was.part] ??= old
+    changed = true
+    return { ...inst, part: was.part }
+  })
+  return { ...display, parts, instances: changed ? instances : display.instances }
 }
 
 function partWithMesh(d: DisplayPart, get: (key: string) => PartMesh | undefined, placed: Map<string, { source: PartMesh; mesh: PartMesh }>): Part {
@@ -40,6 +56,14 @@ function partWithMesh(d: DisplayPart, get: (key: string) => PartMesh | undefined
     mesh = hit.mesh
   }
   return { id: d.id, name: d.name, color: d.color, hidden: d.hidden, hash: d.hash, names: d.names, mesh, faceColors: d.faceColors }
+}
+
+/** Build the outputs with the ones built last for the same `key` (tab and Document), and keep the new ones in `last`. */
+function buildAndRemember(last: { key: string | null; outputs: AssemblyOutputs | null }, key: string, build: (previous: AssemblyOutputs | null) => AssemblyOutputs): AssemblyOutputs {
+  const built = build(last.key === key ? last.outputs : null)
+  last.key = key
+  last.outputs = built
+  return built
 }
 
 export interface AssemblyEdits {
@@ -352,10 +376,14 @@ export function useAssembly({ store, tab, tabKind, readOnly, documentName, onErr
     }
   }, [meshes])
   const [placed] = useState(() => new Map<string, { source: PartMesh; mesh: PartMesh }>())
+  /** The outputs built last, for the tab and Document they were built for: what an instance keeps drawing while its new mesh loads. */
+  const [last] = useState<{ key: string | null; outputs: AssemblyOutputs | null }>(() => ({ key: null, outputs: null }))
   const outputs = useMemo(() => {
     void arrived
-    return loaded !== null && loaded.tab === mine ? assemblyWithMeshes(loaded, (k) => meshes.get(k), placed) : null
-  }, [loaded, mine, meshes, placed, arrived])
+    if (loaded === null || loaded.tab !== mine) return null
+    const key = `${documentId}|${mine}`
+    return buildAndRemember(last, key, (previous) => assemblyWithMeshes(loaded, (k) => meshes.get(k), placed, previous))
+  }, [loaded, mine, documentId, meshes, placed, arrived, last])
   const loadError = mine !== null && failure !== null ? explainLoadError(failure.error) : null
   const retry = useCallback(() => {
     if (mine && documentId) loader.reset(documentId, mine)

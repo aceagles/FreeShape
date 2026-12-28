@@ -73,7 +73,7 @@ export function partsCountText(p: Pick<PartsProgress, 'loaded' | 'total'>): stri
  * the hook publishes. The viewport reads meshes from it (`get`) and is told when one arrives (`subscribe`); the count
  * line reads `getProgress` (`subscribeProgress`), so a mesh arriving re-renders the line and the view, not the shell.
  * Each new manifest cancels the requests of the last and asks only for the keys not held; the keys that did fail are
- * asked for again by `retry` (or by the next manifest that names them).
+ * asked for again by `retry`, by the next manifest that names them, or by a 304 to the manifest held (`retryFailed`).
  *
  * The first mesh of a load is told at once, so the first part is drawn as soon as it can be. After it the listeners are
  * told on a timer (0 ms), once for every mesh, failure and progress step that came before it: the meshes that arrive
@@ -136,6 +136,16 @@ export class PartsFeed implements MeshSource {
   /** Ask again for the meshes of the manifest on screen that failed. */
   readonly retry = (): void => {
     if (this.doc !== null && this.store !== null) this.load(this.doc, this.parts)
+  }
+
+  /**
+   * Ask again for the meshes that failed, if any: called when the server answers 304 to the manifest on screen. A page
+   * left open across a server restart has its mesh requests fail (the host down, then the keys unknown until the new
+   * server builds the tab's display); the reconnect's refetch is a 304, which on its own would leave them failed for
+   * good. A key that fails again stays failed until the next manifest or 304.
+   */
+  retryFailed(): void {
+    if ((this.store?.failures.size ?? 0) > 0) this.retry()
   }
 
   /** Cancel the requests in flight. */
@@ -234,8 +244,9 @@ export function useStudioOutputs(store: ConnectionStore, tab: string | null, opt
         (r) => {
           if (mine !== latest.current) return
           setFailure(null)
-          // null is a 304: the manifest on screen is still the tab's
-          if (r === null || r.display.kind !== 'studio') return
+          // null is a 304: the manifest on screen is still the tab's, and its meshes that failed are worth asking for again
+          if (r === null) return meshes.retryFailed()
+          if (r.display.kind !== 'studio') return
           const display = r.display as StudioDisplay
           held.current = { document: documentId, tab: id, etag: r.etag }
           setOutputs(display)

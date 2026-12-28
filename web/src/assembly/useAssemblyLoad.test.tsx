@@ -152,3 +152,45 @@ it('keeps an instance drawn with its old part until the new part mesh arrives, t
   release!()
   await waitFor(() => expect(width()).toBe(2))
 })
+
+it('after a server restart the Assembly asks again for the meshes that failed when the reconnect\'s refetch is a 304', async () => {
+  let served = false
+  const asked: string[] = []
+  // the first answer is the manifest; the reconnect's, sent with its ETag, is a 304 (null)
+  const fetchDisplay = vi.fn(async (_doc: string, _tab: string, etag: string | null) => (etag === '"v1"' ? null : { display: display(30), etag: '"v1"' }))
+  const { store, sock } = makeStore()
+  store.watch('d')
+  sock.say({ type: 'hello', client: 'abcdefgh', document: { id: 'd', name: 'A' }, tabs: [{ id: 'T2', kind: 'assembly', name: 'A', state: 'ok', error: null, dirty: false, revision: 1 }], read_only: false, holder: null })
+  let state: AssemblyState | null = null
+  function Probe() {
+    state = useAssembly({
+      store,
+      tab: 'T2',
+      tabKind: 'assembly',
+      readOnly: false,
+      documentName: 'D',
+      onError: () => {},
+      load: {
+        fetchDisplay,
+        meshes: {
+          backoffMs: [],
+          fetchBytes: async (_doc, key) => {
+            asked.push(key)
+            if (!served) throw Object.assign(new Error('not found'), { status: 404 })
+            return new ArrayBuffer(0)
+          },
+        },
+      },
+    })
+    return <PartsLoading feed={state.meshes} />
+  }
+  render(<Probe />)
+  await waitFor(() => expect(['k-pa', 'k-pb', 'k-pc'].every((k) => state!.meshes.failed(k))).toBe(true))
+  expect(buildAssemblyScene(state!.outputs!).stats.drawn).toBe(0)
+  served = true
+  store.reload()
+  await waitFor(() => expect(fetchDisplay).toHaveBeenCalledTimes(2))
+  expect(fetchDisplay.mock.calls[1]![2]).toBe('"v1"')
+  await waitFor(() => expect(buildAssemblyScene(state!.outputs!).stats.drawn).toBe(30))
+  expect(asked).toHaveLength(6)
+})

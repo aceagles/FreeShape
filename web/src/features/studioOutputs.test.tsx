@@ -269,3 +269,59 @@ it('tells its listeners of the first mesh at once, then once for the meshes that
   expect(told).toEqual(['meshes 1', 'count 1', 'meshes 8', 'count 8'])
   expect(window.__fsLoadTimings!.parts).toBe(8)
 })
+
+it('after a server restart: meshes that failed are asked for again when the reconnect\'s refetch answers 304', async () => {
+  // the page held manifest "v1"; the server went down and came back, and until it has built the tab's display again
+  // every mesh key is unknown to it (404). The reconnect refetches the manifest: the same one, so a 304.
+  let served = false
+  const asked: string[] = []
+  const fetchBytes = vi.fn(async (_doc: string, key: string) => {
+    asked.push(key)
+    if (!served) throw Object.assign(new Error('not found'), { status: 404 })
+    return read(`${key}.fsm1`).buffer.slice(0) as ArrayBuffer
+  })
+  const fake = server({ unchanged: true })
+  const { store } = open()
+  const out: { current: StudioLoad | null } = { current: null }
+  const layer = new PlacedParts()
+  render(<Harness store={store} outRef={out} layer={layer} options={{ meshes: { fetchBytes, backoffMs: [] } }} />)
+  await waitFor(() => expect(KEYS.every((k) => out.current!.meshes.failed(k))).toBe(true))
+  expect(layer.stats.parts).toBe(0)
+  expect(out.current!.meshes.getProgress().failed).toBe(8)
+
+  served = true                                                       // the new server has built the display
+  act(() => store.reload())                                           // what the reconnect does (epoch + 1)
+  await waitFor(() => expect(fake.displays).toHaveLength(2))
+  expect(fake.displays[1]!.etag).toBe('"v1"')
+  await waitFor(() => expect(layer.stats.parts).toBe(8))
+  expect(KEYS.some((k) => out.current!.meshes.failed(k))).toBe(false)
+  expect(asked).toHaveLength(4)                                       // each key twice: the failure and the retry
+})
+
+it('a key the server still does not know after the 304 ends failed, and is not asked for in a loop', async () => {
+  const asked: string[] = []
+  const fetchBytes = vi.fn(async (_doc: string, key: string) => {
+    asked.push(key)
+    throw Object.assign(new Error('not found'), { status: 404 })
+  })
+  const fake = server({ unchanged: true })
+  const { store } = open()
+  const out: { current: StudioLoad | null } = { current: null }
+  const layer = new PlacedParts()
+  render(<Harness store={store} outRef={out} layer={layer} options={{ meshes: { fetchBytes, backoffMs: [] } }} />)
+  await waitFor(() => expect(KEYS.every((k) => out.current!.meshes.failed(k))).toBe(true))
+  act(() => store.reload())
+  await waitFor(() => expect(fake.displays).toHaveLength(2))
+  await waitFor(() => expect(asked).toHaveLength(4))
+  await act(async () => new Promise((r) => setTimeout(r, 50)))
+  expect(asked).toHaveLength(4)
+  expect(KEYS.every((k) => out.current!.meshes.failed(k))).toBe(true)
+  expect(out.current!.meshes.getProgress().failed).toBe(8)
+})
+
+it('PartsFeed.retryFailed asks again only when a key has failed', async () => {
+  const fetchBytes = vi.fn(async () => new ArrayBuffer(0))
+  const feed = new PartsFeed({ fetchBytes, backoffMs: [] })
+  feed.retryFailed()                                                   // nothing loaded: nothing to do
+  expect(fetchBytes).not.toHaveBeenCalled()
+})

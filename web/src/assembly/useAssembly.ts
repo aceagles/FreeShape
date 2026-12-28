@@ -340,6 +340,8 @@ export function useAssembly({ store, tab, tabKind, readOnly, documentName, onErr
         async (doc, id) => {
           const h = held.current
           const r = await fetcher(doc, id, h !== null && h.document === doc && h.tab === id ? h.etag : null)
+          // a 304: the manifest on screen stands; ask again for its meshes that failed (a server restart, say)
+          if (r === null) meshes.retryFailed()
           if (r === null || r.display.kind !== 'assembly') return null
           held.current = { document: doc, tab: id, etag: r.etag }
           return r.display as AssemblyDisplay

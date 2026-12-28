@@ -1,6 +1,6 @@
 import type { PickFilter, PickHit, PickKind } from '../viewport/pick'
 import { DEFAULT_PLANES } from '../viewport/scene'
-import type { ElementKind, Part, StudioOutputs } from '../wire'
+import type { DisplayPart, ElementKind, Part, PartMesh, StudioDisplay, StudioOutputs } from '../wire'
 
 /**
  * The selection of one Part Studio view: a list of items, the mode (single or Multi), and the item under the pen (the
@@ -318,10 +318,10 @@ export class SelectionStore {
    * Carry the selection over new outputs: an item stays when its part and Element name (or plane or axis key) are in
    * them, with its index brought up to date; the others drop out. Call it when a tab's outputs change.
    */
-  reconcile(outputs: StudioOutputs): void {
-    const parts = new Map(outputs.parts.map((p) => [p.id, p]))
+  reconcile(outputs: StudioOutputs | StudioDisplay, meshOf: (part: DisplayPart) => PartMesh | null | undefined = () => undefined): void {
+    const parts = new Map<string, Part | DisplayPart>(outputs.parts.map((p) => [p.id, p]))
     const names = new Map<string, Map<string, number>>()
-    const indexOf = (part: Part, kind: ElementKind, name: string): number | undefined => {
+    const indexOf = (part: Part | DisplayPart, kind: ElementKind, name: string): number | undefined => {
       const k = `${part.id}|${kind}`
       let m = names.get(k)
       if (!m) {
@@ -330,7 +330,12 @@ export class SelectionStore {
       }
       return m.get(name)
     }
-    const count = (part: Part, kind: ElementKind): number => (kind === 'face' ? (part.mesh?.faceRanges.length ?? 0) : kind === 'edge' ? (part.mesh?.edges.length ?? 0) : (part.mesh?.vertices.length ?? 0) / 3)
+    // a manifest's part names its mesh by key (card I2.4): an unnamed element of a part whose mesh has not arrived is kept
+    const count = (part: Part | DisplayPart, kind: ElementKind): number => {
+      const mesh = typeof part.mesh === 'string' ? meshOf(part as DisplayPart) : part.mesh
+      if (mesh === undefined) return Infinity
+      return kind === 'face' ? (mesh?.faceRanges.length ?? 0) : kind === 'edge' ? (mesh?.edges.length ?? 0) : (mesh?.vertices.length ?? 0) / 3
+    }
     const keep: SelectionItem[] = []
     for (const it of this.items) {
       if (it.kind === 'plane') {

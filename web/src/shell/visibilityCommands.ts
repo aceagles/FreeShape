@@ -1,7 +1,7 @@
 import type { SelectionItem, SelectionStore } from '../selection/store'
 import { DEFAULT_PLANES } from '../viewport/scene'
 import type { TabView, ViewState } from '../viewport/visibility'
-import type { AssemblyOutputs, StudioOutputs } from '../wire'
+import type { AssemblyOutputs, StudioModel } from '../wire'
 
 /**
  * The desktop's visibility keys and the View menu's toggles (card I9.8), one function per command: a key and its menu item
@@ -19,7 +19,7 @@ export interface VisibilityContext {
   dialogOpen: boolean
   view: TabView
   selection: SelectionStore
-  studio: StudioOutputs | null
+  studio: StudioModel | null
   assembly: AssemblyOutputs | null
   /** The feature selected in the feature list, or null. */
   selectedFeature: string | null
@@ -175,12 +175,12 @@ export function visibilityCommands(c: VisibilityContext): Record<string, () => b
 }
 
 /** The ids of a Part Studio's own planes (and axes) and whether each shows, by their eyes. */
-function eyed(o: StudioOutputs | null, types: readonly string[]): { id: string; hidden: boolean }[] {
+function eyed(o: StudioModel | null, types: readonly string[]): { id: string; hidden: boolean }[] {
   return o === null ? [] : o.features.filter((f) => types.includes(f.type)).map((f) => ({ id: f.id, hidden: f.hidden }))
 }
 
 /** Whether any plane shows: the default planes, or one a person made whose eye is open. */
-export function anyPlaneShown(view: ViewState, o: StudioOutputs | null): boolean {
+export function anyPlaneShown(view: ViewState, o: StudioModel | null): boolean {
   return view.hiddenPlanes.length < DEFAULT_PLANES.length || eyed(o, ['plane']).some((f) => !f.hidden)
 }
 

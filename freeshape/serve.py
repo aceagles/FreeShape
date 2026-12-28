@@ -1625,14 +1625,17 @@ def _display_parts(out):
 
 
 class _Display:
-    """One tab's display manifest as last built: its wire bytes, the ETag (sha256 of those bytes) and the mesh keys it
-    names. Not changed afterwards."""
+    """One tab's display manifest as last built: its wire bytes, the ETag (sha256 of those bytes), the mesh keys it
+    names and `source`, the tab's _Published when it was built (None for none). Not changed afterwards. An edit
+    publishes new outputs before it tells the clients, so a manifest whose `source` is no longer what is published
+    is older than what they have been told (I2.4)."""
 
-    def __init__(self, data, keys):
+    def __init__(self, data, keys, source=None):
         import hashlib
         self.data = data
         self.etag = '"' + hashlib.sha256(data).hexdigest() + '"'
         self.keys = frozenset(keys)
+        self.source = source
 
 
 class _Open:
@@ -2823,13 +2826,17 @@ class _Server:
     async def _display(self, d, tab, request):
         """GET .../tabs/<tab>/display (I1.3): the tab's manifest. While another call holds the session lock this is the
         manifest last built, at once (as `_read` does for outputs); with the lock free the worker is asked, with the
-        keys of the blocks held, so it tessellates only what is new. A tab with no manifest yet waits for the lock."""
+        keys of the blocks held, so it tessellates only what is new. A tab with no manifest yet waits for the lock, and
+        so does one whose manifest predates the outputs last published: an edit publishes before it says the tab
+        changed, and the client asking now must not be given the manifest from before it (I2.4)."""
+        def current(held):
+            return held is not None and held.source is d.published.get(tab)
         hit = d.displays.get(tab)
-        if hit is None or not d.lock.locked():
+        if not current(hit) or not d.lock.locked():
             def work():
                 if not d.lock.acquire(blocking=False):           # taken since
                     held = d.displays.get(tab)
-                    if held is not None:
+                    if current(held):
                         return held
                     d.lock.acquire()
                 try:
@@ -2865,7 +2872,7 @@ class _Server:
         for p in shown:
             if not p.tris:
                 p.tris = cache.tris_of(p.mesh)
-        made = _Display(bytes(wire.to_wire(out)), {p.mesh for p in shown})
+        made = _Display(bytes(wire.to_wire(out)), {p.mesh for p in shown}, d.published.get(tab))
         d.displays[tab] = made
         cache.keep_only(set().union(*(x.keys for x in d.displays.values())))
         return made

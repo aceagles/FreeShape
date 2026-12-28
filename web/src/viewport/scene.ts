@@ -136,6 +136,12 @@ export interface SceneOptions {
   sketchCentres?: boolean
   /** The pictures of the canvases (card I12.5); null or absent: the canvases' rectangles wait for ever (nothing is drawn). */
   images?: TextureCache | null
+  /**
+   * The parts are drawn elsewhere (card I2.4: the placed-parts layer draws a display manifest's parts as their meshes
+   * arrive) and this is the unpadded box round them, or null for none: the planes, `bounds`, `hasModel` and `fitBounds`
+   * follow it in place of `outputs.parts`, which are then not drawn.
+   */
+  model?: { lo: readonly number[]; hi: readonly number[] } | null
 }
 
 /** How opaque the preview ghost is: the model under it still reads, and so does the shape of the result. */
@@ -580,8 +586,9 @@ export function buildScene(outputs: StudioOutputs, opts: SceneOptions = {}): Bui
   }
 
   stats.hiddenParts = outputs.parts.filter((p) => p.hidden).length
-  const bounds = boundsOf(drawn)
-  const hasModel = drawn.length > 0
+  const external = opts.model !== undefined
+  const bounds = external ? (opts.model ? paddedBounds(opts.model.lo, opts.model.hi) : paddedBounds([NaN], [NaN])) : boundsOf(drawn)
+  const hasModel = external ? opts.model != null : drawn.length > 0
   // an emptied studio (every part gone, or hidden by the eye) keeps the planes' last size: the camera is still
   // zoomed for the model that was there. A studio that opens empty gets the default box and the desktop's size.
   const half = hasModel || opts.keepPlaneHalf == null ? planeHalfFor(bounds) : opts.keepPlaneHalf

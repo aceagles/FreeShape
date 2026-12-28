@@ -1,4 +1,4 @@
-import { BufferAttribute, BufferGeometry, Group, Matrix4, Mesh, Vector3 } from 'three'
+import { BufferAttribute, BufferGeometry, Group, Matrix3, Matrix4, Mesh, Vector3 } from 'three'
 import type { Material, ShaderMaterial } from 'three'
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js'
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js'
@@ -29,6 +29,27 @@ import { setLook, shadedMaterial } from './shading'
  * `placedParts` so a PickIndex built over a scene that holds it finds the parts inside.
  */
 
+/**
+ * Where the meshes of a manifest's parts come from (card I2.4: features/studioOutputs.ts PartsFeed): `get` is the decoded
+ * mesh of a key once it has arrived, `failed` says a key's load gave up, `subscribe` is told each time a mesh arrives or fails.
+ */
+export interface MeshSource {
+  get(key: string): PartMesh | undefined
+  failed(key: string): boolean
+  subscribe(listener: () => void): () => void
+}
+
+/** A mesh with no triangle: what a hidden part is added with (it draws nothing and holds no geometry). */
+const NO_MESH: PartMesh = {
+  positions: new Float32Array(0),
+  normals: new Float32Array(0),
+  indices: new Uint32Array(0),
+  triangleFace: new Int32Array(0),
+  faceRanges: [],
+  edges: [],
+  vertices: new Float32Array(0),
+}
+
 /** One key's shared geometry: the triangles, their BVH, the edges, and the face-colour variants of the triangles. */
 interface KeyGeometry {
   readonly key: string
@@ -53,6 +74,8 @@ interface Entry {
   readonly matrix: Matrix4
   /** The face-colour signature it draws with ('' for none). */
   readonly signature: string
+  /** The alpha of its faces: 1, or less for a Context body or a part drawn see-through (Shift+T). */
+  readonly alpha: number
   readonly object: Mesh | null
   readonly lines: LineSegments2 | null
   readonly shaders: ShaderMaterial[]
@@ -146,14 +169,15 @@ export class PlacedParts {
   /**
    * Draw `part` with `mesh`, the decoded block of its key (`part.mesh`), under its placement. A part already here with
    * the same id is replaced (a new colour, hidden flag or placement). A hidden part is kept but not drawn, and holds no
-   * geometry. The first part of a key builds the key's geometry and BVH; the others share them.
+   * geometry. The first part of a key builds the key's geometry and BVH; the others share them. `alpha` below 1 draws the
+   * faces translucent, as scene.ts draws a Context body or a part made see-through (Shift+T).
    */
-  addPart(part: DisplayPart, mesh: PartMesh): void {
+  addPart(part: DisplayPart, mesh: PartMesh, alpha = 1): void {
     this.removePart(part.id)
     const matrix = placementOf(part)
     const signature = signatureOf(part)
     if (part.hidden) {
-      this.entries.set(part.id, { part, key: null, matrix, signature, object: null, lines: null, shaders: [], materials: [], lo: null, hi: null })
+      this.entries.set(part.id, { part, key: null, matrix, signature, alpha, object: null, lines: null, shaders: [], materials: [], lo: null, hi: null })
       return
     }
     const key = this.acquire(part.mesh, mesh)
@@ -162,12 +186,12 @@ export class PlacedParts {
     let geometry = key.geometry
     let material: ShaderMaterial | ShaderMaterial[]
     if (signature === '') {
-      material = shadedMaterial(rgb(colorOf(part)))
+      material = shadedMaterial(rgb(colorOf(part)), { alpha })
       shaders.push(material)
     } else {
       const { colours, slotOfFace } = slotsOf(part)
       geometry = this.variant(key, signature, slotOfFace)
-      material = colours.map((c) => shadedMaterial(rgb(c)))
+      material = colours.map((c) => shadedMaterial(rgb(c), { alpha }))
       shaders.push(...material)
     }
     materials.push(...shaders)
@@ -215,7 +239,7 @@ export class PlacedParts {
         hi.max(v)
       }
     }
-    this.entries.set(part.id, { part, key, matrix, signature, object, lines, shaders, materials, lo, hi })
+    this.entries.set(part.id, { part, key, matrix, signature, alpha, object, lines, shaders, materials, lo, hi })
     this.sources.set(part.id, { part, geometry, mesh: key.mesh, matrix })
     this.bounds = null
   }
@@ -240,6 +264,71 @@ export class PlacedParts {
   retain(ids: Iterable<string>): void {
     const keep = new Set(ids)
     for (const id of [...this.entries.keys()]) if (!keep.has(id)) this.removePart(id)
+  }
+
+  /**
+   * Bring the layer to a manifest's `parts` (card I2.4): remove the parts it no longer lists; leave alone every part that
+   * is drawn as listed (same hash, mesh key, colours, hidden flag and alpha); add or redraw the others whose mesh `meshes`
+   * holds. A part whose new mesh has not arrived keeps its old drawing until it does. A hidden part needs no mesh.
+   * Returns whether anything was added or removed.
+   */
+  sync(parts: readonly DisplayPart[], meshes: Pick<MeshSource, 'get'>, alphaOf: (part: DisplayPart) => number = () => 1): boolean {
+    let changed = false
+    const keep = new Set(parts.map((p) => p.id))
+    for (const id of [...this.entries.keys()]) {
+      if (keep.has(id)) continue
+      this.removePart(id)
+      changed = true
+    }
+    for (const part of parts) {
+      const e = this.entries.get(part.id)
+      const alpha = alphaOf(part)
+      if (e && drawnAs(e, part, alpha)) {
+        // the same drawing; a rename or new Element names only change what the part is called
+        if (e.part !== part) this.relabel(e, part)
+        continue
+      }
+      const mesh = part.hidden ? NO_MESH : meshes.get(part.mesh)
+      if (mesh === undefined) continue
+      this.addPart(part, mesh, alpha)
+      changed = true
+    }
+    return changed
+  }
+
+  /** Every non-hidden part of `parts` is drawn as listed, or its mesh `failed`: nothing more will arrive for them. */
+  complete(parts: readonly DisplayPart[], failed: (key: string) => boolean = () => false): boolean {
+    return parts.every((p) => {
+      const e = this.entries.get(p.id)
+      if (p.hidden) return e !== undefined && e.part.hidden
+      return (e !== undefined && !e.part.hidden && e.part.hash === p.hash && e.part.mesh === p.mesh) || failed(p.mesh)
+    })
+  }
+
+  /** The size of a drawn part where it sits (x, y, z extents of its placed box), or null when it is not drawn. */
+  extentOf(id: string): [number, number, number] | null {
+    const e = this.entries.get(id)
+    if (!e || !e.lo || !e.hi || !(e.lo.x <= e.hi.x)) return null
+    return [e.hi.x - e.lo.x, e.hi.y - e.lo.y, e.hi.z - e.lo.z]
+  }
+
+  /** The decoded mesh a part is drawn with, and its placement; null when it is not drawn. */
+  drawnMesh(id: string): { mesh: PartMesh; matrix: Matrix4 } | null {
+    const e = this.entries.get(id)
+    return e && e.object && e.key ? { mesh: e.key.mesh, matrix: e.matrix } : null
+  }
+
+  /** The box round the drawn parts where they sit, unpadded; null when none is drawn. */
+  get rawBounds(): { lo: [number, number, number]; hi: [number, number, number] } | null {
+    const b = this.box()
+    return b.count > 0 ? { lo: [b.lo.x, b.lo.y, b.lo.z], hi: [b.hi.x, b.hi.y, b.hi.z] } : null
+  }
+
+  private relabel(e: Entry, part: DisplayPart): void {
+    this.entries.set(part.id, { ...e, part })
+    const src = this.sources.get(part.id)
+    if (src) this.sources.set(part.id, { ...src, part })
+    if (e.object) e.object.name = `part:${part.id}`
   }
 
   has(id: string): boolean {
@@ -428,6 +517,44 @@ export class PlacedParts {
     return v.geometry
   }
 }
+
+/** Whether entry `e` already draws `part` with `alpha`: nothing that changes the picture differs. */
+function drawnAs(e: Entry, part: DisplayPart, alpha: number): boolean {
+  const a = e.part
+  if (a.hidden !== part.hidden) return false
+  if (part.hidden) return true
+  return a.hash === part.hash && a.mesh === part.mesh && e.alpha === alpha && e.signature === signatureOf(part) && a.color.length === part.color.length && a.color.every((v, i) => v === part.color[i])
+}
+
+/**
+ * `mesh` with its points placed by `matrix` (positions, normals, edges and vertices), for code that reads a part's
+ * mesh where it sits (box select, N's flat-face test); the mesh itself when the matrix is the identity.
+ */
+export function placeMesh(mesh: PartMesh, matrix: Matrix4): PartMesh {
+  if (matrix.equals(IDENTITY)) return mesh
+  const v = new Vector3()
+  const points = (src: Float32Array): Float32Array => {
+    const out = new Float32Array(src.length)
+    for (let i = 0; i + 2 < src.length; i += 3) {
+      v.set(src[i] as number, src[i + 1] as number, src[i + 2] as number).applyMatrix4(matrix)
+      out[i] = v.x
+      out[i + 1] = v.y
+      out[i + 2] = v.z
+    }
+    return out
+  }
+  const nm = new Matrix3().getNormalMatrix(matrix)
+  const normals = new Float32Array(mesh.normals.length)
+  for (let i = 0; i + 2 < normals.length; i += 3) {
+    v.set(mesh.normals[i] as number, mesh.normals[i + 1] as number, mesh.normals[i + 2] as number).applyMatrix3(nm).normalize()
+    normals[i] = v.x
+    normals[i + 1] = v.y
+    normals[i + 2] = v.z
+  }
+  return { ...mesh, positions: points(mesh.positions), normals, edges: mesh.edges.map(points), vertices: points(mesh.vertices) }
+}
+
+const IDENTITY = new Matrix4()
 
 /**
  * Dispose a geometry that shares its buffers with a key's geometry. The renderer drops the GPU buffers of a disposed

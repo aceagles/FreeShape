@@ -1,4 +1,4 @@
-import { MathUtils, Quaternion, Scene, Vector3, WebGLRenderer } from 'three'
+import { Group, MathUtils, Quaternion, Scene, Vector3, WebGLRenderer } from 'three'
 import type { Object3D } from 'three'
 import { ManipulatorLayer } from '../dialog/manipulator'
 import { PointerModule } from '../input/pointer'
@@ -9,7 +9,10 @@ import { MouseOverlay } from '../selection/mouseOverlay'
 import type { SelectionItem, SelectionStore } from '../selection/store'
 import type { OtherLook } from './looks'
 import { BOX_KINDS, studioBoxHits } from './boxSelect'
-import type { StudioOutputs } from '../wire'
+import type { DisplayPart, PartMesh, StudioDisplay, StudioOutputs } from '../wire'
+import { sceneColor, sceneDraw } from '../theme/tokens'
+import { placeMesh, PlacedParts } from './placedParts'
+import type { MeshSource } from './placedParts'
 import { SketchMode } from '../sketch/mode'
 import type { SketchReport } from '../sketch/mode'
 import type { SketchStore } from '../sketch/store'
@@ -17,12 +20,12 @@ import { viewportBackground } from './colors'
 import { ViewCamera } from './camera'
 import { MeasureLine } from './measureLine'
 import type { MeasureEnds } from './measureLine'
-import type { CameraState, StandardView } from './camera'
+import type { Bounds, CameraState, StandardView } from './camera'
 import { STANDARD_VIEWS } from './camera'
 import { PickIndex, rayPoint, viewRay } from './pick'
 import type { PickFilter, PickHit, PickKind, PickPointer } from './pick'
 import { tintFeature } from './previewTint'
-import { buildScene, DEFAULT_PLANES, EMPTY_STATS } from './scene'
+import { buildScene, DEFAULT_PLANES, EMPTY_STATS, paddedBounds } from './scene'
 import { DEFAULT_VIEW, shapeStudio } from './visibility'
 import type { ViewState } from './visibility'
 import type { BuiltScene, SceneStats } from './scene'
@@ -226,7 +229,6 @@ export class ViewportController implements NavHost {
   private readonly scene = new Scene()
   private built: BuiltScene | null = null
   private picker: PickIndex | null = null
-  private revision: number | null = null
   private frames = 0
   private pending = 0
   /** A fit has been made since the view was last cleared. */
@@ -247,8 +249,35 @@ export class ViewportController implements NavHost {
   /** The view as it was when the sketch opened: put back when it closes (the sketch squares and fits the view to itself). */
   private beforeSketch: CameraState | null = null
   private sketchStore: SketchStore | null = null
-  /** The outputs drawn now (what N reads a face's or plane's normal from). */
-  private outputs: StudioOutputs | null = null
+  /** The outputs drawn now (what N reads a face's or plane's normal from): full outputs, or a display manifest. */
+  private outputs: StudioOutputs | StudioDisplay | null = null
+  /**
+   * Card I2.4: a display manifest's parts are drawn here as their meshes arrive, by mesh key and placement, and stay
+   * across manifests while their hash does not change; the built scene draws the rest (planes, sketches, canvases).
+   * Full outputs (a dialog's base and its previews) are drawn by the built scene as before, and these are then empty.
+   */
+  private readonly placed = new PlacedParts()
+  /** The Context bodies of a manifest, drawn translucent and never highlighted (as scene.ts draws them). */
+  private readonly contextParts = new PlacedParts()
+  /** Holds the two layers: what picks and pivots read for a manifest's parts. */
+  private readonly partsRoot = new Group()
+  /** Where a manifest's meshes come from (the shell's PartsFeed); null draws none. */
+  private meshes: MeshSource | null = null
+  private dropMeshes: () => void = () => {}
+  /** The manifest drawn now, shaped by the visibility settings; null when full outputs (or nothing) are drawn. */
+  private display: StudioDisplay | null = null
+  /** The built scene's planes took the manifest's box of parts still to come; `fit` is the camera a fit then left, or null. */
+  private provisional: { fit: CameraState | null } | null = null
+  /** Fits made so far (setDisplay tells whether it fitted). */
+  private fits = 0
+  /** The placed parts changed since the picker was built: it is built again at the next pick. */
+  private pickerStale = false
+  /**
+   * What the test hook reports as drawn: the stats and revision of the last outputs whose parts are all on screen. A
+   * manifest's parts arrive one by one; until the last has, the hook keeps saying what was drawn before, so a spec that
+   * waits for a revision reads that revision's whole model.
+   */
+  private shown: { stats: SceneStats; revision: number | null } = { stats: EMPTY_STATS, revision: null }
   private readonly unsubscribe: () => void
   /** Desktop mode (I9.9): the box and the count badge drawn over the view, and the box's source for the selection. */
   private readonly overlay: MouseOverlay
@@ -266,7 +295,7 @@ export class ViewportController implements NavHost {
   /** Called after each frame is drawn (the ruler's marks and magnifier, I12.6). */
   private readonly frameListeners = new Set<() => void>()
   /** What setOutputs was last given, so a change of `vis` draws it again. */
-  private lastShown: { shown: StudioOutputs; preview: PreviewLook | null } | null = null
+  private lastShown: { shown: StudioOutputs | StudioDisplay; preview: PreviewLook | null } | null = null
   /** The line of the measured distance (card F38), drawn over the model while the readout shows it. */
   private readonly measure = new MeasureLine()
 
@@ -281,6 +310,9 @@ export class ViewportController implements NavHost {
     this.renderer = new WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' })
     this.renderer.setClearColor(viewportBackground(), 1)
     this.scene.add(this.measure.group)
+    this.partsRoot.name = 'parts'
+    this.partsRoot.add(this.placed.root, this.contextParts.root)
+    this.scene.add(this.partsRoot)
     this.pointer = new PointerModule(canvas, this)
     this.manipulators = new ManipulatorLayer(canvas.parentElement ?? document.body, this.view, () => this.requestRender())
     this.overlay = new MouseOverlay(canvas.parentElement ?? document.body)
@@ -347,8 +379,17 @@ export class ViewportController implements NavHost {
    * parts' faces, edges and vertices and the shown sketches' regions, as `filter` allows (else the desktop's defaults).
    */
   boxHits(b: { x0: number; y0: number; x1: number; y1: number }, filter?: SelectionStore['pickFilter']): SelectionItem[] {
-    if (!this.outputs || !this.picker) return []
-    return studioBoxHits(this.outputs, new Set(this.picker.partIds), this.view, b, filter ?? BOX_KINDS)
+    const picker = this.ensurePicker()
+    if (!this.outputs || !picker) return []
+    // a manifest's parts are read where they sit, from the meshes they are drawn with
+    const studio = this.display === null ? (this.outputs as StudioOutputs) : ({ ...this.display, parts: this.display.parts.flatMap((p) => this.placedPart(p).map((m) => ({ ...p, mesh: m.mesh }))) } as unknown as StudioOutputs)
+    return studioBoxHits(studio, new Set(picker.partIds), this.view, b, filter ?? BOX_KINDS)
+  }
+
+  /** A drawn part of the manifest as a part with its mesh placed where it sits; none when it is not drawn. */
+  private placedPart(p: Pick<DisplayPart, 'id'>): (Omit<DisplayPart, 'mesh'> & { mesh: PartMesh })[] {
+    const d = this.placed.drawnMesh(p.id) ?? this.contextParts.drawnMesh(p.id)
+    return d ? [{ id: p.id, mesh: placeMesh(d.mesh, d.matrix) } as Omit<DisplayPart, 'mesh'> & { mesh: PartMesh }] : []
   }
 
   /**
@@ -375,7 +416,7 @@ export class ViewportController implements NavHost {
           pointer: this.pointer,
           overlayParent: this.canvas.parentElement ?? document.body,
           requestRender: () => this.requestRender(),
-          modelBounds: () => (this.built?.hasModel ? this.built.bounds : null),
+          modelBounds: () => this.modelBounds(),
           drawBox: (b) => this.overlay.showBox(b),
           onContext: (x, y) => this.contextHandler?.({ ...this.windowAt(x, y), hit: null, sketch: true }),
         },
@@ -389,6 +430,7 @@ export class ViewportController implements NavHost {
     // the desktop shows no count badge in a sketch
     this.overlay.setEnabled(this.pointer.desktop && this.sketchMode === null)
     if (this.built) this.seeThrough(this.built.root, store !== null)
+    setSeeThrough(this.partsRoot, store !== null)
     this.report()
     this.requestRender()
   }
@@ -405,13 +447,19 @@ export class ViewportController implements NavHost {
   /** Draw the selection and the Aim: once per change, and the view is drawn again once. */
   private drawLook(): void {
     if (this.disposed) return
-    const state = this.selection.getState()
-    this.overlay.setCount(state.items.length)
-    const first = this.built?.setLook(state.items, this.selection.getAimed(), this.others) ?? null
-    this.highlighted = first
+    this.overlay.setCount(this.selection.getState().items.length)
+    this.applyLook()
     this.looks++
     this.report()
     this.requestRender()
+  }
+
+  /** Draw the selection and the Aim on the built scene and the placed parts; not counted as a change of look (see drawLook). */
+  private applyLook(): void {
+    const state = this.selection.getState()
+    const first = this.built?.setLook(state.items, this.selection.getAimed(), this.others) ?? null
+    const placed = this.placed.setLook(state.items, this.selection.getAimed(), this.others)
+    this.highlighted = first ?? placed
   }
 
   /** Match the canvas to its box (CSS pixels). */
@@ -436,13 +484,25 @@ export class ViewportController implements NavHost {
     else if (this.built.hasModel) this.emptyFit = null
   }
 
-  /** Replace the drawn model with this studio. The first model is fitted (see `autoFit`); later ones keep the camera. */
-  setOutputs(given: StudioOutputs, preview: PreviewLook | null = null): void {
+  /**
+   * Replace the drawn model with this studio. The first model is fitted (see `autoFit`); later ones keep the camera.
+   * A display manifest (card I2.4) draws its parts from the mesh source as their meshes arrive (see `setMeshes`); full
+   * outputs (a dialog's base, a preview) are drawn whole by the built scene.
+   */
+  setOutputs(given: StudioOutputs | StudioDisplay, preview: PreviewLook | null = null): void {
     if (this.disposed) return
     this.lastShown = { shown: given, preview }
     this.connectorsDrawn = this.connectorsOn()
     this.centresDrawn = this.centresOn()
-    const shown = shapeStudio(given, this.vis)
+    if (preview === null && isDisplay(given)) {
+      this.setDisplay(shapeStudio(given, this.vis))
+      return
+    }
+    const full = given as StudioOutputs
+    this.display = null
+    this.provisional = null
+    this.syncParts()
+    const shown = shapeStudio(full, this.vis)
     let outputs = shown
     this.previewNumber = preview?.number ?? null
     this.tinted = null
@@ -465,13 +525,162 @@ export class ViewportController implements NavHost {
     this.scene.add(this.built.root)
     if (this.sketchMode) this.seeThrough(this.built.root, true)
     this.picker = new PickIndex(outputs, this.built)
+    this.pickerStale = false
     this.highlighted = this.built.setLook(this.selection.getState().items, this.selection.getAimed(), this.others)
     if (this.built.hasModel) this.planeHalf = this.built.stats.planeHalf
-    this.revision = outputs.revision
     this.outputs = outputs
+    this.shown = { stats: this.built.stats, revision: outputs.revision }
     this.emptyKind = null
     this.autoFit()
     this.requestRender()
+  }
+
+  /** Draw a display manifest (card I2.4): its parts through the placed layers, the rest through a built scene with no part. */
+  private setDisplay(display: StudioDisplay): void {
+    this.previewNumber = null
+    this.tinted = null
+    this.display = display
+    this.outputs = display
+    this.selection.reconcile(display, (p) => this.meshes?.get(p.mesh))
+    this.manipulators.set(display.manipulators)
+    this.syncParts()
+    this.provisional = null
+    this.buildBare(display)
+    this.emptyKind = null
+    this.noteShown()
+    const fits = this.fits
+    this.autoFit()
+    // parts still to come were boxed by the manifest: once the last arrives the planes (and a fit made now) take the meshes
+    this.provisional = this.complete() ? null : { fit: this.fits > fits ? this.view.state() : null }
+    this.requestRender()
+  }
+
+  /** The built scene of a manifest: everything but its parts, with the planes sized for the model box as it is now. */
+  private buildBare(display: StudioDisplay): void {
+    if (this.built) {
+      this.scene.remove(this.built.root)
+      this.built.dispose()
+    }
+    const bare = { ...display, parts: [], context: [] } as unknown as StudioOutputs
+    this.built = buildScene(bare, { keepPlaneHalf: this.planeHalf, hiddenPlanes: this.vis.hiddenPlanes, connectors: this.connectorsDrawn, sketchCentres: this.centresDrawn, images: this.images, model: this.modelBox() })
+    this.scene.add(this.built.root)
+    if (this.sketchMode) this.seeThrough(this.built.root, true)
+    this.picker = null
+    this.pickerStale = true
+    this.applyLook()
+    if (this.built.hasModel) this.planeHalf = this.built.stats.planeHalf
+  }
+
+  /** Every part of the manifest drawn now is drawn as listed, or its mesh failed: nothing more will arrive for it. */
+  private complete(): boolean {
+    const d = this.display
+    if (d === null) return true
+    const failed = (key: string) => this.meshes?.failed(key) ?? false
+    return this.placed.complete(d.parts, failed) && this.contextParts.complete(d.context, failed)
+  }
+
+  /**
+   * Where a manifest's meshes come from (the shell's PartsFeed, card I2.4). Each mesh that arrives adds the parts that
+   * use it; the same source again changes nothing.
+   */
+  setMeshes(source: MeshSource | null): void {
+    if (this.disposed || source === this.meshes) return
+    this.dropMeshes()
+    this.meshes = source
+    this.dropMeshes = source === null ? () => {} : source.subscribe(() => this.meshesArrived())
+    this.meshesArrived()
+  }
+
+  /** A mesh arrived (or failed): draw the parts that were waiting for it. */
+  private meshesArrived(): void {
+    if (this.disposed) return
+    if (this.syncParts()) this.applyLook()
+    if (this.provisional !== null && this.display !== null && this.complete()) {
+      const fit = this.provisional.fit
+      this.provisional = null
+      this.buildBare(this.display)
+      // the first fit took the manifest's boxes: fit the meshes, unless the person has moved the view since
+      if (fit !== null && sameView(fit, this.view.state())) this.fit()
+    }
+    this.noteShown()
+    this.report()
+    this.requestRender()
+  }
+
+  /** Bring the placed layers to the manifest drawn now (empty for full outputs). Returns whether a part was added or removed. */
+  private syncParts(): boolean {
+    const d = this.display
+    const meshes = this.meshes ?? NO_MESHES
+    const transparent = new Set(this.vis.transparent)
+    const a = this.placed.sync(d?.parts ?? [], meshes, (p) => (transparent.has(p.id) ? sceneDraw.contextAlpha : 1))
+    const b = this.contextParts.sync(d?.context ?? [], meshes, () => sceneDraw.contextAlpha)
+    if (!a && !b) return false
+    this.pickerStale = true
+    // parts added while a sketch is open are see-through like the rest
+    if (this.sketchMode) setSeeThrough(this.partsRoot, true)
+    return true
+  }
+
+  /** Every part of the manifest is drawn (or its mesh failed): the hook now reports this manifest. */
+  private noteShown(): void {
+    const d = this.display
+    if (d === null || this.built === null || this.provisional !== null || !this.complete()) return
+    const transparent = new Set(this.vis.transparent)
+    const ids = d.parts.filter((p) => !p.hidden && this.placed.objectOf(p.id) !== null).map((p) => p.id)
+    const stats: SceneStats = { ...this.built.stats, parts: ids.length, visibleParts: ids.length, visiblePartIds: ids, partColors: {}, partSizes: {}, faces: 0, edges: 0, triangles: 0 }
+    stats.hiddenParts = d.parts.filter((p) => p.hidden).length
+    stats.transparentParts = ids.filter((id) => transparent.has(id)).length
+    stats.context = this.contextParts.stats.parts
+    for (const p of d.parts) {
+      const m = this.placed.drawnMesh(p.id)
+      if (!m) continue
+      stats.partColors[p.id] = p.color.length >= 3 ? [p.color[0]!, p.color[1]!, p.color[2]!] : [...sceneColor.part]
+      stats.partSizes[p.id] = this.placed.extentOf(p.id) ?? [0, 0, 0]
+      stats.faces += m.mesh.faceRanges.length
+      stats.edges += m.mesh.edges.length
+      stats.triangles += m.mesh.indices.length / 3
+    }
+    this.shown = { stats, revision: d.revision }
+  }
+
+  /** The picker for what is drawn now: built again when the placed parts changed since the last pick. */
+  private ensurePicker(): PickIndex | null {
+    if (this.built === null || this.outputs === null) return null
+    if (this.picker === null || this.pickerStale) {
+      const built = this.built
+      this.picker = this.display === null ? new PickIndex(this.outputs, built) : new PickIndex(this.display, { root: this.partsRoot, stats: built.stats, triads: built.triads, canvases: built.canvases, sketchCurves: built.sketchCurves })
+      this.pickerStale = false
+    }
+    return this.picker
+  }
+
+  /**
+   * The unpadded box round a manifest's model: the drawn parts' meshes where they sit, and the manifest's box of each
+   * part not drawn yet, so the first fit and the planes take the whole model before its meshes arrive. Null for none.
+   */
+  private modelBox(): { lo: number[]; hi: number[] } | null {
+    const d = this.display
+    if (d === null) return null
+    const lo = [Infinity, Infinity, Infinity]
+    const hi = [-Infinity, -Infinity, -Infinity]
+    const take = (a: readonly number[], b: readonly number[]) => {
+      for (let k = 0; k < 3; k++) {
+        lo[k] = Math.min(lo[k]!, a[k]!)
+        hi[k] = Math.max(hi[k]!, b[k]!)
+      }
+    }
+    const drawn = this.placed.rawBounds
+    if (drawn) take(drawn.lo, drawn.hi)
+    for (const p of d.parts) if (!p.hidden && this.placed.drawnMesh(p.id) === null) take(p.bbox[0], p.bbox[1])
+    return Number.isFinite(lo[0]) ? { lo, hi } : null
+  }
+
+  /** The padded box round what is drawn (see scene.ts paddedBounds), or null when there is no model. */
+  private modelBounds(): Bounds | null {
+    if (this.built === null) return null
+    if (this.display === null) return this.built.hasModel ? this.built.bounds : null
+    const b = this.modelBox()
+    return b === null ? null : paddedBounds(b.lo, b.hi)
   }
 
   /**
@@ -529,10 +738,13 @@ export class ViewportController implements NavHost {
       this.built = null
     }
     this.picker = null
+    this.display = null
+    this.provisional = null
+    this.syncParts()
+    this.shown = { stats: EMPTY_STATS, revision: null }
     this.lastShown = null
     this.highlighted = null
     this.planeHalf = null
-    this.revision = null
     this.outputs = null
     this.fitted = false
     this.emptyFit = null
@@ -546,6 +758,7 @@ export class ViewportController implements NavHost {
   fit(): void {
     if (!this.built) return
     this.view.fit(this.built.fitBounds)
+    this.fits++
     this.fitted = true
     // an empty studio is fitted to the default box, but the first model that is drawn is fitted too (see autoFit)
     this.emptyFit = this.built.hasModel ? null : this.view.state()
@@ -619,7 +832,7 @@ export class ViewportController implements NavHost {
       return s && r ? { normal: v(s.plane.normal), anchor: v(r.c), axes: [v(s.plane.xdir)] } : undefined
     }
     if (item.kind !== 'face') return undefined
-    const mesh = (o.parts.find((p) => p.id === item.part) ?? o.context.find((p) => p.id === item.part))?.mesh
+    const mesh = this.partMesh(item.part)
     const range = mesh?.faceRanges[item.index]
     if (!mesh || !range) return undefined
     const corner = (k: number) => new Vector3(mesh.positions[3 * k], mesh.positions[3 * k + 1], mesh.positions[3 * k + 2])
@@ -639,14 +852,26 @@ export class ViewportController implements NavHost {
     return normal === null ? null : { normal, anchor: sum.divideScalar(n), axes: [] }
   }
 
+  /** A drawn part's mesh where it sits (a studio part or a Context body), or undefined. */
+  private partMesh(id: string | null): PartMesh | undefined {
+    const o = this.outputs
+    if (o === null || id === null) return undefined
+    if (this.display !== null) return this.placedPart({ id })[0]?.mesh
+    const full = o as StudioOutputs
+    return (full.parts.find((p) => p.id === id) ?? full.context.find((p) => p.id === id))?.mesh ?? undefined
+  }
+
   modelCentre(): Vector3 {
-    const b = this.built?.bounds
+    const b = this.modelBounds() ?? this.built?.bounds
     return b ? new Vector3((b.lo[0] + b.hi[0]) / 2, (b.lo[1] + b.hi[1]) / 2, (b.lo[2] + b.hi[2]) / 2) : new Vector3()
   }
 
   /** The model point under a view position (CSS pixels from the top left): the nearest hit of a ray along the view. */
   pickPoint(x: number, y: number): Vector3 | null {
-    return this.built ? rayPoint(this.built.root, viewRay(this.view, x, y)) : null
+    if (!this.built) return null
+    const ray = viewRay(this.view, x, y)
+    const hits = [rayPoint(this.built.root, ray), rayPoint(this.partsRoot, ray)].filter((h): h is Vector3 => h !== null)
+    return hits.sort((a, b) => a.distanceTo(ray.origin) - b.distanceTo(ray.origin))[0] ?? null
   }
 
   /**
@@ -654,7 +879,7 @@ export class ViewportController implements NavHost {
    * kept: the pointer wiring (card I4.2) calls it, and so does the test hook `pickAt`.
    */
   pickAt(x: number, y: number, pointer: PickPointer, filter?: PickFilter): PickHit | null {
-    return this.picker ? this.picker.pick(this.view, x, y, pointer, filter) : null
+    return this.ensurePicker()?.pick(this.view, x, y, pointer, filter) ?? null
   }
 
   private canvasScreens(): CanvasScreen[] {
@@ -713,6 +938,8 @@ export class ViewportController implements NavHost {
     // the eye sits 12 depth radii from the target and the slab starts 2 from the eye: 4 toward it is well inside
     this.built?.update(this.view.width, this.view.height, this.view.scale, { back: this.view.axes().back, reach: this.view.depthRadius * 4 })
     this.measure.update(this.view.width, this.view.height, this.view.scale)
+    this.placed.update(this.view.width, this.view.height)
+    this.contextParts.update(this.view.width, this.view.height)
     this.manipulators.update()
     this.renderer.render(this.scene, this.view.camera)
     this.frames++
@@ -722,8 +949,8 @@ export class ViewportController implements NavHost {
 
   private report(): void {
     window.__freeshapeViewport = {
-      ...(this.built?.stats ?? EMPTY_STATS),
-      revision: this.revision,
+      ...this.shown.stats,
+      revision: this.shown.revision,
       camera: this.view.state(),
       frames: this.frames,
       highlightedPart: this.highlighted,
@@ -746,7 +973,10 @@ export class ViewportController implements NavHost {
       canvasScreens: () => this.canvasScreens(),
       canvasFrames: () => this.canvasFrames(),
       boxHits: (x0, y0, x1, y1) => this.boxHits({ x0, y0, x1, y1 }, this.selection.pickFilter).map(reportItem),
-      modelBounds: () => (this.built?.hasModel ? { lo: [...this.built.bounds.lo], hi: [...this.built.bounds.hi] } : null),
+      modelBounds: () => {
+        const b = this.modelBounds()
+        return b === null ? null : { lo: [...b.lo], hi: [...b.hi] }
+      },
     }
   }
 
@@ -765,9 +995,20 @@ export class ViewportController implements NavHost {
       this.built.dispose()
       this.built = null
     }
+    this.dropMeshes()
+    this.placed.dispose()
+    this.contextParts.dispose()
     this.images?.dispose()
     this.measure.dispose()
     this.renderer.dispose()
     delete window.__freeshapeViewport
   }
+}
+
+/** A mesh source with nothing in it: what the placed layers read before the shell gives one. */
+const NO_MESHES: MeshSource = { get: () => undefined, failed: () => false, subscribe: () => () => {} }
+
+/** Whether `o` is a display manifest (card I2.4): its parts name their meshes by key. Full outputs carry the meshes. */
+export function isDisplay(o: StudioOutputs | StudioDisplay): o is StudioDisplay {
+  return o.parts.every((p) => typeof p.mesh === 'string') && o.context.every((p) => typeof p.mesh === 'string')
 }

@@ -10,7 +10,7 @@ import { anchorOf, Popover, PopoverItem } from '../shell/Popover'
 import type { Anchor } from '../shell/Popover'
 import { TextPrompt } from '../shell/TextPrompt'
 import { size } from '../theme/tokens'
-import type { FeatureEntry, StudioOutputs } from '../wire'
+import type { FeatureEntry, StudioModel } from '../wire'
 import { HolderBadge } from '../claims/ClaimViews'
 import { featureIcon } from './featureIcons'
 import { useRowEye } from './useRowEye'
@@ -19,7 +19,7 @@ import type { Row } from './tree'
 import type { FeatureEdits } from './useFeatureEdits'
 
 interface Props {
-  outputs: StudioOutputs
+  outputs: StudioModel
   selected: string | null
   edits: FeatureEdits
   onEdit?: (feature: FeatureEntry) => void

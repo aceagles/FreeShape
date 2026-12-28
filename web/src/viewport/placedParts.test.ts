@@ -7,7 +7,7 @@ import { decodeDisplay, decodeMesh } from '../wire'
 import type { DisplayPart, Part, PartMesh, StudioDisplay, StudioOutputs } from '../wire'
 import { STANDARD_VIEWS, ViewCamera } from './camera'
 import { PickIndex, rayPoint } from './pick'
-import { placementOf, PlacedParts } from './placedParts'
+import { placeMesh, placementOf, PlacedParts } from './placedParts'
 import { buildScene, EMPTY_STATS } from './scene'
 
 // The golden display of tests/fixtures/repeated_parts.py: 2 shapes x 4 copies, copy c of shape i centred at
@@ -287,5 +287,81 @@ describe('PlacedParts: bounds and fit-to-view use the placed position', () => {
     // the box is 7.77 x 6 in its frame: turned, its x extent is the 6
     expect(b.hi[0] - b.lo[0]).toBeCloseTo(part.bbox[1][1] - part.bbox[0][1], 5)
     expect(b.hi[1] - b.lo[1]).toBeCloseTo(part.bbox[1][0] - part.bbox[0][0], 5)
+  })
+})
+
+describe('PlacedParts.sync: a manifest at a time (card I2.4)', () => {
+  const source = (held: ReadonlySet<string>) => ({ get: (key: string) => (held.has(key) ? meshOf(key) : undefined) })
+
+  it('draws the parts whose mesh is held, then the rest as their meshes arrive, never redrawing one already drawn', () => {
+    const d = studio()
+    const [a, b] = [...new Set(d.parts.map((x) => x.mesh))] as [string, string]
+    const p = new PlacedParts()
+    expect(p.sync(d.parts, source(new Set()))).toBe(false)
+    expect(p.stats.parts).toBe(0)
+    expect(p.complete(d.parts)).toBe(false)
+    expect(p.sync(d.parts, source(new Set([a])))).toBe(true)
+    expect(p.stats.parts).toBe(4)
+    const drawnA = d.parts.filter((x) => x.mesh === a).map((x) => p.objectOf(x.id))
+    expect(p.sync(d.parts, source(new Set([a, b])))).toBe(true)
+    expect(p.stats).toMatchObject({ parts: 8, geometries: 2 })
+    expect(d.parts.filter((x) => x.mesh === a).map((x) => p.objectOf(x.id))).toEqual(drawnA)
+    expect(p.complete(d.parts)).toBe(true)
+    // the same manifest again changes nothing
+    expect(p.sync(d.parts, source(new Set([a, b])))).toBe(false)
+  })
+
+  it('removes the parts a manifest no longer lists; a renamed part keeps its drawing; a new colour or alpha redraws it', () => {
+    const d = studio()
+    const all = source(new Set(d.parts.map((x) => x.mesh)))
+    const p = new PlacedParts()
+    p.sync(d.parts, all)
+    const [first, second] = d.parts as [DisplayPart, DisplayPart]
+    const before = p.objectOf(first.id)
+    expect(p.sync([{ ...first, name: 'Renamed' }, ...d.parts.slice(1)], all)).toBe(false)
+    expect(p.objectOf(first.id)).toBe(before)
+    expect(p.sync([{ ...first, color: [1, 0, 0] }, ...d.parts.slice(1)], all)).toBe(true)
+    expect(p.objectOf(first.id)).not.toBe(before)
+    const seeThrough = p.objectOf(second.id)
+    p.sync(d.parts, all, (x) => (x.id === second.id ? 0.3 : 1))
+    expect(p.objectOf(second.id)).not.toBe(seeThrough)
+    expect((p.objectOf(second.id)!.material as unknown as { uniforms: { alpha: { value: number } } }).uniforms.alpha.value).toBe(0.3)
+    expect(p.sync(d.parts.slice(4), all)).toBe(true)
+    expect(p.stats.parts).toBe(4)
+  })
+
+  it('a part whose new mesh has not arrived keeps its old drawing; a hidden part needs no mesh; a failed key counts as complete', () => {
+    const d = studio()
+    const keys = new Set(d.parts.map((x) => x.mesh))
+    const p = new PlacedParts()
+    p.sync(d.parts, source(keys))
+    const [first] = d.parts as [DisplayPart]
+    const edited = [{ ...first, hash: 'new', mesh: 'not-here' }, ...d.parts.slice(1)]
+    p.sync(edited, source(keys))
+    expect(p.objectOf(first.id)).not.toBeNull()
+    expect(p.complete(edited)).toBe(false)
+    expect(p.complete(edited, (k) => k === 'not-here')).toBe(true)
+    const hidden = [{ ...first, hidden: true, mesh: 'not-here' }, ...d.parts.slice(1)]
+    expect(p.sync(hidden, source(new Set()))).toBe(true)
+    expect(p.stats).toMatchObject({ parts: 7, hidden: 1 })
+    expect(p.complete(hidden)).toBe(true)
+  })
+
+  it('placeMesh puts a mesh\'s points where its placement says', () => {
+    const d = studio()
+    const part = d.parts[COPY3]!
+    const placed = placeMesh(meshOf(part.mesh), placementOf(part))
+    const p = new PlacedParts()
+    p.addPart(part, meshOf(part.mesh))
+    const lo = [Infinity, Infinity, Infinity]
+    const hi = [-Infinity, -Infinity, -Infinity]
+    for (let i = 0; i < placed.positions.length; i += 3) for (let k = 0; k < 3; k++) {
+      lo[k] = Math.min(lo[k]!, placed.positions[i + k]!)
+      hi[k] = Math.max(hi[k]!, placed.positions[i + k]!)
+    }
+    expect(hi.map((v, k) => v - lo[k]!)).toEqual(p.extentOf(part.id)!.map((v) => expect.closeTo(v, 4)))
+    const [cx, cy] = centre(0, COPY3)
+    expect((lo[0]! + hi[0]!) / 2).toBeCloseTo(cx, 3)
+    expect((lo[1]! + hi[1]!) / 2).toBeCloseTo(cy, 3)
   })
 })

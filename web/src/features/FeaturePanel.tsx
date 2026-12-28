@@ -1,7 +1,7 @@
 import type { ComponentProps } from 'react'
 import { Icon, paths } from '../shell/icons'
 import { size } from '../theme/tokens'
-import type { FeatureEntry, StudioOutputs } from '../wire'
+import type { FeatureEntry, StudioModel } from '../wire'
 import { featureIcon } from './featureIcons'
 import { FeatureList, rowTitle } from './FeatureList'
 import { PartsList } from './PartsList'
@@ -15,7 +15,7 @@ interface Props {
   /** The current tab's kind ('studio', 'assembly', ...), or null when there is no tab. */
   tabKind: string | null
   /** The current Part Studio's outputs, or null while they load (or for a tab that is not a Part Studio). */
-  outputs: StudioOutputs | null
+  outputs: StudioModel | null
   /** The load of this Part Studio failed (the shell's banner says why): with no outputs, the body says so, not "Loading". */
   failed?: boolean
   selected: string | null
@@ -54,7 +54,7 @@ function RailButton({ feature, selected, rolledBack, onSelect }: { feature: Feat
 }
 
 /** What the body says when there is no feature list to draw. */
-function emptyText(tabKind: string | null, outputs: StudioOutputs | null, failed: boolean): string | null {
+function emptyText(tabKind: string | null, outputs: StudioModel | null, failed: boolean): string | null {
   if (tabKind === null) return ''
   if (tabKind !== 'studio') return 'This tab has no feature list.'
   if (outputs === null) return failed ? 'The features could not be loaded.' : 'Loading the features'

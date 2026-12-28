@@ -186,3 +186,34 @@ def _ocp():
 # BREP text differs between the two OCP builds, so the golden is one digest per build
 GOLDEN_OUTPUTS = {"7.9.3.1": "31dba96a359cc6b7ad952e832cd7fbe8eb5a4f3a7fd5023d46f23ef67bf4625a",
                   "8.0.1.1": "d87754c9abf8563d6150611f6bfa8dfaa0af95862b84d38c97e43e2db295f627"}
+
+
+def test_while_the_lock_is_held_an_edit_s_new_manifest_is_waited_for_not_the_one_from_before_it(served):
+    # I2.4: an edit publishes its outputs before it tells the clients, and the browser then asks for the manifest. If
+    # another call holds the lock at that moment, the manifest built before the edit must not be served (a 304 to the
+    # client's If-None-Match), or the browser would keep the old one; a manifest that is current is served at once.
+    r, doc, _ = served
+    status, raw, h = _display(r, doc)
+    first = wire.from_wire(raw)
+    d = _open_doc(r, doc)
+    r.ok("POST", f"/documents/{doc}/tabs/T1/edit", {"op": "set_part_override", "part": first.parts[0].id,
+                                                    "hidden": True})
+    got = {}
+    d.lock.acquire()
+    try:
+        t = threading.Thread(target=lambda: got.update(zip(("status", "raw", "h"), _display(r, doc, {"If-None-Match": h["etag"]}))))
+        t.start()
+        t.join(1.0)
+        assert t.is_alive(), "the manifest from before the edit was served while the lock was held"
+    finally:
+        d.lock.release()
+    t.join(120)
+    assert got["status"] == 200 and got["h"]["etag"] != h["etag"]
+    assert wire.from_wire(got["raw"]).parts[0].hidden is True
+    # current now: with the lock held it is answered at once, as before
+    d.lock.acquire()
+    try:
+        status, _, h3 = _display(r, doc, {"If-None-Match": got["h"]["etag"]})
+    finally:
+        d.lock.release()
+    assert status == 304 and h3["etag"] == got["h"]["etag"]

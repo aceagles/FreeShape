@@ -206,6 +206,7 @@ _DOC_PATTERN_PATHS = {
     "_RELATION_PATH": lambda d, t: ([f"{t}/relations/dialog"]
                                     + [f"{t}/relations/dialog/{DIALOG}/{v}" for v in _verbs(SV._RELATION_PATH)]),
     "_THUMB_PATH": lambda d, t: [f"{d}/thumbnail"],
+    "_MESH_PATH": lambda d, t: [f"{d}/meshes/{'a' * 64}"],
 }
 # `_respond` turns another method on these routes into a route of its own: route -> (that route, its method).
 _METHOD_ROUTES = {"tabs": ("tabs.add", "POST"), "export": ("export.save", "POST"), "shares": ("shares.put", "PUT"),

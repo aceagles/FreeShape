@@ -462,6 +462,7 @@ class FolderDocument:
             try:
                 G.init_repo(path)
                 G.ensure_attributes(path, _attribute_lines())
+                G.ensure_ignore(path)
                 doc_lock.ensure_excluded(path)
                 doc.trusted = True
             except G.GitUnavailable as e:
@@ -690,6 +691,7 @@ class FolderDocument:
             folder = DS.git_folder(self.store)
             G.init_repo(folder)
             G.ensure_attributes(folder, _attribute_lines())
+            G.ensure_ignore(folder)
             doc_lock.ensure_excluded(folder)
 
     def create_version(self, name, note=""):

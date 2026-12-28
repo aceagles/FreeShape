@@ -758,6 +758,17 @@ class DocumentSession:
         self._note(tab, out)
         return out
 
+    def display(self, tab, known):
+        """(contract.StudioDisplay, {mesh key: FSM1 bytes}) of a Part Studio tab (`engine.Engine.display`): the
+        outputs with every part named by mesh key, and a block for each key not in `known`. A query. Raises
+        SessionError for an unknown tab, a tab that failed to open, a tab that is not a Part Studio, or a worker
+        that cannot be restarted."""
+        self._need_open(tab)
+        try:
+            return self._retry(tab, lambda: self._eng.display(tab, set(known)))
+        except EngineError as e:
+            raise SessionError(f"tab {tab!r}: {e}") from e
+
     def refs(self, tab, picks, dialog=None):
         """Picks turned into stored references by the tab's Part Studio (`engine.Engine.refs`): one answer per pick,
         in order. A query: it changes nothing (no edit, no revision, no undo step, not dirty). Raises SessionError

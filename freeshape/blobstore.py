@@ -67,17 +67,20 @@ class BlobStore:
         return os.path.join(os.path.abspath(self.root), _check_key(key))
 
     # -- API -------------------------------------------------------------------------------------------
-    def put(self, data: bytes) -> str:
-        """Store `data`; returns its sha256 hex. Idempotent. Creates the folder on first use."""
+    def put(self, data: bytes, key=None) -> str:
+        """Store `data`; returns its sha256 hex. Idempotent. Creates the folder on first use. With `key` (64 hex
+        characters) the bytes are filed under that name instead, whatever their hash: for a store that holds derived
+        data named by what it was made from (the display cache, I1.3), read back with `get(key, verify=False)`."""
         data = bytes(data)
-        key = hashlib.sha256(data).hexdigest()
+        named = key is not None
+        key = _check_key(key) if named else hashlib.sha256(data).hexdigest()
         root = os.path.abspath(self.root)
         if not os.path.lexists(root):
             os.makedirs(root, exist_ok=True)
         root = self._check_root()
         path = os.path.join(root, key)
         try:
-            if self.get(key, max_bytes=len(data)) == data:
+            if self.get(key, max_bytes=len(data), verify=not named) == data:
                 return key
         except BlobError:
             pass  # missing, corrupt or a symlink: replace it below (os.replace swaps the link, not its target)
@@ -88,7 +91,8 @@ class BlobStore:
         os.replace(tmp, path)
         return key
 
-    def get(self, key, max_bytes: int = DEFAULT_MAX_BYTES) -> bytes:
+    def get(self, key, max_bytes: int = DEFAULT_MAX_BYTES, verify: bool = True) -> bytes:
+        """The bytes under `key`. `verify` False skips the hash check, for a store filed with `put(data, key)`."""
         path = os.path.join(self._check_root(), _check_key(key))
         try:
             st = os.lstat(path)
@@ -106,7 +110,7 @@ class BlobStore:
             data = fh.read(max_bytes + 1)  # the file may have grown since lstat
         if len(data) > max_bytes:
             raise BlobError(f"blob is over the {max_bytes} byte limit")
-        if hashlib.sha256(data).hexdigest() != key:
+        if verify and hashlib.sha256(data).hexdigest() != key:
             raise BlobError("blob content does not match its key")
         return data
 

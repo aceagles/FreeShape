@@ -65,6 +65,14 @@ Routes (an exact table; no part of a request is ever joined to a file path):
     GET  /documents/<id>/tabs                  {"document": {"id", "name"}, "tabs": [...], "read_only", "holder"}
     GET  /documents/<id>/tabs/<tab>/outputs    the tab's outputs in the engine wire format (octet-stream)
     GET  /documents/<id>/tabs/<tab>/mesh.json  display meshes, see `mesh_document`
+    GET  /documents/<id>/tabs/<tab>/display    a Part Studio's display manifest (engine wire format, a StudioDisplay: its
+                                parts name their meshes by key, no BREP, no mesh arrays; gzipped when accepted) with an
+                                ETag (the sha256 of its bytes) and Cache-Control: no-cache; a matching If-None-Match
+                                gets an empty 304. Like outputs, it does not wait for the session lock during a rebuild
+    GET  /documents/<id>/meshes/<key>  one FSM1 mesh block (freeshape/display.py) a manifest of the Document names;
+                                Cache-Control: private, max-age=31536000, immutable. 400 for a key that is not 64
+                                lowercase hex characters, 404 for one no manifest built so far names. Blocks are kept
+                                in <Document folder>/display-cache/ (git-ignored), or in memory with no folder
     POST /documents/<id>/tabs/<tab>/edit       body: a contract edit dict; reply {"rebuilt": [ids]}; an Assembly's
                                 move_to also replies "placements": {instance id: 4x4} of the instances it changed
     POST /documents/<id>/tabs/<tab>/refs       body: {"picks": [pick, ...]}; reply {"document", "tab", "revision",
@@ -829,6 +837,7 @@ from . import doc_lock
 from . import doc_thumbs
 from . import export_roots as ER
 from . import file_roots as FR
+from . import gitstore as G
 
 BIND_HOST = "127.0.0.1"
 MAX_BODY = 1024 * 1024
@@ -867,8 +876,9 @@ def split_key(key):
 _TAB_PATH = re.compile(r"^/tabs/([A-Za-z0-9_-]{1,64})/(outputs|mesh\.json|edit)$")
 _DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})"
                        r"(?:/(open|close|take-over|save|tabs|recover|discard-autosave|archive|rename|shares)"
-                       r"|/tabs/([A-Za-z0-9_-]{1,64})(?:/(outputs|mesh\.json|edit|rename|refs|measure|assembly/types"
+                       r"|/tabs/([A-Za-z0-9_-]{1,64})(?:/(outputs|mesh\.json|display|edit|rename|refs|measure|assembly/types"
                        r"|assembly/standard-parts|assembly/standard-plan|sketch/import))?)$")
+_MESH_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/meshes/([^?]{1,200})$")     # I1.3: the key is checked by the route
 _THUMB_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/thumbnail$")
 _DOC_VERBS = {"open": "POST", "close": "POST", "take-over": "POST", "save": "POST", "tabs": "GET", "recover": "POST",
               "discard-autosave": "POST", "archive": "GET", "rename": "POST", "shares": "GET"}
@@ -888,7 +898,7 @@ RELATION_UPDATE_KEYS = ("type", "name", "mate_a", "mate_b", "dof_a", "dof_b", "r
 MATE_LIMIT_KEY = re.compile(r"^limit\.[a-z]+\.(min|max)$")   # an update's limit keys; parse_changes checks the freedom
 MAX_DIALOGS_TOTAL = 256         # and all clients together
 _FIXED = {"/health": ("GET",), "/tabs": ("GET",), "/save": ("POST",)}
-_EDGE_METHODS = {"outputs": "GET", "mesh.json": "GET", "edit": "POST", "rename": "POST", "refs": "POST",
+_EDGE_METHODS = {"outputs": "GET", "mesh.json": "GET", "display": "GET", "edit": "POST", "rename": "POST", "refs": "POST",
                  "measure": "POST",
                  "assembly/types": "GET", "assembly/standard-parts": "GET", "assembly/standard-plan": "POST",
                  "sketch/import": "POST"}
@@ -897,6 +907,7 @@ _EDGE_METHODS = {"outputs": "GET", "mesh.json": "GET", "edit": "POST", "rename":
 # tables and fails when one is missing.
 _DOC_ACTIONS = {
     "open": "view", "close": "view", "tabs": "view", "archive": "view", "outputs": "view", "mesh.json": "view",
+    "display": "view", "meshes": "view",                     # I1.3: the manifest and its mesh blocks (I1.4: hosted store)
     "refs": "view", "measure": "view", "assembly/types": "view", "export": "view", "images.get": "view",
     "drawing.svg": "view", "drawing.dxf": "view", "drawing.pdf": "view",     # I4.10, I4.11: a download, as export is
     "assembly/standard-parts": "view", "assembly/standard-plan": "view",     # I2.6, I2.8: queries, allowed read-only
@@ -1033,6 +1044,17 @@ def open_stages(lock_s, timing):
     return [("lock", lock_s), ("read", timing.get("manifest", 0.0) + timing.get("read", 0.0)), ("worker", wait),
             ("load", max(0.0, sum(t.get("open") or 0.0 for t in tabs) - wait)),
             ("outputs", sum(t.get("outputs") or 0.0 for t in tabs))]
+
+
+def _etag_matches(header, etag):
+    """Whether an If-None-Match value names `etag` (a list, `*` and weak forms count)."""
+    for part in (header or "").split(","):
+        part = part.strip()
+        if part.startswith("W/"):
+            part = part[2:]
+        if part in ("*", etag):
+            return True
+    return False
 
 
 def accepts_gzip(value):
@@ -1500,6 +1522,86 @@ class _Published:
             return self._mesh or None
 
 
+_MESH_KEY = re.compile(r"[0-9a-f]{64}")
+
+
+def _block_tris(block):
+    """The triangle count an FSM1 block (freeshape/display.py) holds, read from its header alone; 0 for anything that
+    is not one."""
+    import struct
+    try:
+        if block[:4] != b"FSM1":
+            return 0
+        (hlen,) = struct.unpack_from("<I", block, 4)
+        for a in json.loads(bytes(block[8:8 + hlen]))["arrays"]:
+            if a["name"] == "tris":
+                return int(a["shape"][0])
+    except (ValueError, KeyError, TypeError, IndexError, struct.error):
+        pass
+    return 0
+
+
+class _DisplayCache:
+    """The FSM1 mesh blocks of one Document, by mesh key: files in `<folder>/display-cache/` (a blobstore.BlobStore
+    filed by key; git ignores the folder), or in memory for a Document with no folder (or one opened read-only, which
+    is not written to). Derived data: anything here can be made again by the worker."""
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.store = None if folder is None else blobstore.BlobStore(os.path.join(folder, "display-cache"))
+        self.mem = {}
+        self.tris = {}                       # mesh key -> triangle count, read from a block's header once
+        self.ignored = False
+
+    def keys(self):
+        return set(self.mem) if self.store is None else set(self.store.keys())
+
+    def put(self, key, block):
+        self.tris[key] = _block_tris(block)
+        if self.store is None:
+            self.mem[key] = bytes(block)
+            return
+        if not self.ignored:                 # the folder is made by the first put: git must not see it
+            self.ignored = True
+            try:
+                if G.is_repo(self.folder):
+                    G.ensure_ignore(self.folder)
+            except OSError:
+                pass
+        self.store.put(block, key=key)
+
+    def get(self, key):
+        """The block, or None when it is not held."""
+        if self.store is None:
+            return self.mem.get(key)
+        try:
+            return self.store.get(key, verify=False)
+        except blobstore.BlobError:
+            return None
+
+    def tris_of(self, key):
+        if key not in self.tris:
+            block = self.get(key)
+            self.tris[key] = 0 if block is None else _block_tris(block)
+        return self.tris[key]
+
+    def keep_only(self, keys):
+        """Memory only: drop the blocks no manifest names any more."""
+        for k in [k for k in self.mem if k not in keys]:
+            del self.mem[k]
+
+
+class _Display:
+    """One tab's display manifest as last built: its wire bytes, the ETag (sha256 of those bytes) and the mesh keys it
+    names. Not changed afterwards."""
+
+    def __init__(self, data, keys):
+        import hashlib
+        self.data = data
+        self.etag = '"' + hashlib.sha256(data).hexdigest() + '"'
+        self.keys = frozenset(keys)
+
+
 class _Open:
     """One open Document: its session, the lock that serialises calls into the session (`lock`, held on the thread
     pool, never on the event loop), the Document-lock file this server holds (`file_lock`, a doc_lock.Lock, or None
@@ -1523,6 +1625,9 @@ class _Open:
         self.tab_ids = frozenset(t["id"] for t in session.tabs())     # changes only through `refresh_tab_ids`
         self.revisions = {}                  # tab id -> last known revision (under `lock`)
         self.published = {}                  # tab id -> _Published; written under `lock`, read without it
+        self.displays = {}                   # tab id -> _Display, the same way (I1.3)
+        self.display_cache = None            # the _DisplayCache, made by the first display
+        self.display_built = 0               # mesh blocks the worker has made for display (tessellations it ran)
         self.at_cache = None                 # hosted: view.AtCache of rollback reads, made at the first (I5.7)
         self.tabs_sig = None                 # last pushed tab states, to push `tabs` on change
         self.refresher = None                # the asyncio task that refreshes the lock file
@@ -1544,6 +1649,7 @@ class _Open:
         ids = frozenset(t["id"] for t in self.session.tabs())
         self.revisions = {k: v for k, v in self.revisions.items() if k in ids}
         self.published = {k: v for k, v in self.published.items() if k in ids}
+        self.displays = {k: v for k, v in self.displays.items() if k in ids}
         self.tab_ids = ids
 
     def publish(self, tab):
@@ -2205,6 +2311,9 @@ class _Server:
             return "documents", None, None, None             # GET lists, POST creates
         if path == "/documents/archive":
             return "archive.upload", None, None, "POST"      # I11.5: the body is the archive's bytes, not JSON
+        m = _MESH_PATH.match(path)
+        if m is not None:
+            return "meshes", m.group(1), None, "GET"         # the key is the path's last part, see `_mesh_block`
         m = _THUMB_PATH.match(path)
         if m is not None:
             return "thumbnail", m.group(1), None, "GET"      # GET reads, POST replaces; the body is a PNG, not JSON
@@ -2573,6 +2682,8 @@ class _Server:
             d = await self._find_open(doc_id)
             if not isinstance(d, _Open):
                 return d                                         # the refusal response
+            if route == "meshes":
+                return await self._mesh_block(d, request)
         if route == "open":
             return await self._open_document(doc_id)
         if route == "close":
@@ -2635,6 +2746,8 @@ class _Server:
                               [("Server-Timing", _server_timing(took.items()))])
             resp[_GZIP_KEY] = None                               # meshes are raw floats: about a quarter the size gzipped
             return resp
+        if route == "display":
+            return await self._display(d, tab, request)
         if route == "mesh.json":
             pub, _ = await self._person_read(d, tab)
             data = await asyncio.get_running_loop().run_in_executor(None, pub.mesh)
@@ -2673,6 +2786,69 @@ class _Server:
             finally:
                 d.lock.release()
         return await self._off_loop(work)
+
+    async def _display(self, d, tab, request):
+        """GET .../tabs/<tab>/display (I1.3): the tab's manifest. While another call holds the session lock this is the
+        manifest last built, at once (as `_read` does for outputs); with the lock free the worker is asked, with the
+        keys of the blocks held, so it tessellates only what is new. A tab with no manifest yet waits for the lock."""
+        hit = d.displays.get(tab)
+        if hit is None or not d.lock.locked():
+            def work():
+                if not d.lock.acquire(blocking=False):           # taken since
+                    held = d.displays.get(tab)
+                    if held is not None:
+                        return held
+                    d.lock.acquire()
+                try:
+                    return self._build_display(d, tab)
+                finally:
+                    d.lock.release()
+            t0 = time.perf_counter()
+            hit = await self._off_loop(work)
+            took = time.perf_counter() - t0
+        else:
+            took = 0.0
+        headers = [("ETag", hit.etag), ("Cache-Control", "no-cache"), ("Server-Timing", _server_timing([("engine", took)]))]
+        if _etag_matches(request.headers.get("If-None-Match"), hit.etag):
+            return self._send(304, b"", "application/octet-stream", headers)
+        resp = self._send(200, hit.data, "application/octet-stream", headers)
+        resp[_GZIP_KEY] = None
+        return resp
+
+    def _build_display(self, d, tab):
+        """Document's session lock held. Ask the worker for `tab`'s manifest, keep the new mesh blocks, give each part
+        the triangle count of its block (the worker leaves 0 for a mesh it was told the caller holds) and publish the
+        manifest."""
+        if d.display_cache is None:
+            d.display_cache = _DisplayCache(None if d.is_read_only() else d.folder)
+        cache = d.display_cache
+        from .engine import wire
+        out, blocks = d.session.display(tab, cache.keys())
+        for key, block in blocks.items():
+            cache.put(key, block)
+        d.display_built += len(blocks)
+        for p in list(out.parts) + list(out.context):
+            if not p.tris:
+                p.tris = cache.tris_of(p.mesh)
+        made = _Display(bytes(wire.to_wire(out)), {p.mesh for p in list(out.parts) + list(out.context)})
+        d.displays[tab] = made
+        cache.keep_only(set().union(*(x.keys for x in d.displays.values())))
+        return made
+
+    async def _mesh_block(self, d, request):
+        """GET /documents/<id>/meshes/<key> (I1.3): one mesh block of a manifest built so far, immutable. Needs no
+        session lock."""
+        key = _MESH_PATH.match(request.raw_path.split("?", 1)[0]).group(2)
+        if _MESH_KEY.fullmatch(key) is None:
+            return self._fail(400, "a mesh key is 64 lowercase hex characters")
+        cache = d.display_cache
+        if cache is None or not any(key in x.keys for x in list(d.displays.values())):
+            return self._fail(404, "not found")
+        block = await asyncio.get_running_loop().run_in_executor(None, cache.get, key)
+        if block is None:
+            return self._fail(404, "not found")
+        return self._send(200, block, "application/octet-stream",
+                          [("Cache-Control", "private, max-age=31536000, immutable")])
 
     async def _person_read(self, d, tab):
         """`_read` as the request's person sees it: at their own rollback bar when they have one (I5.7), with their
@@ -3110,6 +3286,7 @@ class _Server:
                         d.file_lock.release()
                 finally:
                     d.published = {}
+                    d.displays = {}
                     self._close_session(d.session)
                     if d.leased:
                         self._release_lease(d.key)           # last: the Document is free to open elsewhere now

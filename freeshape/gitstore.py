@@ -193,6 +193,23 @@ def ensure_attributes(path, lines):
             fh.write("\n".join(lines) + "\n")
 
 
+def ensure_ignore(path, lines=("display-cache/",)):
+    """Add each of `lines` to `<path>/.gitignore` unless it is already a line there (a missing file is made).
+    The display cache (I1.3) is derived data: it is rebuilt on request, so git must not track it."""
+    full = os.path.join(path, ".gitignore")
+    try:
+        with open(full, encoding="utf-8") as fh:
+            text = fh.read()
+    except FileNotFoundError:
+        text = ""
+    have = set(text.splitlines())
+    add = [ln for ln in lines if ln not in have]
+    if not add:
+        return
+    with open(full, "w", encoding="utf-8") as fh:
+        fh.write(text + ("" if not text or text.endswith("\n") else "\n") + "\n".join(add) + "\n")
+
+
 def head(path):
     r = run(["rev-parse", "--verify", "--quiet", "HEAD"], path, check=False)
     return r.stdout.strip() or None

@@ -7,13 +7,21 @@ It makes a Document, imports the file into its first Part Studio, and prints ONE
 
     import_s            the import request, seconds
     open_s              close the Document, open it again, until the tab's outputs request returns
-    first_picture_s     headless WebKit (Playwright, run through node): from tapping the Document on the home page to the first part drawn
+    first_picture_s     headless WebKit (Playwright, run through node), with the Document already open on the server and
+                        its display built once (POST .../open and GET .../tabs/<tab>/display through the API, as the same
+                        person, after the home page is up): from tapping the Document to the first part drawn
     full_s              the same, to the last part drawn (both read from window.__fsLoadTimings, see
                         web/src/features/studioOutputs.ts, so a loader that draws in steps needs no edit here)
-    wire_bytes          bytes on the wire from the tap on the Document onwards (fresh browser context, nothing cached;
-                        the app's own files, loaded before the tap, are not counted)
-    wire_bytes_reload   the whole load after a reload of the page, with the HTTP cache warm: the app resumes this Document, now
-                        the only one open
+    cold_first_picture_s  the same as first_picture_s, but tapping the Document while it is closed on the server, so the
+                        server's open and first display build are in it (what first_picture_s meant before card I2.8);
+                        measured first, in a profile of its own, then Back closes the Document
+    cold_full_s         the same, to the last part drawn
+    wire_bytes          bytes on the wire from the tap on the Document onwards, in the warm-server load (a new browser
+                        profile, nothing cached; the app's own files, loaded before the tap, are not counted)
+    wire_bytes_reload   the whole load after a reload of that page, with the HTTP cache warm: the app resumes this Document,
+                        now the only one open. Each load runs in a persistent context (webkit.launchPersistentContext on an
+                        empty temporary profile): Playwright's ephemeral WebKit context keeps no HTTP cache, so a reload
+                        there fetches every immutable mesh again
     peak_rss_mb         highest memory seen while the script ran: serve plus its worker processes (/proc, from --pid or
                         the process listening on the base url's port), or `docker stats` with --container
     parts               parts the import made
@@ -37,9 +45,10 @@ import threading
 import time
 import urllib.parse
 
-FIELDS = ("import_s", "open_s", "first_picture_s", "full_s", "wire_bytes", "wire_bytes_reload", "peak_rss_mb", "parts")
-BROWSER_FIELDS = ("first_picture_s", "full_s", "wire_bytes", "wire_bytes_reload")
-BROWSER_WAIT_S = 600
+FIELDS = ("import_s", "open_s", "first_picture_s", "full_s", "cold_first_picture_s", "cold_full_s", "wire_bytes",
+          "wire_bytes_reload", "peak_rss_mb", "parts")
+BROWSER_FIELDS = ("first_picture_s", "full_s", "cold_first_picture_s", "cold_full_s", "wire_bytes", "wire_bytes_reload")
+BROWSER_WAIT_S = 600                 # per load; the browser step makes two loads and a reload
 SAMPLE_EVERY_S = 0.25
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
@@ -222,7 +231,9 @@ def memory_reader(api, pid, container):
 BROWSER_JS = r"""
 const { webkit } = require('@playwright/test')
 const fs = require('fs')
-const [base, person, name, parts, waitMs, debugDir] = JSON.parse(process.argv[1])
+const os = require('os')
+const path = require('path')
+const [base, person, name, parts, waitMs, debugDir, docId, tabId] = JSON.parse(process.argv[1])
 // Bytes of the resource and navigation entries that started at or after `since` ms (performance.now() time).
 const WIRE = (since) => performance.getEntriesByType('resource').concat(performance.getEntriesByType('navigation'))
   .filter((e) => e.startTime >= since).reduce((n, e) => n + (e.transferSize || e.encodedBodySize || 0), 0)
@@ -239,90 +250,124 @@ const snap = async (why) => {
     log(`${why}: screenshot ${file}; url ${page.url()}; timings ${JSON.stringify(await page.evaluate(() => window.__fsLoadTimings).catch(() => null))}`)
   } catch (e) { log(`${why}: screenshot failed: ${String(e.message).split('\n')[0]}`) }
 }
+const BACK = 'button[aria-label="Home"], button[aria-label="Back to Documents"]'
+const profiles = []
+// A persistent context on a new, empty profile folder: nothing cached at the start, and (unlike an ephemeral context,
+// which keeps no HTTP cache in WebKit) a reload is served the immutable meshes from the cache.
+const freshContext = async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-webkit-'))
+  profiles.push(dir)
+  const ctx = await webkit.launchPersistentContext(dir, { viewport: { width: 1024, height: 768 }, hasTouch: true,
+    extraHTTPHeaders: person ? { 'X-Dev-Person': person } : {} })
+  page = ctx.pages()[0] || await ctx.newPage()
+  await page.addInitScript(() => performance.setResourceTimingBufferSize(5000))
+  page.on('console', (m) => log(`console.${m.type()}: ${m.text().slice(0, 300)}`))
+  page.on('pageerror', (e) => log(`pageerror: ${String(e).slice(0, 500)}`))
+  page.on('requestfailed', (r) => log(`requestfailed: ${r.method()} ${r.url()} ${r.failure() && r.failure().errorText}`))
+  page.on('response', (r) => { if (r.status() >= 400) log(`response ${r.status()}: ${r.request().method()} ${r.url()}`) })
+  page.on('framenavigated', (f) => { if (f === page.mainFrame()) log(`navigated: ${f.url()}`) })
+  return ctx
+}
+// `since`: only timings from a part drawn at or after it count, so a Document the app resumed earlier never does.
+const drawn = (ms, since) => page.waitForFunction(([n, s0]) => { const t = window.__fsLoadTimings; return !!t && t.parts >= n && t.firstPart >= s0 },
+  [parts, since], { timeout: ms })
+// The app resumes the Document when exactly one is open on the server (web/src/App.tsx), a trial left open by an
+// earlier run included, so `/` may show that Document, not the list. Either the list or the Back control comes up
+// first: Back leaves the Document (the server closes it) and the list follows. The row is then looked for by exact
+// name in the list (there is no search box and no route per Document) and scrolled to; up to 3 tries.
+const findRow = async () => {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await page.goto(base + '/')
+    const list = page.getByRole('list', { name: 'Documents' })
+    const row = list.getByRole('button', { name: name }).first()
+    try {
+      const first = await Promise.race([
+        row.waitFor({ state: 'attached', timeout: 30000 }).then(() => 'row'),
+        page.locator(BACK).first().waitFor({ state: 'visible', timeout: 30000 }).then(() => 'back'),
+      ])
+      if (first === 'back') {
+        log('the app resumed a Document: going back to the list')
+        await snap('resumed')
+        await page.locator(BACK).first().click({ timeout: 10000 })
+      }
+      await row.waitFor({ state: 'attached', timeout: 30000 })
+      await row.scrollIntoViewIfNeeded({ timeout: 10000 })
+      return row
+    } catch (e) {
+      log(`row not found (attempt ${attempt}): ${String(e.message).split('\n')[0]}`)
+      await snap(`no-row-${attempt}`)
+    }
+  }
+  throw new Error('the Document row was not found on the home page')
+}
+// Tap the row and wait for every part; returns [timings, t0] (t0: performance.now() at the tap).
+const tapAndWait = async (row) => {
+  await page.evaluate(() => { window.__fsLoadTimings = undefined })
+  const t0 = await page.evaluate(() => performance.now())
+  await row.tap()
+  await snap('after-tap')
+  // Wait in slices of 60 s: a snapshot each, and a second tap if the home page is still showing the row (the tap did not open it).
+  const deadline = Date.now() + waitMs
+  for (;;) {
+    try { await drawn(Math.min(60000, Math.max(1000, deadline - Date.now())), t0); break } catch (e) {
+      if (Date.now() >= deadline) throw e
+      await snap('waiting')
+      const again = await row.isVisible().catch(() => false)
+      const started = await page.evaluate(() => !!window.__fsLoadTimings).catch(() => false)
+      if (again && !started) { log('home page still shows the row: tapping again'); await row.tap({ timeout: 10000 }).catch((e2) => log(`re-tap failed: ${String(e2.message).split('\n')[0]}`)) }
+    }
+  }
+  return [await page.evaluate(() => window.__fsLoadTimings), t0]
+}
+// Open the Document and build its first tab's display on the server through the API, as the person the browser is.
+const openOnServer = async () => {
+  const doc = `${base}/documents/${encodeURIComponent(docId)}`
+  const opened = await page.request.post(`${doc}/open`, { data: {}, headers: { Origin: base }, timeout: waitMs })
+  if (!opened.ok()) throw new Error(`opening the Document through the API: ${opened.status()}`)
+  const shown = await page.request.get(`${doc}/tabs/${encodeURIComponent(tabId)}/display`, { headers: { Origin: base }, timeout: waitMs })
+  if (!shown.ok()) throw new Error(`building the display through the API: ${shown.status()}`)
+  log(`opened through the API; display ${(await shown.body()).length} bytes`)
+}
 ;(async () => {
-  const browser = await webkit.launch()
+  let ctx = null
   try {
-    const ctx = await browser.newContext({ viewport: { width: 1024, height: 768 }, hasTouch: true,
-      extraHTTPHeaders: person ? { 'X-Dev-Person': person } : {} })
-    page = await ctx.newPage()
-    await page.addInitScript(() => performance.setResourceTimingBufferSize(5000))
-    page.on('console', (m) => log(`console.${m.type()}: ${m.text().slice(0, 300)}`))
-    page.on('pageerror', (e) => log(`pageerror: ${String(e).slice(0, 500)}`))
-    page.on('requestfailed', (r) => log(`requestfailed: ${r.method()} ${r.url()} ${r.failure() && r.failure().errorText}`))
-    page.on('response', (r) => { if (r.status() >= 400) log(`response ${r.status()}: ${r.request().method()} ${r.url()}`) })
-    page.on('framenavigated', (f) => { if (f === page.mainFrame()) log(`navigated: ${f.url()}`) })
-    // `since`: only timings from a part drawn at or after it count, so a Document the app resumed earlier never does.
-    const drawn = (ms, since) => page.waitForFunction(([n, s0]) => { const t = window.__fsLoadTimings; return !!t && t.parts >= n && t.firstPart >= s0 },
-      [parts, since], { timeout: ms })
-    // The app resumes the Document when exactly one is open on the server (web/src/App.tsx), a trial left open by an
-    // earlier run included, so `/` may show that Document, not the list. Either the list or the Back control comes up
-    // first: Back leaves the Document (the server closes it) and the list follows. The row is then looked for by exact
-    // name in the list (there is no search box and no route per Document) and scrolled to; up to 3 tries.
-    const BACK = 'button[aria-label="Home"], button[aria-label="Back to Documents"]'
-    const findRow = async () => {
-      for (let attempt = 1; attempt <= 3; attempt++) {
-        await page.goto(base + '/')
-        const list = page.getByRole('list', { name: 'Documents' })
-        const row = list.getByRole('button', { name: name }).first()
-        try {
-          const first = await Promise.race([
-            row.waitFor({ state: 'attached', timeout: 30000 }).then(() => 'row'),
-            page.locator(BACK).first().waitFor({ state: 'visible', timeout: 30000 }).then(() => 'back'),
-          ])
-          if (first === 'back') {
-            log('the app resumed a Document: going back to the list')
-            await snap('resumed')
-            await page.locator(BACK).first().click({ timeout: 10000 })
-          }
-          await row.waitFor({ state: 'attached', timeout: 30000 })
-          await row.scrollIntoViewIfNeeded({ timeout: 10000 })
-          return row
-        } catch (e) {
-          log(`row not found (attempt ${attempt}): ${String(e.message).split('\n')[0]}`)
-          await snap(`no-row-${attempt}`)
-        }
-      }
-      throw new Error('the Document row was not found on the home page')
-    }
+    // 1. Cold: tap the Document while it is closed on the server (its open and first display build are timed too).
+    ctx = await freshContext()
+    const [cold, c0] = await tapAndWait(await findRow())
+    // Back leaves the Document, so the server closes it; the next profile then sees the list, not a resumed Document.
+    await page.locator(BACK).first().click({ timeout: 10000 })
+    await page.getByRole('list', { name: 'Documents' }).waitFor({ timeout: 60000 })
+    await ctx.close()
+    // 2. Warm server, empty browser cache: find the row, open the Document through the API, then tap.
+    ctx = await freshContext()
     const row = await findRow()
-    await page.evaluate(() => { window.__fsLoadTimings = undefined })
-    const t0 = await page.evaluate(() => performance.now())
-    await row.tap()
-    await snap('after-tap')
-    // Wait in slices of 60 s: a snapshot each, and a second tap if the home page is still showing the row (the tap did not open it).
-    const deadline = Date.now() + waitMs
-    for (;;) {
-      try { await drawn(Math.min(60000, Math.max(1000, deadline - Date.now())), t0); break } catch (e) {
-        if (Date.now() >= deadline) throw e
-        await snap('waiting')
-        const again = await row.isVisible().catch(() => false)
-        const started = await page.evaluate(() => !!window.__fsLoadTimings).catch(() => false)
-        if (again && !started) { log('home page still shows the row: tapping again'); await row.tap({ timeout: 10000 }).catch((e2) => log(`re-tap failed: ${String(e2.message).split('\n')[0]}`)) }
-      }
-    }
-    const t = await page.evaluate(() => window.__fsLoadTimings)
+    await openOnServer()
+    const [t, t0] = await tapAndWait(row)
     const wire = await page.evaluate(WIRE, t0)
     // This Document is now the one open on the server, so after a reload the app resumes it with no tap: the page's whole
-    // load (app files from the cache, then the Document) is what wire_bytes_reload measures.
+    // load (app files and meshes from the cache, then the Document) is what wire_bytes_reload measures.
     await page.reload()
     await drawn(waitMs, 0)
     const again = await page.evaluate(WIRE, 0)
-    console.log(JSON.stringify({ first_picture_s: (t.firstPart - t0) / 1000, full_s: (t.lastPart - t0) / 1000, wire_bytes: wire,
+    console.log(JSON.stringify({ first_picture_s: (t.firstPart - t0) / 1000, full_s: (t.lastPart - t0) / 1000,
+      cold_first_picture_s: (cold.firstPart - c0) / 1000, cold_full_s: (cold.lastPart - c0) / 1000, wire_bytes: wire,
       wire_bytes_reload: again }))
   } catch (e) {
     await snap('failure')
     log(`failed: ${String(e && e.message || e).split('\n')[0]}`)
     console.log(JSON.stringify({ failed: String(e && e.message || e).split('\n')[0] }))
   } finally {
-    await browser.close()
+    if (ctx) await ctx.close().catch(() => {})
+    for (const d of profiles) fs.rmSync(d, { recursive: true, force: true })
   }
 })().catch((e) => { console.log(JSON.stringify({ failed: String(e && e.message || e).split('\n')[0] })); process.exit(0) })
 """
 
 
-def measure_browser(base, person, doc_name, parts, debug_dir=None):
-    """Time the first picture and the full picture of the Document `doc_name` in headless WebKit, and the bytes on the
-    wire for the first load and for a reload. Returns {field: value}; a failure is {"failed": reason} for each field."""
+def measure_browser(base, person, doc_name, parts, doc_id, tab, debug_dir=None):
+    """Time the first picture and the full picture of the Document `doc_name` (id `doc_id`, Part Studio `tab`) in
+    headless WebKit, cold and with the Document already open on the server, and the bytes on the wire for a load and
+    for a reload. Returns {field: value}; a failure is {"failed": reason} for each field."""
     def fail(why):
         return {k: {"failed": why} for k in BROWSER_FIELDS}
     if debug_dir:
@@ -332,8 +377,8 @@ def measure_browser(base, person, doc_name, parts, debug_dir=None):
     if not node or not os.path.isdir(os.path.join(modules, "@playwright", "test")):
         return fail("Playwright is not available (needs node and web/node_modules/@playwright/test)")
     try:
-        r = subprocess.run([node, "-e", BROWSER_JS, json.dumps([base, person or "", doc_name, parts, BROWSER_WAIT_S * 1000, debug_dir or ""])],
-                           capture_output=True, text=True, timeout=BROWSER_WAIT_S + 300,
+        r = subprocess.run([node, "-e", BROWSER_JS, json.dumps([base, person or "", doc_name, parts, BROWSER_WAIT_S * 1000, debug_dir or "", doc_id, tab])],
+                           capture_output=True, text=True, timeout=3 * BROWSER_WAIT_S + 300,
                            env={**os.environ, "NODE_PATH": modules})
     except (OSError, subprocess.SubprocessError) as e:
         return fail(f"{type(e).__name__}: {e}")
@@ -420,7 +465,8 @@ def run(base, step_file, person=None, label="", pid=None, container=None, browse
     else:
         out["open_s"] = {"failed": "no imported Document to reopen"}
     if isinstance(out["parts"], int) and not saved:
-        out.update(browser(api.base, person, name, out["parts"], debug_dir) if debug_dir else browser(api.base, person, name, out["parts"]))
+        args = (api.base, person, name, out["parts"], doc_id, tab)
+        out.update(browser(*args, debug_dir) if debug_dir else browser(*args))
     else:
         out.update({k: {"failed": saved or "no imported Document to load"} for k in BROWSER_FIELDS})
     if memory is not None:

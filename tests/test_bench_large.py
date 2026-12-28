@@ -81,8 +81,9 @@ def step(tmp_path):
     return str(p)
 
 
-def browser_ok(base, person, name, parts, *debug):
-    return {"first_picture_s": 0.5, "full_s": 1.5, "wire_bytes": 1000, "wire_bytes_reload": 10}
+def browser_ok(base, person, name, parts, doc_id, tab, *debug):
+    return {"first_picture_s": 0.5, "full_s": 1.5, "cold_first_picture_s": 2.5, "cold_full_s": 3.5, "wire_bytes": 1000,
+            "wire_bytes_reload": 10}
 
 
 def fake_memory(monkeypatch, value=123.4):
@@ -233,7 +234,16 @@ def test_debug_dir_is_passed_to_the_browser_step(fake, step, monkeypatch):
     fake_memory(monkeypatch)
     got = []
     out = bench.run(fake.url, step, debug_dir="/d", browser=lambda *a: got.append(a) or browser_ok(*a))
-    assert got[0][4] == "/d" and out["full_s"] == 1.5
+    assert got[0][6] == "/d" and out["full_s"] == 1.5
+
+
+def test_browser_step_gets_the_document_and_its_studio_tab(fake, step, monkeypatch):
+    # it opens the Document and builds the tab's display through the API before the warm tap
+    fake_memory(monkeypatch)
+    got = []
+    out = bench.run(fake.url, step, browser=lambda *a: got.append(a) or browser_ok(*a))
+    assert got[0][2].startswith("bench-") and got[0][4:6] == ("d1", "T1")
+    assert out["cold_full_s"] == 3.5 and out["first_picture_s"] == 0.5
 
 
 def test_debug_dir_made_even_when_node_is_missing(fake, step, tmp_path, monkeypatch):
@@ -257,6 +267,9 @@ def test_browser_program_is_valid_javascript_and_handles_a_resumed_document(tmp_
     import shutil
     import subprocess
     assert 'aria-label="Back to Documents"' in bench.BROWSER_JS and "e.startTime >= since" in bench.BROWSER_JS
+    # a persistent context keeps an HTTP cache in WebKit (an ephemeral one does not), so the reload can be served from it
+    assert "launchPersistentContext" in bench.BROWSER_JS and "browser.newContext" not in bench.BROWSER_JS
+    assert "/display`" in bench.BROWSER_JS and "/open`" in bench.BROWSER_JS
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")

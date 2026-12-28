@@ -1,8 +1,9 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import type { APIRequestContext } from '@playwright/test'
-import { buildRepeatedStep } from './support/docs.ts'
+import { execFileSync } from 'node:child_process'
+import { buildRepeatedStep, pythonCommand } from './support/docs.ts'
 
 /**
  * A new Document whose Part Studio holds the generated repeated-parts fixture (tests/fixtures/repeated_parts.py, I0.1),
@@ -37,4 +38,11 @@ export async function makeRepeatedDocument(request: APIRequestContext, name: str
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+}
+
+/** The fixture's distance between copy 0 and copy 1 of a shape, mm: tests/fixtures/repeated_parts.py spacing(), read through doc_tools.py spacing. */
+export function repeatedSpacing(): number {
+  const repo = resolve(import.meta.dirname, '../..')
+  const out = execFileSync(pythonCommand(), ['scripts/web/doc_tools.py', 'spacing'], { cwd: repo, encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } })
+  return Number(out.trim())
 }

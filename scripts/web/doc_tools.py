@@ -7,6 +7,7 @@ client runs against, using the app's own modules (doc_registry, doc_lock). No Qt
     doc_tools.py remove <root> <data dir> <folder>   delete a Document folder a spec made, and forget it
     doc_tools.py repeated <out.step> [shapes copies seed]   write the generated repeated-parts STEP assembly
                                                  (tests/fixtures/repeated_parts.py) to <out.step>; prints the path
+    doc_tools.py spacing                         print the repeated-parts fixture's distance between copy 0 and copy 1, mm
     doc_tools.py measure                         read a tab's /outputs body on stdin and print each part's volume, face
                                                  count and straight edges (index, centre, length, direction) as JSON
 """
@@ -74,6 +75,9 @@ def main(argv):
             print(__doc__)
             return 2
         print(RP.build(args[0], shapes=shapes, copies=copies, seed=seed))
+    elif cmd == "spacing":
+        from tests.fixtures import repeated_parts as RP
+        print(RP.spacing())
     elif cmd == "measure":
         print(json.dumps(measure(sys.stdin.buffer.read())))
     else:

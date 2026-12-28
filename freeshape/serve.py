@@ -880,6 +880,19 @@ _DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})"
                        r"|/tabs/([A-Za-z0-9_-]{1,64})(?:/(outputs|mesh\.json|display|edit|rename|refs|measure|assembly/types"
                        r"|assembly/standard-parts|assembly/standard-plan|sketch/import))?)$")
 _MESH_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/meshes/([^?]{1,200})$")     # I1.3: the key is checked by the route
+
+# A browser spec's view of the server (I2.8): with FREESHAPE_MESH_LOG=<file> in the environment, each GET of a mesh block
+# appends one line "<status> <body bytes> <path>" to that file. Unset (every real run), nothing is logged.
+_MESH_LOG = os.environ.get("FREESHAPE_MESH_LOG") or None
+
+
+def _log_mesh_request(request, resp):
+    try:
+        size = len(resp.body) if isinstance(resp.body, (bytes, bytearray)) else 0
+        with open(_MESH_LOG, "a", encoding="utf-8") as f:
+            f.write(f"{resp.status} {size} {request.raw_path.split('?', 1)[0]}\n")
+    except OSError:
+        pass
 _THUMB_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/thumbnail$")
 _DOC_VERBS = {"open": "POST", "close": "POST", "take-over": "POST", "save": "POST", "tabs": "GET", "recover": "POST",
               "discard-autosave": "POST", "archive": "GET", "rename": "POST", "shares": "GET"}
@@ -2280,6 +2293,8 @@ class _Server:
     async def _handle(self, request):
         t0 = time.perf_counter()
         resp = await self._handle_timed(request)
+        if _MESH_LOG is not None and _MESH_PATH.match(request.raw_path.split("?", 1)[0]):
+            _log_mesh_request(request, resp)
         if _GZIP_KEY in resp:
             await self._gzip(request, resp)
         if not getattr(resp, "prepared", False):                 # a WebSocket's headers have gone already

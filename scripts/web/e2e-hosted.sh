@@ -136,7 +136,9 @@ fi
 mkdir -p "$WORK/data" || exit 2
 printf '[identity]\nmode = "dev"\n' >"$WORK/hosted.toml"
 echo "== starting freeshape serve --hosted (dev identity)"
-(cd "$ROOT" && FS_S3_KEY="$FS_S3_ACCESS_KEY" FS_S3_SECRET="$FS_S3_SECRET_KEY" FREESHAPE_TEST=1 PYTHONDONTWRITEBYTECODE=1 \
+FS_MESH_LOG="$WORK/meshes.log"   # the server's record of the mesh blocks it served (serve.py FREESHAPE_MESH_LOG), for the h22 spec
+export FS_MESH_LOG
+(cd "$ROOT" && FREESHAPE_MESH_LOG="$FS_MESH_LOG" FS_S3_KEY="$FS_S3_ACCESS_KEY" FS_S3_SECRET="$FS_S3_SECRET_KEY" FREESHAPE_TEST=1 PYTHONDONTWRITEBYTECODE=1 \
   exec $py -m freeshape serve --hosted --db "$FS_PG_DSN" --blobs "$FS_S3_URL/$bucket" \
   --hosted-config "$WORK/hosted.toml" --data-dir "$WORK/data" --port 0) >"$WORK/serve.log" 2>&1 &
 SERVE_PID=$!

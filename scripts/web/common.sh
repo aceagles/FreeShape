@@ -79,7 +79,9 @@ web_serve() {
     exit 1
   fi
   echo "== starting freeshape serve on a Documents root made of a copy of examples/documents"
-  (cd "$ROOT" && PYTHONDONTWRITEBYTECODE=1 exec $py -m freeshape serve "$FS_DOCS_ROOT" --port 0 \
+  FS_MESH_LOG="$WEB_TMP/meshes.log"   # the server's record of the mesh blocks it served (serve.py FREESHAPE_MESH_LOG), for the l2 spec
+  export FS_MESH_LOG
+  (cd "$ROOT" && FREESHAPE_MESH_LOG="$FS_MESH_LOG" PYTHONDONTWRITEBYTECODE=1 exec $py -m freeshape serve "$FS_DOCS_ROOT" --port 0 \
     --data-dir "$FS_DATA_DIR" --lock-timeout 3600) \
     >"$WEB_TMP/serve.log" 2>&1 &
   SERVE_PID=$!

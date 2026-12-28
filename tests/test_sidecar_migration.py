@@ -31,6 +31,14 @@ TESTS = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(TESTS)
 needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
+@pytest.fixture(autouse=True)
+def _empty_hlr_cache():
+    """`hlr_store` clears the process-wide cache when it holds more than 96 views. Loading a drawing must not hit
+    that clear part-way, or `hlr_cached` answers None for its first views: start from an empty cache."""
+    K._HLR_CACHE.clear()
+    yield
+
+
 # Recorded on the commit before this card (83beadc), the same on OCP 7.9 and 8.0: the file size, and the geometry
 # hash (`_asm_hash`, `_hash`) after loading the old file with no resolver (the instances show the copy the file
 # carries) and, for an Assembly, with a LinkResolver that finds its Part Studio beside it.

@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""Benchmark loading a large STEP model through a running FreeShape serve (folder or hosted).
+
+    python scripts/bench_large.py <base url> <step file> [--person NAME] [--label TEXT] [--pid N | --container NAME]
+
+It makes a Document, imports the file into its first Part Studio, and prints ONE JSON line:
+
+    import_s            the import request, seconds
+    open_s              close the Document, open it again, until the tab's outputs request returns
+    first_picture_s     headless WebKit (Playwright, run through node): from tapping the Document on the home page to the first part drawn
+    full_s              the same, to the last part drawn (both read from window.__fsLoadTimings, see
+                        web/src/features/studioOutputs.ts, so a loader that draws in steps needs no edit here)
+    wire_bytes          bytes on the wire for that first load (fresh browser context, nothing cached)
+    wire_bytes_reload   the same after a reload of the page (HTTP cache warm; the app reopens the Document it had)
+    peak_rss_mb         highest memory seen while the script ran: serve plus its worker processes (/proc, from --pid or
+                        the process listening on the base url's port), or `docker stats` with --container
+    parts               parts the import made
+    label               --label, or ""
+
+A step that fails is recorded as {"failed": "<reason>"} in its field and the line is still printed. Exit code 0 unless
+the arguments are wrong. Only the standard library is needed, except node with web/node_modules/@playwright/test and its WebKit for the browser
+fields; without them those fields say so.
+
+--person is sent as X-Dev-Person (hosted serve in dev identity, e.g. behind the Caddy proxy of docker/run-hosted-big.sh).
+"""
+import argparse
+import http.client
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+
+FIELDS = ("import_s", "open_s", "first_picture_s", "full_s", "wire_bytes", "wire_bytes_reload", "peak_rss_mb", "parts")
+BROWSER_FIELDS = ("first_picture_s", "full_s", "wire_bytes", "wire_bytes_reload")
+BROWSER_WAIT_S = 600
+SAMPLE_EVERY_S = 0.25
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+
+class Step(Exception):
+    """A step that failed; the text goes in the field as {"failed": text}."""
+
+
+# ---------------------------------------------------------------------------------------------------------- HTTP
+
+class Api:
+    def __init__(self, base, person=None):
+        u = urllib.parse.urlsplit(base)
+        if u.scheme not in ("http", "https") or not u.hostname:
+            raise ValueError(f"not an http(s) base url: {base!r}")
+        self.base = f"{u.scheme}://{u.netloc}"
+        self.scheme, self.host, self.port = u.scheme, u.hostname, u.port or (443 if u.scheme == "https" else 80)
+        self.person = person
+
+    def call(self, method, path, body=None, ctype=None, timeout=900):
+        """(status, bytes). `body` bytes are sent as they are; a dict is sent as JSON."""
+        headers = {"Origin": self.base}
+        if self.person:
+            headers["X-Dev-Person"] = self.person
+        if isinstance(body, dict):
+            body, ctype = json.dumps(body).encode(), "application/json"
+        if ctype:
+            headers["Content-Type"] = ctype
+        cls = http.client.HTTPSConnection if self.scheme == "https" else http.client.HTTPConnection
+        conn = cls(self.host, self.port, timeout=timeout)
+        try:
+            conn.request(method, path, body=body, headers=headers)
+            r = conn.getresponse()
+            return r.status, r.read()
+        except OSError as e:
+            raise Step(f"{method} {path}: {e}") from None
+        finally:
+            conn.close()
+
+    def json(self, method, path, body=None, ctype=None, want=(200, 201)):
+        status, raw = self.call(method, path, body, ctype)
+        if status not in want:
+            raise Step(f"{method} {path} -> {status} {raw[:200].decode('utf-8', 'replace')}")
+        try:
+            return json.loads(raw) if raw else {}
+        except ValueError:
+            raise Step(f"{method} {path}: reply is not JSON") from None
+
+
+# ---------------------------------------------------------------------------------------------------------- memory
+
+def _children():
+    """{pid: [child pids]} from /proc."""
+    kids = {}
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat") as f:
+                stat = f.read()
+        except OSError:
+            continue
+        ppid = int(stat.rsplit(")", 1)[1].split()[1])
+        kids.setdefault(ppid, []).append(int(name))
+    return kids
+
+
+def tree_rss_mb(pid):
+    """Resident memory, MB, of `pid` and every process under it (None when `pid` is gone)."""
+    kids, todo, seen, total = _children(), [pid], set(), 0
+    while todo:
+        p = todo.pop()
+        if p in seen:
+            continue
+        seen.add(p)
+        todo.extend(kids.get(p, ()))
+        try:
+            with open(f"/proc/{p}/status") as f:
+                m = re.search(r"VmRSS:\s+(\d+) kB", f.read())
+        except OSError:
+            continue
+        total += int(m.group(1)) if m else 0
+    return total / 1024 if total else None
+
+
+def pid_listening_on(port):
+    """The pid of a process listening on TCP `port` on this machine, or None."""
+    inodes = set()
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(table) as f:
+                rows = f.read().splitlines()[1:]
+        except OSError:
+            continue
+        for row in rows:
+            cols = row.split()
+            if cols[3] == "0A" and int(cols[1].rsplit(":", 1)[1], 16) == port:
+                inodes.add(cols[9])
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            for fd in os.listdir(f"/proc/{name}/fd"):
+                link = os.readlink(f"/proc/{name}/fd/{fd}")
+                if link.startswith("socket:[") and link[8:-1] in inodes:
+                    return int(name)
+        except OSError:
+            continue
+    return None
+
+
+_UNITS = {"b": 1 / 1048576, "kib": 1 / 1024, "kb": 1 / 1000 * 0.953674, "mib": 1, "mb": 0.953674, "gib": 1024, "gb": 953.674}
+
+
+def parse_mem(text):
+    """MB from a docker stats figure such as '1.5GiB' or '812.3MiB'."""
+    m = re.fullmatch(r"\s*([\d.]+)\s*([A-Za-z]+)\s*", text)
+    if not m or m.group(2).lower() not in _UNITS:
+        raise ValueError(f"cannot read memory figure {text!r}")
+    return float(m.group(1)) * _UNITS[m.group(2).lower()]
+
+
+def container_mb(name):
+    out = subprocess.run(["docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", name],
+                         capture_output=True, text=True, timeout=60)
+    if out.returncode != 0:
+        raise Step(f"docker stats {name}: {out.stderr.strip()[:200]}")
+    return parse_mem(out.stdout.split("/")[0])
+
+
+class MemoryPeak:
+    """Samples memory in a thread from start() to stop(); `peak` is the highest, MB, and `error` why it is not known."""
+
+    def __init__(self, read):
+        self.read, self.peak, self.error = read, None, None
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+
+    def _loop(self):
+        while not self._stop.is_set():
+            try:
+                v = self.read()
+                if v is not None and (self.peak is None or v > self.peak):
+                    self.peak = v
+            except Step as e:
+                self.error = str(e)
+                return
+            except (OSError, ValueError, subprocess.SubprocessError) as e:
+                self.error = f"{type(e).__name__}: {e}"
+                return
+            self._stop.wait(SAMPLE_EVERY_S)
+
+    def start(self):
+        self._thread.start()
+        return self
+
+    def stop(self):
+        self._stop.set()
+        self._thread.join(timeout=70)
+        if self.peak is not None:
+            return round(self.peak, 1)
+        return {"failed": self.error or "no sample taken"}
+
+
+def memory_reader(api, pid, container):
+    """A function giving the current memory in MB, or raises Step."""
+    if container:
+        return lambda: container_mb(container)
+    if pid is None:
+        pid = pid_listening_on(api.port)
+        if pid is None:
+            raise Step(f"no process listening on port {api.port} here; give --pid or --container")
+    return lambda: tree_rss_mb(pid)
+
+
+# ---------------------------------------------------------------------------------------------------------- browser
+
+# Playwright in the harness image is the Node one (web/node_modules), so the browser step is a small Node program run
+# by `node`; it prints one JSON object. It reads window.__fsLoadTimings, which the client keeps (studioOutputs.ts).
+BROWSER_JS = r"""
+const { webkit } = require('@playwright/test')
+const [base, person, name, parts, waitMs] = JSON.parse(process.argv[1])
+const WIRE = () => performance.getEntriesByType('resource').concat(performance.getEntriesByType('navigation'))
+  .reduce((n, e) => n + (e.transferSize || e.encodedBodySize || 0), 0)
+;(async () => {
+  const browser = await webkit.launch()
+  try {
+    const ctx = await browser.newContext({ viewport: { width: 1024, height: 768 }, hasTouch: true,
+      extraHTTPHeaders: person ? { 'X-Dev-Person': person } : {} })
+    const page = await ctx.newPage()
+    const drawn = () => page.waitForFunction((n) => { const t = window.__fsLoadTimings; return !!t && t.parts > 0 && t.parts >= n },
+      parts, { timeout: waitMs })
+    await page.goto(base + '/')
+    const row = page.locator('ul.doc-list button.doc-row', { hasText: name }).first()
+    await row.waitFor({ timeout: 60000 })
+    const t0 = await page.evaluate(() => performance.now())
+    await row.tap()
+    await drawn()
+    const t = await page.evaluate(() => window.__fsLoadTimings)
+    const wire = await page.evaluate(WIRE)
+    // The app comes back to the Document it had open, so a reload needs no tap: only the bytes are read from it.
+    await page.reload()
+    await drawn()
+    const again = await page.evaluate(WIRE)
+    console.log(JSON.stringify({ first_picture_s: (t.firstPart - t0) / 1000, full_s: (t.lastPart - t0) / 1000, wire_bytes: wire,
+      wire_bytes_reload: again }))
+  } finally {
+    await browser.close()
+  }
+})().catch((e) => { console.log(JSON.stringify({ failed: String(e && e.message || e).split('\n')[0] })); process.exit(0) })
+"""
+
+
+def measure_browser(base, person, doc_name, parts):
+    """Time the first picture and the full picture of the Document `doc_name` in headless WebKit, and the bytes on the
+    wire for the first load and for a reload. Returns {field: value}; a failure is {"failed": reason} for each field."""
+    def fail(why):
+        return {k: {"failed": why} for k in BROWSER_FIELDS}
+    node = shutil.which("node")
+    modules = os.path.join(ROOT, "web", "node_modules")
+    if not node or not os.path.isdir(os.path.join(modules, "@playwright", "test")):
+        return fail("Playwright is not available (needs node and web/node_modules/@playwright/test)")
+    try:
+        r = subprocess.run([node, "-e", BROWSER_JS, json.dumps([base, person or "", doc_name, parts, BROWSER_WAIT_S * 1000])],
+                           capture_output=True, text=True, timeout=BROWSER_WAIT_S + 300,
+                           env={**os.environ, "NODE_PATH": modules})
+    except (OSError, subprocess.SubprocessError) as e:
+        return fail(f"{type(e).__name__}: {e}")
+    lines = r.stdout.strip().splitlines()
+    try:
+        got = json.loads(lines[-1])
+    except (IndexError, ValueError):
+        return fail(f"browser step gave no result (exit {r.returncode}): {(r.stderr or r.stdout).strip()[-200:]}")
+    if "failed" in got:
+        return fail(got["failed"])
+    return {k: (round(got[k], 3) if k.endswith("_s") else int(got[k])) for k in BROWSER_FIELDS}
+
+
+# ---------------------------------------------------------------------------------------------------------- the run
+
+def run(base, step_file, person=None, label="", pid=None, container=None, browser=measure_browser):
+    """Do the whole benchmark; returns the dict that is printed."""
+    out = {k: None for k in FIELDS}
+    out["label"] = label
+    try:
+        api = Api(base, person)
+    except ValueError as e:
+        return {**{k: {"failed": str(e)} for k in FIELDS}, "label": label}
+    memory = None
+    try:
+        memory = MemoryPeak(memory_reader(api, pid, container)).start()
+    except Step as e:
+        out["peak_rss_mb"] = {"failed": str(e)}
+    doc_id = tab = saved = None
+    name = f"bench-{int(time.time())}"
+    try:
+        try:
+            doc_id = api.json("POST", "/documents", {"name": name}, want=(201,))["id"]
+            api.json("POST", f"/documents/{doc_id}/open", {})
+            tabs = api.json("GET", f"/documents/{doc_id}/tabs")["tabs"]
+            tab = next(t["id"] for t in tabs if t.get("kind") == "studio")
+        except (Step, KeyError, StopIteration) as e:
+            raise Step(f"making the Document: {e!r}" if not isinstance(e, Step) else str(e)) from None
+        try:
+            with open(step_file, "rb") as f:
+                data = f.read()
+        except OSError as e:
+            raise Step(f"reading {step_file}: {e}") from None
+        t0 = time.perf_counter()
+        reply = api.json("POST", f"/documents/{doc_id}/tabs/{tab}/import?name={urllib.parse.quote(os.path.basename(step_file))}",
+                         data, "application/octet-stream")
+        out["import_s"] = round(time.perf_counter() - t0, 3)
+        out["parts"] = len(reply.get("parts", []))
+        try:                     # saved, so opening it later does not ask about recovering an autosave
+            api.json("POST", f"/documents/{doc_id}/save", {})
+        except Step as e:
+            saved = f"save after import: {e}"
+    except Step as e:
+        for k in ("import_s", "parts"):
+            if out[k] is None:
+                out[k] = {"failed": str(e)}
+    if saved:
+        out["open_s"] = {"failed": saved}
+        out["parts"] = {"failed": saved} if out["parts"] is None else out["parts"]
+    elif doc_id is not None and out["import_s"] is not None and not isinstance(out["import_s"], dict):
+        try:
+            api.json("POST", f"/documents/{doc_id}/close", {})
+            t0 = time.perf_counter()
+            api.json("POST", f"/documents/{doc_id}/open", {})
+            status, raw = api.call("GET", f"/documents/{doc_id}/tabs/{tab}/outputs")
+            if status != 200:
+                raise Step(f"GET outputs -> {status}")
+            out["open_s"] = round(time.perf_counter() - t0, 3)
+            api.json("POST", f"/documents/{doc_id}/close", {})
+        except Step as e:
+            out["open_s"] = {"failed": str(e)}
+    else:
+        out["open_s"] = {"failed": "no imported Document to reopen"}
+    if isinstance(out["parts"], int) and not saved:
+        out.update(browser(api.base, person, name, out["parts"]))
+    else:
+        out.update({k: {"failed": saved or "no imported Document to load"} for k in BROWSER_FIELDS})
+    if memory is not None:
+        out["peak_rss_mb"] = memory.stop()
+    return out
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("base", help="base url of a running serve, e.g. http://127.0.0.1:8765")
+    ap.add_argument("step", help="the STEP file to import")
+    ap.add_argument("--person", help="sent as X-Dev-Person (hosted serve in dev identity)")
+    ap.add_argument("--label", default="", help="text copied to the label field")
+    where = ap.add_mutually_exclusive_group()
+    where.add_argument("--pid", type=int, help="serve's pid (default: the process listening on the base url's port)")
+    where.add_argument("--container", help="read memory from `docker stats` for this container instead of /proc")
+    a = ap.parse_args(argv)
+    print(json.dumps(run(a.base, a.step, a.person, a.label, a.pid, a.container)), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

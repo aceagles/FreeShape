@@ -1,0 +1,203 @@
+"""scripts/bench_large.py against a fake server: its parsing, its JSON line and how a failed step is recorded."""
+import importlib.util
+import json
+import os
+import re
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+spec = importlib.util.spec_from_file_location("bench_large", os.path.join(ROOT, "scripts", "bench_large.py"))
+bench = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bench)
+
+STEP = b"ISO-10303-21;\nEND-ISO-10303-21;\n"
+
+
+class Fake:
+    """A server that answers the routes the script uses; `fail` is a route name to answer 500."""
+
+    def __init__(self, fail=None, parts=7):
+        self.fail, self.parts, self.seen = fail, parts, []
+        fake = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def reply(self, status, body):
+                raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def handle_any(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(n) if n else b""
+                path = self.path.split("?")[0]
+                fake.seen.append((self.command, self.path, self.headers.get("X-Dev-Person"), len(body)))
+                route = re.sub(r"/documents/[^/]+", "/documents/<id>", path)
+                route = re.sub(r"/tabs/[^/]+", "/tabs/<tab>", route)
+                if fake.fail and fake.fail == route:
+                    return self.reply(500, {"error": "boom"})
+                if (self.command, route) == ("POST", "/documents"):
+                    return self.reply(201, {"id": "d1", "name": json.loads(body)["name"]})
+                if route.endswith("/save"):
+                    return self.reply(200, {"saved": []})
+                if route.endswith("/open") or route.endswith("/close"):
+                    return self.reply(200, {"ok": True})
+                if route == "/documents/<id>/tabs":
+                    return self.reply(200, {"tabs": [{"id": "T0", "kind": "assembly"}, {"id": "T1", "kind": "studio"}]})
+                if route.endswith("/import"):
+                    return self.reply(200, {"parts": [{"id": f"p{i}"} for i in range(fake.parts)]})
+                if route.endswith("/outputs"):
+                    return self.reply(200, b"\0" * 10)
+                self.reply(404, {})
+
+            do_GET = do_POST = handle_any
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def close(self):
+        self.server.shutdown()
+
+
+@pytest.fixture
+def step(tmp_path):
+    p = tmp_path / "m.step"
+    p.write_bytes(STEP)
+    return str(p)
+
+
+def browser_ok(base, person, name, parts):
+    return {"first_picture_s": 0.5, "full_s": 1.5, "wire_bytes": 1000, "wire_bytes_reload": 10}
+
+
+def fake_memory(monkeypatch, value=123.4):
+    monkeypatch.setattr(bench, "memory_reader", lambda api, pid, container: (lambda: value))
+
+
+@pytest.fixture
+def fake():
+    f = Fake()
+    yield f
+    f.close()
+
+
+def test_every_field_is_numeric_on_a_good_run(fake, step, monkeypatch):
+    fake_memory(monkeypatch)
+    out = bench.run(fake.url, step, person="a@b.test", label="L", browser=browser_ok)
+    assert set(out) == set(bench.FIELDS) | {"label"}
+    assert out["label"] == "L" and out["parts"] == 7 and out["peak_rss_mb"] == 123.4
+    for k in bench.FIELDS:
+        assert isinstance(out[k], (int, float)), (k, out[k])
+    assert all(p == "a@b.test" for _, _, p, _ in fake.seen)
+    imports = [s for s in fake.seen if s[1].startswith("/documents/d1/tabs/T1/import")]
+    assert len(imports) == 1 and imports[0][3] == len(STEP)
+    assert "name=m.step" in imports[0][1]
+    assert [s[1] for s in fake.seen if s[1].endswith(("/open", "/close", "/save"))] == [
+        "/documents/d1/open", "/documents/d1/save", "/documents/d1/close", "/documents/d1/open", "/documents/d1/close"]
+
+
+def test_main_prints_one_json_line(fake, step, monkeypatch, capsys):
+    fake_memory(monkeypatch)
+    real = bench.run
+    monkeypatch.setattr(bench, "run", lambda *a: real(*a, browser=browser_ok))
+    assert bench.main([fake.url, step, "--label", "x"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1 and json.loads(lines[0])["label"] == "x"
+
+
+def test_failed_import_is_recorded_and_the_line_still_has_every_field():
+    f = Fake(fail="/documents/<id>/tabs/<tab>/import")
+    try:
+        import tempfile
+        with tempfile.NamedTemporaryFile(suffix=".step") as t:
+            t.write(STEP)
+            t.flush()
+            out = bench.run(f.url, t.name, browser=browser_ok, pid=os.getpid())
+    finally:
+        f.close()
+    assert "500" in out["import_s"]["failed"] and "failed" in out["parts"]
+    assert "failed" in out["open_s"]
+    assert "failed" in out["first_picture_s"] and "failed" in out["wire_bytes"]
+    assert set(out) == set(bench.FIELDS) | {"label"}
+    assert isinstance(out["peak_rss_mb"], float)       # memory of this very process, read from /proc
+
+
+def test_failed_open_leaves_the_other_fields(step, monkeypatch):
+    f = Fake(fail="/documents/<id>/tabs/<tab>/outputs")
+    fake_memory(monkeypatch)
+    try:
+        out = bench.run(f.url, step, browser=browser_ok)
+    finally:
+        f.close()
+    assert "failed" in out["open_s"] and "outputs -> 500" in out["open_s"]["failed"]
+    assert out["import_s"] >= 0 and out["parts"] == 7 and out["full_s"] == 1.5
+
+
+def test_unreachable_server_prints_failures_not_a_traceback(step, monkeypatch):
+    fake_memory(monkeypatch)
+    out = bench.run("http://127.0.0.1:1", step, browser=browser_ok)
+    assert "failed" in out["import_s"] and "failed" in out["parts"] and "failed" in out["open_s"]
+
+
+def test_missing_playwright_fails_only_the_browser_fields(fake, step, monkeypatch):
+    fake_memory(monkeypatch)
+    monkeypatch.setattr(bench.shutil, "which", lambda name: None)
+    out = bench.run(fake.url, step)
+    for k in bench.BROWSER_FIELDS:
+        assert "Playwright" in out[k]["failed"]
+    assert isinstance(out["import_s"], float) and isinstance(out["open_s"], float)
+
+
+def test_missing_step_file_is_recorded(fake, tmp_path, monkeypatch):
+    fake_memory(monkeypatch)
+    out = bench.run(fake.url, str(tmp_path / "none.step"), browser=browser_ok)
+    assert "reading" in out["import_s"]["failed"]
+
+
+def test_memory_figures():
+    assert bench.parse_mem("1.5GiB") == 1536
+    assert bench.parse_mem("812.5MiB") == 812.5
+    with pytest.raises(ValueError):
+        bench.parse_mem("lots")
+
+
+def test_tree_rss_counts_children():
+    import subprocess
+    p = subprocess.Popen([sys.executable, "-c", "import time; x = bytearray(60_000_000); time.sleep(5)"])
+    try:
+        import time
+        time.sleep(0.5)
+        mine, kid = bench.tree_rss_mb(os.getpid()), bench.tree_rss_mb(p.pid)
+        assert kid > 50 and mine >= kid
+    finally:
+        p.kill()
+
+
+def test_pid_found_by_port():
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen()
+    assert bench.pid_listening_on(s.getsockname()[1]) == os.getpid()
+    s.close()
+
+
+def test_failed_save_stops_the_browser_step(step, monkeypatch):
+    f = Fake(fail="/documents/<id>/save")
+    fake_memory(monkeypatch)
+    called = []
+    try:
+        out = bench.run(f.url, step, browser=lambda *a: called.append(a) or browser_ok(*a))
+    finally:
+        f.close()
+    assert not called and "save after import" in out["first_picture_s"]["failed"]
+    assert set(out) == set(bench.FIELDS) | {"label"}

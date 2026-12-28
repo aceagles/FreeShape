@@ -11,6 +11,40 @@ export async function fetchStudio(document: string, tab: string, signal?: AbortS
   return isStudio(out) ? out : null
 }
 
+/**
+ * The load timings the benchmark script (scripts/bench_large.py) reads from the page as `window.__fsLoadTimings`.
+ * Times are `performance.now()` values (ms since navigation); the script takes its own `performance.now()` at the tap on
+ * the Document and subtracts. `firstPart` is when the first part of the tab on screen was drawn, `lastPart` when the
+ * last one was, `parts` how many are drawn so far; `firstPart` and `lastPart` are null until a part is drawn. The values
+ * reset when the tab (or Document) on screen changes. A loader that draws parts in steps calls {@link noteDrawn} with the
+ * running count at each step; today's loader draws them all at once, so firstPart equals lastPart.
+ */
+export interface LoadTimings {
+  firstPart: number | null
+  lastPart: number | null
+  parts: number
+}
+
+declare global {
+  interface Window {
+    __fsLoadTimings?: LoadTimings
+  }
+}
+
+/** Start the timings again, for a tab whose parts are not drawn yet. */
+export function resetLoadTimings(): void {
+  if (typeof window === 'undefined') return
+  window.__fsLoadTimings = { firstPart: null, lastPart: null, parts: 0 }
+}
+
+/** Record that `parts` parts are now drawn (the running total, not the number added). */
+export function noteDrawn(parts: number): void {
+  if (typeof window === 'undefined' || parts <= 0) return
+  const now = performance.now()
+  const t = window.__fsLoadTimings ?? { firstPart: null, lastPart: null, parts: 0 }
+  window.__fsLoadTimings = { firstPart: t.firstPart ?? now, lastPart: now, parts }
+}
+
 /** What {@link useStudioOutputs} gives. */
 export interface StudioLoad {
   /** The last outputs that loaded, or null before the first. */
@@ -53,6 +87,12 @@ export function useStudioOutputs(store: ConnectionStore, tab: string | null): St
     },
     [documentId],
   )
+  useEffect(() => {
+    resetLoadTimings()
+  }, [tab, documentId])
+  useEffect(() => {
+    if (outputs && outputs.tab === tab) noteDrawn(outputs.parts.length)
+  }, [outputs, tab])
   useEffect(() => {
     if (tab) load(tab)
   }, [tab, load, epoch])

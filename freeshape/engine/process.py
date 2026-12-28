@@ -726,6 +726,17 @@ class ProcessEngine(Engine):
     def outputs(self, tab):
         return self._call(self._get(tab), "outputs")
 
+    def state(self, tab):
+        """What a tab list shows of `tab`, from its worker (I3.1, executor `_Tab.state`): {"tab", "kind", "revision",
+        "errors", "features"}. The worker rebuilds the tab as `outputs` would but encodes no part and builds no
+        mesh."""
+        return self._call(self._get(tab), "state")
+
+    def meshes_built(self, tab):
+        """How many tessellations the tab's worker has run (`Encoder.meshes_built`): what a test reads to prove a
+        call built no mesh."""
+        return self._call(self._get(tab), "meshes_built")
+
     def refs(self, tab, picks, base=None):
         """Picks turned into stored references by the tab's worker (contract.Engine.refs). A query: no edit is
         logged, no revision moves and nothing is rebuilt."""

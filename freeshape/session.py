@@ -602,7 +602,7 @@ class DocumentSession:
         self._eng = None
         # F42: where the open went, in seconds: {"manifest", "read", "total", "tabs": [{"tab", "kind", "open",
         # "worker_wait", "outputs"}]}. `open` is the tab's load in its worker including `worker_wait`, the wait
-        # for that worker to be warm; `outputs` the first read of its outputs (meshes included).
+        # for that worker to be warm; `outputs` the first read of its state (rebuilt, no mesh built: I3.1).
         self.open_timing = {"tabs": []}
         t0 = time.perf_counter()
         manifest = self._read_manifest()
@@ -1420,14 +1420,20 @@ class DocumentSession:
         return self._state.get(tid, ("ok", None))
 
     def _note(self, tid, out):
-        errs = dict(out.errors or {})
+        self._note_errors(tid, out.errors)
+
+    def _note_errors(self, tid, errors):
+        errs = dict(errors or {})
         self._state[tid] = ("error", next(iter(errs.values()))) if errs else ("ok", None)
 
     def _refresh_state(self, tid):
+        """The tab's state after an open or an edit, from the worker's `state` (I3.1): the tab is rebuilt but no part
+        is encoded and no mesh built, so opening a Document or editing one tessellates nothing. `outputs` and
+        `display` are built only when a client asks for them."""
         if tid in self._failed or self._eng is None:
             return
         try:
-            self._note(tid, self._eng.outputs(tid))
+            self._note_errors(tid, self._eng.state(tid)["errors"])
         except TabErrored as e:
             self._state[tid] = ("crashed", str(e))
         except EngineError as e:

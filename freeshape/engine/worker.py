@@ -344,6 +344,10 @@ class _Worker:
             return self.meta()
         if op == "outputs":
             return self.engine.outputs(self.tab)
+        if op == "state":                         # what the tab list shows: rebuilt, nothing encoded (I3.1)
+            return self.engine.state(self.tab)
+        if op == "meshes_built":                  # a count: tessellations this worker's encoder has run (I3.1)
+            return self.engine.encoder.meshes_built
         if op == "upstream":
             return self.upstream(arg or ())
         if op == "rebuild":                       # a consumed output changed: re-read it now
@@ -488,7 +492,7 @@ def call(op, arg=None, upstream=None, key=None, blobs=None):
     w.add_blobs(blobs)
     out = w.call(op, arg)
     _busy_s += time.perf_counter() - t0
-    if op in ("outputs", "display") and _busy_s >= RELEASE_AFTER_S:
+    if op in ("outputs", "display", "state") and _busy_s >= RELEASE_AFTER_S:
         # an import or full rebuild just finished: hand back what it freed, so the worker does not sit at its peak.
         # A small edit stays under the bar and pays nothing.
         _busy_s = 0.0

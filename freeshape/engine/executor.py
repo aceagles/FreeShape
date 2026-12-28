@@ -264,6 +264,18 @@ class _Tab:
     def outputs(self):
         raise NotImplementedError
 
+    def state(self):
+        """`Engine.state` (I3.1): what a tab list shows of this tab, rebuilt but not encoded -- {"tab", "kind",
+        "revision", "errors": the same {key: message} `outputs` carries, "features": the ids of the features the
+        rebuild ran over (a Part Studio's; [] for any other kind)}. No part is encoded and no mesh is built. This
+        fallback reads `outputs`; every tab kind with geometry overrides it."""
+        out = self.outputs()
+        return self._state_of(out.errors)
+
+    def _state_of(self, errors, features=()):
+        return {"tab": self.tab, "kind": self.kind, "revision": self.revision, "errors": plain(dict(errors)),
+                "features": [str(f) for f in features]}
+
     def refs(self, picks, base=None):
         raise EngineError(f"only a Part Studio has elements to pick (this tab is a {self.kind})")
 
@@ -697,6 +709,13 @@ class StudioTab(_Tab):
     def outputs(self):
         self.sync()
         return self._outputs_of(self.doc.state, dict(self.doc.errors), getattr(self.doc, "error_refs", {}))
+
+    def state(self):
+        """`_Tab.state`: the studio brought up to date with its inputs; its errors as `outputs` has them, and the ids of
+        the features before the rollback bar (the ones its rebuild ran)."""
+        self.sync()
+        doc = self.doc
+        return self._state_of(doc.errors, [f["id"] for f in doc.features[:doc.active_count()]])
 
     def display(self, known):
         """`Engine.display`: (StudioDisplay, {mesh key: FSM1 bytes}) of the tab as `outputs` reads it, every part
@@ -1705,6 +1724,11 @@ class AssemblyTab(_ConsumerTab):
     def outputs(self):
         return self._outputs_of(None, AssemblyOutputs)
 
+    def state(self):
+        """`_Tab.state`: the Assembly re-read from its inputs and solved, as `outputs` does first; its errors."""
+        self.sync()
+        return self._state_of(self.doc.errors)
+
     def display(self, known):
         """`Engine.display`: (AssemblyDisplay, {mesh key: FSM1 bytes}) of the tab as `outputs` reads it, every distinct
         part encoded placed as a DisplayPart, with a block only for each mesh key not in `known`. The mesh key
@@ -2381,6 +2405,11 @@ class DrawingTab(_ConsumerTab):
         self.sync()
         return drawing_export.export_bytes(self.doc, fmt)
 
+    def state(self):
+        """`_Tab.state`: the Drawing's source fetched again, as `outputs` does first; no view is projected."""
+        self.sync()
+        return self._state_of({"": str(self.doc.error)} if self.doc.error else {})
+
     def outputs(self):
         self.sync()
         doc = self.doc
@@ -2613,6 +2642,10 @@ class InProcessEngine(Engine):
 
     def outputs(self, tab):
         return self._get(tab).outputs()
+
+    def state(self, tab):
+        """What a tab list shows of `tab` (I3.1, `_Tab.state`): rebuilt, nothing encoded, no mesh built."""
+        return self._get(tab).state()
 
     def refs(self, tab, picks, base=None):
         return self._get(tab).refs(picks, base)

@@ -3,10 +3,11 @@ import type { ViewContextEvent } from '../selection/aimCommit'
 import { SelectionStore } from '../selection/store'
 import { useMode } from '../shell/mode'
 import type { SketchStore } from '../sketch/store'
-import type { StudioOutputs } from '../wire'
+import type { StudioModel } from '../wire'
 import { ViewportController } from './controller'
 import type { PreviewLook } from './controller'
 import type { ImageFetcher } from './canvases'
+import type { MeshSource } from './placedParts'
 import type { OtherLook } from './looks'
 import type { MeasureEnds } from './measureLine'
 import { ViewCube } from './ViewCube'
@@ -23,6 +24,7 @@ const NO_OTHERS: readonly OtherLook[] = []
  */
 export function Viewport({
   outputs,
+  meshes = null,
   selection,
   tabKind = 'studio',
   preview = null,
@@ -33,7 +35,9 @@ export function Viewport({
   onContext,
   others,
 }: {
-  outputs: StudioOutputs | null
+  outputs: StudioModel | null
+  /** Where a display manifest's meshes come from (card I2.4); the view adds each part as its mesh arrives. */
+  meshes?: MeshSource | null
   selection?: SelectionStore
   tabKind?: string | null
   preview?: PreviewLook | null
@@ -93,6 +97,11 @@ export function Viewport({
   useEffect(() => {
     controller.current?.setImages(images)
   }, [images, store, failed])
+
+  // before the outputs: a manifest's parts are drawn from these meshes
+  useEffect(() => {
+    controller.current?.setMeshes(meshes)
+  }, [meshes, store, failed])
 
   // before the outputs: the first model is drawn by these settings
   useEffect(() => {

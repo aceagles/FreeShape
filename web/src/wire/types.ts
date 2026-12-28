@@ -336,6 +336,12 @@ export type StudioDisplay = Omit<StudioOutputs, 'parts' | 'context'> & {
   readonly context: readonly DisplayPart[]
 }
 
+/**
+ * A Part Studio as the client loads it (card I2.4): its display manifest, or full outputs (a dialog's base or preview).
+ * For code that reads the features, sketches, planes and parts' names and colours, never a part's BREP or mesh arrays.
+ */
+export type StudioModel = StudioOutputs | StudioDisplay
+
 /** Any other tab kind: the common fields only. */
 export interface OtherOutputs {
   readonly kind: string

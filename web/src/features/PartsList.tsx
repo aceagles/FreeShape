@@ -9,13 +9,16 @@ import { anchorOf, Popover, PopoverItem } from '../shell/Popover'
 import type { Anchor } from '../shell/Popover'
 import { TextPrompt } from '../shell/TextPrompt'
 import { size } from '../theme/tokens'
-import type { Part, StudioOutputs } from '../wire'
+import type { DisplayPart, Part, StudioModel } from '../wire'
 import { cssColor, PART_PALETTE, sameColor } from './partPalette'
 import type { FeatureEdits } from './useFeatureEdits'
 import { useRowEye } from './useRowEye'
 
+/** A row of the list: a part of the manifest (card I2.4) or of full outputs; the list reads its id, name, colour and eye. */
+type ListedPart = Part | DisplayPart
+
 interface Props {
-  outputs: StudioOutputs
+  outputs: StudioModel
   selected: string | null
   edits: FeatureEdits
   onSelect: (id: string) => void
@@ -23,9 +26,9 @@ interface Props {
   partActions?: { isolate: (id: string) => void; remove: (id: string) => void }
 }
 
-type Dialog = { kind: 'rename' | 'colour'; part: Part }
+type Dialog = { kind: 'rename' | 'colour'; part: ListedPart }
 
-function PartButton({ part, selected, canMenu, onSelect, onMenu, onContext }: { part: Part; selected: boolean; canMenu: boolean; onSelect: () => void; onMenu: (el: HTMLElement) => void; onContext: (x: number, y: number) => void }) {
+function PartButton({ part, selected, canMenu, onSelect, onMenu, onContext }: { part: ListedPart; selected: boolean; canMenu: boolean; onSelect: () => void; onMenu: (el: HTMLElement) => void; onContext: (x: number, y: number) => void }) {
   const press = useMenuPress(canMenu, onMenu, onContext)
   return (
     <button
@@ -47,7 +50,7 @@ function PartButton({ part, selected, canMenu, onSelect, onMenu, onContext }: { 
   )
 }
 
-function PartRow({ part, selected, edits, onSelect, onMenu, onContext }: { part: Part; selected: boolean; edits: FeatureEdits; onSelect: () => void; onMenu: (el: HTMLElement) => void; onContext: (x: number, y: number) => void }) {
+function PartRow({ part, selected, edits, onSelect, onMenu, onContext }: { part: ListedPart; selected: boolean; edits: FeatureEdits; onSelect: () => void; onMenu: (el: HTMLElement) => void; onContext: (x: number, y: number) => void }) {
   const { eye, bind } = useRowEye(part.hidden)
   return (
     <li className="part-row" data-part-row={part.id} data-hidden={part.hidden ? '' : undefined} data-selected={selected ? '' : undefined} {...bind}>
@@ -67,7 +70,7 @@ function PartRow({ part, selected, edits, onSelect, onMenu, onContext }: { part:
   )
 }
 
-function ColourDialog({ part, onPick, onCancel }: { part: Part; onPick: (rgb: readonly number[] | null) => void; onCancel: () => void }) {
+function ColourDialog({ part, onPick, onCancel }: { part: ListedPart; onPick: (rgb: readonly number[] | null) => void; onCancel: () => void }) {
   return (
     <Modal title="Part colour" onClose={onCancel}>
       <p className="modal-message">Colour for {part.name}.</p>
@@ -102,12 +105,12 @@ function ColourDialog({ part, onPick, onCancel }: { part: Part; onPick: (rgb: re
  * The desktop's split into Parts and Surfaces is left out on purpose.
  */
 export function PartsList({ outputs, selected, edits, onSelect, partActions }: Props) {
-  const [menu, setMenu] = useState<{ part: Part; anchor: Anchor } | null>(null)
+  const [menu, setMenu] = useState<{ part: ListedPart; anchor: Anchor } | null>(null)
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const parts = outputs.parts
   const close = () => setMenu(null)
   const context = useContextMenu()
-  const openContext = (part: Part, x: number, y: number) => {
+  const openContext = (part: ListedPart, x: number, y: number) => {
     const actions: PartActions = {
       rename: () => setDialog({ kind: 'rename', part }),
       colour: () => setDialog({ kind: 'colour', part }),

@@ -1,9 +1,10 @@
 import type { ViewContextEvent } from '../selection/aimCommit'
 import type { SelectionStore } from '../selection/store'
 import type { SketchStore } from '../sketch/store'
-import type { StudioOutputs } from '../wire'
+import type { StudioModel } from '../wire'
 import type { PreviewLook } from './controller'
 import type { ImageFetcher } from './canvases'
+import type { MeshSource } from './placedParts'
 import type { OtherLook } from './looks'
 import type { MeasureEnds } from './measureLine'
 import { Viewport } from './Viewport'
@@ -17,6 +18,7 @@ export { fetchStudio } from '../features/studioOutputs'
  */
 export function StudioViewport({
   outputs,
+  meshes = null,
   selection,
   tabKind = 'studio',
   preview = null,
@@ -27,7 +29,9 @@ export function StudioViewport({
   onContext,
   others,
 }: {
-  outputs: StudioOutputs | null
+  outputs: StudioModel | null
+  /** Where a display manifest's meshes come from (card I2.4): each part is drawn when its mesh arrives. */
+  meshes?: MeshSource | null
   selection?: SelectionStore
   tabKind?: string | null
   preview?: PreviewLook | null
@@ -42,5 +46,5 @@ export function StudioViewport({
   /** What other people have selected, in their colours (card I3.6). */
   others?: readonly OtherLook[]
 }) {
-  return <Viewport outputs={outputs} selection={selection} tabKind={tabKind} preview={preview} sketch={sketch} visibility={visibility} images={images} measureLine={measureLine} onContext={onContext} others={others} />
+  return <Viewport outputs={outputs} meshes={meshes} selection={selection} tabKind={tabKind} preview={preview} sketch={sketch} visibility={visibility} images={images} measureLine={measureLine} onContext={onContext} others={others} />
 }

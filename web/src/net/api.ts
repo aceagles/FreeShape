@@ -184,6 +184,21 @@ export async function fetchOutputsBytes(doc: string, tab: string, signal?: Abort
   return (await request('GET', `${tabPath(doc, tab)}/outputs`, { signal })).arrayBuffer()
 }
 
+/**
+ * The tab's display manifest (`GET .../display`) in the engine wire format, with its ETag. Given the ETag of the manifest
+ * held, it is sent as If-None-Match, and null comes back when the server answers 304 (nothing changed).
+ */
+export async function fetchDisplayBytes(doc: string, tab: string, etag: string | null, signal?: AbortSignal): Promise<{ bytes: ArrayBuffer; etag: string | null } | null> {
+  let res: Response
+  try {
+    res = await request('GET', `${tabPath(doc, tab)}/display`, { signal, headers: etag === null ? {} : { 'If-None-Match': etag } })
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 304) return null
+    throw e
+  }
+  return { bytes: await res.arrayBuffer(), etag: res.headers.get('ETag') }
+}
+
 /** One mesh block (FSM1) of the Document by key. A plain GET: the server marks it immutable, so the browser's own cache serves repeats. */
 export async function fetchMeshBytes(doc: string, key: string, signal?: AbortSignal): Promise<ArrayBuffer> {
   return (await request('GET', `${docPath(doc)}/meshes/${seg(key)}`, { signal })).arrayBuffer()

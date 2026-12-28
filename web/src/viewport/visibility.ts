@@ -1,6 +1,6 @@
 import { DEFAULT_FILTER } from '../selection/filter'
 import type { FilterKey, SelectFilter } from '../selection/filter'
-import type { AssemblyOutputs, StudioOutputs } from '../wire'
+import type { AssemblyOutputs } from '../wire'
 
 /**
  * What the visibility keys keep in the client, per tab (card I9.8): the View settings the desktop keeps in its window
@@ -143,7 +143,7 @@ function live(ids: readonly string[] | null, known: ReadonlySet<string>): Readon
 }
 
 /** The studio as the view draws it: with an isolation, every part but the isolated ones is hidden (Context bodies are left). */
-export function shapeStudio(outputs: StudioOutputs, view: ViewState): StudioOutputs {
+export function shapeStudio<T extends { readonly parts: readonly { readonly id: string; readonly hidden: boolean }[] }>(outputs: T, view: ViewState): T {
   const keep = live(view.isolate, new Set(outputs.parts.map((p) => p.id)))
   if (keep === null) return outputs
   return { ...outputs, parts: outputs.parts.map((p) => (keep.has(p.id) ? (p.hidden ? { ...p, hidden: false } : p) : p.hidden ? p : { ...p, hidden: true })) }

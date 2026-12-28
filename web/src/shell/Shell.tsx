@@ -49,6 +49,7 @@ import { FeaturePanel } from '../features/FeaturePanel'
 import { VariablesPanel } from '../features/VariablesPanel'
 import { useFeatureEdits } from '../features/useFeatureEdits'
 import { useStudioOutputs } from '../features/studioOutputs'
+import { PartsLoading } from '../features/PartsLoading'
 import { MeasureReadout } from '../measure/MeasureReadout'
 import { useMeasure } from '../measure/useMeasure'
 import { SelectionChip } from '../selection/SelectionChip'
@@ -379,7 +380,8 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
     },
     [documentId, currentTab, client],
   )
-  const { outputs, error: studioError, retry: retryStudio } = useStudioOutputs(store, currentTab)
+  // only a Part Studio's manifest is fetched (card I2.4): the loader keeps the last one while another kind of tab is open
+  const { outputs, error: studioError, retry: retryStudio, meshes: studioMeshes } = useStudioOutputs(store, tabKind === 'studio' ? currentTab : null)
   // the outputs of the tab on screen (the loader keeps the last Part Studio's while an Assembly is open)
   const studio = outputs !== null && outputs.tab === currentTab && tabKind === 'studio' ? outputs : null
   // a feature stays selected until the selection of the view changes (the stamp), and the other way round: picking clears it
@@ -1426,7 +1428,8 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
                 create={editingHere.create}
                 variables={variables}
                 selection={selection}
-                outputs={drawn}
+                // the dialog reads features, sketches and Element names, never a mesh: a manifest serves (card I2.6 types it so)
+                outputs={drawn as StudioOutputs | null}
                 base={base}
                 revision={studio?.revision ?? null}
                 onPreview={(p) => setPreview(p === null ? null : { ...p, feature: editingHere.id, tab: editingHere.tab })}
@@ -1553,6 +1556,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
             ) : (
               <StudioViewport
                 outputs={drawn}
+                meshes={studioMeshes}
                 preview={look}
                 selection={selection}
                 tabKind={tabKind}
@@ -1565,6 +1569,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
               />
             )}
             {sketchHere && <SketchViewOptions store={sketchStore} />}
+            {tabKind === 'studio' && studio !== null && <PartsLoading feed={studioMeshes} />}
             <WatchView store={claims} nameOf={claimNames} />
             {tabKind !== 'variables' && tabKind !== 'drawing' && (
               <div className="chip-slot" data-testid="chip-slot" data-region="selection-chip">

@@ -10,7 +10,7 @@ COLUMNS = 5             # copies per grid row; rows follow along y
 ROW_GAP = 50.0          # extra y distance between one shape's grid and the next
 _TIMESTAMP = re.compile(rb"(FILE_NAME\s*\(\s*'[^']*'\s*,\s*)'[^']*'")
 
-_NAUO = re.compile(rb"(NEXT_ASSEMBLY_USAGE_OCCURRENCE\()'[^']*'")
+_NAUO = re.compile(rb"(NEXT_ASSEMBLY_USAGE_OCCURRENCE\()'[^']*'([^;]*);")
 
 
 def spacing(pitch=PITCH):
@@ -102,7 +102,9 @@ def build(path, shapes=12, copies=20, seed=1):
     data = _TIMESTAMP.sub(rb"\1'2000-01-01T00:00:00'", data, count=1)
     # placement ids come from a counter that runs across builds in one process: number them from 1 here
     n = iter(range(1, 10 ** 9))
-    data = _NAUO.sub(lambda m: m.group(1) + b"'%d'" % next(n), data)
+    # The writer wraps a line at 72 columns, so the id's width decides where; the whole statement is rewritten
+    # on one line.
+    data = _NAUO.sub(lambda m: m.group(1) + b"'%d'" % next(n) + m.group(2).replace(b"\n  ", b"") + b";", data)
     with open(path, "wb") as fh:
         fh.write(data)
     return path

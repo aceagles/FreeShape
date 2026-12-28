@@ -40,7 +40,11 @@ def test_import_gives_240_parts_from_12_shapes(tmp_path):
 
 
 def test_same_seed_same_bytes(tmp_path):
+    # other builds first, so the writer's process-wide counters are well past their starting values
+    RP.build(tmp_path / "warm1.step", shapes=3, copies=7, seed=9)
+    RP.build(tmp_path / "warm2.step", shapes=5, copies=20, seed=2)
     a = RP.build(tmp_path / "a.step", seed=3)
+    RP.build(tmp_path / "warm3.step", shapes=12, copies=20, seed=4)
     b = RP.build(tmp_path / "b.step", seed=3)
     assert open(a, "rb").read() == open(b, "rb").read()
 

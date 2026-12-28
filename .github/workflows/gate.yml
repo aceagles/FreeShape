@@ -143,7 +143,7 @@ jobs:
     needs: prepare
     name: ${{ matrix.step }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40   # e2e (smoke run_all) took 16 min per hosted branch; merged, it passes 20
     strategy:
       fail-fast: false
       matrix:

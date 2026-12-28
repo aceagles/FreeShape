@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { Shell } from '../shell/Shell'
 import { fixture } from '../test/fixtures'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import { idOfItem } from './store'
 import type { SelectionItem } from './store'
 
@@ -23,7 +24,7 @@ const hello = (extra: object = {}) => ({
 
 async function open(extra: object = {}) {
   const bytes = fixture('bracket').bytes
-  stubFetch((c) => (c.method === 'GET' && c.url.endsWith('/outputs') ? { bytes } : undefined))
+  stubFetch((c) => (displayReply(c, bytes) ?? (undefined)))
   const { store, sock } = makeStore()
   store.watch('d')
   render(<Shell store={store} documentId="d" onLeave={() => {}} />)

@@ -4,6 +4,7 @@ import { Shell } from '../shell/Shell'
 import { MODE_KEY } from '../shell/mode'
 import { fixture } from '../test/fixtures'
 import { makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { idOfItem } from '../selection/store'
 import type { SelectionItem, SelectionStore } from '../selection/store'
@@ -87,7 +88,10 @@ const STAMP = { click: [4, 1, 45], snap: null, x_ref: [1, 0] }
 async function setup(refs: (pick: Record<string, unknown>) => object = () => ({ ok: true, kind: 'face', ref: { part: part.id, name: faces[0]![1] }, name: faces[0]![1], stamp: STAMP })) {
   const { bytes } = fixture('bracket')
   const calls = stubFetch((c) => {
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes }
+    {
+      const shown = displayReply(c, bytes, 'T1')
+      if (shown) return shown
+    }
     if (c.url.endsWith('/features/F2/dialog')) return { status: 201, json: open() }
     if (c.url.endsWith('/update')) {
       const values = (c.body as { values: Record<string, unknown> }).values
@@ -140,7 +144,10 @@ async function startFromStrip(width: number, height: number) {
   vi.stubGlobal('innerHeight', height)
   const { bytes } = fixture('bracket')
   const calls = stubFetch((c) => {
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes }
+    {
+      const shown = displayReply(c, bytes, 'T1')
+      if (shown) return shown
+    }
     if (c.method === 'GET' && c.url.includes('/features/types'))
       return { json: { document: 'd', tab: 'T1', revision: 1, types: toolIds(FEATURE_STRIP).map((type) => ({ type, label: type, standard: true, can_start: true })) } }
     if (c.method === 'POST' && c.url.endsWith('/features/dialog')) return { status: 201, json: open({ feature: null }) }

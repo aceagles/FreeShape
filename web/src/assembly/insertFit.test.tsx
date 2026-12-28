@@ -7,6 +7,7 @@ import { MODE_KEY } from '../shell/mode'
 import type { Mode } from '../shell/mode'
 import { Shell } from '../shell/Shell'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { FakeXhr, installFakeXhr } from '../test/fakeXhr'
 import { registerView, viewOnScreen } from '../viewport/viewCommands'
@@ -52,8 +53,14 @@ async function shell(mode: Mode) {
   stubFetch((c: Call) => {
     if (c.url === '/files') return { json: ROOTS }
     if (c.url.startsWith('/files/lib')) return { json: { root: 'lib', dir: '', q: '', dirs: [], entries: [ENTRY], total: 1, offset: 0, limit: 200 } }
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes: fixture('hinge.studio.fsw') } as never
-    if (c.method === 'GET' && c.url.endsWith('/outputs')) return { bytes: fixture('hinge.assembly.fsw') } as never
+    {
+      const shown = displayReply(c, fixture('hinge.studio.fsw'), 'T1')
+      if (shown) return shown
+    }
+    {
+      const shown = displayReply(c, fixture('hinge.assembly.fsw'))
+      if (shown) return shown
+    }
     if (c.method === 'POST' && c.url === '/documents/d/tabs/T2/import') return { json: REPLY(['L1']) }
     if (c.url.endsWith('/assembly/types')) return { json: { document: 'd', tab: 'T2', mates: [{ id: 'fastened', label: 'Fastened', help: 'h', freedoms: [] }], relations: [{ id: 'linear', label: 'Linear', help: 'h' }] } }
     return undefined

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Shell } from '../shell/Shell'
 import { MODE_KEY } from '../shell/mode'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { fixture } from '../test/fixtures'
 import { EXPORT_KEY } from './ExportDialog'
@@ -46,7 +47,10 @@ async function open(mode: 'desktop' | 'tablet', roots: Array<{ name: string; max
     clicks.push(this.download)
   })
   const calls = stubFetch((c: Call) => {
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes }
+    {
+      const shown = displayReply(c, bytes, 'T1')
+      if (shown) return shown
+    }
     if (c.method === 'GET' && c.url === '/files') return { json: { roots: [], export_roots: roots } }
     if (c.method === 'GET' && c.url.includes('/export?')) return { bytes: FILE, headers: { 'Content-Disposition': 'attachment; filename="bracket.stl"' } }
     if (c.method === 'POST' && c.url.endsWith('/tabs/T1/export')) return onPost(c)

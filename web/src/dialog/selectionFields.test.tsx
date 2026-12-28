@@ -4,6 +4,7 @@ import { Shell } from '../shell/Shell'
 import { bracketWithPart, bracketWithPlane, fixture } from '../test/fixtures'
 import { decodeOutputs, isStudio } from '../wire'
 import { makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { idOfItem, planeItem } from '../selection/store'
 import type { SelectionItem, SelectionStore } from '../selection/store'
@@ -67,7 +68,10 @@ interface Script {
 async function setup(script: Script) {
   const { bytes } = fixture('bracket')
   const calls = stubFetch((c) => {
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes: script.committed ?? bytes }
+    {
+      const shown = displayReply(c, script.committed ?? bytes, 'T1')
+      if (shown) return shown
+    }
     if (c.url.endsWith('/features/F2/dialog')) return { status: 201, json: script.open }
     if (c.url.endsWith('/update')) {
       const values = (c.body as { values: Record<string, SelItem[]> }).values

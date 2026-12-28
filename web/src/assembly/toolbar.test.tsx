@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Shell } from '../shell/Shell'
 import { MODE_KEY } from '../shell/mode'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { ASSEMBLY_TOOLBAR, MATE_IDS, RELATION_IDS, desktopToolIds } from '../tools/defs'
 import { iconNames } from '../tools/icons'
@@ -59,7 +60,7 @@ const types = {
 async function open(mode: 'desktop' | 'tablet', studio = false) {
   window.localStorage.setItem(MODE_KEY, mode)
   const calls = stubFetch((c) =>
-    c.method === 'GET' && c.url.endsWith('/outputs') ? { bytes: raw() } : c.url.endsWith('/assembly/types') ? { json: types } : c.url.endsWith('/edit') ? { json: { rebuilt: ['T2'] } } : undefined,
+    displayReply(c, raw()) ?? (c.url.endsWith('/assembly/types') ? { json: types } : c.url.endsWith('/edit') ? { json: { rebuilt: ['T2'] } } : undefined),
   )
   const { store, sock } = makeStore()
   store.watch('d')

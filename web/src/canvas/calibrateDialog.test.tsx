@@ -7,6 +7,7 @@ import { PointerModule } from '../input/pointer'
 import { MODE_KEY } from '../shell/mode'
 import { Shell } from '../shell/Shell'
 import { makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { fixture } from '../test/fixtures'
 import { ViewCamera } from '../viewport/camera'
@@ -55,7 +56,10 @@ const open = (): OpenReply => ({ dialog: 'did1', document: 'd', tab: 'T1', featu
 async function setup() {
   const { bytes } = fixture('bracket')
   const calls = stubFetch((c) => {
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes }
+    {
+      const shown = displayReply(c, bytes, 'T1')
+      if (shown) return shown
+    }
     if (c.url.endsWith('/features/F2/dialog')) return { status: 201, json: open() }
     if (c.url.endsWith('/update')) return { json: { ...open(), errors: {}, preview: null } }
     if (c.url.endsWith('/calibrate')) return { json: { ...open(), values: values(125, 62.5), errors: {}, preview: 2 } }

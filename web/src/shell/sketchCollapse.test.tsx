@@ -2,6 +2,7 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { openedMessage } from '../sketch/testFixture'
 import { makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import { fixture } from '../test/fixtures'
 import { MODE_KEY } from './mode'
 import type { Mode } from './mode'
@@ -32,7 +33,10 @@ async function mountSketch(mode: Mode) {
   window.localStorage.setItem(MODE_KEY, mode)
   const { bytes } = fixture('bracket')
   stubFetch((c) => {
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes }
+    {
+      const shown = displayReply(c, bytes, 'T1')
+      if (shown) return shown
+    }
     if (c.url.includes('/features/types')) return { json: { document: 'd', tab: 'T1', revision: 1, types: [] } }
     return undefined
   })

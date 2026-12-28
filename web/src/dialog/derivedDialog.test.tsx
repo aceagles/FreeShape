@@ -4,6 +4,7 @@ import { Shell } from '../shell/Shell'
 import { MODE_KEY } from '../shell/mode'
 import { fixture } from '../test/fixtures'
 import { makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import type { FieldSpec, OpenReply } from './dialogApi'
 
@@ -95,7 +96,10 @@ function derived(ticked: { parts: string[]; connectors: string[] }, location = '
 async function setup(open: OpenReply, update: (values: Record<string, unknown>) => object = () => ({})) {
   const { bytes } = fixture('bracket')
   const calls = stubFetch((c) => {
-    if (c.method === 'GET' && c.url.endsWith('/outputs')) return { bytes }
+    {
+      const shown = displayReply(c, bytes)
+      if (shown) return shown
+    }
     if (c.url.endsWith('/features/F2/dialog')) return { status: 201, json: open }
     if (c.url.endsWith('/update')) return { json: { ...open, errors: {}, preview: null, ...update((c.body as { values: Record<string, unknown> }).values) } }
     if (c.url.endsWith('/cancel')) return { json: { cancelled: true } }

@@ -8,6 +8,7 @@ import type { SelectionItem } from '../selection/store'
 import { MODE_KEY } from '../shell/mode'
 import { Shell } from '../shell/Shell'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { bracketWithConnectors, fixture } from '../test/fixtures'
 import { keyOf } from '../test/keys'
@@ -46,7 +47,10 @@ const CONNECTOR = { id: 'F90', name: 'Pin', o: [10, 5, 3] as [number, number, nu
 async function studioShell(extra: (c: Call) => ReturnType<Parameters<typeof stubFetch>[0]> = () => undefined) {
   const bytes = bracketWithConnectors([CONNECTOR])
   const calls = stubFetch((c) => {
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes }
+    {
+      const shown = displayReply(c, bytes, 'T1')
+      if (shown) return shown
+    }
     return extra(c)
   })
   const { store, sock } = makeStore()
@@ -71,7 +75,7 @@ describe('K and J', () => {
   it('in an Assembly, K hides the instances\' connectors and J the mate ends', async () => {
     const raw = readFileSync(resolve(process.cwd(), 'fixtures', 'hinge.connectors.assembly.fsw'))
     const bytes = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer
-    stubFetch((c) => (c.method === 'GET' && c.url.endsWith('/outputs') ? { bytes } : undefined))
+    stubFetch((c) => (displayReply(c, bytes) ?? (undefined)))
     const { store, sock } = makeStore()
     store.watch('d')
     render(<Shell store={store} documentId="d" onLeave={vi.fn()} />)

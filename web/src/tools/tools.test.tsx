@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Shell } from '../shell/Shell'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import { fixture } from '../test/fixtures'
 import { FEATURE_STRIP, groupTools, pinCap, stripWidth, toolIds } from './defs'
 import { iconNames } from './icons'
@@ -282,7 +283,10 @@ const created = {
 it('tapping Extrude with a face selected opens the create dialog with the selection as picks, and clears the selection', async () => {
   const { bytes } = fixture('bracket')
   const calls = stubFetch((c) => {
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes }
+    {
+      const shown = displayReply(c, bytes, 'T1')
+      if (shown) return shown
+    }
     if (c.url.includes('/features/types')) {
       const picks = c.url.includes('?picks=') ? (JSON.parse(decodeURIComponent(c.url.split('?picks=')[1]!)) as unknown[]) : []
       return { json: { document: 'd', tab: 'T1', revision: 1, types: ALL.map((id) => typeRow(id, { can_start: picks.length === 0 || id !== 'plane' })) } }

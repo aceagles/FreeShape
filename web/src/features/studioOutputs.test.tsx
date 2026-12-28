@@ -12,9 +12,6 @@ import { fetchDisplay, noteDrawn, partsCountText, resetLoadTimings, useStudioOut
 import type { StudioLoad, StudioLoadOptions } from './studioOutputs'
 
 // the real requests and decoders (setup.ts stands full outputs in for the manifest for the shell's other tests)
-vi.unmock('../net/api')
-vi.unmock('../wire/display')
-vi.unmock('../wire/mesh')
 
 // The golden display of tests/fixtures/repeated_parts.py (I2.1): 8 parts, 2 shapes of 4 copies, one mesh key per shape.
 // vitest runs from web/ (the jsdom environment's own URL class cannot make file URLs)

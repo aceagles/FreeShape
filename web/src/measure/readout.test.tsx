@@ -5,6 +5,7 @@ import { idOfItem } from '../selection/store'
 import type { SelectionItem } from '../selection/store'
 import { Shell } from '../shell/Shell'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { fixture } from '../test/fixtures'
 import { MeasureReadout } from './MeasureReadout'
@@ -122,7 +123,7 @@ describe('the measure readout in the shell', () => {
 
   async function open(answer: (c: Call) => { status?: number; json?: unknown } | undefined, extra: object = {}) {
     const bytes = fixture('bracket').bytes
-    const calls = stubFetch((c) => (c.method === 'GET' && c.url.endsWith('/outputs') ? { bytes } : c.url.endsWith('/measure') ? answer(c) : undefined))
+    const calls = stubFetch((c) => (displayReply(c, bytes) ?? (c.url.endsWith('/measure') ? answer(c) : undefined)))
     const { store, sock } = makeStore()
     store.watch('d')
     render(<Shell store={store} documentId="d" onLeave={() => {}} />)

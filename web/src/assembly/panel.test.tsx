@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { Shell } from '../shell/Shell'
 
@@ -30,7 +31,7 @@ const hello = (extra: object = {}) => ({
 /** The Shell on the hinge Document with its Assembly tab on screen (the fixture hides I3). */
 async function open(extra: object = {}) {
   const calls = stubFetch((c) =>
-    c.method === 'GET' && c.url.endsWith('/outputs') ? { bytes: bytes() } : c.url.endsWith('/edit') ? { json: { rebuilt: ['T2'] } } : undefined,
+    displayReply(c, bytes()) ?? (c.url.endsWith('/edit') ? { json: { rebuilt: ['T2'] } } : undefined),
   )
   const { store, sock } = makeStore()
   store.watch('d')

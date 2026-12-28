@@ -4,6 +4,7 @@ import { Shell } from '../shell/Shell'
 import { LONG_PRESS_MS } from '../shell/longPress'
 import { bracketWithPart, fixture } from '../test/fixtures'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { PART_PALETTE } from './partPalette'
 
@@ -27,7 +28,7 @@ const hello = (extra: object = {}) => ({
 /** The Shell on the bracket (one part, "Bracket", F2/1). `outputs` is what the NEXT fetches of the outputs return. */
 async function open(extra: object = {}) {
   let bytes = fixture('bracket').bytes
-  const calls = stubFetch((c) => (c.method === 'GET' && c.url.endsWith('/outputs') ? { bytes } : c.url.endsWith('/edit') ? { json: { rebuilt: ['T1'] } } : undefined))
+  const calls = stubFetch((c) => (displayReply(c, bytes) ?? (c.url.endsWith('/edit') ? { json: { rebuilt: ['T1'] } } : undefined)))
   const { store, sock } = makeStore()
   store.watch('d')
   render(<Shell store={store} documentId="d" onLeave={() => {}} />)
@@ -160,7 +161,7 @@ it('with the Document read-only the eye is off and the menu does not open, but a
 })
 
 it('a refusal of the eye is said in plain words', async () => {
-  const calls = stubFetch((c) => (c.method === 'GET' && c.url.endsWith('/outputs') ? { bytes: fixture('bracket').bytes } : c.url.endsWith('/edit') ? { status: 400, json: { error: 'no part F2/1 in the Part Studio' } } : undefined))
+  const calls = stubFetch((c) => (displayReply(c, fixture('bracket').bytes) ?? (c.url.endsWith('/edit') ? { status: 400, json: { error: 'no part F2/1 in the Part Studio' } } : undefined)))
   const { store, sock } = makeStore()
   store.watch('d')
   render(<Shell store={store} documentId="d" onLeave={() => {}} />)

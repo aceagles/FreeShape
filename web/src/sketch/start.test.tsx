@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { LONG_PRESS_MS } from '../shell/longPress'
 import { Shell } from '../shell/Shell'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { fixture } from '../test/fixtures'
 import { toolIds, FEATURE_STRIP } from '../tools/defs'
@@ -39,7 +40,10 @@ const typeRow = (type: string) => ({ type, label: type, standard: true, can_star
 async function shell(extra: (c: Call) => { status?: number; json?: unknown } | undefined = () => undefined) {
   const { bytes } = fixture('bracket')
   const calls = stubFetch((c) => {
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes }
+    {
+      const shown = displayReply(c, bytes, 'T1')
+      if (shown) return shown
+    }
     if (c.url.includes('/features/types')) return { json: { document: 'd', tab: 'T1', revision: 1, types: toolIds(FEATURE_STRIP).map(typeRow) } }
     return extra(c)
   })

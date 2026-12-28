@@ -5,6 +5,7 @@ import { MODE_KEY } from '../shell/mode'
 import type { Mode } from '../shell/mode'
 import { Shell } from '../shell/Shell'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { FakeXhr, installFakeXhr } from '../test/fakeXhr'
 import { fixture } from '../test/fixtures'
@@ -242,7 +243,10 @@ async function shell(mode: Mode, o: { readOnly?: boolean; dirty?: boolean } = {}
   const { bytes } = fixture('bracket')
   const onLeave = vi.fn()
   const calls = stubFetch((c: Call) => {
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes } as never
+    {
+      const shown = displayReply(c, bytes, 'T1')
+      if (shown) return shown
+    }
     if (c.url.startsWith('/documents/archive') && c.method === 'POST') return { status: 422, json: { error: 'not a zip' } }
     return answer(c)
   })

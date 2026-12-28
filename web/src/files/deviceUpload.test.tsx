@@ -4,6 +4,7 @@ import { MODE_KEY } from '../shell/mode'
 import type { Mode } from '../shell/mode'
 import { Shell } from '../shell/Shell'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { FakeXhr, installFakeXhr } from '../test/fakeXhr'
 import { fixture } from '../test/fixtures'
@@ -56,7 +57,10 @@ async function shell(mode: Mode, roots = ROOTS) {
   const calls = stubFetch((c: Call) => {
     if (c.url === '/files') return { json: roots }
     if (c.url.startsWith('/files/lib')) return { json: { root: 'lib', dir: '', q: '', dirs: [], entries: [], total: 0, offset: 0, limit: 200 } }
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes } as never
+    {
+      const shown = displayReply(c, bytes, 'T1')
+      if (shown) return shown
+    }
     if (c.url.includes('/features/types')) return { json: { document: 'd', tab: 'T1', revision: 1, types: [] } }
     return undefined
   })

@@ -230,7 +230,7 @@ function prePlaced(d: StudioDisplay): StudioOutputs {
       positions.set([v.x, v.y, v.z], i)
     }
     const mesh = { ...m, positions: positions as unknown as Float32Array, edges: [] }
-    return { ...dp, brep: new Uint8Array(0), mesh } as unknown as Part
+    return { ...dp, mesh } as unknown as Part
   })
   return { ...d, parts, context: [] } as unknown as StudioOutputs
 }

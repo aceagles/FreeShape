@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Shell } from '../shell/Shell'
 import { MODE_KEY } from '../shell/mode'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { fixture } from '../test/fixtures'
 import { keyOf } from '../test/keys'
@@ -106,7 +107,10 @@ function scripted(stored?: { id: string; type: string; a: Side; b: Side }) {
     limit_holds: holds,
   })
   const handler = (c: Call) => {
-    if (c.method === 'GET' && c.url.endsWith('/outputs')) return { bytes: raw() }
+    {
+      const shown = displayReply(c, raw())
+      if (shown) return shown
+    }
     if (c.url.endsWith('/assembly/types')) return { json: types }
     if (c.url.endsWith('/edit')) return { json: { rebuilt: ['T2'] } }
     if (c.method !== 'POST') return undefined
@@ -317,7 +321,10 @@ it('Shift+F starts Fillet in a Part Studio and no mate dialog', async () => {
   window.localStorage.setItem(MODE_KEY, 'desktop')
   const { bytes } = fixture('bracket')
   const calls = stubFetch((c: Call) => {
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes }
+    {
+      const shown = displayReply(c, bytes, 'T1')
+      if (shown) return shown
+    }
     if (c.url.includes('/features/types')) return { json: { document: 'd', tab: 'T1', revision: 1, types: [{ type: 'fillet', label: 'Fillet', standard: true, can_start: true }] } }
     if (c.method === 'POST' && c.url.endsWith('/features/dialog')) return { status: 201, json: { dialog: 'did9', document: 'd', tab: 'T1', feature: null, type: 'fillet', name: 'Fillet 1', revision: 1, description: { type: 'fillet', custom: [], fields: [] }, values: {}, fields: {}, active: null } }
     return undefined

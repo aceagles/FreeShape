@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { LONG_PRESS_MS } from '../shell/longPress'
 import { Shell } from '../shell/Shell'
@@ -20,7 +21,7 @@ const bytes = (): ArrayBuffer => {
 }
 
 async function open(readOnly = false) {
-  const calls = stubFetch((c) => (c.method === 'GET' && c.url.endsWith('/outputs') ? { bytes: bytes() } : c.url.endsWith('/edit') ? { json: { rebuilt: ['T2'] } } : undefined))
+  const calls = stubFetch((c) => (displayReply(c, bytes()) ?? (c.url.endsWith('/edit') ? { json: { rebuilt: ['T2'] } } : undefined)))
   const { store, sock } = makeStore()
   store.watch('d')
   render(<Shell store={store} documentId="d" onLeave={() => {}} />)

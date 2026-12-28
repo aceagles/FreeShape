@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fixture } from '../test/fixtures'
 import { makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import { MODE_KEY } from './mode'
 import { Shell } from './Shell'
 
@@ -69,7 +70,7 @@ async function open(mode: 'desktop' | 'tablet', doc: 'bracket' | 'tree' | 'hinge
     const b = readFileSync(resolve(process.cwd(), 'fixtures', 'hinge.assembly.fsw'))
     return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer
   })()
-  stubFetch((c) => (c.method === 'GET' && c.url.endsWith('/outputs') ? { bytes } : undefined))
+  stubFetch((c) => (displayReply(c, bytes) ?? (undefined)))
   const { store, sock } = makeStore()
   store.watch('d')
   render(<Shell store={store} documentId="d" onLeave={() => {}} />)

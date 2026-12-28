@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Shell } from '../shell/Shell'
 import { MODE_KEY } from '../shell/mode'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import { fixture } from '../test/fixtures'
 import { registerView } from '../viewport/viewCommands'
 import { readFileSync } from 'node:fs'
@@ -166,7 +167,10 @@ async function mountDesktop() {
   window.localStorage.setItem(MODE_KEY, 'desktop')
   const { bytes } = fixture('bracket')
   const calls = stubFetch((c) => {
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes }
+    {
+      const shown = displayReply(c, bytes, 'T1')
+      if (shown) return shown
+    }
     if (c.url.includes('/features/types')) {
       // the server's rows: the standard types are ok, Sheet metal has a row only the desktop draws, Derived is not offered
       return { json: { document: 'd', tab: 'T1', revision: 1, types: ALL.filter((id) => id !== 'derived').map((id) => typeRow(id, id === 'sm_base' ? { standard: false } : {})) } }

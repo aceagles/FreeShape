@@ -1,5 +1,5 @@
 /**
- * Typed Part Studio outputs, as decoded from GET /tabs/<id>/outputs.
+ * Typed Part Studio outputs, as decoded from a full-outputs payload.
  *
  * INDEX CONVENTION. Every index in these types is 0-based. The engine mixes two bases: Element names are keyed
  * by 1-based indices (face 1 is the first face) and `tri_face` holds 1-based face numbers, while `face_ranges`
@@ -50,8 +50,6 @@ export interface Part {
   /** Display colour, r g b in 0..1 (an engine colour with an alpha keeps it as a fourth entry). */
   readonly color: readonly number[]
   readonly hidden: boolean
-  /** View. zlib-compressed BREP text, no triangulation. */
-  readonly brep: Uint8Array
   /** sha256 hex of the uncompressed BREP text. */
   readonly hash: string
   readonly names: ElementNames

@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { openedMessage } from '../sketch/testFixture'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { fixture } from '../test/fixtures'
 import { keyOf } from '../test/keys'
@@ -36,7 +37,10 @@ async function shell(mode: 'desktop' | 'tablet' = 'desktop') {
   window.localStorage.setItem(MODE_KEY, mode)
   const { bytes, outputs } = fixture('bracket')
   const calls = stubFetch((c: Call) => {
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes }
+    {
+      const shown = displayReply(c, bytes, 'T1')
+      if (shown) return shown
+    }
     if (c.method === 'POST' && c.url.endsWith('/tabs/T1/edit')) return { json: { rebuilt: ['T1'] } }
     if (c.method === 'GET' && c.url.endsWith('/documents/d/tabs')) return { json: { tabs: [tab('T1', 'studio', 'Part Studio 1')] } }
     return undefined

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { suspendKeys } from '../input/keys'
 import { openedMessage } from '../sketch/testFixture'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { fixture } from '../test/fixtures'
 import { keyOf } from '../test/keys'
@@ -57,7 +58,10 @@ async function shell(mode: 'desktop' | 'tablet' = 'desktop') {
   window.localStorage.setItem(MODE_KEY, mode)
   const { bytes } = fixture('bracket')
   const calls = stubFetch((c: Call) => {
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes }
+    {
+      const shown = displayReply(c, bytes, 'T1')
+      if (shown) return shown
+    }
     if (c.url.includes('/features/types')) return { json: { document: 'd', tab: 'T1', revision: 1, types: toolIds(FEATURE_STRIP).map(typeRow) } }
     if (c.method === 'POST' && c.url.endsWith('/features/dialog')) return { status: 201, json: created((c.body as { type: string }).type) }
     if (c.url.endsWith('/cancel')) return { json: { cancelled: true } }

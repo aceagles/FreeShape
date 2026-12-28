@@ -9,6 +9,7 @@ import { desktopCommands } from '../shell/desktopKeys'
 import type { DesktopKeyContext } from '../shell/desktopKeys'
 import { Shell } from '../shell/Shell'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { keyOf } from '../test/keys'
 
@@ -29,15 +30,13 @@ const fixture = (name: string): ArrayBuffer => {
 async function open(mode: 'desktop' | 'tablet', readOnly = false) {
   window.localStorage.setItem(MODE_KEY, mode)
   const calls = stubFetch((c) =>
-    c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')
-      ? { bytes: fixture('hinge.studio.fsw') }
-      : c.method === 'GET' && c.url.endsWith('/outputs')
-        ? { bytes: fixture('hinge.assembly.fsw') }
-        : c.url.endsWith('/assembly/types')
+    displayReply(c, fixture('hinge.studio.fsw'), 'T1') ??
+      displayReply(c, fixture('hinge.assembly.fsw')) ??
+      (c.url.endsWith('/assembly/types')
           ? { json: { document: 'd', tab: 'T2', mates: [{ id: 'fastened', label: 'Fastened', help: 'h', freedoms: [] }], relations: [{ id: 'linear', label: 'Linear', help: 'h' }] } }
           : c.url.endsWith('/edit')
             ? { json: { rebuilt: ['T2'] } }
-            : undefined,
+            : undefined),
   )
   const { store, sock } = makeStore()
   store.watch('d')

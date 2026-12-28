@@ -7,6 +7,7 @@ import { MODE_KEY } from '../shell/mode'
 import type { Mode } from '../shell/mode'
 import { Shell } from '../shell/Shell'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { fixture } from '../test/fixtures'
 import { keyOf } from '../test/keys'
@@ -312,7 +313,10 @@ async function shell(mode: Mode, more: (c: Call) => { status?: number; json?: un
   window.localStorage.setItem(MODE_KEY, mode)
   const { bytes } = fixture('bracket')
   const calls = server((c) => {
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes } as never
+    {
+      const shown = displayReply(c, bytes, 'T1')
+      if (shown) return shown
+    }
     if (c.url.includes('/features/types')) return { json: { document: 'd', tab: 'T1', revision: 1, types: [] } }
     return more(c)
   })

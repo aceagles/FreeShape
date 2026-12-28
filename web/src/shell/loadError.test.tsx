@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ConnectionStore, type SocketLike } from '../net/connection'
+import { displayManifest, meshReply } from '../test/displayServer'
 import { fixture } from '../test/fixtures'
 import { Shell } from './Shell'
 
@@ -37,14 +38,18 @@ const hinge = (): ArrayBuffer => {
 }
 const refusal = (status: number, error: string) => () => new Response(JSON.stringify({ error }), { status, headers: { 'content-type': 'application/json' } })
 
-/** The shell on a Document whose GET .../tabs/<tab>/outputs is answered by `answer.outputs` (changeable between asks). */
+/** The shell on a Document whose GET .../tabs/<tab>/display is answered by `answer.outputs` (changeable between asks). */
 async function setup(first: (tab: string) => Response) {
   const answer = { outputs: first, asked: [] as string[] }
   vi.stubGlobal('fetch', async (url: string) => {
-    const m = /\/tabs\/([^/]+)\/outputs$/.exec(String(url))
-    if (m === null) return new Response('', { status: 404 })
+    const m = /\/tabs\/([^/]+)\/display$/.exec(String(url))
+    if (m === null) {
+      const mesh = meshReply({ method: 'GET', url: String(url), body: undefined, headers: {} })
+      return mesh?.bytes ? new Response(mesh.bytes) : new Response('', { status: 404 })
+    }
     answer.asked.push(m[1]!)
-    return answer.outputs(m[1]!)
+    const r = await answer.outputs(m[1]!)
+    return r.ok ? new Response(displayManifest(await r.arrayBuffer())) : r
   })
   const sock = new Sock()
   const store = new ConnectionStore({ clientId: 'abcdefgh', url: 'ws://t/ws', createSocket: () => sock, visible: () => true, pingMs: 3_600_000, backoff: () => 3_600_000 })

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { MODE_KEY } from '../shell/mode'
 import { Shell } from '../shell/Shell'
 import { holderOf, makeStore, tab } from '../test/fakes'
+import { displayResponse } from '../test/displayServer'
 import { viewOnScreen } from '../viewport/viewCommands'
 import type { AssemblyController } from './controller'
 
@@ -49,8 +50,10 @@ async function rig() {
   const posted: string[] = []
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET'
-    if (method === 'GET' && url.endsWith('/tabs/T1/outputs')) return new Response(fixture('hinge.studio.fsw'))
-    if (method === 'GET' && url.endsWith('/outputs')) return new Response(fixture('hinge.assembly.fsw'))
+    const studio = displayResponse(url, init, fixture('hinge.studio.fsw'), 'T1')
+    if (studio) return studio
+    const assembly = displayResponse(url, init, fixture('hinge.assembly.fsw'))
+    if (assembly) return assembly
     if (url.endsWith('/assembly/types')) return new Response(JSON.stringify({ document: 'd', tab: 'T2', mates: [{ id: 'fastened', label: 'Fastened', help: 'h', freedoms: [] }], relations: [{ id: 'linear', label: 'Linear', help: 'h' }] }))
     if (method === 'POST' && url.endsWith('/tabs/T2/edit')) {
       const edit = JSON.parse(init!.body as string) as { op: string; T?: M }

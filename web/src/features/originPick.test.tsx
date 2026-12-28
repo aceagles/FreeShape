@@ -5,6 +5,7 @@ import { sketchSite } from '../sketch/start'
 import { MODE_KEY } from '../shell/mode'
 import { Shell } from '../shell/Shell'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import { fixture } from '../test/fixtures'
 import { keyOf } from '../test/keys'
 
@@ -35,7 +36,7 @@ afterEach(() => {
 async function shell(mode: 'desktop' | 'tablet') {
   window.localStorage.setItem(MODE_KEY, mode)
   const { bytes } = fixture('bracket')
-  stubFetch((c) => (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs') ? { bytes } : undefined))
+  stubFetch((c) => (displayReply(c, bytes, 'T1') ?? (undefined)))
   const { store, sock } = makeStore()
   store.watch('d')
   render(<Shell store={store} documentId="d" onLeave={() => {}} />)

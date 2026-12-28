@@ -179,11 +179,6 @@ export const postEdit = (doc: string, tab: string, edit: Record<string, unknown>
     headers: { 'X-Client-Id': client, ...(base === null ? {} : { 'X-Base-Revision': String(base) }) },
   })
 
-/** The tab's outputs in the engine wire format. */
-export async function fetchOutputsBytes(doc: string, tab: string, signal?: AbortSignal): Promise<ArrayBuffer> {
-  return (await request('GET', `${tabPath(doc, tab)}/outputs`, { signal })).arrayBuffer()
-}
-
 /**
  * The tab's display manifest (`GET .../display`) in the engine wire format, with its ETag. Given the ETag of the manifest
  * held, it is sent as If-None-Match, and null comes back when the server answers 304 (nothing changed).

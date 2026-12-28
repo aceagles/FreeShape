@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Shell } from '../shell/Shell'
 import { bracketWithPart, fixture } from '../test/fixtures'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import type { Description, FieldSpec, OpenReply } from './dialogApi'
 import { ACCEPTING_TEXT, BUILDING_TEXT } from './FeatureDialog'
@@ -66,8 +67,14 @@ interface Script {
 async function setup(script: Script, hello: object = {}) {
   const { bytes } = fixture('bracket')
   const calls = stubFetch((c) => {
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes }
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T2/outputs') && script.second) return { bytes: script.second }
+    {
+      const shown = displayReply(c, bytes, 'T1')
+      if (shown) return shown
+    }
+    if (script.second) {
+      const second = displayReply(c, script.second, 'T2')
+      if (second) return second
+    }
     if (c.url.endsWith('/features/F2/dialog')) return { status: 201, json: script.open ?? reply(standard) }
     if (c.url.endsWith('/update')) return { json: script.update?.(c.body as { values: Record<string, unknown> }) ?? {} }
     if (c.url.endsWith('/accept')) return script.accept ?? { json: { rebuilt: ['T1'], revision: 2 } }

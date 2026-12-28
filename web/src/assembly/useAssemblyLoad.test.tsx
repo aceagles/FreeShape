@@ -2,14 +2,18 @@ import { cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { PartsLoading } from '../features/PartsLoading'
 import { makeStore } from '../test/fakes'
-import { shimMeshes } from '../test/displayShim'
 import type { AssemblyDisplay, DisplayPart, InstanceEntry, PartMesh } from '../wire'
 import { buildAssemblyScene } from './scene'
 import { assemblyWithMeshes, useAssembly } from './useAssembly'
 import type { AssemblyState } from './useAssembly'
 
-// setup.ts stands full outputs in for the manifest and answers every mesh with a shim mesh; here the manifest and the
-// mesh requests are the test's own (the mesh bytes are empty: the shim hands back the mesh held under the key)
+// The manifest and the mesh requests are the test's own; the mesh bytes are empty and decodeMesh is replaced by a lookup
+// of the mesh held under the key.
+const meshes = vi.hoisted(() => new Map<string, unknown>())
+vi.mock('../wire/mesh', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../wire/mesh')>()
+  return { ...real, decodeMesh: (bytes: ArrayBuffer | ArrayBufferView, key: string) => meshes.get(key) ?? real.decodeMesh(bytes, key) }
+})
 const IDENTITY = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
 
 /** A one-triangle mesh `size` wide. */
@@ -30,7 +34,7 @@ const HASHES = ['pa', 'pb', 'pc']
 function display(copies: number, revision = 1): AssemblyDisplay {
   const parts: Record<string, DisplayPart> = {}
   HASHES.forEach((h, i) => {
-    shimMeshes.set(`k-${h}`, triangle(i + 1))
+    meshes.set(`k-${h}`, triangle(i + 1))
     parts[h] = { id: h, name: h, color: [0.5, 0.5, 0.5], hidden: false, hash: h, names: { faces: [], edges: [], vertices: [] } as never, faceColors: null, loc: null, mesh: `k-${h}`, tris: 100 * (i + 1), bbox: [[0, 0, 0], [i + 1, i + 1, 0]], group: h, errors: {}, consumes: [] } as unknown as DisplayPart
   })
   const instances: InstanceEntry[] = Array.from({ length: copies }, (_, n) => ({
@@ -89,7 +93,7 @@ it('draws an instance only once its part has a mesh, placing the mesh by its loc
   const moved: AssemblyDisplay = { ...d, parts: { ...d.parts, pa: { ...d.parts['pa']!, loc: [1, 0, 0, 5, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] } } }
   const none = assemblyWithMeshes(moved, () => undefined)
   expect(buildAssemblyScene(none).stats.drawn).toBe(0)
-  const out = assemblyWithMeshes(moved, (k) => shimMeshes.get(k))
+  const out = assemblyWithMeshes(moved, (k) => meshes.get(k) as PartMesh | undefined)
   expect(buildAssemblyScene(out).stats.drawn).toBe(3)
   expect(Array.from(out.parts['pa']!.mesh!.positions.slice(0, 3))).toEqual([5, 0, 0])
   expect(Array.from(out.parts['pb']!.mesh!.positions.slice(0, 3))).toEqual([0, 0, 0])

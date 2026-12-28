@@ -8,8 +8,6 @@ import { placeMesh, placementOf } from '../viewport/placedParts'
 import type { AssemblyDisplay, AssemblyOutputs, DisplayPart, Part, PartMesh } from '../wire'
 import type { DragSender, PointGoal, SolvedListener, TypedAmount } from './gizmo'
 
-const NO_BREP = new Uint8Array(0)
-
 /** How long meshes that arrive close together wait to be drawn in one scene build (a scene is built whole, so a build per mesh would be quadratic). */
 const MESH_BATCH_MS = 50
 
@@ -41,7 +39,7 @@ function partWithMesh(d: DisplayPart, get: (key: string) => PartMesh | undefined
     }
     mesh = hit.mesh
   }
-  return { id: d.id, name: d.name, color: d.color, hidden: d.hidden, brep: NO_BREP, hash: d.hash, names: d.names, mesh, faceColors: d.faceColors }
+  return { id: d.id, name: d.name, color: d.color, hidden: d.hidden, hash: d.hash, names: d.names, mesh, faceColors: d.faceColors }
 }
 
 export interface AssemblyEdits {

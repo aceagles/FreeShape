@@ -4,6 +4,7 @@ import { Shell } from '../shell/Shell'
 import { MODE_KEY } from '../shell/mode'
 import { fixture } from '../test/fixtures'
 import { makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import type { Description, FieldSpec, FieldValue, OpenReply } from './dialogApi'
 
@@ -59,7 +60,10 @@ async function setup() {
   const base = open()
   let values: Record<string, FieldValue> = { ...base.values }
   const calls = stubFetch((c) => {
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes }
+    {
+      const shown = displayReply(c, bytes, 'T1')
+      if (shown) return shown
+    }
     if (c.url.endsWith('/features/F2/dialog')) return { status: 201, json: base }
     if (c.url.endsWith('/update')) {
       const sent = (c.body as { values: Record<string, unknown> }).values

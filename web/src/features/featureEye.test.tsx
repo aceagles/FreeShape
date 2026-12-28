@@ -4,6 +4,7 @@ import { Shell } from '../shell/Shell'
 import { LONG_PRESS_MS } from '../shell/longPress'
 import { fixture } from '../test/fixtures'
 import { makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 
 afterEach(() => {
@@ -15,7 +16,7 @@ afterEach(() => {
 
 async function open(name: 'bracket' | 'tree') {
   const { bytes } = fixture(name)
-  const calls = stubFetch((c) => (c.method === 'GET' && c.url.endsWith('/outputs') ? { bytes } : c.url.endsWith('/edit') ? { json: { rebuilt: ['T1'] } } : undefined))
+  const calls = stubFetch((c) => (displayReply(c, bytes) ?? (c.url.endsWith('/edit') ? { json: { rebuilt: ['T1'] } } : undefined)))
   const { store, sock } = makeStore()
   store.watch('d')
   render(<Shell store={store} documentId="d" onLeave={() => {}} />)

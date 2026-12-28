@@ -4,6 +4,7 @@ import { Shell } from '../shell/Shell'
 import { MODE_KEY } from '../shell/mode'
 import { viewMenu } from '../shell/menus'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import { fixture } from '../test/fixtures'
 import { drawSketch } from './draw'
 import { layoutSketch } from './layout'
@@ -151,7 +152,10 @@ describe('in the shell', () => {
     window.localStorage.setItem(MODE_KEY, mode)
     const { bytes } = fixture('bracket')
     stubFetch((c) => {
-      if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes }
+      {
+        const shown = displayReply(c, bytes, 'T1')
+        if (shown) return shown
+      }
       if (c.url.includes('/features/types')) return { json: { document: 'd', tab: 'T1', revision: 1, types: [] } }
       return undefined
     })
@@ -199,7 +203,7 @@ describe('in the shell', () => {
     window.localStorage.setItem(SHOW_CONSTRAINTS_KEY, '0')
     window.localStorage.setItem(MODE_KEY, 'tablet')
     const { bytes } = fixture('bracket')
-    stubFetch((c) => (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs') ? { bytes } : c.url.includes('/features/types') ? { json: { document: 'd', tab: 'T1', revision: 1, types: [] } } : undefined))
+    stubFetch((c) => (displayReply(c, bytes, 'T1') ?? (c.url.includes('/features/types') ? { json: { document: 'd', tab: 'T1', revision: 1, types: [] } } : undefined)))
     const { store, sock } = makeStore()
     store.watch('d')
     render(<Shell store={store} documentId="d" onLeave={() => {}} />)

@@ -11,6 +11,7 @@ import { Shell } from './Shell'
 import { ContextMenu } from './Menu'
 import { fixture } from '../test/fixtures'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { openedMessage } from '../sketch/testFixture'
 
@@ -57,7 +58,10 @@ async function studio(mode: 'desktop' | 'tablet') {
   window.localStorage.setItem(MODE_KEY, mode)
   const { bytes } = fixture('bracket')
   const calls = stubFetch((c) => {
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes }
+    {
+      const shown = displayReply(c, bytes, 'T1')
+      if (shown) return shown
+    }
     if (c.url.includes('/features/types')) return { json: { document: 'd', tab: 'T1', revision: 1, types: [] } }
     if (c.url.endsWith('/edit')) return { json: { rebuilt: ['T1'] } }
     return undefined
@@ -214,7 +218,7 @@ async function assembly() {
   window.localStorage.setItem(MODE_KEY, 'desktop')
   const raw = readFileSync(resolve(process.cwd(), 'fixtures', 'hinge.assembly.fsw'))
   const bytes = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer
-  const calls = stubFetch((c) => (c.method === 'GET' && c.url.endsWith('/outputs') ? { bytes } : c.url.endsWith('/edit') ? { json: { rebuilt: ['T2'] } } : undefined))
+  const calls = stubFetch((c) => (displayReply(c, bytes) ?? (c.url.endsWith('/edit') ? { json: { rebuilt: ['T2'] } } : undefined)))
   const { store, sock } = makeStore()
   store.watch('d')
   render(<Shell store={store} documentId="d" onLeave={() => {}} />)

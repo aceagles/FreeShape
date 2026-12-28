@@ -11,11 +11,8 @@ import { useVariablesOutputs } from '../variables/useVariables'
 import { decodeDisplay } from '../wire'
 import type { StudioDisplay } from '../wire'
 
-// Card I2.6: the part picker, Drawing, Variable Studio and the feature dialog read GET .../display, never .../outputs.
+// Card I2.6: the part picker, Drawing, Variable Studio and the feature dialog read GET .../display, never the full outputs.
 // The fake server below answers only that route; any other request is a 404 and fails the test.
-vi.unmock('../net/api')
-vi.unmock('../wire/display')
-vi.unmock('../wire/mesh')
 
 const DISPLAY = new Uint8Array(readFileSync(resolve(process.cwd(), 'src/wire/fixtures/studio.display.fsw')))
 const manifest = (): StudioDisplay => decodeDisplay(DISPLAY) as StudioDisplay

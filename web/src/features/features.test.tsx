@@ -4,6 +4,7 @@ import { Shell } from '../shell/Shell'
 import { LONG_PRESS_MS } from '../shell/longPress'
 import { fixture } from '../test/fixtures'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import type { FeatureEntry } from '../wire'
 import { rowMessage } from './FeatureList'
@@ -28,7 +29,7 @@ const hello = (extra: object = {}) => ({
 /** The Shell on a Document whose Part Studio is the recorded fixture; edits are answered {rebuilt: []}. */
 async function open(name: 'bracket' | 'tree', extra: object = {}, editReply: { status?: number; json?: unknown } = { json: { rebuilt: ['T1'] } }) {
   const { bytes } = fixture(name)
-  const calls = stubFetch((c) => (c.method === 'GET' && c.url.endsWith('/outputs') ? { bytes } : c.url.endsWith('/edit') ? editReply : undefined))
+  const calls = stubFetch((c) => (displayReply(c, bytes) ?? (c.url.endsWith('/edit') ? editReply : undefined)))
   const { store, sock } = makeStore()
   store.watch('d')
   render(<Shell store={store} documentId="d" onLeave={() => {}} />)

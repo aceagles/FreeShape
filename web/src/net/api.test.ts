@@ -1,19 +1,25 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { stubFetch } from '../test/fakes'
-import { ApiError, addTab, closeDocument, deleteTab, fetchOutputsBytes, openDocument, postEdit, postThumbnail, renameTab, saveDocument, thumbnailUrl } from './api'
+import { ApiError, addTab, closeDocument, deleteTab, fetchDisplayBytes, fetchMeshBytes, openDocument, postEdit, postThumbnail, renameTab, saveDocument, thumbnailUrl } from './api'
 
 afterEach(() => vi.unstubAllGlobals())
 
-it('asks for outputs under the Document and the tab', async () => {
+it('asks for the display manifest under the Document and the tab', async () => {
   const calls = stubFetch(() => ({ bytes: new ArrayBuffer(4) }))
-  await fetchOutputsBytes('doc-1', 'T1')
-  expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual(['GET /documents/doc-1/tabs/T1/outputs'])
+  await fetchDisplayBytes('doc-1', 'T1', null)
+  expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual(['GET /documents/doc-1/tabs/T1/display'])
 })
 
-it('fetchOutputsBytes uses the Document route, not the old /tabs one', async () => {
+it('fetchDisplayBytes uses the Document route, not the old /tabs one', async () => {
   const calls = stubFetch(() => ({ status: 500 }))
-  await expect(fetchOutputsBytes('doc-1', 'T2')).rejects.toBeInstanceOf(ApiError)
-  expect(calls[0]!.url).toBe('/documents/doc-1/tabs/T2/outputs')
+  await expect(fetchDisplayBytes('doc-1', 'T2', null)).rejects.toBeInstanceOf(ApiError)
+  expect(calls[0]!.url).toBe('/documents/doc-1/tabs/T2/display')
+})
+
+it('asks for a mesh block under the Document by key', async () => {
+  const calls = stubFetch(() => ({ bytes: new ArrayBuffer(4) }))
+  await fetchMeshBytes('doc-1', 'abc')
+  expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual(['GET /documents/doc-1/meshes/abc'])
 })
 
 it('sends an edit to the Document and tab with the client id and the base revision', async () => {

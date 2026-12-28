@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Shell } from '../shell/Shell'
 import { MODE_KEY } from '../shell/mode'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { fixture } from '../test/fixtures'
 import { MATE_IDS, RELATION_IDS } from '../tools/defs'
@@ -53,8 +54,14 @@ async function open(mode: 'desktop' | 'tablet', kind: 'studio' | 'assembly' = 's
   window.localStorage.setItem(MODE_KEY, mode)
   const { bytes, outputs } = fixture('bracket')
   const calls = stubFetch((c: Call) => {
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes }
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T2/outputs')) return { bytes: hinge() }
+    {
+      const shown = displayReply(c, bytes, 'T1')
+      if (shown) return shown
+    }
+    {
+      const shown = displayReply(c, hinge(), 'T2')
+      if (shown) return shown
+    }
     if (c.method === 'GET' && c.url.endsWith('/assembly/types')) return { json: { document: 'd', tab: 'T2', mates: MATE_IDS.map((id) => ({ id, label: id, help: 'h', freedoms: [] })), relations: RELATION_IDS.map((id) => ({ id, label: id, help: 'h' })) } }
     if (c.method === 'GET' && c.url.includes('/export?')) {
       const stl = c.url.includes('format=stl')

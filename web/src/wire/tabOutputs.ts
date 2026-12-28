@@ -161,15 +161,12 @@ export function faceColorsOf(x: unknown, where: string): Map<number, Vec3> | nul
 
 function part(x: unknown, where: string): Part {
   const f = dc(x, 'PartOut', where)
-  const brep = f['brep']
-  if (!(brep instanceof Uint8Array)) fail(`${where}.brep: expected bytes`)
   const faceColors = faceColorsOf(f['face_colors'], where)
   return {
     id: str(f['id'], `${where}.id`),
     name: str(f['name'], `${where}.name`),
     color: numbers(f['color'], `${where}.color`),
     hidden: bool(f['hidden'], `${where}.hidden`),
-    brep: brep as Uint8Array,
     hash: str(f['hash'], `${where}.hash`),
     names: names(f['names'], `${where}.names`),
     mesh: f['mesh'] === null ? null : mesh(f['mesh'], `${where}.mesh`),
@@ -617,7 +614,7 @@ export function otherTab(cls: string, f: Fields, common: Common): VariablesOutpu
   return { kind: str(f['kind'], 'kind'), ...common }
 }
 
-/** Decode a GET /tabs/<id>/outputs payload. A Part Studio is fully typed; other tab kinds give the common fields. */
+/** Decode a full-outputs payload (the dialog's preview and base routes send one). A Part Studio is fully typed; other tab kinds give the common fields. */
 export function decodeOutputs(input: WireInput): TabOutputs {
   const { cls, f, common } = tabRoot(input)
   if (cls === 'StudioOutputs') return studio(f, common, part) as StudioOutputs

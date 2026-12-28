@@ -1,5 +1,5 @@
 import type { WireInput } from './decode'
-import { assembly, dc, faceColorsOf, fail, list, names, num, bool, str, studio, tabRoot, otherTab, vec3 } from './outputs'
+import { assembly, dc, faceColorsOf, fail, list, names, num, bool, str, studio, tabRoot, otherTab, vec3 } from './tabOutputs'
 import type { AssemblyDisplay, DisplayPart, StudioDisplay, TabDisplay, Vec3 } from './types'
 
 /** `loc`: 16 numbers row-major (the server's 4 x 4 flattened), or null. */

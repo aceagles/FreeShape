@@ -4,6 +4,7 @@ import { Shell } from '../shell/Shell'
 import { MODE_KEY } from '../shell/mode'
 import { DESKTOP_ONLY } from '../shell/menus'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
+import { displayReply } from '../test/displayServer'
 import { fixture } from '../test/fixtures'
 import { desktopTip, desktopToolIds } from '../tools/defs'
 import { DesktopToolbar } from '../tools/DesktopToolbar'
@@ -56,7 +57,10 @@ async function mountSketch() {
   window.localStorage.setItem(MODE_KEY, 'desktop')
   const { bytes } = fixture('bracket')
   stubFetch((c) => {
-    if (c.method === 'GET' && c.url.endsWith('/tabs/T1/outputs')) return { bytes }
+    {
+      const shown = displayReply(c, bytes, 'T1')
+      if (shown) return shown
+    }
     if (c.url.includes('/features/types')) return { json: { document: 'd', tab: 'T1', revision: 1, types: [] } }
     return undefined
   })

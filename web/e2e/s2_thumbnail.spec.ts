@@ -25,7 +25,16 @@ test('a Document that was opened and left shows a picture of its model on its ca
 
     const card = page.locator('.doc-row', { has: page.locator('.doc-name', { hasText: /^Bracket$/ }) })
     const img = card.locator('img.doc-picture')
-    await expect(img).toBeVisible()
+    // Leaving a Document waits at most 3 s for the picture to be sent (PICTURE_WAIT_MS in Shell.tsx), then shows Home, which lists
+    // the Documents once, when it opens. On a slow runner the picture can land after that list was read: the server has it (`after`
+    // above) but the card has no img yet. A reload lists again, so each try reloads Home; a card that never gets its picture still fails.
+    await expect(async () => {
+      if (!(await img.isVisible())) {
+        await page.reload()
+        await expect(page.getByTestId('home')).toBeVisible()
+      }
+      await expect(img).toBeVisible({ timeout: 2000 })
+    }).toPass({ timeout: 20_000 })
     await expect(img).toHaveAttribute('src', `/documents/${id}/thumbnail?v=${after}`)
     // a real picture of the view: its size, and more colours than an empty or cleared canvas has
     const seen = await img.evaluate(async (el: HTMLImageElement) => {

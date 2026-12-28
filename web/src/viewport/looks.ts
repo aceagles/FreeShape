@@ -1,10 +1,10 @@
 import { BufferAttribute, BufferGeometry, DataTexture, DoubleSide, Group, Mesh, MeshBasicMaterial, Points, PointsMaterial, RGBAFormat, UnsignedByteType } from 'three'
-import type { Material, Vector3 } from 'three'
+import type { Material, Matrix4, Vector3 } from 'three'
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js'
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js'
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js'
 import { color, sceneColor } from '../theme/tokens'
-import type { Part } from '../wire'
+import type { Part, PartMesh } from '../wire'
 import { rgb } from './colors'
 import type { SketchStroke } from './sketchCurves'
 import type { DrawnRegion } from './sketchRegions'
@@ -46,9 +46,24 @@ export const strokeKey = (sketch: string, entity: string): string => `${sketch}|
 
 export const lookKey = (i: LookItem): string => `${i.kind}|${i.part ?? ''}|${i.index}|${i.key ?? ''}`
 
+/**
+ * A drawn part an overlay can draw on. A Part Studio's part carries its mesh, already placed. A part drawn by mesh key
+ * and placement (placedParts.ts) gives its mesh in `mesh` and the placement in `matrix`: the overlay of its face, edge
+ * or vertex is drawn from the mesh in its own frame and placed by the matrix.
+ */
+export interface LookPart {
+  part: Pick<Part, 'color' | 'faceColors'> & { readonly mesh: PartMesh | string | null }
+  geometry: BufferGeometry
+  mesh?: PartMesh
+  matrix?: Matrix4
+}
+
+const meshOf = (src: LookPart | undefined): PartMesh | undefined =>
+  src?.mesh ?? (typeof src?.part.mesh === 'object' && src.part.mesh !== null ? src.part.mesh : undefined)
+
 /** The drawn things an overlay is made from. */
 export interface LookSources {
-  parts: ReadonlyMap<string, { part: Part; geometry: BufferGeometry }>
+  parts: ReadonlyMap<string, LookPart>
   planes: ReadonlyMap<string, readonly Vector3[]>
   axes: ReadonlyMap<string, readonly [Vector3, Vector3]>
   /** The regions of the sketches on show, by `regionKey` (a Part Studio's scene only). */
@@ -165,11 +180,23 @@ export class LookOverlay {
         }
         return
       case 'face':
-        return this.face(item, look)
       case 'edge':
-        return this.edge(item, look)
-      case 'vertex':
-        return this.vertex(item, look)
+      case 'vertex': {
+        const first = this.root.children.length
+        if (item.kind === 'face') this.face(item, look)
+        else if (item.kind === 'edge') this.edge(item, look)
+        else this.vertex(item, look)
+        // a part drawn by placement: the overlay was drawn in the mesh's own frame, so it takes the part's matrix
+        const matrix = item.part === null ? undefined : this.sources.parts.get(item.part)?.matrix
+        if (matrix) {
+          for (const o of this.root.children.slice(first)) {
+            o.matrixAutoUpdate = false
+            o.matrix.copy(matrix)
+            o.matrixWorldNeedsUpdate = true
+          }
+        }
+        return
+      }
       case 'plane':
         return this.plane(item, look)
       case 'axis':
@@ -228,7 +255,7 @@ export class LookOverlay {
 
   private face(item: LookItem, look: Exclude<Look, null>): void {
     const src = item.part === null ? undefined : this.sources.parts.get(item.part)
-    const mesh = src?.part.mesh
+    const mesh = meshOf(src)
     const range = mesh?.faceRanges[item.index]
     if (!src || !mesh || !range) return
     const [a, b] = range
@@ -252,7 +279,7 @@ export class LookOverlay {
 
   private edge(item: LookItem, look: Exclude<Look, null>): void {
     const src = item.part === null ? undefined : this.sources.parts.get(item.part)
-    const poly = src?.part.mesh?.edges[item.index]
+    const poly = meshOf(src)?.edges[item.index]
     if (!poly) return
     const pairs = polylinePairs(poly)
     if (look === 'select') {
@@ -263,7 +290,7 @@ export class LookOverlay {
 
   private vertex(item: LookItem, look: Exclude<Look, null>): void {
     const src = item.part === null ? undefined : this.sources.parts.get(item.part)
-    const v = src?.part.mesh?.vertices
+    const v = meshOf(src)?.vertices
     if (!v || 3 * item.index + 2 >= v.length) return
     const at = [v[3 * item.index] as number, v[3 * item.index + 1] as number, v[3 * item.index + 2] as number]
     if (look === 'select') {

@@ -2547,6 +2547,8 @@ class _Server:
             route, want = "me", "GET"
         elif path == "/diagnostics/drag":
             route, want = "diagnostics.drag", "POST"
+        elif path == "/diagnostics/counters" and os.environ.get("FREESHAPE_TEST") == "1":
+            route, want = "diagnostics.counters", "GET"           # I3.7: test-only, absent from a real run
         elif (hit := self._match(path)) is not None:
             route, doc_id, tab, want = hit
             if route == "documents":
@@ -2605,6 +2607,13 @@ class _Server:
                                      or request.headers.get("Transfer-Encoding") is not None):
             return self._fail(400, "DELETE takes no body")
         return await self._route(route, doc_id, tab, body, request)
+
+    def _test_counters(self):
+        """Test hook (I3.7, FREESHAPE_TEST=1 only): per open Document, the mesh blocks the worker made for display
+        (`display_built`) and the tessellations its tabs' workers have run (`meshes_built`, summed over the tabs)."""
+        return {"documents": {str(d.id): {"display_built": d.display_built,
+                                          "meshes_built": sum(d.session._eng.meshes_built(t) for t in sorted(d.tab_ids))}
+                              for d in list(self.docs.values())}}
 
     @staticmethod
     def _doc_action(route, request=None):
@@ -2789,6 +2798,8 @@ class _Server:
                                     "admin": me.email.strip().lower() in self.hosted.admins})
         if route == "diagnostics.drag":
             return await self._drag_samples(body)
+        if route == "diagnostics.counters":                      # I3.7: what a smoke reads from outside the process
+            return self._json(200, await self._off_loop(self._test_counters))
         if route == "/fonts":                                    # the font manager is read once; no session needed
             from .sketch_session import font_families
             return self._json(200, {"fonts": await self._off_loop(font_families)})

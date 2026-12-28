@@ -11,7 +11,7 @@ const base = { viewport: { width: 1024, height: 768 }, hasTouch: true, storageSt
 
 export default defineConfig({
   testDir: 'e2e',
-  testMatch: /\/[spv]\d+_[^/]*\.spec\.ts$/,
+  testMatch: /\/[splv]\d+_[^/]*\.spec\.ts$/,
   // The server holds one Document; specs share it, so they run one after another.
   fullyParallel: false,
   workers: 1,

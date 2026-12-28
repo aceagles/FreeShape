@@ -79,3 +79,16 @@ export async function measureTab(request: APIRequestContext, name: string, tab =
   const got = execFileSync(py, ['scripts/web/doc_tools.py', 'measure'], { cwd: repo, input: await res.body(), timeout: 120_000, maxBuffer: 64 << 20, env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } })
   return (JSON.parse(got.toString()) as { parts: Measured[] }).parts
 }
+
+/** The Python command for scripts/web/doc_tools.py: the folder runner's FS_PY; a hosted run has none, so FS_PYTHON or the gate image's fs_py. */
+export const pythonCommand = () => process.env.FS_PY ?? process.env.FS_PYTHON ?? 'fs_py'
+
+/** Write the generated repeated-parts STEP (tests/fixtures/repeated_parts.py) to `path` through doc_tools.py repeated. */
+export function buildRepeatedStep(path: string, shapes = 12, copies = 20, seed = 1): void {
+  try {
+    execFileSync(pythonCommand(), ['scripts/web/doc_tools.py', 'repeated', path, String(shapes), String(copies), String(seed)], { cwd: repo, stdio: 'pipe', timeout: 300_000, env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } })
+  } catch (e) {
+    const err = e as { stderr?: Buffer; message: string }
+    throw new Error(`doc_tools.py repeated failed: ${err.stderr?.toString().trim().split('\n').pop() ?? err.message}`, { cause: e })
+  }
+}

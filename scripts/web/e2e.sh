@@ -2,15 +2,15 @@
 # Browser smoke: builds the client, serves a copy of the example Documents, runs web/e2e/<key>_*.spec.ts under WebKit
 # (1024 x 768, touch), stops the server, and prints "WEB SMOKE <KEY> OK" for each slice that passes.
 #
-# A slice is a prefix and a number: s<n> (the browser slices), p<n> (Browser Parity), h<n> (Hosted Mode) and v<n> (a
-# later plan). The key is the spec file's start: web/e2e/p1_*.spec.ts is slice p1.
+# A slice is a prefix and a number: s<n> (the browser slices), p<n> (Browser Parity), h<n> (Hosted Mode), l<n> (Large
+# Assembly Loading, folder mode) and v<n> (a later plan). Hosted specs of Large Assembly Loading are h20 and up. The key is the spec file's start: web/e2e/p1_*.spec.ts is slice p1.
 #
 # The h slices need `serve --hosted` over Postgres and an object store, with a person on every request, not the folder
 # server this script starts. They are dealt to shards like any other slice, and then run by scripts/web/e2e-hosted.sh
 # on a server of its own (playwright.hosted.config.ts). A new prefix that needs another kind of server gets its own
 # runner the same way; playwright.serve.config.ts matches only the prefixes the folder server serves.
 #
-#   sh scripts/web/e2e.sh        every slice that has a spec, of every prefix (the h slices first, then s, p, v)
+#   sh scripts/web/e2e.sh        every slice that has a spec, of every prefix (the h slices first, then s, p, l, v)
 #   sh scripts/web/e2e.sh 2      only slice s2 (also S2 or s2: a bare number means an s slice)
 #   sh scripts/web/e2e.sh p1     only slice p1 (also P1); prints WEB SMOKE P1 OK
 #   sh scripts/web/e2e.sh --shard=2/3   only the slices of shard 2 of 3 (the CI gate runs one shard per runner)
@@ -39,10 +39,10 @@ for arg in "$@"; do
     --list) list=1 ;;
     -*) echo "unknown option $arg" >&2; exit 2 ;;
     *)
-      only=$(printf '%s' "$arg" | tr 'SPHV' 'sphv')
+      only=$(printf '%s' "$arg" | tr 'SPHVL' 'sphvl')
       case "$only" in [0-9]*) only="s$only" ;; esac
       case "$only" in
-        [sphv][0-9]*) case "${only#?}" in *[!0-9]*) echo "unknown slice $arg" >&2; exit 2 ;; esac ;;
+        [sphvl][0-9]*) case "${only#?}" in *[!0-9]*) echo "unknown slice $arg" >&2; exit 2 ;; esac ;;
         *) echo "unknown slice $arg" >&2; exit 2 ;;
       esac
       ;;
@@ -66,7 +66,7 @@ if [ -n "$shard" ]; then
 fi
 
 slices=""
-for prefix in s p h v; do
+for prefix in s p h l v; do
   found=""
   for f in "$ROOT"/web/e2e/${prefix}[0-9]*_*.spec.ts; do
     [ -e "$f" ] || continue
@@ -85,7 +85,7 @@ fi
 if [ -n "$shard" ]; then
   slices=$(for k in $slices; do
     echo "$(cat "$ROOT"/web/e2e/"${k}"_*.spec.ts | wc -c) $k"
-  done | awk '{ p = substr($2, 1, 1); n = substr($2, 2); print index("sphv", p) * 100000 + n, $0 }' |
+  done | awk '{ p = substr($2, 1, 1); n = substr($2, 2); print index("sphvl", p) * 100000 + n, $0 }' |
     sort -k2,2nr -k1,1n | awk -v k="$shard_n" -v s="$shard_i" '
     { best = 1; for (i = 2; i <= k; i++) if (load[i] + 0 < load[best] + 0) best = i
       load[best] += $2; if (best == s) print $1, $3 }' | sort -n | awk '{ print $2 }' | tr '\n' ' ')
@@ -123,7 +123,7 @@ web_browser_fonts
 
 cd "$ROOT/web" || exit 2
 for k in $served; do
-  K=$(printf '%s' "$k" | tr 'sphv' 'SPHV')
+  K=$(printf '%s' "$k" | tr 'sphvl' 'SPHVL')
   echo "== slice $K under WebKit"
   out=""
   [ -z "$shard" ] || out="--output=test-results/serve/$k"

@@ -817,17 +817,20 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
   const leave = async (discard = false, next?: { id: string; name: string }) => {
     setModal(null)
     // with nothing unsaved the view shows the saved model: its picture goes to the home page (a Document made before
-    // pictures were kept gets its first one here). Taken now, while the view is still up; home waits a moment for it to arrive.
-    const pictured = dirty ? null : sendPicture()
+    // pictures were kept gets its first one here). Sent before the close, while the Document is still open to this client
+    // (hosted refuses it after) and so home lists it; waited for a moment at most.
+    if (!dirty) await Promise.race([sendPicture(), new Promise((r) => setTimeout(r, PICTURE_WAIT_MS))])
+    // our own close: the server's `closed` must not send the screen home early with a "closed on the server" notice
+    store.leaving(documentId)
     try {
       await closeDocument(documentId, client, discard)
     } catch (e) {
       if (!(e instanceof ApiError && (e.status === 409 || e.status === 404))) {
+        store.leaving(null)
         fail('Could not close the Document', e)
         return
       }
     }
-    if (pictured) await Promise.race([pictured, new Promise((r) => setTimeout(r, PICTURE_WAIT_MS))])
     onLeave(next)
   }
   const back = (next?: { id: string; name: string }) => (dirty ? setModal({ kind: 'leave', next }) : void leave(false, next))

@@ -335,3 +335,20 @@ it('does not re-send an edit a second time when the re-send fails too', async ()
   expect(post).toHaveBeenCalledTimes(2)
   store.stop()
 })
+
+it('a Document closed on the server ends the watch, but one this client is leaving (closing itself) does not', () => {
+  const { store } = make()
+  store.watch('d')
+  store.start()
+  const s = FakeSocket.all[0]!
+  s.open()
+  s.say(hello())
+  store.leaving('d')
+  s.say({ type: 'closed', document: 'd' })
+  expect(store.getState().ended).toBeNull() // the leave goes home itself once the close is answered
+  store.watch('d')
+  s.say(hello())
+  s.say({ type: 'closed', document: 'd' }) // watching again clears the mark: a later close by someone else is news
+  expect(store.getState().ended).toBe('closed')
+  store.stop()
+})

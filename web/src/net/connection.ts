@@ -188,6 +188,8 @@ export class ConnectionStore {
   /** The socket closed while /health failed: the next hello means the host came back and the Document must be reopened. */
   private hostWasDown = false
   private wanted: string | null = null
+  /** The Document this client is closing itself (`leaving`): its `closed` message is not news, so it sets no `ended`. */
+  private closing: string | null = null
   private stopped = true
   private readonly url: string
   private readonly create: (url: string) => SocketLike
@@ -352,15 +354,26 @@ export class ConnectionStore {
     const same = this.state.document?.id === id
     if (!same) this.setPresence([])
     this.wanted = id
+    this.closing = null
     this.update(same ? { ended: null } : { document: null, tabs: [], revisions: {}, readOnly: false, holder: null, ended: null })
     if (seed) this.apply(seed, false)
     this.sendSubscribe()
+  }
+
+  /**
+   * This client is about to close Document `id` itself (null: it did not close after all). The server's `closed` for it
+   * is then ignored: the leave goes home once the close is answered. Without this the screen would go home before the
+   * leave finished, telling the user the Document "was closed on the server".
+   */
+  leaving(id: string | null): void {
+    this.closing = id
   }
 
   /** Stop following the Document: unsubscribe and forget its tabs. */
   unwatch(): void {
     const id = this.wanted
     this.wanted = null
+    this.closing = null
     this.setPresence([])
     if (id !== null) this.sendJson({ type: 'unsubscribe', document: id })
     this.update({ document: null, tabs: [], revisions: {}, readOnly: false, holder: null, ended: null })
@@ -585,6 +598,7 @@ export class ConnectionStore {
         break
       case 'closed':
         this.setPresence([])
+        if (about !== null && about === this.closing) break
         this.update({ document: null, tabs: [], revisions: {}, readOnly: false, holder: null, ended: m.reason === 'idle' ? 'idle' : 'closed' })
         break
       case 'error':

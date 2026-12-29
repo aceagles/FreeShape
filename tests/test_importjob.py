@@ -212,3 +212,29 @@ def test_the_budget_comes_from_config_import_memory_mb(tmp_path):
     path.write_text("import_memory_mb = 0\n")
     with pytest.raises(C.ConfigError, match="import_memory_mb"):
         C.load(path)
+
+
+def test_set_stored_build_reads_the_entry_from_a_build_blob_and_the_import_then_builds_without_the_step(done, monkeypatch):
+    """I4.4: the landing's set_stored_build names the entry by blob (`build_blob`), so the edit stays small; sent
+    before the add_feature, the Import builds from it. A key that is not a blob of the tab is refused."""
+    import json
+    from freeshape.engine import EngineError, InProcessEngine
+    _folder, store, key, res, _lines = done
+    entry_key = store.blobs.put(json.dumps(res.entry).encode("utf-8"))
+    reads = []
+    for name in ("import_step_with_colors", "_import_step_with_colors", "import_step"):
+        real = getattr(K, name)
+        monkeypatch.setattr(K, name, lambda *a, _r=real, **k: reads.append(a) or _r(*a, **k))
+    eng = InProcessEngine(meshes=False)
+    tab = eng.new_tab("studio", blobs=store.blobs)
+    with pytest.raises(EngineError, match="build_blob"):
+        eng.submit_edit(tab, {"op": "set_stored_build", "feature": "F1-abcd", "build_blob": "f" * 64})
+    with pytest.raises(EngineError, match="build_blob"):
+        eng.submit_edit(tab, {"op": "set_stored_build", "feature": "F1-abcd", "build_blob": "not a key"})
+    eng.submit_edit(tab, {"op": "set_stored_build", "feature": "F1-abcd", "build_blob": entry_key})
+    eng.submit_edit(tab, {"op": "add_feature", "feature": {"id": "F1-abcd", "type": "import", "name": "Import",
+                                                           "suppressed": False,
+                                                           "params": {"blob": key, "filename": FILENAME}}})
+    out = eng.outputs(tab)
+    assert [f.id for f in out.features] == ["F1-abcd"] and out.features[0].error is None
+    assert len(out.parts) == 240 and not reads

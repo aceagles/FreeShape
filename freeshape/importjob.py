@@ -25,6 +25,11 @@ cancelled, with its stage and progress) and `JobRunner` runs the oldest queued j
 loop. A done job keeps its result (the stored build entry, mesh keys, model diagonal, blob keys written) in the store:
 in a table when hosted (`hosted/jobs.py`, so it survives a restart), in memory otherwise.
 
+Landing (I4.4): when the child ends done, the runner calls its `land(job, result)` before the job is marked done.
+Serve's `land` adds the Import feature and its stored build to the job's tab as one Microversion by the person who
+started the job; when it returns a reason (the tab was deleted, the starter lost edit right) or raises, the job ends
+failed with that reason and nothing is added. A job cancelled while it waited to land is not landed.
+
 Memory: the parent holds no copy of a folder blob (the child reads the file in place, hash-checking it as it
 streams); a store without files (the hosted object store) is copied to a staging file once. The child holds the
 reader's OCAF document and shapes. Measured peak resident memory of the child (28 Dec 2026, OCP 8, 1 s samples):
@@ -323,7 +328,7 @@ def run(blob_key, store: ImportStore, budget_mb=None, report=None, filename="imp
 #   claim() -> job or None     the oldest queued job becomes running (None: nothing queued, or this host is busy)
 #   progress(id, stage, done, total) -> job or None      None when the job is no longer running
 #   finish(id, state, reason="", result=None) -> job or None   running -> done|failed|cancelled; None otherwise
-#   cancel(id) -> job or None  queued or running -> cancelled (other states are returned as they are)
+#   cancel(id) -> job or None  queued, running or failed -> cancelled (done and cancelled are returned as they are)
 #   retry(id) -> job or None   failed or cancelled -> queued, at the back (other states: returned unchanged)
 #   fail_running(reason) -> [job]   at start-up: this host's running jobs -> failed
 #   result(id) -> dict or None the result a done job kept: {"entry", "meshes", "model_diag", "written"}
@@ -337,8 +342,22 @@ JOB_STATES = (QUEUED, RUNNING, DONE, FAILED, CANCELLED)
 JOB_FIELDS = ("id", "document", "tab", "person", "name", "blob", "state", "stage", "done", "total", "reason",
               "created", "started", "ended")
 RESTART_REASON = "the server restarted during this import; start it again"
+CANCEL_REASON = "the import was cancelled"
 PROGRESS_INTERVAL_S = 0.5        # progress is shown at most this often (twice a second); state changes at once
 CANCEL_WATCH_S = 1.0             # how often the runner looks for a cancel made on another host
+MAX_TEST_DELAY_S = 600.0
+
+
+def job_delay():
+    """Test hook (I4.4): with FREESHAPE_TEST=1 and FS_IMPORT_JOB_DELAY=<seconds> in the environment, a job that ended
+    done waits that long (at most MAX_TEST_DELAY_S), still running, before it lands, so a test can act while a job
+    runs. Inert in every real run (0)."""
+    if os.environ.get("FREESHAPE_TEST") != "1":
+        return 0.0
+    try:
+        return max(0.0, min(float(os.environ.get("FS_IMPORT_JOB_DELAY") or 0), MAX_TEST_DELAY_S))
+    except ValueError:
+        return 0.0
 
 
 class MemoryJobStore:
@@ -405,8 +424,8 @@ class MemoryJobStore:
             rec = self._find(job_id)
             if rec is None:
                 return None
-            if rec["state"] in (QUEUED, RUNNING):
-                rec.update(state=CANCELLED, reason="the import was cancelled", ended=self._clock())
+            if rec["state"] in (QUEUED, RUNNING, FAILED):        # a failed job is cancelled to remove it (I4.6)
+                rec.update(state=CANCELLED, reason=CANCEL_REASON, ended=self._clock())
             return self._public(rec)
 
     def retry(self, job_id):
@@ -445,10 +464,11 @@ class JobRunner:
     after progress, at most every PROGRESS_INTERVAL_S; `budget_mb` is the memory budget of each job. The job runs as
     `ImportJob(...).wait()` in this thread; a cancel (`cancel(id)` on this process, or `store.cancel` from another
     host, seen within CANCEL_WATCH_S) stops it. `poll` is how long the thread sleeps with nothing queued (`wake()`
-    cuts it short)."""
+    cuts it short). `land(job, result)` (I4.4, optional) is called from this thread when a job's child ended done,
+    with the result the store will keep; it returns None when the import landed, else the reason the job fails."""
 
     def __init__(self, store, resolve, on_change=None, budget_mb=None, poll=1.0, clock=time.monotonic,
-                 job_class=None):
+                 job_class=None, land=None):
         self.store = store
         self._resolve = resolve
         self._on_change = on_change or (lambda _job: None)
@@ -456,6 +476,7 @@ class JobRunner:
         self._poll = poll
         self._clock = clock
         self._job_class = job_class or ImportJob
+        self._land = land
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread = None
@@ -570,10 +591,41 @@ class JobRunner:
         if res.state == DONE:
             keep = {"entry": res.entry, "meshes": res.meshes, "model_diag": res.model_diag,
                     "written": [list(w) for w in res.written]}
+            reason = self._land_result(job, keep)
+            if reason is _STOPPED:
+                return                       # serve is stopping: the job stays running, the next start fails it
+            if reason is _NOT_RUNNING:
+                self._emit(self.store.get(job_id))
+                return
+            if reason:
+                self._emit(self.store.finish(job_id, FAILED, reason))
+                return
             self._emit(self.store.finish(job_id, DONE, "", keep))
         else:
             self._emit(self.store.finish(job_id, res.state if res.state in (FAILED, CANCELLED) else FAILED,
                                          res.error))
+
+    def _land_result(self, job, keep):
+        """I4.4: wait out the test delay, then land the job: None (landed, or no `land`), a reason it failed,
+        _STOPPED when serve is stopping, _NOT_RUNNING when the job was cancelled meanwhile (nothing is landed)."""
+        delay = job_delay()
+        if delay and self._stop.wait(delay):
+            return _STOPPED
+        try:
+            now = self.store.get(job["id"])
+        except Exception:  # noqa: BLE001 -- the store is unreachable: land anyway; finish() checks the state again
+            now = job
+        if now is not None and now["state"] != RUNNING:
+            return _NOT_RUNNING
+        if self._land is None:
+            return None
+        try:
+            return self._land(job, keep) or None
+        except Exception as e:  # noqa: BLE001 -- anything landing did not expect fails the job, never the queue
+            return f"the import could not be added: {type(e).__name__}: {e}"
+
+
+_STOPPED, _NOT_RUNNING = object(), object()
 
 # =========================================================================== child side
 

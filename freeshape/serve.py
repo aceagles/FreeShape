@@ -102,7 +102,11 @@ Routes (an exact table; no part of a request is ever joined to a file path):
     POST /documents/<id>/import-jobs/<job>/retry   a failed or cancelled job is queued again from the blob it kept (no new
                                 upload); reply the job; 409 for a job in another state. Every change of a job (progress at most
                                 twice a second) goes to the Document's sockets as {"type": "import_job", "job": job}. A job
-                                running when serve stopped is failed at the next start-up with a restart reason
+                                running when serve stopped is failed at the next start-up with a restart reason. A job
+                                that ends done lands first (I4.4): one Import feature at the end of the tab's feature list
+                                and its stored build, as one Microversion by the starter (the job fails instead, naming
+                                why, when the tab was deleted or the starter lost edit right). Cancel of a failed job
+                                makes it cancelled (removed from view); cancel of a done or cancelled one changes nothing
     GET  /files                                the file roots: {"roots": [{"name", "files", "max_upload"}],
                                 "max_upload", "export_roots": [{"name", "max_bytes"}]} (I11.2, I11.13; see "File roots"
                                 below); "max_upload" is MAX_UPLOAD, the most an upload from a device may be (each root
@@ -1447,6 +1451,17 @@ class _HostedBackend:
         """The people.Person of a request's identity: a row made on first sight, its name kept current (I2.2)."""
         return self._people.person(identity)
 
+    def person_by_id(self, person_id):
+        """The people.Person whose id is `person_id` (text), or None for no such row (I4.4: an Import job's starter)."""
+        from .hosted.people import Person
+        try:
+            key = uuid.UUID(str(person_id))
+        except ValueError:
+            return None
+        with self._connect() as conn:
+            row = conn.execute("SELECT id, email, name FROM person WHERE id = %s", (key,)).fetchone()
+        return None if row is None else Person(row[0], row[1], row[2])
+
     def migrate(self):
         """Apply the pending migrations; the new version. Raises db.SchemaTooNew."""
         with self._connect() as conn:
@@ -1643,6 +1658,7 @@ class _DisplayCache:
         self.folder = folder
         self.objects = objects
         self.held = set()                    # objects mode: the keys this process has put, told to the worker
+        self.landed = {}                     # objects mode: tab -> mesh keys an Import job put there (I4.4), until built
         self.store = None if folder is None or objects is not None else \
             blobstore.BlobStore(os.path.join(folder, "display-cache"))
         self.mem = {}
@@ -1945,7 +1961,7 @@ class _Server:
         self._job_stores = {}
         self._runner = importjob.JobRunner(
             self._jobs, self._job_import_store, self._job_changed,
-            budget_mb=getattr(hosted, "import_memory_mb", None))
+            budget_mb=getattr(hosted, "import_memory_mb", None), land=self._land_job)
         self._create_lock = threading.Lock()                     # one new Document folder at a time
         if session is not None:
             self._adopt(session, folder, lock_program)
@@ -2685,9 +2701,11 @@ class _Server:
 
     def _test_counters(self):
         """Test hook (I3.7, FREESHAPE_TEST=1 only): per open Document, the mesh blocks the worker made for display
-        (`display_built`) and the tessellations its tabs' workers have run (`meshes_built`, summed over the tabs)."""
+        (`display_built`), the tessellations its tabs' workers have run (`meshes_built`, summed over the tabs) and the
+        STEP files they have read (`step_reads`, I4.4; a tab's worker is its own process)."""
         return {"documents": {str(d.id): {"display_built": d.display_built,
-                                          "meshes_built": sum(d.session._eng.meshes_built(t) for t in sorted(d.tab_ids))}
+                                          "meshes_built": sum(d.session._eng.meshes_built(t) for t in sorted(d.tab_ids)),
+                                          "step_reads": sum(d.session._eng.step_reads(t) for t in sorted(d.tab_ids))}
                               for d in list(self.docs.values())}}
 
     @staticmethod
@@ -3149,6 +3167,7 @@ class _Server:
         manifest."""
         cache = self._display_cache(d)
         self._seed_known(d, tab)
+        cache.held |= cache.landed.pop(tab, set())               # I4.4: an Import job's meshes, made by the job
         from .engine import wire
         out, blocks = d.session.display(tab, cache.keys())
         for key, block in blocks.items():
@@ -3740,10 +3759,12 @@ class _Server:
                 raise self.session_error("the base revision must be a non-negative integer")
         return client, base
 
-    def _tab_view(self, d, rebuilt=()):
+    def _tab_view(self, d, rebuilt=(), publish=True):
         """Document's session lock held. session.tabs() with each tab's "revision" (None when unknown); the
         `rebuilt` tabs are read and published again, the others' revisions come from the cache. The tabs that consume
-        a rebuilt one and were not rebuilt themselves are no longer published."""
+        a rebuilt one and were not rebuilt themselves are no longer published. `publish=False` (I4.4: an Import job
+        landing) publishes no rebuilt tab either: its revision comes from the worker's state, which meshes nothing,
+        and its next read asks the engine."""
         tabs = d.session.tabs()
         if rebuilt:
             # a tab that consumes a rebuilt one can answer differently without having been rebuilt (session.consumers):
@@ -3770,6 +3791,9 @@ class _Server:
                         d.revisions[tid] = None
                     elif tid not in rebuilt:
                         d.revisions[tid] = d.session.revision(tid)    # I3.4, I3.5: a tab seen first is not built, so not meshed
+                    elif not publish:
+                        d.published.pop(tid, None)
+                        d.revisions[tid] = d.session.revision(tid)
                     else:
                         d.revisions[tid] = d.publish(tid).out.revision
                 except Exception:                                # noqa: BLE001  (a tab that cannot answer has none)
@@ -3862,14 +3886,15 @@ class _Server:
             d.published = {}                                     # the next read of each tab waits and asks again
             _log(f"could not publish {_clean(d.id, 16)}: {type(e).__name__}: {_clean(str(e), 200)}")
 
-    async def _edit(self, d, tab, edit, client, base, reply=None):
+    async def _edit(self, d, tab, edit, client, base, reply=None, publish=True):
         """Apply one edit, record who made it, push `changed` (and `tabs` when states moved); the rebuilt ids.
         `reply` (a dict, optional): for an Assembly's move_to (and a move_begin that moves, and move_end, which
         finishes the last move) it gets "placements", {instance id: 4x4} of only the instances the move changed (F17),
         so a drag can be drawn from the edit's answer without fetching the outputs; and "travel" when the move carried
         a typed amount. Hosted (I7.5): submit_edit returns only after the Microversion's transaction has committed,
         and nothing below (`changed`, the HTTP reply, the socket's `edited`) is sent before that, so an acknowledged
-        edit is durable."""
+        edit is durable. `publish=False`: the rebuilt tabs' outputs are not built now (`_tab_view`), so the edit meshes
+        nothing until someone reads them (I4.4)."""
         from .hosted import view as V
         moving = reply is not None and isinstance(edit, dict) and (
             edit.get("op") in ("move_to", "move_end")
@@ -3912,7 +3937,7 @@ class _Server:
                     if changed or edit.get("op") != "move_end":  # a move_end that had nothing to finish says nothing
                         reply["placements"] = changed
                 # a circular link leaves `rebuilt` short of the tabs that now report it: read them all
-                view = self._tab_view(d, d.tab_ids if d.session.cycle else rebuilt)
+                view = self._tab_view(d, d.tab_ids if d.session.cycle else rebuilt, publish)
                 if getattr(d.session, "hosted", False):
                     from .hosted.notices import overwritten
                     notices.extend(overwritten(d.session, base, d.revisions.get(tab), me))
@@ -4328,6 +4353,87 @@ class _Server:
         for d in [d for d in list(self.docs.values()) if str(d.id) == job["document"]]:
             await self._broadcast({"type": "import_job", "document": d.id, "job": job}, d)
 
+    def _land_job(self, job, result):
+        """Runner thread (I4.4). Land the done `job` with its `result` on serve's loop: None when it landed, else the
+        reason the job fails (see `_land`)."""
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return "the server stopped before the import could be added; start it again"
+        return asyncio.run_coroutine_threadsafe(self._land(job, result), loop).result()
+
+    async def _land(self, job, result):
+        """Add a done Import job to its tab, as the person who started it, through the edit path a client's edit takes
+        (so undo, `changed` and the Microversion's author work): the Import feature at the end of the feature list,
+        whose params.blob names the uploaded file's blob (no bytes in the edit), and set_stored_build of the entry
+        the job wrote, sent first so the feature builds from it and never reads the file. The entry goes in as a
+        blob of the tab (`build_blob`), and the uploaded file and the entry's BREP blobs become blobs of the tab, so
+        the edit stays small. Hosted, the two are one batch: one Microversion. Folder mode sends them one after the
+        other (set_stored_build is no undo step). The Document's main Workspace is opened when it is not open. Returns
+        None, or the reason nothing was added: the tab was deleted, is not a Part Studio, or the starter may no
+        longer edit the Document. The tab is not locked while the job runs: other edits go on meanwhile. The edit
+        publishes no outputs (`_edit(publish=False)`), and the job's mesh keys are told to the worker as known when the
+        tab's display is next built, so landing in an empty tab tessellates nothing."""
+        from . import step_import
+        from .document import HostedIds, id_number
+        doc, tab = job["document"], job["tab"]
+        me = None
+        if self.hosted is not None:
+            from .hosted.access import Denied
+            me = await self._off_loop(self.hosted.person_by_id, job["person"])
+            try:
+                if me is None:
+                    raise Denied("no such person")
+                await self._off_loop(self.hosted.check, me, "edit", doc)
+            except Denied:
+                who = me.email if me is not None else "the person who started it"
+                return f"{who} may no longer edit this Document, so the import was not added"
+        key = session_key(doc, MAIN)
+        d = self.docs.get(key)
+        if d is None:
+            await self._open_document(key)
+            d = self.docs.get(key)
+            if d is None:
+                return "the Document could not be opened to add the import"
+
+        def kind_of():
+            return next((t["kind"] for t in d.session.tabs() if t["id"] == tab), None)
+        kind = await self._in_session(d, kind_of)
+        if kind is None:
+            return f"tab {tab} was deleted before the import finished, so nothing was added"
+        if kind != "studio":
+            return f"tab {tab} is not a Part Studio, so the import was not added"
+        entry = result["entry"]
+
+        def prepare():
+            d.check_writable()
+            build = d.session.keep_stored_build(tab, entry, [job["blob"], *entry.get("bases", [])])
+            ids = [f.id for f in d.session.outputs(tab).features]
+            # an id of the engine's form, with a random suffix so no edit made meanwhile can have taken it
+            fid = HostedIds()(f"F{max((id_number(i) for i in ids), default=0) + 1}")
+            return build, fid, len(ids)
+        try:
+            build, fid, at = await self._in_session(d, prepare)
+        except Exception as e:                                   # noqa: BLE001 -- the job fails with the reason
+            return f"the import could not be added: {_clean(str(e), 300)}"
+        feature = {**step_import.import_feature_blob(job["name"], job["blob"]), "id": fid}
+        edits = [{"op": "set_stored_build", "feature": fid, "build_blob": build},
+                 {"op": "add_feature", "feature": feature, "index": at}]
+        token = _PERSON.set(me)
+        try:
+            if getattr(d.session, "hosted", False):
+                await self._edit(d, tab, edits, None, None, publish=False)
+            else:
+                for e in edits:
+                    await self._edit(d, tab, e, None, None, publish=False)
+        except Exception as e:                                   # noqa: BLE001 -- refused: nothing stays applied (hosted)
+            return f"the import could not be added: {_clean(str(e), 300)}"
+        finally:
+            _PERSON.reset(token)
+        cache = self._display_cache(d)
+        if cache.objects is not None:                            # hosted: the job's meshes are known to the worker
+            cache.landed.setdefault(tab, set()).update(result.get("meshes") or ())
+        return None
+
     async def _import_job_route(self, route, d, tab, request, body):
         """The Import job routes (I4.3): `route` is add, list, cancel or retry."""
         doc = str(d.id)
@@ -4362,9 +4468,10 @@ class _Server:
         if job is None or job["document"] != doc:
             return self._fail(404, "not found")
         if route == "cancel":
+            was = job["state"]
             job = await self._off_loop(self._jobs.cancel, job["id"])
-            if job["state"] == importjob.CANCELLED:
-                self._runner.cancel(job["id"])
+            if job["state"] == importjob.CANCELLED and was in (importjob.QUEUED, importjob.RUNNING):
+                self._runner.cancel(job["id"])                   # a failed job only changes state (I4.6 removes it)
         else:
             if job["state"] not in (importjob.FAILED, importjob.CANCELLED):
                 return self._fail(409, f"a job that is {job['state']} cannot be started again")

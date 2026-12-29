@@ -11,10 +11,11 @@ import aiohttp
 import pytest
 
 from freeshape import importjob as J
-from test_serve_import import OCTET, _open, root  # noqa: F401  (root is a fixture)
+from test_serve_import import OCTET, _open, _outputs, root  # noqa: F401  (root is a fixture)
 from tests.fixtures import repeated_parts as RP
 
 CLIENT = "client-aaaa1111"
+NO_SOLID = b"ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;\n"     # a STEP file the job fails on
 
 
 @pytest.fixture(scope="module")
@@ -213,3 +214,54 @@ def test_a_blob_the_document_does_not_hold_and_a_bad_body_are_refused(root):
     assert _call(r, "POST", f"/documents/{doc}/tabs/T1/import-jobs", {"blob": "ab" * 32})[0] == 400
     assert _call(r, "POST", f"/documents/{doc}/tabs/NOPE/import-jobs", {"blob": "ab" * 32, "name": "a.step"})[0] == 404
     assert _jobs(r, doc) == {}
+
+
+# ------------------------------------------------------------------------------------------ cancel of a failed job (I4.6)
+
+def test_the_store_cancels_a_failed_job_and_a_retry_from_cancelled_queues_it_again():
+    s = J.MemoryJobStore()
+    a = s.add("d", "T1", "me", "a.step", "k" * 64)
+    s.claim()
+    s.finish(a["id"], J.FAILED, "boom")
+    out = s.cancel(a["id"])
+    assert out["state"] == "cancelled" and out["reason"] == J.CANCEL_REASON and out["ended"]
+    assert s.retry(a["id"])["state"] == "queued"
+    b = s.add("d", "T1", "me", "b.step", "k" * 64)
+    assert s.claim()["id"] == a["id"]
+    s.finish(a["id"], J.DONE, "", {"entry": {}})
+    assert s.cancel(a["id"])["state"] == "done"                     # done and cancelled are left as they are
+    assert s.cancel(b["id"])["state"] == "cancelled" and s.cancel(b["id"])["state"] == "cancelled"
+
+
+def test_cancel_of_a_failed_job_makes_it_cancelled_and_retry_still_runs_it(root):
+    r, doc, _ = _open(root)
+    blob = _upload(r, doc, NO_SOLID, name="empty.step")
+    job = _post_job(r, doc, blob, name="empty.step")
+    jobs, _ = _wait(r, doc, [job["id"]], ("failed",))
+    status, out = _call(r, "POST", f"/documents/{doc}/import-jobs/{job['id']}/cancel", {})
+    assert status == 200 and out["state"] == "cancelled", out
+    assert _jobs(r, doc)[job["id"]]["state"] == "cancelled"
+    status, out = _call(r, "POST", f"/documents/{doc}/import-jobs/{job['id']}/retry", {})
+    assert status == 200 and out["state"] in ("queued", "running"), out
+    jobs, _ = _wait(r, doc, [job["id"]], ("failed", "cancelled"))
+    assert jobs[job["id"]]["state"] == "failed"                     # it ran again: the cancel did not stick to it
+
+
+# ------------------------------------------------------------------------------------------ landing (I4.4)
+
+def test_a_done_job_lands_as_an_import_feature_that_builds_without_reading_the_step_and_undo_removes_it(root, step_bytes):
+    r, doc, _ = _open(root)
+    blob = _upload(r, doc, step_bytes)
+    before = _outputs(r, doc)
+    job = _post_job(r, doc, blob)
+    jobs, _ = _wait(r, doc, [job["id"]], ("done", "failed"))
+    assert jobs[job["id"]]["state"] == "done", jobs[job["id"]]
+    after = _outputs(r, doc)
+    assert len(after.features) == len(before.features) + 1
+    made = after.features[-1]
+    assert made.type == "import" and made.error is None, made
+    assert sum(p.id.startswith(made.id + "/") for p in after.parts) == 240
+    assert r.server._test_counters()["documents"][doc]["step_reads"] == 0
+    status, out = _call(r, "POST", f"/documents/{doc}/tabs/T1/edit", {"op": "undo"})
+    assert status == 200, out
+    assert [f.id for f in _outputs(r, doc).features] == [f.id for f in before.features]

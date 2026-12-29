@@ -197,3 +197,20 @@ def test_the_host_advisory_lock_lets_one_import_run_per_host_and_a_dead_connecti
     assert one.get(b["id"])["state"] == "running" and other.fail_running("r")[0]["id"] == b["id"]
     assert one.retry(c["id"])["state"] == "queued" and one.cancel(c["id"])["state"] == "cancelled"
     other.release()
+
+
+def test_cancel_of_a_failed_job_makes_it_cancelled_for_everyone_and_retry_still_runs_it(hosted):
+    hosted.start()
+    doc = _open(hosted)
+    blob = _upload(hosted, doc, b"ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;\n", name="empty.step")
+    job = _post_job(hosted, doc, blob, name="empty.step")
+    _wait(hosted, doc, [job["id"]], ("failed",))
+    status, out = _json(hosted, "POST", f"/documents/{doc}/import-jobs/{job['id']}/cancel")
+    assert status == 200 and out["state"] == "cancelled", out
+    assert _list_db(hosted)[job["id"]]["state"] == "cancelled"     # in the table: gone for everyone on reload
+    status, out = _json(hosted, "POST", f"/documents/{doc}/import-jobs/{job['id']}/retry")
+    assert status == 200 and out["state"] in ("queued", "running"), out
+    jobs, _ = _wait(hosted, doc, [job["id"]], ("failed", "cancelled"))
+    assert jobs[job["id"]]["state"] == "failed"
+    store = PgJobStore(lambda: db.connect(hosted.dsn), "any")
+    assert store.cancel(job["id"])["state"] == "cancelled" and store.retry(job["id"])["state"] == "queued"

@@ -165,7 +165,8 @@ RULES = {
         "set_folder_suppressed": "set_suppressed of each member feature with its old value",
         "set_configs": _NOT_YET,
         "set_active_config": _NOT_YET,
-        "set_stored_build": _NO_CHANGE + " (a stored build, no undo step)",
+        "set_stored_build": _NO_CHANGE + " (a stored build, no undo step; an Import job lands it in one batch with the "
+                            "add_feature, whose delete_features undoes both)",
         "undo": _DIFF, "redo": _DIFF,
         "save": _NO_CHANGE,
     },

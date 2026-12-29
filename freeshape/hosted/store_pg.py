@@ -326,6 +326,16 @@ class PostgresStore(DocumentStore):
             return False
         return self._has_ref(key, tab_id) and self._blobstore.has(key)
 
+    def ref_blob(self, key, tab_id=None):
+        """Make the object `key`, already in the object store (an Import job's blob, I4.4), a blob of `tab_id` as well:
+        one blob_ref row, no bytes copied. Raises blobstore.BlobError when the object store has no such object."""
+        blobstore._check_key(key)
+        if not self._blobstore.has(key):
+            raise blobstore.BlobError(f"no blob {key}")
+        self.conn.execute(
+            "INSERT INTO blob_ref (document, tab, key) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+            (self.document_id, DOCUMENT_TAB if tab_id is None else tab_id, key))
+
 
 class _SideBlobs:
     """The side blobs of one store's Workspace, with the method names of blobstore.BlobStore."""

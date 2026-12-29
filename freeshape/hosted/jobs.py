@@ -133,7 +133,7 @@ class PgJobStore:
         with self._connect() as conn:
             row = conn.execute(
                 f"UPDATE import_job SET state = 'cancelled', reason = 'the import was cancelled', ended = now() "
-                f"WHERE id = %s AND state IN ('queued', 'running') RETURNING {_COLS}", (key,)).fetchone()
+                f"WHERE id = %s AND state IN ('queued', 'running', 'failed') RETURNING {_COLS}", (key,)).fetchone()
             if row is None:
                 row = conn.execute(f"SELECT {_COLS} FROM import_job WHERE id = %s", (key,)).fetchone()
             conn.commit()

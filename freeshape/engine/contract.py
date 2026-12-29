@@ -87,7 +87,8 @@ STUDIO_OPS = {
                    "optional, default 0): the configuration table, replaced in one undo step",
     "set_active_config": "config (a row's name or index)",
     "set_stored_build": "feature (id), build (its `python_builds` entry, naming blobs by key; None drops it): "
-                        "the stored build the feature shows where it cannot build. No undo step, no rebuild",
+                        "the stored build the feature shows where it cannot build; or build_blob (the key of a tab blob holding the "
+                        "entry as JSON) instead of build. No undo step, no rebuild",
     "undo": "", "redo": "",
     "save": "path (optional)",
 }

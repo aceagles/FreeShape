@@ -348,6 +348,9 @@ class _Worker:
             return self.engine.state(self.tab)
         if op == "meshes_built":                  # a count: tessellations this worker's encoder has run (I3.1)
             return self.engine.encoder.meshes_built
+        if op == "step_reads":                    # a count: STEP files this worker process has read (I4.4)
+            from .. import kernel as K
+            return K.STEP_READS
         if op == "upstream":
             return self.upstream(arg or ())
         if op == "rebuild":                       # a consumed output changed: re-read it now

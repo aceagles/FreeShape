@@ -1480,6 +1480,24 @@ class DocumentSession:
     def __exit__(self, *exc):
         self.close()
 
+    # ------------------------------------------------------------------ an Import job's result (I4.4)
+    def keep_stored_build(self, tab, entry, keys=()):
+        """Make the blobs `keys` (an Import job's uploaded file and the BREP blobs its stored build names, kept among
+        the Document's blobs) blobs of `tab` too, then write `entry` (the stored build) as a JSON blob of `tab`; returns
+        that blob's key, for a set_stored_build edit's `build_blob`. A store that files blobs by reference (hosted:
+        `ref_blob`) only gains a row per key; a folder copies a blob its tab's store lacks. Nothing is committed."""
+        from . import blobstore
+        self._need_open(tab)
+        ref = getattr(self.store, "ref_blob", None)
+        for key in dict.fromkeys(keys):
+            if self.store.has_blob(key, tab):
+                continue
+            if ref is not None:
+                ref(key, tab)
+            else:
+                self.store.write_blob(self.store.read_blob(key, None, blobstore.IMPORT_MAX_BYTES), tab)
+        return self.store.write_blob(json.dumps(entry, sort_keys=True).encode("utf-8"), tab)
+
     # ------------------------------------------------------------------ helpers
     def _need_alive(self):
         if self._closed or self._eng is None:

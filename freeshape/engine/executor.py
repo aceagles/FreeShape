@@ -574,8 +574,21 @@ class StudioTab(_Tab):
     def _set_stored_build(self, edit):
         """Keep (or drop) a feature's stored build: what it shows while its plugin or source is missing. The
         entry names its blobs by key; the tab reads them through its blob lookup. Not a change the person made:
-        no undo step, and nothing rebuilds until the features do."""
-        fid, build = _need(edit, "feature"), _need(edit, "build")
+        no undo step, and nothing rebuilds until the features do. `build_blob` instead of `build` names a blob of the
+        tab holding the entry as JSON (I4.4: an Import job's entry, kept out of the Microversion)."""
+        fid = _need(edit, "feature")
+        if "build_blob" in edit:
+            key = edit["build_blob"]
+            if not isinstance(key, str) or not _BLOB_KEY.fullmatch(key):
+                raise EngineError("set_stored_build: build_blob must be a blob key")
+            try:
+                build = json.loads(bytes(self.doc._blob_get(key)).decode("utf-8"))
+            except (blobstore.BlobError, ValueError, UnicodeDecodeError) as e:
+                raise EngineError(f"set_stored_build: build_blob {key} cannot be read: {e}") from None
+            if not isinstance(build, dict):
+                raise EngineError("set_stored_build: build_blob does not hold an entry")
+        else:
+            build = _need(edit, "build")
         if not isinstance(fid, str) or not (build is None or isinstance(build, dict)):
             raise EngineError("set_stored_build needs feature (an id) and build (an entry or None)")
         if build is None:

@@ -737,6 +737,11 @@ class ProcessEngine(Engine):
         call built no mesh."""
         return self._call(self._get(tab), "meshes_built")
 
+    def step_reads(self, tab):
+        """How many times the tab's worker process has read a STEP file (`kernel.STEP_READS`): what a test reads to
+        prove a build used an Import's stored build (I4.4)."""
+        return self._call(self._get(tab), "step_reads")
+
     def refs(self, tab, picks, base=None):
         """Picks turned into stored references by the tab's worker (contract.Engine.refs). A query: no edit is
         logged, no revision moves and nothing is rebuilt."""

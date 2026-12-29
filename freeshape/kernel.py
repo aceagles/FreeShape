@@ -3017,6 +3017,7 @@ def export_stl(shapes, path, defl=0.05, angle=0.3, ascii=False):
 
 
 _STEP_CACHE: dict = {}      # sha1 of a STEP file's bytes -> import result (filled by the background reader too)
+STEP_READS = 0              # calls of import_step_with_colors and import_step in this process (a test reads it, I4.4)
 
 
 def step_cache_key(data: bytes) -> str:
@@ -3034,6 +3035,8 @@ def import_step_with_colors(path, progress=None):
     """Read a STEP file keeping part names and colours.
     Returns a list of (solid, name or None, (r, g, b) or None, {face index: (r, g, b)}).
     progress(stage_text) is called between the slow stages, if given."""
+    global STEP_READS
+    STEP_READS += 1
     with open(path, "rb") as fh:
         key = step_cache_key(fh.read())
     hit = _STEP_CACHE.get(key)
@@ -3242,6 +3245,8 @@ def import_brep(path):
 
 
 def import_step(path):
+    global STEP_READS
+    STEP_READS += 1
     r = STEPControl_Reader()
     if r.ReadFile(str(path)) != IFSelect_RetDone:
         raise KernelError(f"Could not read STEP file {path}")

@@ -6,12 +6,12 @@ import { Shell } from '../shell/Shell'
 import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
 import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
-import { FakeXhr, installFakeXhr } from '../test/fakeXhr'
 import { fixture } from '../test/fixtures'
 import { keyOf } from '../test/keys'
 import { installDropGuard, planDrop } from '../viewport/fileDrop'
 import { Explorer } from './Explorer'
-import type { ImportReply } from './filesApi'
+import type { ImportedTabs } from './filesApi'
+import { FakeUploadServer } from '../test/fakeUploadServer'
 import { UploadTooLarge } from '../net/upload'
 import { importFailure, mibText, uploadLimitOf } from './filesApi'
 
@@ -31,7 +31,8 @@ vi.mock('three', async (orig) => {
 beforeEach(() => {
   window.localStorage.clear()
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
-  installFakeXhr()
+  srv = new FakeUploadServer()
+  srv.installXhr()
 })
 afterEach(() => {
   cleanup()
@@ -39,22 +40,17 @@ afterEach(() => {
   window.localStorage.clear()
 })
 
-const IMPORTED = (tabId = 'T1', tabs = [tab('T1', 'studio', 'Part Studio 1')]) => ({
-  document: 'd',
-  tab: tabs.find((t) => t.id === tabId),
-  feature: { id: 'F9', name: 'Import box.step', error: null },
-  parts: [{ id: 'P9', name: 'box' }],
-  rebuilt: [],
-  tabs,
-})
 const step = (name = 'box.step', size = 13) => new File(['x'.repeat(size)], name)
 const ROOTS = { roots: [{ name: 'lib', files: 1, max_upload: 1000 }], export_roots: [] }
 const key = (chord: string) => act(() => void window.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...keyOf(chord) })))
 
+let srv = new FakeUploadServer()
 async function shell(mode: Mode, roots = ROOTS) {
   window.localStorage.setItem(MODE_KEY, mode)
   const { bytes } = fixture('bracket')
   const calls = stubFetch((c: Call) => {
+    const up = srv.fetchAnswer(c)
+    if (up) return up
     if (c.url === '/files') return { json: roots }
     if (c.url.startsWith('/files/lib')) return { json: { root: 'lib', dir: '', q: '', dirs: [], entries: [], total: 0, offset: 0, limit: 200 } }
     {
@@ -77,62 +73,64 @@ const input = () => screen.getByTestId('ex-device-input') as HTMLInputElement
 const choose = (f: File) => fireEvent.change(input(), { target: { files: [f] } })
 const drop = (target: Element, files: File[]) => fireEvent.drop(target, { dataTransfer: { types: ['Files'], files } })
 
+const stubExplorerFetch = () => stubFetch((c) => srv.fetchAnswer(c) ?? (c.url === '/files' ? { json: ROOTS } : undefined))
+const TARGET = { document: 'd', tab: 'T1', studio: true, readOnly: false }
+
 describe('From this device…', () => {
-  it('imports into the current Part Studio: octet-stream, the name in ?name=, a progress bar, then the status', async () => {
-    const onImported = vi.fn<(r: ImportReply, n: boolean) => void>()
-    stubFetch((c) => (c.url === '/files' ? { json: ROOTS } : undefined))
-    render(<Explorer mode="add" placement="float" uiMode="desktop" target={{ document: 'd', tab: 'T1', studio: true, readOnly: false }} onOpenDocument={vi.fn()} onImported={onImported} onClose={vi.fn()} />)
+  it('imports into the current Part Studio: chunked upload with a progress bar in bytes, then a queued job and the dialog closes', async () => {
+    const onImported = vi.fn<(r: ImportedTabs, n: boolean) => void>()
+    const onClose = vi.fn()
+    srv.chunkMs = 60
+    stubExplorerFetch()
+    render(<Explorer mode="add" placement="float" uiMode="desktop" target={TARGET} onOpenDocument={vi.fn()} onImported={onImported} onClose={onClose} />)
     expect(input().accept).toBe('.step,.stp,.brep,.brp')
     fireEvent.click(screen.getByRole('button', { name: 'From this device…' }))
     choose(step('box.step', 200))
-    await waitFor(() => expect(FakeXhr.all.length).toBe(1))
-    const x = FakeXhr.all[0]!
-    expect(x.url).toBe('/documents/d/tabs/T1/import?name=box.step')
-    expect(x.headers['Content-Type']).toBe('application/octet-stream')
-    x.progress(50, 200)
     // the bar is there before the progress event is applied: wait for the value, do not read it once (F43)
-    await waitFor(() => expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('25'))
+    await waitFor(() => expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50'))
     expect(screen.getByTestId('upload-progress').textContent).toContain('box.step')
-    x.reply(200, IMPORTED())
-    await screen.findByText('Imported box.step')
-    expect(onImported).toHaveBeenCalledWith(expect.objectContaining({ document: 'd' }), false)
+    await waitFor(() => expect(srv.jobs).toEqual([{ tab: 'T1', blob: 'blob-u1', name: 'box.step' }]))
+    expect(srv.where('POST', /\/uploads$/)[0]!.body).toEqual({ name: 'box.step', size: 200 })
+    expect(srv.chunkNumbers()).toEqual([0])
+    await waitFor(() => expect(onImported).toHaveBeenCalledWith(expect.objectContaining({ tab: { id: 'T1' }, tabs: null }), false))
+    expect(onClose).toHaveBeenCalled()
     expect(screen.queryByRole('progressbar')).toBeNull()
   })
 
-  it('the second button and the new-tab mode send new_tab=1', async () => {
-    stubFetch(() => undefined)
-    const onImported = vi.fn<(r: ImportReply, n: boolean) => void>()
-    render(<Explorer mode="add" placement="float" uiMode="desktop" target={{ document: 'd', tab: 'T1', studio: true, readOnly: false }} onOpenDocument={vi.fn()} onImported={onImported} onClose={vi.fn()} />)
+  it('the second button and the new-tab mode make a Part Studio named after the file and queue the job on it', async () => {
+    stubExplorerFetch()
+    const onImported = vi.fn<(r: ImportedTabs, n: boolean) => void>()
+    render(<Explorer mode="add" placement="float" uiMode="desktop" target={TARGET} onOpenDocument={vi.fn()} onImported={onImported} onClose={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: 'From this device into a new Part Studio…' }))
     choose(step())
-    await waitFor(() => expect(FakeXhr.all[0]?.url).toBe('/documents/d/tabs/T1/import?name=box.step&new_tab=1'))
-    FakeXhr.all[0]!.reply(200, IMPORTED())
-    await waitFor(() => expect(onImported).toHaveBeenCalledWith(expect.anything(), true))
+    await waitFor(() => expect(onImported).toHaveBeenCalledWith(expect.objectContaining({ tab: expect.objectContaining({ id: 'T2' }) }), true))
+    expect(srv.tabsAdded).toEqual(['box'])
+    expect(srv.jobs).toEqual([{ tab: 'T2', blob: 'blob-u1', name: 'box.step' }])
   })
 
-  it('Cancel stops the upload and says so; nothing is imported', async () => {
-    stubFetch(() => undefined)
+  it('Cancel stops the upload (DELETE) and says so; nothing is imported', async () => {
+    srv.chunkMs = 200
+    stubExplorerFetch()
     const onImported = vi.fn()
-    render(<Explorer mode="add" placement="float" uiMode="tablet" target={{ document: 'd', tab: 'T1', studio: true, readOnly: false }} onOpenDocument={vi.fn()} onImported={onImported} onClose={vi.fn()} />)
+    render(<Explorer mode="add" placement="float" uiMode="tablet" target={TARGET} onOpenDocument={vi.fn()} onImported={onImported} onClose={vi.fn()} />)
     choose(step())
     await screen.findByRole('progressbar')
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     await screen.findByText('Cancelled box.step.')
-    expect(FakeXhr.all[0]!.aborted).toBe(true)
+    await waitFor(() => expect(srv.where('DELETE', /\/uploads\/u1$/).length).toBe(1))
+    expect(srv.jobs).toEqual([])
     expect(onImported).not.toHaveBeenCalled()
   })
 
-  it("refuses a file over the server's max_upload before sending, and shows the server's text for a refusal", async () => {
-    stubFetch((c) => (c.url === '/files' ? { json: ROOTS } : undefined))
-    render(<Explorer mode="add" placement="float" uiMode="desktop" target={{ document: 'd', tab: 'T1', studio: true, readOnly: false }} onOpenDocument={vi.fn()} onImported={vi.fn()} onClose={vi.fn()} />)
+  it("shows the server's text for a refusal, and no file is turned away for its size in the browser", async () => {
+    stubExplorerFetch()
+    srv.fail = (r) => (r.url.endsWith('/complete') ? 415 : undefined)
+    render(<Explorer mode="add" placement="float" uiMode="desktop" target={TARGET} onOpenDocument={vi.fn()} onImported={vi.fn()} onClose={vi.fn()} />)
     await within(screen.getByRole('navigation', { name: 'Roots' })).findByRole('button', { name: /^lib/ })
-    choose(step('big.step', 1001))
-    await screen.findByText(/big.step is 0\.0 MiB; an upload can be at most 0\.0 MiB\. A bigger file can be imported from a server folder \(Component library\)\./)
-    expect(FakeXhr.all.length).toBe(0)
-    choose(step('pic.step', 10))
-    await waitFor(() => expect(FakeXhr.all.length).toBe(1))
-    FakeXhr.all[0]!.reply(415, { error: 'the body is not a STEP (ISO-10303-21;) or BREP (DBRep_DrawableShape) file' })
-    await screen.findByText(/the body is not a STEP/)
+    choose(step('big.step', 1001))                             // over the old max_upload of 1000: it is sent all the same
+    await screen.findByText('refused')
+    expect(srv.chunks().length).toBe(1)
+    expect(srv.jobs).toEqual([])
   })
 
   it("the limit is the reply's max_upload; an older server's is the smallest its roots list, and none when there are no roots", () => {
@@ -162,19 +160,15 @@ describe('From this device…', () => {
 })
 
 describe('a file dropped on the page', () => {
-  it('Desktop mode: a .step on the view imports into a new tab, with the progress over the view', async () => {
-    const tabs = [tab('T1', 'studio', 'Part Studio 1'), tab('T2', 'studio', 'box')]
+  it('Desktop mode: a .step on the view uploads in chunks into a new tab, with the progress over the view, then a note', async () => {
+    srv.chunkMs = 60
     await shell('desktop')
     drop(screen.getByTestId('shell-viewport'), [step('box.step')])
-    await waitFor(() => expect(FakeXhr.all.length).toBe(1))
-    const x = FakeXhr.all[0]!
-    expect(x.url).toBe('/documents/d/tabs/T1/import?name=box.step&new_tab=1')
-    x.progress(5, 13)
-    expect(within(await screen.findByTestId('drop-upload')).getByRole('progressbar').getAttribute('aria-valuenow')).toBe('38')
-    x.reply(200, IMPORTED('T2', tabs))
-    await waitFor(() => expect(document.querySelector('nav[aria-label="Tabs"] .tab-button[aria-current="page"]')?.textContent).toBe('box'))
+    expect(within(await screen.findByTestId('drop-upload')).getByRole('progressbar').getAttribute('aria-valuenow')).toBeTruthy()
+    await waitFor(() => expect(srv.jobs).toEqual([{ tab: 'T2', blob: 'blob-u1', name: 'box.step' }]))
+    expect(srv.tabsAdded).toEqual(['box'])
+    await screen.findByText('Importing box.step in the background.')
     expect(screen.queryByTestId('drop-upload')).toBeNull()
-    await screen.findByText('Imported box.step')
   })
 
   it('Desktop mode: a .png does nothing but say why, and a .step beside it still imports', async () => {
@@ -182,11 +176,10 @@ describe('a file dropped on the page', () => {
     drop(screen.getByTestId('shell-viewport'), [step('photo.png')])
     const dlg = await screen.findByRole('dialog', { name: 'Import' })
     expect(dlg.textContent).toContain('“photo.png” is not a STEP or BREP file')
-    expect(FakeXhr.all.length).toBe(0)
+    expect(srv.log.length).toBe(0)
     fireEvent.click(within(dlg).getAllByRole('button').at(-1)!)
     drop(screen.getByTestId('shell-viewport'), [step('a.stp'), step('b.txt')])
-    await waitFor(() => expect(FakeXhr.all.length).toBe(1))
-    expect(FakeXhr.all[0]!.url).toContain('name=a.stp')
+    await waitFor(() => expect(srv.jobs.map((j) => j.name)).toEqual(['a.stp']))
     await screen.findByText(/“b.txt” is not a STEP or BREP file/)
   })
 
@@ -194,14 +187,14 @@ describe('a file dropped on the page', () => {
     await shell('desktop')
     drop(screen.getByRole('banner'), [step('box.step')])
     await screen.findByText(/Drop a STEP or BREP file on the view/)
-    expect(FakeXhr.all.length).toBe(0)
+    expect(srv.log.length).toBe(0)
   })
 
   it('Tablet mode: a drop imports nothing and points to From this device…', async () => {
     await shell('tablet')
     drop(screen.getByTestId('shell-viewport'), [step('box.step')])
     await screen.findByText(/Dropping files works in Desktop mode/)
-    expect(FakeXhr.all.length).toBe(0)
+    expect(srv.log.length).toBe(0)
   })
 
   it('a drop while the explorer is open still imports', async () => {
@@ -209,7 +202,7 @@ describe('a file dropped on the page', () => {
     key('Ctrl+Shift+L')
     await screen.findByTestId('explorer')
     drop(screen.getByTestId('shell-viewport'), [step('box.step')])
-    await waitFor(() => expect(FakeXhr.all.length).toBe(1))
+    await waitFor(() => expect(srv.jobs.length).toBe(1))
   })
 })
 

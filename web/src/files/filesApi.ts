@@ -1,8 +1,8 @@
-import { ApiError, docPath, json, request, tabPath } from '../net/api'
+import { ApiError, addTab, docPath, json, request, tabPath } from '../net/api'
 import type { Holder } from '../net/api'
 import type { TabInfo } from '../net/connection'
 import { holderPlace } from '../shell/holder'
-import { UploadTooLarge, uploadFile } from '../net/upload'
+import { UploadTooLarge, uploadChunked, uploadFile } from '../net/upload'
 
 /** The STL resolution presets of the desktop's STL dialog (freeshape/export_options.py PRESETS), then Custom. */
 export type ExportPreset = 'coarse' | 'medium' | 'fine' | 'custom'
@@ -179,24 +179,52 @@ export async function fetchUploadLimit(): Promise<number | null> {
   }
 }
 
+/** An Import job as the server shows it (freeshape/importjob.py); only what the browser reads here. */
+export interface ImportJob {
+  id: string
+  document: string
+  tab: string
+  name: string
+  blob: string
+  state: string
+}
+
+/** What a device import comes to once the job is queued: the tab it will land in, the Document's tabs when a tab was made, and the job. */
+export interface QueuedImport {
+  tab: { id: string }
+  /** The tab list after a new Part Studio was made; null when no tab was. */
+  tabs: TabInfo[] | null
+  job: ImportJob
+}
+
 /**
- * Imports a file from the device (I11.8): the route of I11.1 with the bytes as application/octet-stream and the name in `?name=`.
- * The reply is the one `importEntry` gets. Refusals are an ApiError with the server's text (415 not STEP or BREP, 413 too big, 423
- * read-only), a file over `limit` is an UploadTooLarge before any request, and an abort is an AbortError.
+ * Imports a file from the device (I4.5): the file goes up in chunks (`uploadChunked`: progress in bytes, Cancel, resume), then the
+ * blob it made is posted as an Import job on the tab, which builds the feature in the background. With `newTab` a Part Studio named
+ * after the file is made first, once the bytes are safely up, and the job is queued on it. Refusals are an ApiError with the
+ * server's text (413 too big, 415 not STEP or BREP, 423 read-only, 409 two open uploads); an abort is an AbortError.
  */
 export async function importDevice(
   doc: string,
   tab: string,
   file: File,
   newTab: boolean,
-  o: { limit?: number | null; onProgress?: (sent: number, total: number) => void; signal?: AbortSignal } = {},
-): Promise<ImportReply> {
-  return (await uploadFile(file, {
-    url: `${tabPath(doc, tab)}/import`,
-    query: { name: file.name, ...(newTab ? { new_tab: '1' } : {}) },
-    ...o,
-  })) as ImportReply
+  o: { onProgress?: (sent: number, total: number) => void; signal?: AbortSignal } = {},
+): Promise<QueuedImport> {
+  const blob = await uploadChunked(file, { doc, ...o })
+  let into: TabInfo | undefined
+  let tabs: TabInfo[] | null = null
+  if (newTab) {
+    const made = await addTab(doc, 'studio', file.name.replace(/\.[^.]*$/, '') || file.name)
+    into = made.tab
+    tabs = made.tabs
+  }
+  const target = into?.id ?? tab
+  const job = await json<ImportJob>('POST', `${tabPath(doc, target)}/import-jobs`, { body: { blob, name: file.name } })
+  return { tab: into ?? { id: tab }, tabs, job }
 }
+
+/** What to say once a job is queued: the import goes on in the background, so the dialog can close. */
+export const queuedText = (name: string): string => `Importing ${name} in the background.`
 
 /** A size in MiB as the server's refusals write it (freeshape/file_roots.py size_text): "256 MiB" for a whole number of them, else one decimal. */
 export function mibText(bytes: number): string {
@@ -448,3 +476,6 @@ export async function insertDevice(
 ): Promise<StepInsertReply> {
   return (await uploadFile(file, { url: `${tabPath(doc, tab)}/import`, query: { name: file.name }, ...o })) as StepInsertReply
 }
+
+/** What the shell is told of a finished import: the tab it went into and, when the tab list changed, the new list. A server-folder import (`ImportReply`) and a queued device import (`QueuedImport`) both fit. */
+export type ImportedTabs = { tab: { id: string }; tabs: TabInfo[] | null; job?: ImportJob }

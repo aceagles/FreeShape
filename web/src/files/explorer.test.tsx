@@ -13,7 +13,7 @@ import { fixture } from '../test/fixtures'
 import { keyOf } from '../test/keys'
 import { Explorer } from './Explorer'
 import type { ExplorerMode, ImportTarget } from './Explorer'
-import type { FileEntry, FolderReply, ImportReply } from './filesApi'
+import type { FileEntry, FolderReply, ImportedTabs } from './filesApi'
 
 // The file explorer (card I11.7): alone, in the Shell in both modes, and on the home screen. The replies are shaped as
 // tests/test_serve_files.py and tests/test_serve_import.py have the server give them.
@@ -96,10 +96,10 @@ function server(more: (c: Call) => { status?: number; json?: unknown } | undefin
 }
 
 const target = (o: Partial<ImportTarget> = {}): ImportTarget => ({ document: 'd', tab: 'T1', studio: true, readOnly: false, ...o })
-function explorer(uiMode: Mode, o: { mode?: ExplorerMode; target?: ImportTarget | null; onImported?: Mock<(reply: ImportReply, newTab: boolean) => void>; onOpenDocument?: Mock<(row: DocumentRow) => void> } = {}) {
+function explorer(uiMode: Mode, o: { mode?: ExplorerMode; target?: ImportTarget | null; onImported?: Mock<(reply: ImportedTabs, newTab: boolean) => void>; onOpenDocument?: Mock<(row: DocumentRow) => void> } = {}) {
   const onClose = vi.fn()
   const onOpenDocument = o.onOpenDocument ?? vi.fn<(row: DocumentRow) => void>()
-  const onImported = o.onImported ?? vi.fn<(reply: ImportReply, newTab: boolean) => void>()
+  const onImported = o.onImported ?? vi.fn<(reply: ImportedTabs, newTab: boolean) => void>()
   render(
     <Explorer
       mode={o.mode ?? 'add'}

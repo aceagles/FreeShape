@@ -7,8 +7,8 @@ import { DialogArea } from '../shell/DialogArea'
 import { Icon, paths } from '../shell/icons'
 import type { Mode } from '../shell/mode'
 import { TextPrompt } from '../shell/TextPrompt'
-import { IMPORT_ACCEPT, STEP_ACCEPT, fetchFiles, fetchFolder, importDevice, importEntry, importFailure, insertDevice, insertEntry, insertedText, uploadLimitOf } from './filesApi'
-import type { FileEntry, FileRoot, FolderRef, ImportReply, StepInsertReply } from './filesApi'
+import { IMPORT_ACCEPT, STEP_ACCEPT, fetchFiles, fetchFolder, importDevice, importEntry, importFailure, insertDevice, insertEntry, insertedText, queuedText, uploadLimitOf } from './filesApi'
+import type { FileEntry, FileRoot, FolderRef, ImportedTabs, StepInsertReply } from './filesApi'
 import { UploadProgress } from './UploadProgress'
 import type { UploadState } from './UploadProgress'
 import './files.css'
@@ -45,7 +45,7 @@ export interface ExplorerProps {
   /** A Document row was chosen: the home screen's open flow, or leaving this Document for it. */
   onOpenDocument: (row: DocumentRow) => void | Promise<unknown>
   /** An import went through; `newTab` says it made a new Part Studio, which the shell switches to. */
-  onImported: (reply: ImportReply, newTab: boolean) => void
+  onImported: (reply: ImportedTabs, newTab: boolean) => void
   /** A STEP went into the Assembly on screen (I11.11). */
   onInserted?: (reply: StepInsertReply, said: string) => void
   onClose: () => void
@@ -231,22 +231,18 @@ export function Explorer({ mode, placement, uiMode, target, onOpenDocument, onIm
     setDeviceStatus(null)
     setUpload({ name: file.name, sent: 0, total: file.size })
     try {
-      const opts = {
-        limit: files !== null && 'roots' in files ? uploadLimitOf(files) : null,
-        signal: ctl.signal,
-        onProgress: (sent: number, total: number) => setUpload({ name: file.name, sent, total }),
-      }
+      const progress = { signal: ctl.signal, onProgress: (sent: number, total: number) => setUpload({ name: file.name, sent, total }) }
       if (asm) {
-        const r = await insertDevice(target.document, target.tab, file, opts)
+        const r = await insertDevice(target.document, target.tab, file, { ...progress, limit: files !== null && 'roots' in files ? uploadLimitOf(files) : null })
         const said = insertedText(file.name, r.instances)
         setDeviceStatus({ kind: 'ok', text: said })
         onInserted?.(r, said)
         return
       }
-      const r = await importDevice(target.document, target.tab, file, newTab, opts)
-      const why = r.feature?.error
-      setDeviceStatus(why ? { kind: 'error', text: `${file.name}: ${why}` } : { kind: 'ok', text: `Imported ${file.name}` })
+      const r = await importDevice(target.document, target.tab, file, newTab, progress)
+      setDeviceStatus({ kind: 'ok', text: queuedText(file.name) })
       onImported(r, newTab)
+      onClose()
     } catch (x) {
       setDeviceStatus(aborted(x) ? { kind: 'ok', text: `Cancelled ${file.name}.` } : { kind: 'error', text: importFailure(x) })
     } finally {

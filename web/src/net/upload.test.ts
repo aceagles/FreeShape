@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeXhr, installFakeXhr } from '../test/fakeXhr'
 import { ApiError } from './api'
-import { UploadTooLarge, uploadFile, uploadUrl } from './upload'
+import { FakeUploadServer } from '../test/fakeUploadServer'
+import { UploadTooLarge, uploadChunked, uploadFile, uploadUrl } from './upload'
+import type { ChunkedOptions } from './upload'
 
 beforeEach(() => void installFakeXhr())
 afterEach(() => vi.unstubAllGlobals())
@@ -74,5 +76,103 @@ describe('uploadFile', () => {
   it('adds the query to a route that has one', () => {
     expect(uploadUrl('/a', {})).toBe('/a')
     expect(uploadUrl('/a?x=1', { name: 'n' })).toBe('/a?x=1&name=n')
+  })
+})
+
+describe('uploadChunked (fake server)', () => {
+  const MB = 2 ** 20
+  const blob = (bytes: number, name = 'big.step') => new File([new Uint8Array(bytes)], name)
+  const memory = () => {
+    const m = new Map<string, string>()
+    return { m, getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) }
+  }
+  const run = (_srv: FakeUploadServer, file: File, extra: Partial<ChunkedOptions> = {}) =>
+    uploadChunked(file, { doc: 'd', storage: memory(), retryDelay: () => 1, ...extra })
+
+  it('sends 70 MB as 3 chunks, never more than 3 in flight, none larger than chunk_bytes, and completes', async () => {
+    const srv = new FakeUploadServer()
+    srv.install()
+    const seen: number[] = []
+    const got = await run(srv, blob(70 * 10 ** 6), { onProgress: (s) => seen.push(s) })
+    expect(got).toBe('blob-u1')
+    expect(srv.chunkNumbers().sort()).toEqual([0, 1, 2])
+    expect(srv.maxInFlight).toBeLessThanOrEqual(3)
+    expect(srv.maxInFlight).toBeGreaterThan(1)
+    expect(Math.max(...srv.log.map((r) => r.bytes))).toBeLessThanOrEqual(srv.chunkBytes)
+    expect(srv.chunks().map((r) => r.bytes).sort((a, b) => a - b)).toEqual([70 * 10 ** 6 - 2 * 32 * MB, 32 * MB, 32 * MB])
+    expect(seen.at(-1)).toBe(70 * 10 ** 6)
+    expect(srv.where('POST', /\/complete$/).length).toBe(1)
+  })
+
+  it('a failure on chunk 1 is followed by a GET and a resend of chunk 1 only', async () => {
+    const srv = new FakeUploadServer()
+    srv.install()
+    let failed = false
+    srv.fail = (r) => (!failed && r.method === 'PUT' && r.url.endsWith('/1') ? ((failed = true), 'network') : undefined)
+    await run(srv, blob(70 * 10 ** 6))
+    expect(srv.chunkNumbers().filter((n) => n === 1).length).toBe(2)
+    expect(srv.chunkNumbers().filter((n) => n !== 1).sort()).toEqual([0, 2])
+    const i = srv.log.findIndex((r) => r.url.endsWith('/1') && r.method === 'PUT')
+    expect(srv.log.slice(i + 1).find((r) => r.method === 'GET')?.url).toBe('/documents/d/uploads/u1')
+    expect(srv.log.slice(i + 1).filter((r) => r.method === 'PUT' && r.url.endsWith('/1')).length).toBe(1)
+  })
+
+  it('after a reload the same file (name and size) sends only the missing chunks', async () => {
+    const srv = new FakeUploadServer()
+    srv.install()
+    const store = memory()
+    const file = blob(70 * 10 ** 6)
+    srv.fail = (r) => (r.method === 'PUT' && r.url.endsWith('/2') ? 400 : undefined)
+    await expect(run(srv, file, { storage: store })).rejects.toBeInstanceOf(ApiError)
+    expect([...store.m.keys()]).toEqual(['freeshape.upload:d:70000000:big.step'])
+    expect([...srv.held.get('u1')!].sort()).toEqual([0, 1])
+    srv.fail = () => undefined
+    srv.log = []
+    const blobKey = await run(srv, blob(70 * 10 ** 6), { storage: store })
+    expect(blobKey).toBe('blob-u1')
+    expect(srv.chunkNumbers()).toEqual([2])
+    expect(srv.where('POST', /\/uploads$/).length).toBe(0)
+    expect(store.m.size).toBe(0)
+    // another size is another file: it starts its own upload
+    srv.log = []
+    store.m.set('freeshape.upload:d:70000001:big.step', 'u1')
+    await run(srv, blob(70 * 10 ** 6 + 1), { storage: store })
+    expect(srv.where('POST', /\/uploads$/).length).toBe(1)
+  })
+
+  it('starts again when the remembered upload is gone from the server', async () => {
+    const srv = new FakeUploadServer()
+    srv.install()
+    const store = memory()
+    store.m.set('freeshape.upload:d:100:a.step', 'old')
+    await run(srv, blob(100, 'a.step'), { storage: store })
+    expect(srv.where('POST', /\/uploads$/).length).toBe(1)
+    expect(srv.chunkNumbers()).toEqual([0])
+  })
+
+  it('Cancel sends DELETE and no further chunk', async () => {
+    const srv = new FakeUploadServer()
+    srv.chunkMs = 20
+    srv.install()
+    const ctl = new AbortController()
+    const store = memory()
+    const done = run(srv, blob(200 * 10 ** 6), { signal: ctl.signal, storage: store, parallel: 3 })
+    await vi.waitFor(() => expect(srv.inFlight).toBe(3))
+    ctl.abort()
+    await expect(done).rejects.toMatchObject({ name: 'AbortError' })
+    const sentBefore = srv.chunks().length
+    await new Promise((r) => setTimeout(r, 60))
+    expect(srv.chunks().length).toBe(sentBefore)
+    expect(srv.where('DELETE', /\/uploads\/u1$/).length).toBe(1)
+    expect(srv.where('POST', /\/complete$/).length).toBe(0)
+    expect(store.m.size).toBe(0)
+  })
+
+  it('gives up on a refusal without resending, and keeps the upload for a resume', async () => {
+    const srv = new FakeUploadServer()
+    srv.install()
+    srv.fail = (r) => (r.method === 'POST' && /\/uploads$/.test(r.url) ? 413 : undefined)
+    await expect(run(srv, blob(10))).rejects.toMatchObject({ status: 413 })
+    expect(srv.chunks().length).toBe(0)
   })
 })

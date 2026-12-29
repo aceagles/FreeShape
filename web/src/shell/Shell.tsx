@@ -19,9 +19,9 @@ import { useCanvasImage } from '../files/CanvasFlow'
 import { fetchCanvasImage } from '../files/canvasApi'
 import { UploadProgress } from '../files/UploadProgress'
 import type { UploadState } from '../files/UploadProgress'
-import { fetchUploadLimit, importDevice, importFailure, insertDevice, insertedText } from '../files/filesApi'
+import { fetchUploadLimit, importDevice, importFailure, insertDevice, insertedText, queuedText } from '../files/filesApi'
 import type { StepInsertReply } from '../files/filesApi'
-import type { ExportFormat, ExportResult, ImportReply } from '../files/filesApi'
+import type { ExportFormat, ExportResult, ImportedTabs } from '../files/filesApi'
 import type { PreviewState } from '../dialog/useFeatureDialog'
 import { AssemblyPanel } from '../assembly/AssemblyPanel'
 import { AssemblyViewport } from '../assembly/AssemblyViewport'
@@ -890,8 +890,9 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
     // the desktop fits the view after an insert: what came in may land outside it (FS-78)
     fitToInserted(reply.instances.map((i) => i.id))
   }
-  const importedFile = (reply: ImportReply, newTab: boolean) => {
-    store.setTabs(reply.tabs)
+  const importedFile = (reply: ImportedTabs, newTab: boolean) => {
+    if (reply.tabs !== null) store.setTabs(reply.tabs)
+    if (reply.job !== undefined) setSavedNote(queuedText(reply.job.name))
     if (newTab) setSelected(reply.tab.id)
   }
   // A file dropped on the page (I11.8, planDrop says what each drop comes to): in Desktop mode STEP and BREP files on the view import
@@ -910,9 +911,9 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
       for (const f of list) {
         current = f
         setDropping({ name: f.name, sent: 0, total: f.size })
-        const opts = { limit, signal: ctl.signal, onProgress: (sent: number, total: number) => setDropping({ name: f.name, sent, total }) }
+        const opts = { signal: ctl.signal, onProgress: (sent: number, total: number) => setDropping({ name: f.name, sent, total }) }
         if (asm) {
-          const a = await insertDevice(doc.id, currentTab, f, opts)
+          const a = await insertDevice(doc.id, currentTab, f, { ...opts, limit })
           const said = insertedText(f.name, a.instances)
           insertedStep(a, said)
           setSavedNote(said)
@@ -920,8 +921,6 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
         }
         const r = await importDevice(doc.id, currentTab, f, true, opts)
         importedFile(r, true)
-        if (r.feature?.error) failText('Import', `${f.name}: ${r.feature.error}`)
-        else setSavedNote(`Imported ${f.name}`)
       }
     } catch (x) {
       if (!(x instanceof DOMException && x.name === 'AbortError')) failText('Import', `${current.name}: ${importFailure(x)}`)

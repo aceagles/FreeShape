@@ -6,7 +6,7 @@ every tab's load held back for LOAD_DELAY s (FREESHAPE_TEST=1, FS_TAB_LOAD_DELAY
 
 * GET .../display answers in under 2 s, while the tab is still loading, with the 12 mesh keys, each GET .../meshes/<key> 200;
 * once the tab has loaded, nothing was tessellated: the Document's `display_built` and its tabs' `meshes_built`
-  are 0 (read from GET /diagnostics/counters, a route that exists only under FREESHAPE_TEST=1);
+  are 0, and so is `step_reads` where the reply has it (read from GET /diagnostics/counters, a route that exists only under FREESHAPE_TEST=1);
 * a measurement (centre of mass of two copies of one part) still works and gives `repeated_parts.spacing()`,
   and it tessellates nothing either.
 
@@ -39,6 +39,12 @@ def counters(port):
     S.check(status == 200, f"GET /diagnostics/counters -> {status} {raw[:200]!r}")
     import json
     return json.loads(raw)["documents"]
+
+
+def no_work(c):
+    """True when every counter this smoke means is 0; counters added later do not matter."""
+    return (c.get("display_built") == 0 and c.get("meshes_built") == 0
+            and c.get("step_reads", 0) == 0)
 
 
 def centre(port, doc, tab, part):
@@ -134,7 +140,7 @@ def run():
             S.check(S.call(port, "GET", f"/documents/{doc}/tabs/{tab}/display")[1] == raw,
                     "once loaded, the display is not the stored manifest")
             for c in counters(port).values():
-                S.check(c == {"display_built": 0, "meshes_built": 0}, f"tessellations after open: {c}")
+                S.check(no_work(c), f"tessellations after open: {c}")
             print("tessellation counter 0 ... ok", flush=True)
 
             same = [p.id for p in shown.parts if p.mesh == shown.parts[1].mesh]
@@ -142,7 +148,7 @@ def run():
             gap = sum((x - y) ** 2 for x, y in zip(a, b)) ** 0.5
             S.check(abs(gap - repeated_parts.spacing()) < 0.05, f"measured spacing {gap}, expected {repeated_parts.spacing()}")
             for c in counters(port).values():
-                S.check(c == {"display_built": 0, "meshes_built": 0}, f"tessellations after measuring: {c}")
+                S.check(no_work(c), f"tessellations after measuring: {c}")
             print(f"measurement returns spacing {gap:.3f} ... ok", flush=True)
         finally:
             S.stop_server(proc)

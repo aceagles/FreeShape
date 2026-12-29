@@ -860,12 +860,13 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
   }, [])
   // what the Desktop menus can run now; an item with no command here is shown disabled ("Desktop only for now")
   const currentInfo = tabs.find((t) => t.id === currentTab) ?? null
+  const sectionControl = { on: viewState.section !== null, toggle: () => void tabView.toggleSection(), flip: () => tabView.flipSection() }
   const menuState: MenuState = {
     readOnly,
     readOnlyReason: readOnlyWhy,
     tabKind,
     sketchOpen: sketchHere,
-    checks: { 'view.planes': anyPlaneShown(viewState, studio), 'view.constraints': sketch.showConstraints, ...Object.fromEntries(FILTER_KEYS.map((k) => [`select.${k}`, viewState.select[k]])) },
+    checks: { 'view.planes': anyPlaneShown(viewState, studio), 'view.section': viewState.section !== null, 'view.constraints': sketch.showConstraints, ...Object.fromEntries(FILTER_KEYS.map((k) => [`select.${k}`, viewState.select[k]])) },
   }
   const canUndo = studio?.canUndo === true && !edits.busy && !editingHere && !sketch.open
   const canRedo = studio?.canRedo === true && !edits.busy && !editingHere && !sketch.open
@@ -982,6 +983,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
   const toolbarCommands = {
     undo: { run: undoCmd.run, enabled: !readOnly && undoCmd.enabled },
     redo: { run: redoCmd.run, enabled: !readOnly && redoCmd.enabled },
+    section: { run: sectionControl.toggle, pressed: viewState.section !== null },
     fit: { run: () => void runViewCommand('fit') },
     iso: { run: () => void runViewCommand('iso') },
     export: { run: () => openExport(), enabled: exportable },
@@ -1186,6 +1188,8 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
     'document.exportStl': () => openExport('stl'),
     ...Object.fromEntries(STANDARD_VIEW_ITEMS.map(([v]) => [`view.${v}`, () => void runViewCommand(v)])),
     'view.fit': () => void runViewCommand('fit'),
+    'view.section': sectionControl.toggle,
+    'view.sectionFlip': sectionControl.flip,
   }
 
   // what a tool button of a Part Studio does and whether it can: Sketch asks the server for nothing, Canvas needs a writable studio and a picked image first (card I12.5)
@@ -1564,7 +1568,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
             ) : tabKind === 'drawing' ? (
               <SheetView outputs={drawingOutputs} tools={drawingTools} send={sendDrawingEdit} />
             ) : tabKind === 'assembly' ? (
-              <AssemblyViewport outputs={drawnAssembly} selection={selection} drag={mating ? undefined : assembly.edits.drag} visibility={viewState} measureLine={measureLine} onContext={onAssemblyContext} />
+              <AssemblyViewport outputs={drawnAssembly} selection={selection} drag={mating ? undefined : assembly.edits.drag} visibility={viewState} section={sectionControl} measureLine={measureLine} onContext={onAssemblyContext} />
             ) : (
               <StudioViewport
                 outputs={drawn}
@@ -1574,6 +1578,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
                 tabKind={tabKind}
                 sketch={sketchHere ? sketchStore : null}
                 visibility={viewState}
+                section={sectionControl}
                 images={canvasImages}
                 measureLine={measureLine}
                 onContext={onStudioContext}

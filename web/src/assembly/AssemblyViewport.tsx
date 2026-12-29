@@ -7,6 +7,7 @@ import type { AssemblyOutputs } from '../wire'
 import type { ViewState } from '../viewport/visibility'
 import type { MeasureEnds } from '../viewport/measureLine'
 import { ViewCube } from '../viewport/ViewCube'
+import type { SectionControl } from '../viewport/ViewCube'
 import { registerView } from '../viewport/viewCommands'
 import '../viewport/viewport.css'
 import { AssemblyController } from './controller'
@@ -24,6 +25,7 @@ export function AssemblyViewport({
   selection,
   drag,
   visibility,
+  section,
   measureLine = null,
   onContext,
 }: {
@@ -31,6 +33,7 @@ export function AssemblyViewport({
   selection: SelectionStore
   drag?: DragSender
   visibility?: ViewState
+  section?: SectionControl
   /** The two measured points of the selection's distance (card F38): a line is drawn between them. null draws none. */
   measureLine?: MeasureEnds | null
   onContext?: (e: ViewContextEvent) => void
@@ -118,7 +121,7 @@ export function AssemblyViewport({
       <canvas ref={canvas} className="viewport-canvas" />
       <GizmoOverlay shape={gizmo} onLabel={typeValue} />
       <div className="viewport-cube-slot">
-        <ViewCube onView={(n) => controller.current?.setStandardView(n)} onNormalTo={() => controller.current?.normalTo()} />
+        <ViewCube onView={(n) => controller.current?.setStandardView(n)} onNormalTo={() => controller.current?.normalTo()} section={section} />
       </div>
       {outputs !== null && outputs.instances.length === 0 && (
         <p className="viewport-empty" data-testid="viewport-empty">

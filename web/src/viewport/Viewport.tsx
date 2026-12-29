@@ -11,6 +11,7 @@ import type { MeshSource } from './placedParts'
 import type { OtherLook } from './looks'
 import type { MeasureEnds } from './measureLine'
 import { ViewCube } from './ViewCube'
+import type { SectionControl } from './ViewCube'
 import { registerView } from './viewCommands'
 import { notDrawnText } from './notDrawn'
 import type { ViewState } from './visibility'
@@ -34,6 +35,7 @@ export function Viewport({
   measureLine = null,
   onContext,
   others,
+  section,
 }: {
   outputs: StudioModel | null
   /** Where a display manifest's meshes come from (card I2.4); the view adds each part as its mesh arrives. */
@@ -53,6 +55,8 @@ export function Viewport({
   onContext?: (e: ViewContextEvent) => void
   /** What other people in the Workspace have selected, in their colours (card I3.6): drawn under one's own selection. */
   others?: readonly OtherLook[]
+  /** Section view and Flip section on the view cube's menu (the tablet's way to them). */
+  section?: SectionControl
 }) {
   // a viewport mounted on its own keeps its own selection; the shell passes the one it shares with the chip and the Parts list
   const [own] = useState(() => new SelectionStore())
@@ -148,7 +152,7 @@ export function Viewport({
       <canvas ref={canvas} className="viewport-canvas" />
       {message === null && (
         <div className="viewport-cube-slot">
-          <ViewCube onView={(n) => controller.current?.setStandardView(n)} onNormalTo={() => controller.current?.normalTo()} />
+          <ViewCube onView={(n) => controller.current?.setStandardView(n)} onNormalTo={() => controller.current?.normalTo()} section={section} />
         </div>
       )}
       {message !== null && (

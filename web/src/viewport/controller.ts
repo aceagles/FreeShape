@@ -308,6 +308,8 @@ export class ViewportController implements NavHost {
   private vis: ViewState = DEFAULT_VIEW
   /** The section plane (card I5.3): what is on its far side is clipped from the drawing and cannot be picked. Null: no section. */
   private section: Plane | null = null
+  /** The plane the section view chose when it was turned on (the unflipped one), until it is turned off. */
+  private sectionBase: SectionPlane | null = null
   /** Whether the mate connectors were drawn the last time the scene was built (K, or a dialog's field that wants one). */
   private connectorsDrawn = true
   private centresDrawn = false
@@ -766,6 +768,7 @@ export class ViewportController implements NavHost {
   setVisibility(vis: ViewState): void {
     if (this.disposed || vis === this.vis) return
     this.vis = vis
+    this.syncSection()
     if (this.lastShown) this.setOutputs(this.lastShown.shown, this.lastShown.preview)
   }
 
@@ -926,6 +929,33 @@ export class ViewportController implements NavHost {
     // what the section cuts away is not there to pick: a hit on the cut side is a miss
     if (hit !== null && this.section !== null && 'point' in hit && this.section.distanceToPoint(new Vector3(...(hit.point as [number, number, number]))) < -1e-6) return null
     return hit
+  }
+
+  /**
+   * Section view (the tab's `section` state): turned on, it cuts through the middle of the model's box, square to the world
+   * axis the view looks most nearly along, and keeps the side away from the eye; Flip keeps the other. Turned off it clears.
+   */
+  private syncSection(): void {
+    const want = this.vis.section
+    if (want === null) {
+      if (this.sectionBase !== null) {
+        this.sectionBase = null
+        this.setSection(null)
+      }
+      return
+    }
+    if (this.sectionBase === null) {
+      const b = this.modelBounds()
+      if (b === null) return
+      const back = this.view.axes().back
+      const k = [back.x, back.y, back.z].reduce((best, v, i, a) => (Math.abs(v) > Math.abs(a[best]!) ? i : best), 0)
+      const normal: [number, number, number] = [0, 0, 0]
+      normal[k] = [back.x, back.y, back.z][k]! > 0 ? -1 : 1
+      this.sectionBase = { normal, at: normal[k]! * ((b.lo[k]! + b.hi[k]!) / 2) }
+    }
+    const base = this.sectionBase
+    const sign = want.flip ? -1 : 1
+    this.setSection({ normal: [base.normal[0] * sign, base.normal[1] * sign, base.normal[2] * sign], at: base.at * sign })
   }
 
   /**

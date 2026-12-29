@@ -113,7 +113,7 @@ export const BINDINGS: readonly Binding[] = [
   { chord: 'N', command: 'view.normal', label: 'Normal to', where: ['studio', 'sketch'] },
   { chord: 'F', command: 'view.fit', label: 'Zoom to fit', where: VIEWS },
   ...STANDARD_VIEWS.map(([name, label], i): Binding => ({ chord: `Shift+${i + 1}`, command: `view.${name}`, label, where: VIEWS })),
-  { chord: 'Ctrl+Shift+X', command: 'view.section', label: 'Section view', where: VIEWS, shownOnly: true },
+  { chord: 'Ctrl+Shift+X', command: 'view.section', label: 'Section view', where: VIEWS },
   { chord: 'ArrowLeft', command: 'view.turnLeft', label: 'Turn the view 15°', where: VIEWS },
   { chord: 'ArrowRight', command: 'view.turnRight', label: 'Turn the view 15°', where: VIEWS },
   { chord: 'ArrowUp', command: 'view.turnUp', label: 'Turn the view 15°', where: VIEWS },

@@ -37,7 +37,7 @@ it('with role view the banner shows and every tool of the feature toolbar is dis
   mount('view')
   expect(screen.getByTestId('view-only-banner').textContent).toContain('You can only view this Document')
   expect(screen.queryByRole('button', { name: 'Take over' })).toBeNull()
-  const feature = tools().filter((b) => b.dataset.tool !== undefined && !['undo', 'redo', 'fit', 'iso', 'export', 'import'].includes(b.dataset.tool))
+  const feature = tools().filter((b) => b.dataset.tool !== undefined && !['undo', 'redo', 'section', 'fit', 'iso', 'export', 'import'].includes(b.dataset.tool))
   expect(feature.length).toBeGreaterThan(5)
   for (const b of feature) expect(b.disabled, b.dataset.tool).toBe(true)
   expect(tools().find((b) => b.dataset.tool === 'sketch')!.title).toBe('You can only view this Document')

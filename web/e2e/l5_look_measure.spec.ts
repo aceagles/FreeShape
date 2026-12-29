@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
+import type { DisplayPart } from '../src/wire/index.ts'
 import { makeRepeatedDocument, repeatedSpacing } from './repeated.ts'
 import { checkSpacingByMeasure, firstTwoCopies, openDocument, waitForAllParts, watchRequests, COPIES, PARTS } from './support/loader.ts'
 import { closeAll } from './support/docs.ts'
@@ -27,12 +28,63 @@ async function openAll(page: Page) {
 
 test.describe.configure({ mode: 'serial' })
 
+/**
+ * Section view through its controls, from the Front view (the view looks along y, so the plane is square to y, through the middle
+ * of the model's box: between shape 5 and shape 6 of the fixture's twelve rows, which no part straddles). `turnOn` and `flip` are
+ * the controls of the mode; `turnOff` ends it. On: the 120 parts at or beyond the middle (the side away from the eye); Flip: the
+ * other 120; off: all 240 and no section.
+ */
+async function checkCentreSection(page: Page, parts: DisplayPart[], controls: { front: () => Promise<void>; turnOn: () => Promise<void>; flip: () => Promise<void>; turnOff: () => Promise<void> }) {
+  await controls.front()
+  await expect.poll(async () => (await readViewport(page)).camera.back[1]).toBeLessThan(-0.9)
+  const lo = Math.min(...parts.map((p) => p.bbox[0][1]!))
+  const hi = Math.max(...parts.map((p) => p.bbox[1][1]!))
+  const middle = (lo + hi) / 2
+  const far = parts.filter((p) => p.bbox[1][1]! >= middle).map((p) => p.id)
+  const near = parts.filter((p) => p.bbox[0][1]! < middle).map((p) => p.id)
+  expect(far.length + near.length, 'no part straddles the middle').toBe(PARTS)
+  expect(far).toHaveLength(PARTS / 2)
+  const kept = async () => [...((await readViewport(page)).sectionKept ?? [])].sort()
+  expect((await readViewport(page)).sectionKept).toBeNull()
+  await controls.turnOn()
+  await expect.poll(async () => (await kept()).length).toBe(far.length)
+  expect(await kept()).toEqual([...far].sort())
+  await controls.flip()
+  await expect.poll(async () => (await kept())[0]).toBe([...near].sort()[0])
+  expect(await kept()).toEqual([...near].sort())
+  await controls.turnOff()
+  await expect.poll(async () => (await readViewport(page)).sectionKept).toBeNull()
+  await expect.poll(async () => (await readViewport(page)).visibleParts).toBe(PARTS)
+}
+
 // Tablet mode, the pen: the helper of the loader slice, which picks the same face on both copies and reads the measure
 test('measure copy 0 against copy 1 gives the fixture spacing', async ({ page, request }) => {
   test.setTimeout(420_000)
   await makeRepeatedDocument(request, NAME)
   const parts = await openAll(page)
   await checkSpacingByMeasure(page, parts, repeatedSpacing())
+
+  // Tablet mode has the view cube's menu: its Front view, Section view and Flip section
+  const cube = page.locator('[data-region="view-cube"]')
+  const item = (name: string) => page.getByRole('menuitem', { name, exact: true }).or(page.getByRole('menuitemcheckbox', { name, exact: true }))
+  await checkCentreSection(page, parts, {
+    front: async () => {
+      await cube.click()
+      await item('Front').click()
+    },
+    turnOn: async () => {
+      await cube.click()
+      await item('Section view').click()
+    },
+    flip: async () => {
+      await cube.click()
+      await item('Flip section').click()
+    },
+    turnOff: async () => {
+      await cube.click()
+      await item('Section view').click()
+    },
+  })
 })
 
 test.describe('Desktop', () => {
@@ -70,6 +122,31 @@ test.describe('Desktop', () => {
     await page.evaluate(() => window.__freeshapeViewport!.setSection(null))
     await expect.poll(async () => (await readViewport(page)).sectionKept).toBeNull()
     expect(await picksOn(c0.id)).toBeGreaterThan(0)
+
+    // Section view through the toolbar button and the View menu, then Ctrl+Shift+X (Desktop mode)
+    const button = page.locator('.desktop-toolbar [data-tool="section"]')
+    const view = page.locator('[data-region="top-bar"]').getByRole('button', { name: 'View', exact: true })
+    await checkCentreSection(page, parts, {
+      front: async () => void (await page.keyboard.press('Shift+1')),
+      turnOn: async () => {
+        await expect(button).toHaveAttribute('aria-pressed', 'false')
+        await button.click()
+        await expect(button).toHaveAttribute('aria-pressed', 'true')
+      },
+      flip: async () => {
+        await view.click()
+        await page.getByRole('menuitem', { name: 'Flip section', exact: true }).click()
+      },
+      turnOff: async () => {
+        await button.click()
+        await expect(button).toHaveAttribute('aria-pressed', 'false')
+      },
+    })
+    await page.keyboard.press('Control+Shift+X')
+    await expect.poll(async () => (await readViewport(page)).sectionKept?.length ?? -1).toBe(PARTS / 2)
+    await expect(button).toHaveAttribute('aria-pressed', 'true')
+    await page.keyboard.press('Control+Shift+X')
+    await expect.poll(async () => (await readViewport(page)).sectionKept).toBeNull()
 
     // isolate: a group row selects its copies; Shift+I draws only those
     await page.locator('[data-group-row] .part-select').first().click()

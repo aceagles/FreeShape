@@ -21,13 +21,15 @@ export interface ViewState {
   readonly mates: boolean
   /** Shift+I: only these parts (a Part Studio) or instances (an Assembly) are drawn; null is no isolation. */
   readonly isolate: readonly string[] | null
+  /** Section view: the model is cut through the middle of its box and one side kept; `flip` keeps the other side. Null: no section. */
+  readonly section: { readonly flip: boolean } | null
   /** Shift+T: these parts or instances are drawn see-through. */
   readonly transparent: readonly string[]
   /** The Select menu's filter (card I9.14), kept per tab for the session as the desktop keeps it in its window. */
   readonly select: SelectFilter
 }
 
-export const DEFAULT_VIEW: ViewState = { hiddenPlanes: [], connectors: true, mates: true, isolate: null, transparent: [], select: DEFAULT_FILTER }
+export const DEFAULT_VIEW: ViewState = { hiddenPlanes: [], connectors: true, mates: true, isolate: null, section: null, transparent: [], select: DEFAULT_FILTER }
 
 type Listener = () => void
 
@@ -99,6 +101,17 @@ export class TabView {
     if (this.state.isolate !== null) this.set({ isolate: null })
     else if (ids.length > 0) this.set({ isolate: [...ids] })
     return this.state.isolate !== null
+  }
+
+  /** Section view on or off (the toolbar button, the View menu, Ctrl+Shift+X). Turning it on keeps the near side cut away; off clears it. */
+  toggleSection(): boolean {
+    this.set({ section: this.state.section === null ? { flip: false } : null })
+    return this.state.section !== null
+  }
+
+  /** Flip section: keep the other side of the plane. Does nothing while the section is off. */
+  flipSection(): void {
+    if (this.state.section !== null) this.set({ section: { flip: !this.state.section.flip } })
   }
 
   /** End isolation (Shift+Y shows every part, the isolated ones' neighbours too). */

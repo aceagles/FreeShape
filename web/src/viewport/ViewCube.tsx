@@ -17,7 +17,14 @@ const VIEWS: readonly { name: StandardView; label: string }[] = [
  * places it; it is positioned by its parent. It is a plain button, not part of the view, so it has no pointer
  * handling of its own beyond clicks.
  */
-export function ViewCube({ onView, onNormalTo }: { onView: (name: StandardView) => void; onNormalTo: () => void }) {
+export interface SectionControl {
+  /** Section view is on. */
+  on: boolean
+  toggle: () => void
+  flip: () => void
+}
+
+export function ViewCube({ onView, onNormalTo, section }: { onView: (name: StandardView) => void; onNormalTo: () => void; section?: SectionControl }) {
   const [open, setOpen] = useState(false)
   const pick = (act: () => void) => () => {
     setOpen(false)
@@ -50,6 +57,16 @@ export function ViewCube({ onView, onNormalTo }: { onView: (name: StandardView) 
           <button type="button" role="menuitem" className="view-cube-item view-cube-wide view-cube-normal" onClick={pick(onNormalTo)}>
             Normal to
           </button>
+          {section !== undefined && (
+            <button type="button" role="menuitemcheckbox" aria-checked={section.on} className="view-cube-item view-cube-wide" data-testid="cube-section" onClick={pick(section.toggle)}>
+              Section view
+            </button>
+          )}
+          {section !== undefined && section.on && (
+            <button type="button" role="menuitem" className="view-cube-item view-cube-wide" data-testid="cube-section-flip" onClick={pick(section.flip)}>
+              Flip section
+            </button>
+          )}
         </div>
       )}
     </div>

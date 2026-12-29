@@ -9,6 +9,7 @@ import type { OtherLook } from './looks'
 import type { MeasureEnds } from './measureLine'
 import { Viewport } from './Viewport'
 import type { ViewState } from './visibility'
+import type { SectionControl } from './ViewCube'
 
 /**
  * The viewport for the shell's current tab: draws the outputs the shell loaded (see useStudioOutputs), and draws
@@ -26,6 +27,7 @@ export function StudioViewport({
   measureLine,
   onContext,
   others,
+  section,
 }: {
   outputs: StudioModel | null
   /** Where a display manifest's meshes come from (card I2.4): each part is drawn when its mesh arrives. */
@@ -43,6 +45,7 @@ export function StudioViewport({
   onContext?: (e: ViewContextEvent) => void
   /** What other people have selected, in their colours (card I3.6). */
   others?: readonly OtherLook[]
+  section?: SectionControl
 }) {
-  return <Viewport outputs={outputs} meshes={meshes} selection={selection} tabKind={tabKind} preview={preview} sketch={sketch} visibility={visibility} images={images} measureLine={measureLine} onContext={onContext} others={others} />
+  return <Viewport outputs={outputs} meshes={meshes} selection={selection} tabKind={tabKind} preview={preview} sketch={sketch} visibility={visibility} images={images} measureLine={measureLine} onContext={onContext} others={others} section={section} />
 }

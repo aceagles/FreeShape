@@ -166,6 +166,7 @@ export function desktopCommands(c: DesktopKeyContext): Record<string, KeyCommand
       return c.view()?.normalKey?.(item) ?? false
     },
     'view.fit': menu('view.fit'),
+    'view.section': menu('view.section'),
     'view.front': menu('view.front'),
     'view.back': menu('view.back'),
     'view.left': menu('view.left'),

@@ -134,7 +134,9 @@ export const MENU_COMMANDS: Commands = { 'view.mouse.onshape': () => {} }
 export const viewMenu: readonly MenuEntry[] = [
   ...STANDARD_VIEW_ITEMS.map(([name, label]): MenuItem => ({ command: `view.${name}`, label, chord: chordFor(`view.${name}`), enabled: hasView })),
   SEP,
-  { command: 'view.section', label: 'Section view', chord: chordFor('view.section'), check: true, checked: false },
+  // the tick is `MenuState.checks`; Flip section is on while the section is
+  { command: 'view.section', label: 'Section view', chord: chordFor('view.section'), check: true, checked: false, enabled: hasView },
+  { command: 'view.sectionFlip', label: 'Flip section', enabled: (s) => s.checks?.['view.section'] === true },
   { command: 'view.fit', label: 'Zoom to fit', chord: chordFor('view.fit'), enabled: hasView },
   // the two the visibility keys share (card I9.8): P and Shift+Y; the tick of Show planes is `MenuState.checks`
   { command: 'view.planes', label: 'Show planes', chord: chordFor('view.planes'), check: true, checked: true, enabled: (s) => s.tabKind === 'studio' },

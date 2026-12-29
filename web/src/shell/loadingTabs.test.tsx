@@ -29,7 +29,7 @@ function mount() {
 }
 
 const tools = () => within(screen.getByRole('toolbar', { name: 'Tools' })).getAllByRole('button') as HTMLButtonElement[]
-const featureTools = () => tools().filter((b) => b.dataset.tool !== undefined && !['undo', 'redo', 'fit', 'iso', 'export', 'import'].includes(b.dataset.tool))
+const featureTools = () => tools().filter((b) => b.dataset.tool !== undefined && !['undo', 'redo', 'section', 'fit', 'iso', 'export', 'import'].includes(b.dataset.tool))
 
 it('a loading tab shows the note and its feature tools are off with that reason', () => {
   mount()

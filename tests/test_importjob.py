@@ -305,7 +305,7 @@ def test_the_budget_comes_from_config_import_memory_mb(tmp_path):
     from freeshape.hosted import config as C
     path = tmp_path / "hosted.toml"
     path.write_text("")
-    assert C.load(path).import_memory_mb == J.IMPORT_MEMORY_MB == 3000
+    assert C.load(path).import_memory_mb == J.IMPORT_MEMORY_MB == 3600
     path.write_text("import_memory_mb = 1200\n")
     assert C.load(path).import_memory_mb == 1200
     path.write_text("import_memory_mb = 0\n")

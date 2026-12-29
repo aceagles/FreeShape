@@ -9,7 +9,7 @@ from the environment, never from the file: `FS_S3_KEY`, `FS_S3_SECRET`, and a DS
     allow_origins = ["https://freeshape.example.com"]
     admins = ["ops@example.com"]                                   # emails that may read /metrics (I7.3)
     metrics_token_env = "FS_METRICS_TOKEN"                         # env var holding the /metrics bearer token
-    import_memory_mb = 3000                                        # an Import job is killed past this resident memory
+    import_memory_mb = 3600                                        # an Import job is killed past this resident memory (default; S4 trident peaked at 3136)
 
     [identity]
     mode = "jwt"                     # "jwt", "header" or "dev"

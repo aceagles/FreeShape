@@ -39,9 +39,8 @@ failed with that reason and nothing is added. A job cancelled while it waited to
 Memory: the parent holds no copy of a folder blob (the child reads the file in place, hash-checking it as it
 streams); a store without files (the hosted object store) is copied to a staging file once. The child holds the
 reader's OCAF document and shapes. Measured peak resident memory of the child (28 Dec 2026, OCP 8, 1 s samples):
-the public micron sample (67 MB STEP, 1,223 parts) 1.4 GB in 109 s; the public trident sample (177 MB STEP) passed
-2.8 GB while meshing (210 of 474 meshes) and was stopped there, so a 177 MB STEP needs more than 2.8 GB and the
-3000 MB default is too low for it. The budget also has to fit the host: serve and the tab workers share it. Note
+the public micron sample (67 MB STEP, 1,223 parts) 1.4 GB in 109 s; the public trident sample (177 MB STEP, 1,595
+parts) 3136 MB (VmHWM) in 377 s. The 3600 MB default is about 15% above the trident peak. The budget also has to fit the host: serve and the tab workers share it. Note
 that `wait()` runs the memory watch: call it (from a thread if need be) for the budget to hold.
 """
 from __future__ import annotations
@@ -58,7 +57,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-IMPORT_MEMORY_MB = 3000          # the default budget (config `import_memory_mb`); to be set from measurement
+IMPORT_MEMORY_MB = 3600          # the default budget (config `import_memory_mb`); set from the S4 benchmark: trident peaked at 3136 MB
 WATCH_INTERVAL_S = 1.0           # how often the parent reads the child's resident memory
 STAGES = ("reading", "shapes", "meshes", "done")
 STORING = "storing"              # the parent's own stage: the staged blobs going into the caller's stores

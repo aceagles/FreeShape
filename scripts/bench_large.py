@@ -5,8 +5,14 @@
 
 It makes a Document, imports the file into its first Part Studio, and prints ONE JSON line:
 
-    import_s            the import request, seconds
-    open_s              close the Document, open it again, until the tab's outputs request returns
+    import_s            the import, seconds: POST .../import (it answers 202 with an Import job), then polling
+                        GET /documents/<id>/import-jobs until the job is done, so until the Import feature is in the tab
+    open_s              close the Document, open it again, until the tab's display request returns: POST .../open and
+                        GET .../tabs/<tab>/display, the client's path since card I2.7
+    open_outputs_s      the same, to the tab's outputs request (GET .../tabs/<tab>/outputs): what open_s meant before
+                        card I4.7
+    cold_open_s         close the Document and open it again, timing the second open (open + display): the open when the
+                        tab's display is stored already (see open_s, which is the first open after the import)
     first_picture_s     headless WebKit (Playwright, run through node), with the Document already open on the server and
                         its display built once (POST .../open and GET .../tabs/<tab>/display through the API, as the same
                         person, after the home page is up): from tapping the Document to the first part drawn
@@ -24,7 +30,7 @@ It makes a Document, imports the file into its first Part Studio, and prints ONE
                         there fetches every immutable mesh again
     peak_rss_mb         highest memory seen while the script ran: serve plus its worker processes (/proc, from --pid or
                         the process listening on the base url's port), or `docker stats` with --container
-    parts               parts the import made
+    parts               parts the tab holds after the import (from GET .../outputs; the Document is new)
     label               --label, or ""
 
 A step that fails is recorded as {"failed": "<reason>"} in its field and the line is still printed. Exit code 0 unless
@@ -45,11 +51,13 @@ import threading
 import time
 import urllib.parse
 
-FIELDS = ("import_s", "open_s", "first_picture_s", "full_s", "cold_first_picture_s", "cold_full_s", "wire_bytes",
-          "wire_bytes_reload", "peak_rss_mb", "parts")
+FIELDS = ("import_s", "open_s", "open_outputs_s", "cold_open_s", "first_picture_s", "full_s", "cold_first_picture_s",
+          "cold_full_s", "wire_bytes", "wire_bytes_reload", "peak_rss_mb", "parts")
 BROWSER_FIELDS = ("first_picture_s", "full_s", "cold_first_picture_s", "cold_full_s", "wire_bytes", "wire_bytes_reload")
 BROWSER_WAIT_S = 600                 # per load; the browser step makes two loads and a reload
 SAMPLE_EVERY_S = 0.25
+JOB_POLL_S = 0.5                     # between looks at the Import job
+JOB_WAIT_S = 3600                    # the longest an import is waited for
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 
@@ -399,6 +407,49 @@ def first_studio(tabs):
     return next((t["id"] for t in tabs or [] if isinstance(t, dict) and t.get("kind") == "studio"), None)
 
 
+def wait_for_job(api, doc_id, job_id, wait_s=JOB_WAIT_S, poll_s=JOB_POLL_S, sleep=time.sleep, clock=time.monotonic):
+    """Poll GET /documents/<id>/import-jobs until job `job_id` is done; Step for a job that failed or was cancelled
+    (with its reason), vanished from the list, or is not done in `wait_s` seconds."""
+    deadline = clock() + wait_s
+    while True:
+        jobs = api.json("GET", f"/documents/{doc_id}/import-jobs").get("jobs", [])
+        job = next((j for j in jobs if j.get("id") == job_id), None)
+        if job is None:
+            raise Step(f"import job {job_id} is not in the Document's list")
+        if job.get("state") == "done":
+            return job
+        if job.get("state") in ("failed", "cancelled"):
+            raise Step(f"import job {job.get('state')}: {job.get('reason') or 'no reason given'}")
+        if clock() >= deadline:
+            raise Step(f"import job still {job.get('state')} after {wait_s} s")
+        sleep(poll_s)
+
+
+def count_parts(raw):
+    """The parts a tab's outputs (GET .../outputs, the wire format of freeshape/engine/wire.py) hold."""
+    sys.path.insert(0, ROOT)
+    try:
+        from freeshape.engine import wire
+        out = wire.from_wire(raw)
+    except Exception as e:  # noqa: BLE001 -- say what it was
+        raise Step(f"reading the tab's outputs: {type(e).__name__}: {e}") from None
+    finally:
+        sys.path.remove(ROOT)
+    parts = out.get("parts") if isinstance(out, dict) else getattr(out, "parts", None)
+    return len(parts or [])
+
+
+def timed_open(api, doc_id, tab, path):
+    """Close the Document, then time POST .../open plus GET `path` of the tab; seconds. The Document is left open."""
+    api.json("POST", f"/documents/{doc_id}/close", {})
+    t0 = time.perf_counter()
+    api.json("POST", f"/documents/{doc_id}/open", {})
+    status, raw = api.call("GET", f"/documents/{doc_id}/tabs/{tab}/{path}")
+    if status != 200:
+        raise Step(f"GET {path} -> {status}")
+    return round(time.perf_counter() - t0, 3)
+
+
 def run(base, step_file, person=None, label="", pid=None, container=None, browser=measure_browser, debug_dir=None):
     """Do the whole benchmark; returns the dict that is printed."""
     out = {k: None for k in FIELDS}
@@ -435,10 +486,14 @@ def run(base, step_file, person=None, label="", pid=None, container=None, browse
         except OSError as e:
             raise Step(f"reading {step_file}: {e}") from None
         t0 = time.perf_counter()
-        reply = api.json("POST", f"/documents/{doc_id}/tabs/{tab}/import?name={urllib.parse.quote(os.path.basename(step_file))}",
-                         data, "application/octet-stream")
+        job = api.json("POST", f"/documents/{doc_id}/tabs/{tab}/import?name={urllib.parse.quote(os.path.basename(step_file))}",
+                       data, "application/octet-stream", want=(202,))
+        wait_for_job(api, doc_id, job.get("id"))
         out["import_s"] = round(time.perf_counter() - t0, 3)
-        out["parts"] = len(reply.get("parts", []))
+        status, raw = api.call("GET", f"/documents/{doc_id}/tabs/{tab}/outputs")
+        if status != 200:
+            raise Step(f"GET outputs after the import -> {status}")
+        out["parts"] = count_parts(raw)
         try:                     # saved, so opening it later does not ask about recovering an autosave
             api.json("POST", f"/documents/{doc_id}/save", {})
         except Step as e:
@@ -447,23 +502,24 @@ def run(base, step_file, person=None, label="", pid=None, container=None, browse
         for k in ("import_s", "parts"):
             if out[k] is None:
                 out[k] = {"failed": str(e)}
+    reopen = ("open_s", "open_outputs_s", "cold_open_s")
     if saved:
-        out["open_s"] = {"failed": saved}
+        out.update({k: {"failed": saved} for k in reopen})
         out["parts"] = {"failed": saved} if out["parts"] is None else out["parts"]
     elif doc_id is not None and out["import_s"] is not None and not isinstance(out["import_s"], dict):
+        # Each figure closes the Document first. open_s is the first open after the import (it builds the display),
+        # cold_open_s the second (the display is stored by then), open_outputs_s the old figure: open + outputs.
+        for key, path in (("open_s", "display"), ("cold_open_s", "display"), ("open_outputs_s", "outputs")):
+            try:
+                out[key] = timed_open(api, doc_id, tab, path)
+            except Step as e:
+                out[key] = {"failed": str(e)}
         try:
             api.json("POST", f"/documents/{doc_id}/close", {})
-            t0 = time.perf_counter()
-            api.json("POST", f"/documents/{doc_id}/open", {})
-            status, raw = api.call("GET", f"/documents/{doc_id}/tabs/{tab}/outputs")
-            if status != 200:
-                raise Step(f"GET outputs -> {status}")
-            out["open_s"] = round(time.perf_counter() - t0, 3)
-            api.json("POST", f"/documents/{doc_id}/close", {})
-        except Step as e:
-            out["open_s"] = {"failed": str(e)}
+        except Step:
+            pass
     else:
-        out["open_s"] = {"failed": "no imported Document to reopen"}
+        out.update({k: {"failed": "no imported Document to reopen"} for k in reopen})
     if isinstance(out["parts"], int) and not saved:
         args = (api.base, person, name, out["parts"], doc_id, tab)
         out.update(browser(*args, debug_dir) if debug_dir else browser(*args))

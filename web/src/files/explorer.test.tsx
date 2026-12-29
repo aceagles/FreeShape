@@ -62,14 +62,11 @@ const BEARING = entry('b0b0b0b0b0b0b0b0', 'skate-608.step', 'bearings/skate-608.
 const NUT = entry('a1a1a1a1a1a1a1a1', 'm3-nut-block.step', 'fasteners/m3-nut-block.step', { licence: 'CC0-1.0', size: 15416 })
 const page = (o: Partial<FolderReply>): FolderReply => ({ root: 'lib', dir: '', q: '', dirs: [], entries: [], total: 0, offset: 0, limit: 200, ...o })
 const ROOTS = { roots: [{ name: 'lib', files: 2, max_upload: 67108864 }, { name: 'parts', files: 1, max_upload: 67108864 }], export_roots: [] }
-const IMPORTED = (tabId = 'T1', tabs = [tab('T1', 'studio', 'Part Studio 1')]) => ({
-  document: 'd',
-  tab: tabs.find((t) => t.id === tabId),
-  feature: { id: 'F9', name: 'Import skate-608.step', error: null },
-  parts: [{ id: 'P9', name: 'skate-608' }],
-  rebuilt: [],
-  tabs,
-})
+/** The server's 202 for an import (I4.7): the Import job, and with new_tab=1 the tab list. */
+const JOB = (tabId = 'T1') => ({ id: 'j1', document: 'd', tab: tabId, person: 'local', name: 'm3-nut-block.step', blob: 'b'.repeat(64), state: 'queued' })
+const IMPORTED = (tabId = 'T1', tabs: ReturnType<typeof tab>[] | null = null) => ({ ...JOB(tabId), ...(tabs === null ? {} : { tabs }) })
+/** What the client hands on: the tab, the tab list when a tab was made, and the job. */
+const QUEUED = (tabId = 'T1', tabs: ReturnType<typeof tab>[] | null = null) => ({ tab: { id: tabId }, tabs, job: JOB(tabId) })
 
 /** Answers the file calls the way a server with roots lib and parts does; `more` answers anything else. */
 function server(more: (c: Call) => { status?: number; json?: unknown } | undefined = () => undefined) {
@@ -234,16 +231,16 @@ describe('importing an entry', () => {
     fireEvent.click(await screen.findByRole('button', { name: /m3-nut-block/ }))
   }
 
-  it('Add to this Part Studio posts {root, entry} to the current tab and says Imported <name>', async () => {
+  it('Add to this Part Studio posts {root, entry} to the current tab and says it is importing in the background', async () => {
     const calls = server((c) => (c.method === 'POST' && c.url === '/documents/d/tabs/T1/import' ? { json: IMPORTED() } : undefined))
     const { onImported } = explorer('desktop')
     await chooseNut()
     fireEvent.click(screen.getByRole('button', { name: 'Add to this Part Studio' }))
-    expect((await screen.findByTestId('ex-status')).textContent).toBe('Imported m3-nut-block')
+    expect((await screen.findByTestId('ex-status')).textContent).toBe('Importing m3-nut-block in the background.')
     const post = calls.find((c) => c.method === 'POST')!
     expect(post.url).toBe('/documents/d/tabs/T1/import')
     expect(post.body).toEqual({ root: 'lib', entry: NUT.id })
-    expect(onImported).toHaveBeenCalledWith(IMPORTED(), false)
+    expect(onImported).toHaveBeenCalledWith(QUEUED(), false)
   })
 
   it('Open in a new Part Studio adds new_tab=1 and hands the new tab on', async () => {
@@ -252,18 +249,18 @@ describe('importing an entry', () => {
     const { onImported } = explorer('tablet', { mode: 'new' })
     await chooseNut()
     fireEvent.click(screen.getByRole('button', { name: 'Open in a new Part Studio' }))
-    await screen.findByText('Imported m3-nut-block')
+    await screen.findByText('Importing m3-nut-block in the background.')
     expect(calls.find((c) => c.method === 'POST')!.body).toEqual({ root: 'lib', entry: NUT.id })
-    expect(onImported).toHaveBeenCalledWith(IMPORTED('T2', tabs), true)
+    expect(onImported).toHaveBeenCalledWith(QUEUED('T2', tabs), true)
   })
 
-  it("says the server's error as it gave it, and an import feature that did not build", async () => {
+  it("says the server's error as it gave it, then says the import is queued once it is accepted", async () => {
     let fails = true
     server((c) =>
       c.method === 'POST'
         ? fails
           ? { status: 409, json: { error: 'the file changed on disk: rescan the root' } }
-          : { json: { ...IMPORTED(), feature: { id: 'F9', name: 'Import x', error: 'no solid in the file' } } }
+          : { status: 202, json: IMPORTED() }
         : undefined,
     )
     explorer('desktop')
@@ -272,7 +269,7 @@ describe('importing an entry', () => {
     expect((await screen.findByRole('alert', { name: '' })).textContent).toBe('the file changed on disk: rescan the root')
     fails = false
     fireEvent.click(screen.getByRole('button', { name: 'Add to this Part Studio' }))
-    await waitFor(() => expect(screen.getByTestId('ex-status').textContent).toBe('m3-nut-block: no solid in the file'))
+    await waitFor(() => expect(screen.getByTestId('ex-status').textContent).toBe('Importing m3-nut-block in the background.'))
   })
 
   it('offers no import where there is nothing to import into, and says why', async () => {
@@ -399,7 +396,7 @@ describe('in the Shell', () => {
     fireEvent.click(within(screen.getByRole('menu', { name: 'Create' })).getByRole('menuitem', { name: /^Import/ }), { detail: 0 })
     fireEvent.click(await screen.findByRole('button', { name: /m3-nut-block/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Add to this Part Studio' }))
-    await screen.findByText('Imported m3-nut-block')
+    await screen.findByText('Importing m3-nut-block in the background.')
     expect(calls.filter((c) => c.method === 'POST').map((c) => c.url)).toEqual(['/documents/d/tabs/T1/import'])
     fireEvent.click(screen.getByRole('button', { name: 'Open in a new Part Studio' }))
     await waitFor(() => expect(calls.filter((c) => c.method === 'POST').length).toBe(2))

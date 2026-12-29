@@ -241,6 +241,18 @@ def volume(size):
     return size[0] * size[1] * size[2]
 
 
+def wait_job(server, doc_id, job, timeout=300):
+    """I4.7: POST .../import queues an Import job (202); wait until it is done, which is when its feature is in the tab."""
+    import time
+    deadline = time.monotonic() + timeout
+    while True:
+        found = next(j for j in server.ok("GET", f"/documents/{doc_id}/import-jobs")["jobs"] if j["id"] == job["id"])
+        if found["state"] == "done":
+            return found
+        check(found["state"] in ("queued", "running") and time.monotonic() < deadline, f"import job: {found}")
+        time.sleep(0.3)
+
+
 def parts_of(server, doc_id, tab):
     """{part id: volume} of a tab, as the served outputs give them."""
     from freeshape import kernel as K
@@ -325,9 +337,9 @@ def run():
     @step("import the entry into the bracket's Part Studio by {root, entry}: one more part, a box of the file's volume")
     def _():
         state["before"] = parts_of(server, doc_id, tab)
-        reply = server.ok("POST", f"/documents/{doc_id}/tabs/{tab}/import", {"root": "lib", "entry": state["entry"]})
-        check(reply["feature"]["name"] == "Import skate-608.step" and reply["feature"]["error"] is None, reply["feature"])
-        check(len(reply["parts"]) == 1 and reply["tab"]["id"] == tab, reply)
+        reply = server.ok("POST", f"/documents/{doc_id}/tabs/{tab}/import", {"root": "lib", "entry": state["entry"]}, status=202)
+        check(reply["name"] == "skate-608.step" and reply["tab"] == tab, reply)      # I4.7: the reply is the Import job
+        wait_job(server, doc_id, reply)
         after = parts_of(server, doc_id, tab)
         added = [v for pid, v in after.items() if pid not in state["before"]]
         check(len(after) == len(state["before"]) + 1 and len(added) == 1, f"{state['before']} -> {after}")
@@ -338,9 +350,11 @@ def run():
     def _():
         raw = box_step(NUT, os.path.join(TMP, "nut.step"))
         q = urllib.parse.urlencode({"name": "nut.step", "new_tab": "1"})
-        reply = server.ok("POST", f"/documents/{doc_id}/tabs/{tab}/import?{q}", raw=raw, ctype=OCTET)
-        check(reply["tab"]["name"] == "nut" and reply["tab"]["id"] != tab, reply["tab"])
-        state["new_tab"] = reply["tab"]["id"]
+        reply = server.ok("POST", f"/documents/{doc_id}/tabs/{tab}/import?{q}", raw=raw, ctype=OCTET, status=202)
+        made = next(t for t in reply["tabs"] if t["id"] == reply["tab"])
+        check(made["name"] == "nut" and reply["tab"] != tab, made)
+        state["new_tab"] = reply["tab"]
+        wait_job(server, doc_id, reply)
         got = parts_of(server, doc_id, state["new_tab"])
         check(len(got) == 1 and abs(next(iter(got.values())) - volume(NUT)) < 1e-3, got)
 

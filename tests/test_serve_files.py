@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 
 import pytest
@@ -278,21 +279,37 @@ def _outputs(s, doc_id, tab="T1"):
     return wire.from_wire(raw)
 
 
-def test_import_by_entry_adds_an_import_feature_named_after_the_file(srv):
+def _landed(s, doc_id, job, timeout=240):
+    """I4.7: the import route queues an Import job; wait until it is done and the feature is in the tab."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        found = next(j for j in s.get(f"/documents/{doc_id}/import-jobs")["jobs"] if j["id"] == job["id"])
+        if found["state"] == "done":
+            return found
+        assert found["state"] in ("queued", "running"), found
+        time.sleep(0.2)
+    raise AssertionError("the import job did not finish")
+
+
+def test_import_by_entry_queues_a_job_that_adds_an_import_feature_named_after_the_file(srv):
     s = srv()
     doc_id = s.bracket()
     eid = s.entry_id("lib1/a/b608.step")
     before = _outputs(s, doc_id)
     status, reply = _import(s, doc_id, {"root": "lib", "entry": eid})
-    assert status == 200, reply
-    assert reply["feature"]["name"] == "Import b608.step" and reply["feature"]["error"] is None
-    assert len(reply["parts"]) == 1 and reply["tab"]["id"] == "T1"
+    assert status == 202, reply
+    assert reply["name"] == "b608.step" and reply["tab"] == "T1"
+    _landed(s, doc_id, reply)
     after = _outputs(s, doc_id)
     added = [f for f in after.features if f.id not in {x.id for x in before.features}]
-    assert [(f.type, f.name) for f in added] == [("import", "Import b608.step")]
+    assert [(f.type, f.name, f.error) for f in added] == [("import", "Import b608.step", None)]
+    assert len(after.parts) == len(before.parts) + 1
     status, reply = _import(s, doc_id, {"root": "lib", "entry": s.entry_id("lib1/c/d.stp")}, new_tab="1")
-    assert status == 200, reply
-    assert reply["tab"]["name"] == "d" and reply["feature"]["name"] == "Import d.stp"
+    assert status == 202, reply
+    new = next(t for t in reply["tabs"] if t["id"] == reply["tab"])
+    assert new["name"] == "d" and new["kind"] == "studio"
+    _landed(s, doc_id, reply)
+    assert [f.name for f in _outputs(s, doc_id, reply["tab"]).features] == ["Import d.stp"]
 
 
 def test_import_by_entry_refuses_unknown_roots_entries_and_bad_bodies(srv):
@@ -333,7 +350,9 @@ def test_import_by_entry_is_not_held_to_the_upload_limit(srv, monkeypatch):
     doc_id = s.bracket()
     monkeypatch.setattr(SV, "MAX_UPLOAD", 100)                           # far under the file's size
     status, reply = _import(s, doc_id, {"root": "lib", "entry": s.entry_id("top.step")})
-    assert status == 200 and reply["feature"]["error"] is None and len(reply["parts"]) == 1, (status, reply)
+    assert status == 202, (status, reply)
+    _landed(s, doc_id, reply)
+    assert [f.error for f in _outputs(s, doc_id).features if f.type == "import"] == [None]
 
 
 def test_import_by_entry_of_a_file_over_64_mib_is_not_refused_for_its_size(srv):
@@ -380,7 +399,9 @@ def test_an_upload_is_still_taken_and_other_content_types_are_415(srv, tmp_path)
     s = srv()
     doc_id = s.bracket()
     status, reply = _import(s, doc_id, _box_bytes(tmp_path), ctype="application/octet-stream", name="up.step")
-    assert status == 200 and reply["feature"]["name"] == "Import up.step"
+    assert status == 202 and reply["name"] == "up.step", (status, reply)
+    _landed(s, doc_id, reply)
+    assert any(f.name == "Import up.step" for f in _outputs(s, doc_id).features)
     assert _import(s, doc_id, b"x", ctype="text/plain")[0] == 415
 
 

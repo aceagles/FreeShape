@@ -15,9 +15,9 @@ the engine never holds an edit the database does not.
 
 An imported file is never put in a Microversion: `keep_import_blob` writes it to the object store as a blob of the
 tab first, and the import edit names its key (an "import" feature's `params.blob`, `insert_step`'s `blob`), so
-`ops` and `inverse` stay small (ADR 0018). Rows written before this hold the base64 inline; the tab data they name
-held the blob key already, so they reopen the same way. An import edit waits up to `import_timeout` (hosted.toml,
-default IMPORT_TIMEOUT); every other edit waits `edit_timeout`.
+`ops` and `inverse` stay small (ADR 0018); an edit that carries the base64 is refused (I4.7). Rows written before
+this hold it inline; the tab data they name held the blob key already, so they reopen the same way. Every edit
+waits `edit_timeout`; a Part Studio import is an Import job (freeshape/importjob.py), not an edit that waits.
 
 Every edit is committed as it lands, so `save()` has nothing to write: it returns [] and the server answers
 {"saved": []}. The server does not commit open sketches on save for a hosted session (`hosted` is True); drafts
@@ -64,37 +64,32 @@ def key_path(key):
     return None
 
 
-IMPORT_TIMEOUT = 1800.0         # seconds an import edit may take: a 177 MB STEP took over 300 s on a small box
-
-
-def is_import_edit(edit) -> bool:
-    """True for an edit that reads an imported file: add_feature of an "import" feature, or insert_step."""
+def has_inline_import(edit) -> bool:
+    """True for an import edit that carries the file's bytes in the edit (the pre-ADR-0018 form): add_feature of an
+    "import" feature with `params.data`, or insert_step with `data`. The write path refuses it; the reader still
+    opens Microversions that hold one."""
     if not isinstance(edit, dict):
         return False
     if edit.get("op") == "insert_step":
-        return True
+        return "data" in edit
     f = edit.get("feature")
-    return edit.get("op") == "add_feature" and isinstance(f, dict) and f.get("type") == "import"
+    return (edit.get("op") == "add_feature" and isinstance(f, dict) and f.get("type") == "import"
+            and isinstance(f.get("params"), dict) and "data" in f["params"])
 
 
 class HostedSession(DocumentSession):
     """A DocumentSession over `store` (a PostgresStore) whose edits are committed as Microversions. `person` is the
     default author of each Microversion (None: no person); an edit names its own through `person` (the id of a
-    people.Person, I2.2); `import_timeout` the seconds an import edit may take (None for no limit); the other
-    arguments go to DocumentSession. Workers mint ids with the "hosted" policy (I1.6)."""
+    people.Person, I2.2); the other arguments go to DocumentSession. Workers mint ids with the "hosted" policy (I1.6)."""
 
     hosted = True
 
-    def __init__(self, store, person=None, import_timeout=IMPORT_TIMEOUT, **kw):
+    def __init__(self, store, person=None, **kw):
         kw.setdefault("id_policy", "hosted")
         self.person = person
         self.set_values = {}            # (tab, feature, key path) -> SetValue of the latest set_param on it (I3.4)
         self.pending_sets = []          # [((tab, feature, key path), new SetValue, replaced SetValue or None)]
-        self.import_timeout = import_timeout
         super().__init__(store, **kw)
-
-    def _edit_timeout(self, edit):
-        return self.import_timeout if is_import_edit(edit) else self.edit_timeout
 
     def keep_import_blob(self, tab, data):
         """Write an imported file's bytes `data` to the object store as a blob of `tab` (a blob_ref row) and return
@@ -117,6 +112,9 @@ class HostedSession(DocumentSession):
         edits = list(edits)
         if not edits:
             raise SessionError("submit_edits needs at least one edit")
+        if any(has_inline_import(e) for e in edits):
+            raise SessionError("an import edit names its file by blob key; the bytes are not put in an edit "
+                               "(upload the file and queue an Import job)")
         rebuilt = []
         try:
             for edit in edits:

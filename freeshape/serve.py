@@ -81,10 +81,10 @@ Routes (an exact table; no part of a request is ever joined to a file path):
     POST /documents/<id>/tabs/<tab>/measure    body: {"picks": [pick, ...]}; reply {"document", "tab", "revision",
                                 "measure": null or {"title", "rows", "line"}} (F38; see "Measure" below)
     POST /documents/<id>/tabs/<tab>/import[?name=<file>&new_tab=1]  body: the STEP or BREP bytes (application/octet-stream,
-                                up to MAX_UPLOAD, 256 MiB, this route only); one add_feature of an import feature
-                                (I11.1); reply
-                                {"document", "tab", "feature", "parts", "rebuilt", "tabs"}; 415 not STEP/BREP, 413, 423;
-                                or the body {"root", "entry"} (application/json): the entry of a file root (I11.2)
+                                up to MAX_UPLOAD, 256 MiB, this route only); a wrapper (I4.7): stores the body as a blob
+                                and queues an Import job; reply 202 the job (+ "tabs" with new_tab=1); 415 not STEP/BREP,
+                                413, 423; or the body {"root", "entry"} (application/json): the entry of a file root
+                                (I11.2), the same. An Assembly tab takes a STEP as one insert_step edit, no job (I11.6)
     POST /documents/<id>/uploads               body: {"name", "size"}; reply {"upload", "chunk_bytes"} (I4.1: a file too
                                 big for one request, up to blobstore.IMPORT_MAX_BYTES, in chunks of 32 MiB; see
                                 freeshape/uploads.py); 413 over the limit, 409 at 2 open uploads per person, 423
@@ -1419,7 +1419,7 @@ class _HostedBackend:
     """The store factory of `serve --hosted` (I1.8): a Document is a row of the hosted database, opened by id as a
     HostedSession on a PostgresStore. `freeshape.hosted` is imported here, when one is made, never at module load."""
 
-    def __init__(self, dsn, blobs, admins=(), metrics_token=None, host_id=None, clock=None, import_timeout=None,
+    def __init__(self, dsn, blobs, admins=(), metrics_token=None, host_id=None, clock=None,
                  import_memory_mb=None):
         import functools
         from .hosted import db
@@ -1427,7 +1427,6 @@ class _HostedBackend:
         self._db = db
         self.admins = frozenset(admins)                          # I7.3: emails that may read /metrics
         self.metrics_token = metrics_token or None               # I7.3: the bearer token for /metrics, or None
-        self.import_timeout = import_timeout                     # hosted.toml: an import edit's limit (None: default)
         self.import_memory_mb = import_memory_mb                 # hosted.toml: an Import job's memory budget (None: default)
         self._connect = functools.partial(db.connect, dsn)
         self._blobs = ObjectBlobStore(blobs.url, blobs.bucket, blobs.access_key, blobs.secret_key)
@@ -1579,8 +1578,7 @@ class _HostedBackend:
         from .hosted.store_pg import PostgresStore
         store = PostgresStore(self._connect, self._blobs, doc_id, workspace)
         try:
-            kw = {} if self.import_timeout is None else {"import_timeout": self.import_timeout}
-            return HostedSession(store, sources=self.resolver, **kw, **extra)
+            return HostedSession(store, sources=self.resolver, **extra)
         except BaseException:
             store.close()
             raise
@@ -4140,18 +4138,19 @@ class _Server:
 
     async def _import(self, d, tab, request):
         """POST /documents/<id>/tabs/<tab>/import?name=<file name>[&new_tab=1], the body the file's bytes
-        (application/octet-stream, at most MAX_UPLOAD): one add_feature of an import feature at the roll-back bar of
-        the Part Studio `tab`, or of a new Part Studio named after the file with new_tab=1. 200 {"document", "tab",
-        "feature": {"id", "name", "error"}, "parts": [{"id", "name"}], "rebuilt", "tabs"}. 415 unless the body starts
-        with ISO-10303-21; (STEP) or DBRep_DrawableShape (BREP); 413 over MAX_UPLOAD, from the Content-Length, before
-        any of it is read (the text gives both sizes in MiB and says a bigger file goes through a file root); 423 on
-        a read-only Document. `name` is shown only (see `step_import.clean_file_name`). A file root's entry is held to
-        MAX_ROOT_IMPORT instead, never to MAX_UPLOAD.
-        On an Assembly tab (I11.6) the body is a STEP file only: one `insert_step` edit, one instance per solid, one
-        undo step; 200 {"document", "tab", "rebuilt", "tabs", "instances": [{"id", "name"}]}; 400 with new_tab=1,
-        415 for a body that is not STEP (BREP too), 400 for a STEP that cannot be read or has no solid.
-        Hosted, the file is written to the object store as a blob of the tab first and the edit names its key (the
-        feature's `params.blob`, insert_step's `blob`), so the Microversion never holds the bytes (ADR 0018)."""
+        (application/octet-stream, at most MAX_UPLOAD) or {"root", "entry"} (a file root's file, at most
+        MAX_ROOT_IMPORT). A thin wrapper (I4.7): on a Part Studio the file is stored as a blob of the Document and an
+        Import job is queued on the tab (a new Part Studio named after the file with new_tab=1); the reply is 202 with
+        the job (see POST .../import-jobs), plus "tabs" (the Document's tab list) with new_tab=1. The feature arrives
+        when the job lands. 415 unless the body starts with ISO-10303-21; (STEP) or DBRep_DrawableShape (BREP); 413
+        over MAX_UPLOAD, from the Content-Length, before any of it is read (the text gives both sizes in MiB and says a
+        bigger file goes through a file root); 423 on a read-only Document. `name` is shown only (see
+        `step_import.clean_file_name`).
+        On an Assembly tab (I11.6) the body is a STEP file only and no job is made (a job lands in a Part Studio): one
+        `insert_step` edit, one instance per solid, one undo step; 200 {"document", "tab", "rebuilt", "tabs",
+        "instances": [{"id", "name"}]}; 400 with new_tab=1, 415 for a body that is not STEP (BREP too), 400 for a STEP
+        that cannot be read or has no solid. Hosted, the file is a blob of the tab first and the edit names its key
+        (ADR 0018)."""
         from . import step_import
         ctype = (request.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
         by_ref = ctype == "application/json"                         # I11.2: {root, entry} instead of the bytes
@@ -4205,43 +4204,34 @@ class _Server:
             return self._fail(415, "an Assembly takes a STEP file (ISO-10303-21;) only")
         fname = step_import.clean_file_name(name, fmt)
         client, _ = self._edit_meta(request.headers.get("X-Client-Id"), None)
-        # Hosted: the bytes go to the object store as a blob of the tab and the edit names the key, so the
-        # Microversion stays small (ADR 0018). Folder mode: the edit carries the file as base64 text; the bytes
-        # are let go of first, and the encoder's own bytes, so only the text (4/3 of the file) is held here.
         hosted = getattr(d.session, "hosted", False)
-        if not hosted:
-            text = base64.b64encode(data)
-            del data
-            text = text.decode("ascii")
-        if kind == "assembly":                                       # I11.6: the solids become instances
+        if kind == "assembly":                                       # I11.6: the solids become instances (no job: a job lands in a Part Studio)
             if hosted:
                 key = await self._in_session(d, lambda: d.session.keep_import_blob(tab, data))
                 del data
                 return await self._import_step_into_assembly(d, tab, fname, {"blob": key}, client)
-            return await self._import_step_into_assembly(d, tab, fname, {"data": text}, client)
+            text = base64.b64encode(data)
+            del data
+            return await self._import_step_into_assembly(d, tab, fname, {"data": text.decode("ascii")}, client)
+        # I4.7: a Part Studio import is an Import job. The body is kept as a blob of the Document (as an upload that
+        # completes is), the tab is made first for new_tab=1, and the job is queued: 202 with the job.
+        try:
+            blob = await self._in_session(d, lambda: d.session.store.write_blob(data))
+        except blobstore.BlobError as e:
+            _log(f"import: storing the blob failed: {_clean(str(e), 200)}", "error")
+            return self._fail(500, "the file could not be stored; try again")
+        finally:
+            del data
+        tabs = None
         if new_tab == "1":
             if len(d.tab_ids) >= MAX_TABS:
                 return self._fail(409, f"a Document holds at most {MAX_TABS} tabs")
             stem = os.path.splitext(fname)[0]
-            tab, _ = await self._tabs_changed(d, lambda: d.session.add_tab("studio", stem))
-        before = await self._in_session(d, lambda: d.session.outputs(tab))
-        if hosted:
-            key = await self._in_session(d, lambda: d.session.keep_import_blob(tab, data))
-            del data
-            feature = step_import.import_feature_blob(fname, key)
-        else:
-            feature = step_import.import_feature_base64(fname, text)
-            del text
-        rebuilt = await self._edit(d, tab, {"op": "add_feature", "feature": feature}, client, None)
-        del feature
-        after, tabs = await self._in_session(d, lambda: (d.session.outputs(tab), self._tab_view(d)))
-        seen = {f.id for f in before.features}
-        made = next((f for f in after.features if f.id not in seen), None)
-        held = {p.id for p in before.parts}
-        return self._json(200, {
-            "document": d.id, "tab": next(t for t in tabs if t["id"] == tab), "rebuilt": rebuilt, "tabs": tabs,
-            "feature": None if made is None else {"id": made.id, "name": made.name, "error": made.error},
-            "parts": [{"id": p.id, "name": p.name} for p in after.parts if p.id not in held]})
+            tab, tabs = await self._tabs_changed(d, lambda: d.session.add_tab("studio", stem))
+        job, refused = await self._add_import_job(d, tab, request, blob, fname)
+        if refused is not None:
+            return refused
+        return self._json(202, job if tabs is None else {**job, "tabs": tabs})
 
     async def _sketch_import(self, d, tab, request):
         """POST /documents/<id>/tabs/<tab>/sketch/import (see "Sketch sessions" in the module docstring)."""
@@ -4429,10 +4419,27 @@ class _Server:
             return f"the import could not be added: {_clean(str(e), 300)}"
         finally:
             _PERSON.reset(token)
+        d.displays.pop(tab, None)                                # a display built between folder mode's two edits is not the tab's now
         cache = self._display_cache(d)
         if cache.objects is not None:                            # hosted: the job's meshes are known to the worker
             cache.landed.setdefault(tab, set()).update(result.get("meshes") or ())
         return None
+
+    async def _add_import_job(self, d, tab, request, blob, name):
+        """Queue an Import job on `tab` of `d` for the Document's blob `blob` and wake the runner: (job, None), or
+        (None, the refusal response). Folder mode needs the Document's folder for the job's blob and mesh stores."""
+        stores = None
+        if self.hosted is None:
+            if d.folder is None:
+                return None, self._fail(409, "this Document has no folder to import into")
+            stores = importjob.ImportStore(d.session.store.blobs(None), blobstore.BlobStore(
+                os.path.join(d.folder, "display-cache")))
+        job = await self._off_loop(self._jobs.add, str(d.id), tab, self._upload_person(request), name, blob)
+        if stores is not None:
+            self._job_stores[job["id"]] = stores
+        self._job_changed(job)
+        self._runner.wake()
+        return job, None
 
     async def _import_job_route(self, route, d, tab, request, body):
         """The Import job routes (I4.3): `route` is add, list, cancel or retry."""
@@ -4449,20 +4456,9 @@ class _Server:
             await self._in_session(d, d.check_writable)
             if not await self._in_session(d, lambda: d.session.store.has_blob(blob)):
                 return self._fail(400, "this Document holds no blob with that key; upload the file first")
-            stores = None
-            if self.hosted is None:
-                if d.folder is None:
-                    return self._fail(409, "this Document has no folder to import into")
-                stores = importjob.ImportStore(d.session.store.blobs(None), blobstore.BlobStore(
-                    os.path.join(d.folder, "display-cache")))
-            job = await self._off_loop(self._jobs.add, doc, tab, self._upload_person(request),
-                                       step_import.clean_file_name(
-                                           name, "brep" if name.lower().endswith((".brep", ".brp")) else "step"), blob)
-            if stores is not None:
-                self._job_stores[job["id"]] = stores
-            self._job_changed(job)
-            self._runner.wake()
-            return self._json(200, job)
+            job, refused = await self._add_import_job(d, tab, request, blob, step_import.clean_file_name(
+                name, "brep" if name.lower().endswith((".brep", ".brp")) else "step"))
+            return refused if refused is not None else self._json(200, job)
         m = _IMPORT_JOB_PATH.match(request.raw_path.split("?", 1)[0])
         job = await self._off_loop(self._jobs.get, m.group(3))
         if job is None or job["document"] != doc:
@@ -6982,7 +6978,7 @@ def _main_hosted(args, origins, file_roots, export_roots, hosted_cfg):
     global _JSON_LOG
     _JSON_LOG = True                                             # I7.3: hosted log lines are JSON objects
     backend = _HostedBackend(args.db, blobs, hosted_cfg.admins, os.environ.get(hosted_cfg.metrics_token_env),
-                              args.host_id, import_timeout=hosted_cfg.import_timeout,
+                              args.host_id,
                               import_memory_mb=hosted_cfg.import_memory_mb)
     try:
         backend.migrate()

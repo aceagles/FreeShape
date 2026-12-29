@@ -40,7 +40,16 @@ export async function makeRepeatedDocument(request: APIRequestContext, name: str
       tabId = ((await added.json()) as { tab: { id: string } }).tab.id
     }
     const imported = await request.post(`/documents/${id}/tabs/${tabId}/import?name=repeated_parts.step`, { data: bytes, headers: { 'Content-Type': 'application/octet-stream' }, timeout: 300_000 })
-    if (!imported.ok()) throw new Error(`importing the fixture failed: ${imported.status()} ${(await imported.text()).slice(0, 200)}`)
+    if (imported.status() !== 202) throw new Error(`importing the fixture failed: ${imported.status()} ${(await imported.text()).slice(0, 200)}`)
+    // I4.7: the import is a job; the Document has the fixture's parts once it is done
+    const job = (await imported.json()) as { id: string }
+    for (const started = Date.now(); ; await new Promise((r) => setTimeout(r, 300))) {
+      const listed = (await (await request.get(`/documents/${id}/import-jobs`)).json()) as { jobs: Array<{ id: string; state: string; reason?: string }> }
+      const found = listed.jobs.find((j) => j.id === job.id)
+      if (found?.state === 'done') break
+      if (found === undefined || found.state === 'failed' || found.state === 'cancelled') throw new Error(`importing the fixture failed: ${found?.state ?? 'job gone'} ${found?.reason ?? ''}`)
+      if (Date.now() - started > 300_000) throw new Error('importing the fixture took over 300 s')
+    }
     return id
   } finally {
     rmSync(dir, { recursive: true, force: true })

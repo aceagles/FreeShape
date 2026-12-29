@@ -16,6 +16,7 @@ const partCount = (page: Page) => partRow(page, /./).count()
 
 test.describe('Tablet mode', () => {
   test("the strip's Import: find a part by search, see its licence, add it to the bracket's Part Studio", async ({ page }) => {
+    test.setTimeout(120_000)                       // I4.7: the import is a job; it lands some seconds after the click
     const library = await mockLibrary(page)
     await openApp(page)
     await expect.poll(() => partCount(page)).toBeGreaterThan(0)
@@ -43,13 +44,13 @@ test.describe('Tablet mode', () => {
     await expect(detail).toContainText('https://example.org/skate-608')
 
     await explorer(page).getByRole('button', { name: 'Add to this Part Studio' }).click()
-    await expect(explorer(page).getByTestId('ex-status')).toHaveText('Imported skate-608')
+    await expect(explorer(page).getByTestId('ex-status')).toHaveText('Importing skate-608 in the background.')
     expect(library.imports.map((i) => i.url.replace(/\?.*/, ''))).toEqual([expect.stringMatching(/^\/documents\/[^/]+\/tabs\/T1\/import$/)])
     expect(library.imports[0]!.body.root).toBe('lib')
 
     await explorer(page).getByRole('button', { name: 'Close dialog' }).click()
     await expect(explorer(page)).toHaveCount(0)
-    await expect.poll(() => partCount(page)).toBe(before + 1)
+    await expect.poll(() => partCount(page), { timeout: 60_000 }).toBe(before + 1)
   })
 
   test('Open in a new Part Studio makes a tab named after the file and shows it', async ({ page }) => {
@@ -60,7 +61,7 @@ test.describe('Tablet mode', () => {
     await explorer(page).getByRole('button', { name: /^fasteners/ }).click()
     await explorer(page).getByRole('button', { name: /m3-nut-block/ }).click()
     await explorer(page).getByRole('button', { name: 'Open in a new Part Studio' }).click()
-    await expect(explorer(page).getByTestId('ex-status')).toHaveText('Imported m3-nut-block')
+    await expect(explorer(page).getByTestId('ex-status')).toHaveText('Importing m3-nut-block in the background.')
     expect(library.imports[0]!.url).toMatch(/\/import\?new_tab=1$/)
     await expect(page.locator('.top-bar-tabs [aria-current="page"]')).toHaveText('m3-nut-block')
   })
@@ -96,6 +97,7 @@ test.describe('Desktop mode', () => {
   test.use({ ...desktopMode, viewport: { width: 1440, height: 900 } })
 
   test("Ctrl+Shift+L: search types in the box, shows the licence, and adds the part to the bracket's Part Studio", async ({ page }) => {
+    test.setTimeout(120_000)                       // I4.7: the import is a job; it lands some seconds after the click
     const library = await mockLibrary(page)
     await openApp(page)
     await expect.poll(() => partCount(page)).toBeGreaterThan(0)
@@ -112,11 +114,11 @@ test.describe('Desktop mode', () => {
     await row.click()
     await expect(explorer(page).getByTestId('ex-detail')).toContainText('Ann Author, Bo Writer')
     await explorer(page).getByRole('button', { name: 'Add to this Part Studio' }).click()
-    await expect(explorer(page).getByTestId('ex-status')).toHaveText('Imported skate-608')
+    await expect(explorer(page).getByTestId('ex-status')).toHaveText('Importing skate-608 in the background.')
     expect(library.imports).toHaveLength(1)
     await explorer(page).getByRole('button', { name: 'Close dialog' }).click()
     await expect(explorer(page)).toHaveCount(0)
-    await expect.poll(() => partCount(page)).toBe(before + 1)
+    await expect.poll(() => partCount(page), { timeout: 60_000 }).toBe(before + 1)
   })
 
   test('the Document menu items and the toolbar open it, and Escape closes it', async ({ page }) => {

@@ -16,6 +16,7 @@ from freeshape import doc_registry as R
 from freeshape import serve as SV
 from freeshape.engine import process as P
 from freeshape.engine import wire
+from importwait import wait_done
 from test_serve_display import _Root, step  # noqa: F401  (step is a fixture)
 
 DELAY = 5.0
@@ -64,7 +65,8 @@ def saved(tmp_path, step, monkeypatch):  # noqa: F811
         with open(step, "rb") as fh:
             status, raw, _ = r.request("POST", f"/documents/{doc}/tabs/T1/import?name=repeated.step", fh.read(),
                                        {"Content-Type": "application/octet-stream"})
-        assert status == 200, raw[:300]
+        assert status == 202, raw[:300]
+        wait_done(lambda: r.ok("GET", f"/documents/{doc}/import-jobs")["jobs"], json.loads(raw))
         r.ok("POST", f"/documents/{doc}/save")
         r.ok("POST", f"/documents/{doc}/close")
     finally:

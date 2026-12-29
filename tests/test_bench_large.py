@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -13,15 +14,19 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 spec = importlib.util.spec_from_file_location("bench_large", os.path.join(ROOT, "scripts", "bench_large.py"))
 bench = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bench)
+sys.path.insert(0, ROOT)
+from freeshape.engine import wire  # noqa: E402
 
+REAL_WAIT = bench.wait_for_job
 STEP = b"ISO-10303-21;\nEND-ISO-10303-21;\n"
 
 
 class Fake:
     """A server that answers the routes the script uses; `fail` is a route name to answer 500."""
 
-    def __init__(self, fail=None, parts=7, hosted=False):
+    def __init__(self, fail=None, parts=7, hosted=False, job_states=("running", "done"), reason=""):
         self.fail, self.parts, self.seen, self.hosted = fail, parts, [], hosted
+        self.job_states, self.reason, self.polls = list(job_states), reason, 0     # the job's state at each look
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -58,9 +63,15 @@ class Fake:
                     return self.reply(200, {"ok": True})
                 if route == "/documents/<id>/tabs":
                     return self.reply(200, {"tabs": [{"id": "T0", "kind": "assembly"}, {"id": "T1", "kind": "studio"}]})
-                if route.endswith("/import"):
-                    return self.reply(200, {"parts": [{"id": f"p{i}"} for i in range(fake.parts)]})
+                if route.endswith("/import"):                     # I4.7: a wrapper that queues a job
+                    return self.reply(202, {"id": "j1", "document": "d1", "tab": "T1", "state": "queued"})
+                if route == "/documents/<id>/import-jobs":
+                    state = fake.job_states[min(fake.polls, len(fake.job_states) - 1)]
+                    fake.polls += 1
+                    return self.reply(200, {"jobs": [{"id": "j1", "state": state, "reason": fake.reason}]})
                 if route.endswith("/outputs"):
+                    return self.reply(200, wire.to_wire({"parts": [{"id": f"p{i}"} for i in range(fake.parts)]}))
+                if route.endswith("/display"):
                     return self.reply(200, b"\0" * 10)
                 self.reply(404, {})
 
@@ -72,6 +83,11 @@ class Fake:
 
     def close(self):
         self.server.shutdown()
+
+
+@pytest.fixture(autouse=True)
+def quick_polls(monkeypatch):
+    monkeypatch.setattr(bench, "wait_for_job", lambda *a, **k: REAL_WAIT(*a, poll_s=0.01, **k))
 
 
 @pytest.fixture
@@ -109,7 +125,53 @@ def test_every_field_is_numeric_on_a_good_run(fake, step, monkeypatch):
     assert len(imports) == 1 and imports[0][3] == len(STEP)
     assert "name=m.step" in imports[0][1]
     assert [s[1] for s in fake.seen if s[1].endswith(("/open", "/close", "/save"))] == [
-        "/documents/d1/open", "/documents/d1/save", "/documents/d1/close", "/documents/d1/open", "/documents/d1/close"]
+        "/documents/d1/open", "/documents/d1/save",
+        "/documents/d1/close", "/documents/d1/open",              # open_s
+        "/documents/d1/close", "/documents/d1/open",              # cold_open_s: the second open
+        "/documents/d1/close", "/documents/d1/open",              # open_outputs_s
+        "/documents/d1/close"]
+    paths = [s[1] for s in fake.seen]
+    assert fake.polls == 2                                         # the import waited for the job: running, then done
+    assert paths.index("/documents/d1/import-jobs") < paths.index("/documents/d1/save")
+    after = paths[paths.index("/documents/d1/save"):]
+    assert [p for p in after if p.endswith(("/display", "/outputs"))] == [
+        "/documents/d1/tabs/T1/display", "/documents/d1/tabs/T1/display", "/documents/d1/tabs/T1/outputs"]
+
+
+def test_import_s_runs_until_the_job_is_done(step, monkeypatch):
+    f = Fake(job_states=("queued", "running", "running", "done"))
+    fake_memory(monkeypatch)
+    try:
+        t0 = time.perf_counter()
+        out = bench.run(f.url, step, browser=browser_ok)
+        assert f.polls == 4 and out["parts"] == 7
+        assert out["import_s"] >= 0.03 and out["import_s"] <= time.perf_counter() - t0
+    finally:
+        f.close()
+
+
+def test_a_failed_job_is_the_imports_failure_with_its_reason(step, monkeypatch):
+    f = Fake(job_states=("running", "failed"), reason="the STEP has no solid")
+    fake_memory(monkeypatch)
+    try:
+        out = bench.run(f.url, step, browser=browser_ok)
+    finally:
+        f.close()
+    assert "import job failed: the STEP has no solid" in out["import_s"]["failed"]
+    assert "failed" in out["parts"] and "failed" in out["open_s"] and "failed" in out["cold_open_s"]
+    assert set(out) == set(bench.FIELDS) | {"label"}
+
+
+def test_a_job_that_never_ends_stops_the_wait():
+    class Api:
+        def json(self, method, path, **k):
+            return {"jobs": [{"id": "j1", "state": "running"}]}
+    now = [0.0]
+    naps = []
+    with pytest.raises(bench.Step, match="still running after 100 s"):
+        REAL_WAIT(Api(), "d1", "j1", wait_s=100, poll_s=30, sleep=lambda n: (naps.append(n), now.__setitem__(0, now[0] + n)),
+                           clock=lambda: now[0])
+    assert naps == [30, 30, 30, 30]            # looks at 0, 30, 60, 90 and 120 s; the last is past the deadline
 
 
 def test_main_prints_one_json_line(fake, step, monkeypatch, capsys):
@@ -139,20 +201,41 @@ def test_failed_import_is_recorded_and_the_line_still_has_every_field():
 
 
 def test_failed_open_leaves_the_other_fields(step, monkeypatch):
-    f = Fake(fail="/documents/<id>/tabs/<tab>/outputs")
+    f = Fake(fail="/documents/<id>/tabs/<tab>/display")
     fake_memory(monkeypatch)
     try:
         out = bench.run(f.url, step, browser=browser_ok)
     finally:
         f.close()
-    assert "failed" in out["open_s"] and "outputs -> 500" in out["open_s"]["failed"]
+    for k in ("open_s", "cold_open_s"):
+        assert "display -> 500" in out[k]["failed"], out[k]
+    assert isinstance(out["open_outputs_s"], float)
     assert out["import_s"] >= 0 and out["parts"] == 7 and out["full_s"] == 1.5
+
+
+def test_failed_outputs_open_leaves_the_display_opens(step, monkeypatch):
+    f = Fake()
+    fake_memory(monkeypatch)
+    real = bench.timed_open
+
+    def timed(api, doc_id, tab, path):
+        if path == "outputs":
+            raise bench.Step("GET outputs -> 500")
+        return real(api, doc_id, tab, path)
+    monkeypatch.setattr(bench, "timed_open", timed)
+    try:
+        out = bench.run(f.url, step, browser=browser_ok)
+    finally:
+        f.close()
+    assert "outputs -> 500" in out["open_outputs_s"]["failed"]
+    assert isinstance(out["open_s"], float) and isinstance(out["cold_open_s"], float)
 
 
 def test_unreachable_server_prints_failures_not_a_traceback(step, monkeypatch):
     fake_memory(monkeypatch)
     out = bench.run("http://127.0.0.1:1", step, browser=browser_ok)
     assert "failed" in out["import_s"] and "failed" in out["parts"] and "failed" in out["open_s"]
+    assert "failed" in out["cold_open_s"] and "failed" in out["open_outputs_s"]
 
 
 def test_missing_playwright_fails_only_the_browser_fields(fake, step, monkeypatch):

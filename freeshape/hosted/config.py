@@ -9,7 +9,6 @@ from the environment, never from the file: `FS_S3_KEY`, `FS_S3_SECRET`, and a DS
     allow_origins = ["https://freeshape.example.com"]
     admins = ["ops@example.com"]                                   # emails that may read /metrics (I7.3)
     metrics_token_env = "FS_METRICS_TOKEN"                         # env var holding the /metrics bearer token
-    import_timeout = 1800                                          # seconds an import edit may take (others: 300)
     import_memory_mb = 3000                                        # an Import job is killed past this resident memory
 
     [identity]
@@ -23,10 +22,12 @@ trusts oauth2-proxy's X-Forwarded-Email and X-Forwarded-User from a loopback pee
 `dev_email` (and `dev_name`), or the X-Dev-Person header; serve refuses it unless FREESHAPE_TEST=1 is set.
 `serve --hosted` refuses to start with no `[identity]` table, so it never serves without an identity check.
 
-An unknown key is refused, so a typo (or a secret put in the file) is not silently ignored.
+An unknown key is refused, so a typo (or a secret put in the file) is not silently ignored. A key that was retired
+(RETIRED_KEYS) is accepted with a warning, so an old file still starts.
 """
 from __future__ import annotations
 
+import logging
 import os
 import tomllib
 from dataclasses import dataclass, field
@@ -34,8 +35,8 @@ from urllib.parse import urlsplit
 
 from ..importjob import IMPORT_MEMORY_MB
 
-KNOWN_KEYS = {"allow_origins", "identity", "admins", "metrics_token_env", "import_timeout", "import_memory_mb"}
-IMPORT_TIMEOUT = 1800.0          # seconds an import edit may take by default (microversions.IMPORT_TIMEOUT)
+KNOWN_KEYS = {"allow_origins", "identity", "admins", "metrics_token_env", "import_memory_mb"}
+RETIRED_KEYS = ("import_timeout",)   # accepted with a warning: an import is a job now and has no edit limit (I4.7)
 IDENTITY_MODES = ("jwt", "header", "dev")
 IDENTITY_KEYS = {"jwt": {"mode", "jwks_url", "aud", "iss"}, "header": {"mode"},
                  "dev": {"mode", "dev_email", "dev_name"}}
@@ -63,7 +64,6 @@ class HostedConfig:
     identity: IdentityConfig | None = None                       # None: no [identity] table; serve --hosted refuses
     admins: tuple = ()                                           # emails (lower case) that may read /metrics (I7.3)
     metrics_token_env: str = "FS_METRICS_TOKEN"                  # the environment variable holding the bearer token
-    import_timeout: float = IMPORT_TIMEOUT                       # seconds an import edit may take
     import_memory_mb: float = IMPORT_MEMORY_MB                   # an Import job's memory budget (importjob.py)
 
 
@@ -86,7 +86,11 @@ def load(path) -> HostedConfig:
         raise ConfigError(f"cannot read {os.fspath(path)!r}: {e.strerror or e}") from None
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{os.fspath(path)!r} is not valid TOML: {e}") from None
-    unknown = sorted(set(raw) - KNOWN_KEYS)
+    for key in RETIRED_KEYS:
+        if key in raw:
+            logging.getLogger(__name__).warning("%s: %s is retired and ignored; an import runs as a job, not an edit",
+                                                os.fspath(path), key)
+    unknown = sorted(set(raw) - KNOWN_KEYS - set(RETIRED_KEYS))
     if unknown:
         raise ConfigError(f"{os.fspath(path)!r}: unknown key(s) {', '.join(unknown)}; "
                           f"known: {', '.join(sorted(KNOWN_KEYS))}")
@@ -102,15 +106,12 @@ def load(path) -> HostedConfig:
     env_name = raw.get("metrics_token_env", "FS_METRICS_TOKEN")
     if not isinstance(env_name, str) or not env_name.isidentifier():
         raise ConfigError(f"{os.fspath(path)!r}: metrics_token_env must name an environment variable")
-    import_timeout = raw.get("import_timeout", IMPORT_TIMEOUT)
-    if isinstance(import_timeout, bool) or not isinstance(import_timeout, (int, float)) or not import_timeout > 0:
-        raise ConfigError(f"{os.fspath(path)!r}: import_timeout must be a number of seconds above 0")
     memory = raw.get("import_memory_mb", IMPORT_MEMORY_MB)
     if isinstance(memory, bool) or not isinstance(memory, (int, float)) or not memory > 0:
         raise ConfigError(f"{os.fspath(path)!r}: import_memory_mb must be a number of MB above 0")
     return HostedConfig(allow_origins=tuple(origins), identity=identity,
                         admins=tuple(a.strip().lower() for a in admins), metrics_token_env=env_name,
-                        import_timeout=float(import_timeout), import_memory_mb=float(memory))
+                        import_memory_mb=float(memory))
 
 
 def _identity(where, table) -> IdentityConfig:

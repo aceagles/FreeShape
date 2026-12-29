@@ -1122,11 +1122,6 @@ class DocumentSession:
         return out
 
     # ------------------------------------------------------------------ edits
-    def _edit_timeout(self, edit):
-        """How long `submit_edit` waits for `edit`: `edit_timeout` for every edit (HostedSession gives an import
-        longer)."""
-        return self.edit_timeout
-
     def submit_edit(self, tab, edit):
         """Apply `edit` (a contract edit dict) to `tab`; returns the ids of every tab that rebuilt: `tab` first,
         then each consumer the engine rebuilt, upstream first. Raises SessionError, naming the tab, for an unknown
@@ -1138,7 +1133,7 @@ class DocumentSession:
             # the worker writes a save edit wherever its `path` points (or over the tab's file, behind the store's
             # back); a session saves through `save()` only
             raise SaveRefused(f"tab {tab!r}: a save edit is refused; use the session's save()")
-        timeout = self._edit_timeout(edit)
+        timeout = self.edit_timeout
         try:
             self._retry(tab, lambda: self._eng.submit(tab, edit).result(timeout))
             try:

@@ -91,8 +91,9 @@ def run():
                 tab = S.call_json(port, "POST", f"/documents/{doc}/tabs", {"kind": "studio"}, want=(201,))["tab"]["id"]
             with open(step_file, "rb") as fh:
                 reply = S.call_json(port, "POST", f"/documents/{doc}/tabs/{tab}/import?name=repeated.step", fh.read(),
-                                    "application/octet-stream")
-            S.check(len(reply.get("parts", [])) == S.PARTS, f"import made {len(reply.get('parts', []))} parts")
+                                    "application/octet-stream", want=(202,))
+            n = S.wait_import(port, doc, tab, reply)
+            S.check(n == S.PARTS, f"import made {n} parts")
             if not S.HOSTED:
                 S.call_json(port, "POST", f"/documents/{doc}/save", {})
             S.call_json(port, "POST", f"/documents/{doc}/close", {})

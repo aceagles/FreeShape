@@ -100,12 +100,12 @@ async function addFound(page: Page, library: Library, before: number): Promise<v
   await row.click()
   await expect(explorer(page).getByTestId('ex-detail')).toContainText('Ann Author, Bo Writer')
   await explorer(page).getByRole('button', { name: 'Add to this Part Studio' }).click()
-  await expect(explorer(page).getByTestId('ex-status')).toHaveText('Imported skate-608')
+  await expect(explorer(page).getByTestId('ex-status')).toHaveText('Importing skate-608 in the background.')
   expect(library.imports).toHaveLength(1)
   expect(library.imports[0]!.body.root).toBe('lib')
   await explorer(page).getByRole('button', { name: 'Close dialog' }).click()
   await expect(explorer(page)).toHaveCount(0)
-  await expect.poll(async () => (await partNames(page)).length).toBe(before + 1)
+  await expect.poll(async () => (await partNames(page)).length, { timeout: 60_000 }).toBe(before + 1)   // I4.7: the import is a job that lands in the background
 }
 
 /** After a save into `out`: the note says where it went, nothing was downloaded, and (a real export root) the folder holds the STL. */
@@ -136,6 +136,7 @@ test.describe('Desktop mode', () => {
   test.use({ ...desktopMode, viewport: { width: 1440, height: 900 } })
 
   test('find a part in the library, add it, export STL as a download and into a folder, carry the Document as one file', async ({ page }) => {
+    test.setTimeout(120_000)                       // I4.7: the import is a job; it lands some seconds after the click
     const library = await mockLibrary(page)
     const roots = await mockRoots(page)
     await openCopy(page)
@@ -194,6 +195,7 @@ test.describe('Desktop mode', () => {
 
 test.describe('Tablet mode', () => {
   test("the strip's Import, the top bar's Export and the home screen's row menu: library part, STL, folder, one file", async ({ page }) => {
+    test.setTimeout(120_000)                       // I4.7: the import is a job; it lands some seconds after the click
     const library = await mockLibrary(page)
     const roots = await mockRoots(page)
     await openCopy(page)

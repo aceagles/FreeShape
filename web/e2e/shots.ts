@@ -2411,7 +2411,7 @@ export const shots: ShotState[] = [
     },
   },
   {
-    // I11.7: Tablet mode, the part added: the status line says Imported <name>
+    // I11.7: Tablet mode, the part added: the status line says Importing <name> in the background.
     name: 'explorer-imported',
     mock: 'dialog',
     steps: async (page) => {
@@ -2423,7 +2423,7 @@ export const shots: ShotState[] = [
       await explorer.getByRole('button', { name: /^fasteners/ }).click()
       await explorer.getByRole('button', { name: /m3-nut-block/ }).click()
       await explorer.getByRole('button', { name: 'Add to this Part Studio' }).click()
-      await explorer.getByTestId('ex-status').filter({ hasText: 'Imported m3-nut-block' }).waitFor()
+      await explorer.getByTestId('ex-status').filter({ hasText: 'Importing m3-nut-block in the background.' }).waitFor()
       await settled(page)
     },
     after: closeAllDiscard,

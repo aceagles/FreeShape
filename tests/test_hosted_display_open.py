@@ -14,6 +14,7 @@ import pytest
 
 from freeshape import serve as SV
 from freeshape.engine import wire
+from importwait import wait_done
 from freeshape.hosted import config as HC
 from freeshape.hosted import db
 from freeshape.hosted import display as DS
@@ -76,7 +77,8 @@ def stored(hosted, tmp_path, monkeypatch):
     assert call(hosted.port, "POST", f"/documents/{doc}/open")[0] == 200
     with open(RP.build(tmp_path / "repeated.step"), "rb") as fh:
         status, raw = call(hosted.port, "POST", f"/documents/{doc}/tabs/T1/import?name=repeated.step", fh.read())
-    assert status == 200, raw[:300]
+    assert status == 202, raw[:300]
+    wait_done(lambda: json.loads(call(hosted.port, "GET", f"/documents/{doc}/import-jobs")[1])["jobs"], json.loads(raw))
     status, manifest = call(hosted.port, "GET", f"/documents/{doc}/tabs/T1/display")
     assert status == 200
     assert call(hosted.port, "POST", f"/documents/{doc}/close")[0] == 200

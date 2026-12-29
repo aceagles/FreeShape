@@ -82,7 +82,7 @@ const safeUrl = (u: string): boolean => /^https?:\/\//i.test(u)
  * The file explorer (card I11.7): a column of roots (Documents, then each file root the server lists), a breadcrumb, a search box
  * and the folders and entries of the chosen root, 200 at a time. Everything it shows is what GET /files and GET /files/<root> say:
  * paging, search and the licence fields are the server's. A Documents row opens that Document; a STEP entry can be added to the
- * Part Studio on screen or opened as a new Part Studio, and the explorer says `Imported <name>` or the server's reason.
+ * Part Studio on screen or opened as a new Part Studio, and the explorer says `Importing <name> in the background.` (I4.7: the server queues a job) or the server's reason.
  * It is the desktop's Component library (freeshape/ui/step_library_ui.py) reached over serve; thumbnails are left out.
  */
 export function Explorer({ mode, placement, uiMode, target, onOpenDocument, onImported, onInserted, onClose, currentDocument, now = Date.now }: ExplorerProps) {
@@ -216,8 +216,7 @@ export function Explorer({ mode, placement, uiMode, target, onOpenDocument, onIm
         return
       }
       const r = await importEntry(target.document, target.tab, root, e.id, newTab)
-      const why = r.feature?.error
-      setStatus(why ? { kind: 'error', text: `${e.name}: ${why}` } : { kind: 'ok', text: `Imported ${e.name}` })
+      setStatus({ kind: 'ok', text: queuedText(e.name) })
       onImported(r, newTab)
     } catch (x) {
       setStatus({ kind: 'error', text: message(x, 'The import failed.') })

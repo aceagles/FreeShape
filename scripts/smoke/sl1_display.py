@@ -85,6 +85,24 @@ def call_json(port, method, path, body=None, ctype=None, want=(200, 201)):
     return json.loads(raw) if raw else {}
 
 
+def wait_import(port, doc, tab, job, timeout=900):
+    """I4.7: POST .../import answers 202 with an Import job. Wait for it to be done (its feature in the tab), then
+    return the number of parts the tab holds."""
+    from freeshape.engine import wire
+    deadline = time.monotonic() + timeout
+    while True:
+        found = next((j for j in call_json(port, "GET", f"/documents/{doc}/import-jobs")["jobs"] if j["id"] == job["id"]), None)
+        check(found is not None, f"job {job['id']} is not listed")
+        if found["state"] == "done":
+            break
+        check(found["state"] in ("queued", "running"), f"import job {found['state']}: {found.get('reason')}")
+        check(time.monotonic() < deadline, f"import job still {found['state']} after {timeout} s")
+        time.sleep(0.5)
+    status, raw = call(port, "GET", f"/documents/{doc}/tabs/{tab}/outputs")
+    check(status == 200, f"GET outputs -> {status}")
+    return len(wire.from_wire(raw).parts)
+
+
 def start_services():
     """Throwaway Postgres and SeaweedFS; the dict of settings services.sh prints, with the bucket made."""
     import boto3
@@ -256,8 +274,8 @@ def run():
                 tab = call_json(port, "POST", f"/documents/{doc}/tabs", {"kind": "studio"}, want=(201,))["tab"]["id"]
             with open(step_file, "rb") as fh:
                 reply = call_json(port, "POST", f"/documents/{doc}/tabs/{tab}/import?name=repeated.step", fh.read(),
-                                  "application/octet-stream")
-            n = len(reply.get("parts", []))
+                                  "application/octet-stream", want=(202,))
+            n = wait_import(port, doc, tab, reply)
             check(n == PARTS, f"import made {n} parts, expected {PARTS}")
             print(f"import made {n} parts ... ok", flush=True)
             verify(port, doc, tab)

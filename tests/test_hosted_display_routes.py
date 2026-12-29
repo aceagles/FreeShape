@@ -7,6 +7,7 @@ import json
 
 from freeshape import display as D
 from freeshape.engine import wire
+from importwait import wait_done
 from tests.fixtures import repeated_parts as RP
 from test_serve_hosted import hosted  # noqa: F401  (a fixture)
 
@@ -39,7 +40,8 @@ def _loaded(hosted, tmp_path):
     step = RP.build(tmp_path / "repeated.step")
     with open(step, "rb") as fh:
         status, raw = call(hosted, "POST", f"/documents/{doc}/tabs/T1/import?name=repeated.step", data=fh.read())
-    assert status == 200, raw[:300]
+    assert status == 202, raw[:300]
+    wait_done(lambda: json.loads(call(hosted, "GET", f"/documents/{doc}/import-jobs")[1])["jobs"], json.loads(raw))
     return doc
 
 

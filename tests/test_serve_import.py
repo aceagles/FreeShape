@@ -1,5 +1,8 @@
 """I11.1: POST /documents/<id>/tabs/<tab>/import (STEP or BREP into a Part Studio, served) and
-freeshape/step_import.py under it. Each test builds its own root and server, so each passes alone."""
+freeshape/step_import.py under it. Each test builds its own root and server, so each passes alone.
+I4.7: the route is a thin wrapper: it keeps the body as a blob and answers 202 with an Import job; the feature arrives
+when the job lands, so these tests wait for the job (`_landed`) before they read the tab."""
+import time
 import hashlib
 import http.client
 import json
@@ -129,6 +132,25 @@ def _outputs(r, doc_id, tab="T1"):
     return wire.from_wire(raw)
 
 
+def _landed(r, doc_id, job, state="done", timeout=240):
+    """Wait until the Import job `job` (the 202 reply) is in `state`; the job as the list shows it."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        found = next((j for j in r.ok("GET", f"/documents/{doc_id}/import-jobs")["jobs"] if j["id"] == job["id"]), None)
+        if found is not None and found["state"] == state:
+            return found
+        assert found is None or found["state"] in ("queued", "running", state), found
+        time.sleep(0.2)
+    raise AssertionError(f"job {job['id']} is not {state} in {timeout} s")
+
+
+def _import_ok(r, doc_id, data, tab="T1", **query):
+    """POST the bytes, expect 202 and a job, wait for it to land; (the 202 reply, the job done)."""
+    status, reply = _post(r, doc_id, data, tab=tab, **query)
+    assert status == 202, (status, reply)
+    return reply, _landed(r, doc_id, reply)
+
+
 def _files(path):
     return sorted(os.path.join(d, n) for d, ds, fs in os.walk(path) for n in ds + fs if n != doc_lock.LOCK_NAME)
 
@@ -137,20 +159,20 @@ def _volume(part):
     return K.volume(K.shape_from_brep(part.brep))
 
 
-def test_a_step_box_adds_one_import_feature_and_one_part_and_undo_removes_it(root, tmp_path):
+def test_a_step_box_is_queued_as_a_job_that_adds_one_import_feature_and_one_part_and_undo_removes_it(root, tmp_path):
     r, doc_id, _ = _open(root)
     before = _outputs(r, doc_id)
     status, reply = _post(r, doc_id, _box_bytes(tmp_path), name="box.step")
-    assert status == 200, reply
-    assert reply["feature"]["name"] == "Import box.step" and reply["feature"]["error"] is None
-    assert reply["tab"]["id"] == "T1" and reply["rebuilt"][0] == "T1"
-    assert len(reply["parts"]) == 1
+    assert status == 202, reply
+    assert reply["document"] == doc_id and reply["tab"] == "T1" and reply["name"] == "box.step"
+    assert reply["state"] in ("queued", "running") and len(reply["blob"]) == 64 and "feature" not in reply
+    assert "tabs" not in reply                                         # only new_tab=1 says the tab list
+    _landed(r, doc_id, reply)
     after = _outputs(r, doc_id)
     added = [f for f in after.features if f.id not in {x.id for x in before.features}]
-    assert [(f.type, f.name) for f in added] == [("import", "Import box.step")]
-    assert reply["feature"]["id"] == added[0].id
+    assert [(f.type, f.name, f.error) for f in added] == [("import", "Import box.step", None)]
     new = [p for p in after.parts if p.id not in {x.id for x in before.parts}]
-    assert [p.id for p in new] == [reply["parts"][0]["id"]] and abs(_volume(new[0]) - 8000) < 1e-3
+    assert len(new) == 1 and abs(_volume(new[0]) - 8000) < 1e-3
     r.ok("POST", f"/documents/{doc_id}/tabs/T1/edit", {"op": "undo"})      # one undo step
     back = _outputs(r, doc_id)
     assert [f.id for f in back.features] == [f.id for f in before.features]
@@ -159,17 +181,19 @@ def test_a_step_box_adds_one_import_feature_and_one_part_and_undo_removes_it(roo
 
 def test_a_brep_is_imported_too(root, tmp_path):
     r, doc_id, _ = _open(root)
-    status, reply = _post(r, doc_id, _box_bytes(tmp_path, suffix=".brep"), name="box.brep")
-    assert status == 200, reply
-    assert reply["feature"]["name"] == "Import box.brep" and reply["feature"]["error"] is None
-    assert len(reply["parts"]) == 1
+    before = _outputs(r, doc_id)
+    reply, job = _import_ok(r, doc_id, _box_bytes(tmp_path, suffix=".brep"), name="box.brep")
+    assert reply["name"] == "box.brep"
+    after = _outputs(r, doc_id)
+    added = [f for f in after.features if f.id not in {x.id for x in before.features}]
+    assert [(f.name, f.error) for f in added] == [("Import box.brep", None)]
+    assert len(after.parts) == len(before.parts) + 1
 
 
 def test_after_save_the_folder_holds_the_bytes_as_a_blob_and_the_desktop_class_rebuilds_the_part(root, tmp_path):
     r, doc_id, folder = _open(root)
     raw = _box_bytes(tmp_path)
-    status, reply = _post(r, doc_id, raw, name="box.step")
-    assert status == 200, reply
+    _import_ok(r, doc_id, raw, name="box.step")
     r.ok("POST", f"/documents/{doc_id}/save")
     key = hashlib.sha256(raw).hexdigest()
     with open(os.path.join(folder, "blobs", key), "rb") as fh:
@@ -183,13 +207,16 @@ def test_after_save_the_folder_holds_the_bytes_as_a_blob_and_the_desktop_class_r
     assert any(abs(K.volume(p.shape) - 8000) < 1e-3 for p in studio.state.parts.values())
 
 
-def test_new_tab_adds_a_part_studio_named_after_the_file(root, tmp_path):
+def test_new_tab_adds_a_part_studio_named_after_the_file_and_the_job_lands_in_it(root, tmp_path):
     r, doc_id, _ = _open(root)
     status, reply = _post(r, doc_id, _box_bytes(tmp_path), name="box.step", new_tab="1")
-    assert status == 200, reply
-    assert reply["tab"]["kind"] == "studio" and reply["tab"]["name"] == "box" and reply["tab"]["id"] != "T1"
-    assert [t["id"] for t in reply["tabs"]] == ["T1", reply["tab"]["id"]]
-    out = _outputs(r, doc_id, reply["tab"]["id"])
+    assert status == 202, reply
+    new = reply["tab"]
+    assert new != "T1" and [t["id"] for t in reply["tabs"]] == ["T1", new]
+    assert next(t for t in reply["tabs"] if t["id"] == new)["kind"] == "studio"
+    assert next(t for t in reply["tabs"] if t["id"] == new)["name"] == "box"
+    _landed(r, doc_id, reply)
+    out = _outputs(r, doc_id, new)
     assert [(f.type, f.name) for f in out.features] == [("import", "Import box.step")]
     assert len(out.parts) == 1 and abs(_volume(out.parts[0]) - 8000) < 1e-3
     assert [f.type for f in _outputs(r, doc_id).features if f.type == "import"] == []     # T1 untouched
@@ -235,8 +262,9 @@ def test_an_upload_at_the_limit_is_taken_and_one_byte_over_is_413_with_both_size
     assert reply["error"].startswith("the file is 2.0 MiB; an upload can be at most 2 MiB. "), reply
     assert "server folder" in reply["error"] and "--file-root" in reply["error"]       # this server has no file root
     assert r.ok("GET", f"/documents/{doc_id}/tabs") == before
-    status, reply = _post(r, doc_id, at, name="at.step")
-    assert status == 200 and reply["feature"]["error"] is None and len(reply["parts"]) == 1, (status, reply)
+    before = _outputs(r, doc_id)
+    _import_ok(r, doc_id, at, name="at.step")
+    assert len(_outputs(r, doc_id).parts) == len(before.parts) + 1
 
 
 def test_the_real_upload_limit_is_said_as_256_mib_from_the_header(root):
@@ -259,9 +287,9 @@ def test_a_json_route_still_refuses_a_2_mb_body_and_a_big_body_is_only_for_impor
 def test_a_hostile_name_is_shown_as_its_last_part_and_nothing_is_written_outside_the_document(root, tmp_path):
     r, doc_id, folder = _open(root)
     outside = set(os.listdir(os.path.dirname(folder)))
-    status, reply = _post(r, doc_id, _box_bytes(tmp_path), name="../../x")
-    assert status == 200, reply
-    assert reply["feature"]["name"] == "Import x.step"
+    reply, _ = _import_ok(r, doc_id, _box_bytes(tmp_path), name="../../x")
+    assert reply["name"] == "x.step"
+    assert any(f.name == "Import x.step" for f in _outputs(r, doc_id).features)
     assert set(os.listdir(os.path.dirname(folder))) == outside
     assert not os.path.exists(os.path.join(os.path.dirname(os.path.dirname(folder)), "x"))
     r.ok("POST", f"/documents/{doc_id}/save")
@@ -299,13 +327,14 @@ def test_a_read_only_document_is_423_and_nothing_changes(root, tmp_path):
         lock.release()
 
 
-def test_a_failing_file_adds_the_feature_with_its_error(root):
+def test_a_failing_file_makes_the_job_fail_with_its_reason_and_adds_no_feature(root):
     r, doc_id, _ = _open(root)
-    status, reply = _post(r, doc_id, b"ISO-10303-21;\nthis is not a STEP file\n",
-                          name="broken.step")
-    assert status == 200, reply
-    assert reply["feature"]["name"] == "Import broken.step" and reply["feature"]["error"]
-    assert reply["parts"] == []
+    before = _outputs(r, doc_id)
+    status, reply = _post(r, doc_id, b"ISO-10303-21;\nthis is not a STEP file\n", name="broken.step")
+    assert status == 202, reply
+    job = _landed(r, doc_id, reply, state="failed")
+    assert job["reason"]
+    assert [f.id for f in _outputs(r, doc_id).features] == [f.id for f in before.features]
 
 
 def test_the_route_is_post_only_and_the_tab_must_exist_and_be_a_part_studio(root, tmp_path):

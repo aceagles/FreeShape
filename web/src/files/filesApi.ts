@@ -127,22 +127,35 @@ export function fetchFolder(root: string, o: { dir?: string; q?: string; offset?
   return json<FolderReply>('GET', `/files/${encodeURIComponent(root)}?${q.toString()}`, { signal: o.signal })
 }
 
-/** What the import route answers (I11.1): the tab the file went into, the feature made (`error` is why it did not build) and the tab list. */
-export interface ImportReply {
+/** An Import job as the server shows it (freeshape/importjob.py); only what the browser reads here. */
+export interface ImportJob {
+  id: string
   document: string
-  tab: { id: string; name: string }
-  feature: { id: string; name: string; error: string | null } | null
-  parts: Array<{ id: string; name: string }>
-  tabs: TabInfo[]
+  tab: string
+  name: string
+  blob: string
+  state: string
+}
+
+/** What an import comes to once the job is queued: the tab it will land in, the Document's tabs when a tab was made, and the job. */
+export interface QueuedImport {
+  tab: { id: string }
+  /** The tab list after a new Part Studio was made; null when no tab was. */
+  tabs: TabInfo[] | null
+  job: ImportJob
 }
 
 /**
- * Imports a file root's entry (I11.2): the body is {root, entry} and nothing else, as the server takes it. `newTab` makes a new
- * Part Studio named after the file (new_tab=1) instead of adding to `tab`. A refusal is an ApiError (404 gone, 409 changed on disk,
- * 413 over 2 GiB, the most a Document holds; 415 not STEP or BREP, 423 read-only). The upload limit does not apply: the file is on the server.
+ * Imports a file root's entry (I11.2, I4.7): the body is {root, entry} and nothing else, as the server takes it. The server queues an
+ * Import job and answers 202 with it (and, with `newTab`, the tab list: a new Part Studio named after the file, new_tab=1, is made
+ * instead of adding to `tab`); the feature arrives when the job lands, which the feature list shows as a placeholder row. A refusal is
+ * an ApiError (404 gone, 409 changed on disk, 413 over 2 GiB, the most a Document holds; 415 not STEP or BREP, 423 read-only). The
+ * upload limit does not apply: the file is on the server.
  */
-export function importEntry(doc: string, tab: string, root: string, entry: string, newTab: boolean): Promise<ImportReply> {
-  return json<ImportReply>('POST', `${tabPath(doc, tab)}/import${newTab ? '?new_tab=1' : ''}`, { body: { root, entry } })
+export async function importEntry(doc: string, tab: string, root: string, entry: string, newTab: boolean): Promise<QueuedImport> {
+  const job = await json<ImportJob & { tabs?: TabInfo[] }>('POST', `${tabPath(doc, tab)}/import${newTab ? '?new_tab=1' : ''}`, { body: { root, entry } })
+  const { tabs, ...rest } = job
+  return { tab: { id: job.tab }, tabs: tabs ?? null, job: rest }
 }
 
 /** The extensions the import takes, as the desktop's drop does (freeshape/ui/home.py IMPORT_EXTS): STEP, then BREP. */
@@ -177,24 +190,6 @@ export async function fetchUploadLimit(): Promise<number | null> {
   } catch {
     return null
   }
-}
-
-/** An Import job as the server shows it (freeshape/importjob.py); only what the browser reads here. */
-export interface ImportJob {
-  id: string
-  document: string
-  tab: string
-  name: string
-  blob: string
-  state: string
-}
-
-/** What a device import comes to once the job is queued: the tab it will land in, the Document's tabs when a tab was made, and the job. */
-export interface QueuedImport {
-  tab: { id: string }
-  /** The tab list after a new Part Studio was made; null when no tab was. */
-  tabs: TabInfo[] | null
-  job: ImportJob
 }
 
 /**
@@ -477,5 +472,5 @@ export async function insertDevice(
   return (await uploadFile(file, { url: `${tabPath(doc, tab)}/import`, query: { name: file.name }, ...o })) as StepInsertReply
 }
 
-/** What the shell is told of a finished import: the tab it went into and, when the tab list changed, the new list. A server-folder import (`ImportReply`) and a queued device import (`QueuedImport`) both fit. */
+/** What the shell is told of a finished import: the tab it went into and, when the tab list changed, the new list. A queued import (`QueuedImport`), from a server folder or from the device, fits. */
 export type ImportedTabs = { tab: { id: string }; tabs: TabInfo[] | null; job?: ImportJob }

@@ -63,6 +63,24 @@ def call_json(port, method, path, body=None, ctype=None, want=(200, 201)):
     return json.loads(raw) if raw else {}
 
 
+def wait_import(port, doc, tab, job, timeout=900):
+    """I4.7: POST .../import answers 202 with an Import job. Wait for it to be done (its feature in the tab), then
+    return the number of parts the tab holds."""
+    from freeshape.engine import wire
+    deadline = time.monotonic() + timeout
+    while True:
+        found = next((j for j in call_json(port, "GET", f"/documents/{doc}/import-jobs")["jobs"] if j["id"] == job["id"]), None)
+        check(found is not None, f"job {job['id']} is not listed")
+        if found["state"] == "done":
+            break
+        check(found["state"] in ("queued", "running"), f"import job {found['state']}: {found.get('reason')}")
+        check(time.monotonic() < deadline, f"import job still {found['state']} after {timeout} s")
+        time.sleep(0.5)
+    status, raw = call(port, "GET", f"/documents/{doc}/tabs/{tab}/outputs")
+    check(status == 200, f"GET outputs -> {status}")
+    return len(wire.from_wire(raw).parts)
+
+
 def start_server(folder):
     # Hermetic: serve keeps its Document registry under HOME / XDG_DATA_HOME, so point them into the temp folder.
     # A registry left in the real HOME by an earlier run (run_all.sh runs this on two venvs) must not matter.
@@ -136,8 +154,8 @@ def run():
         tab = next((t["id"] for t in tabs if t.get("kind") == "studio"), None)
         check(tab is not None, f"no Part Studio tab in {tabs!r}")
         reply = call_json(port, "POST", f"/documents/{doc}/tabs/{tab}/import?name=repeated.step",
-                          open(step_file, "rb").read(), "application/octet-stream")
-        n = len(reply.get("parts", []))
+                          open(step_file, "rb").read(), "application/octet-stream", want=(202,))
+        n = wait_import(port, doc, tab, reply)
         check(n == SHAPES * COPIES, f"import made {n} parts, expected {SHAPES * COPIES}")
         print(f"import made {n} parts ... ok", flush=True)
         call_json(port, "POST", f"/documents/{doc}/save", {})

@@ -234,13 +234,17 @@ test.describe('Tablet mode', () => {
     await dialog(page).getByRole('button', { name: 'Save to out', exact: true }).tap()
     await expectSaved(page, roots, () => downloads)
 
-    // the home screen's row menu on the open Document (the one with a badge), then Open file… with what it gave
+    // the home screen's row menu on the Document just left (the copy: leaving closed it, so it has no "open" badge, and
+    // the original and the carried one are called Bracket too: found by its id), then Open file… with what it gave
+    const open = (await listRows(page.request)).filter((r) => r.open)
+    expect(open).toHaveLength(1)
+    const copyId = open[0]!.id
     await page.getByRole('button', { name: 'Back to Documents' }).tap()
     const leave = page.getByRole('dialog', { name: /^Save changes to / })
     await expect(leave).toBeVisible()
     await leave.getByRole('button', { name: 'Save', exact: true }).tap()
     await expect(page.getByTestId('home')).toBeVisible()
-    const row = page.locator('li.doc-item', { has: page.locator('.doc-badge') })
+    const row = page.locator('li.doc-item', { has: page.locator(`[id="doc-name-${copyId}"]`) })
     await expect(row).toHaveCount(1)
     await row.getByRole('button', { name: 'Document menu' }).tap()
     const archived = page.waitForEvent('download')

@@ -8,8 +8,10 @@ PKG = os.path.join(ROOT, "freeshape")
 GITSTORE = os.path.join(PKG, "gitstore.py")
 # these run other programs and must never run git: bootstrap (pip and relaunch), home (reveal a file in Explorer
 # / Finder), filedlg (ask xdg-mime whether the desktop has a file manager before opening a folder) and
-# interference_ui (start the app's own interpreter as the interference helper process)
-ALLOWED = {os.path.join(PKG, "bootstrap.py"), os.path.join(PKG, "ui", "home.py"),
+# interference_ui (start the app's own interpreter as the interference helper process) and importjob (start
+# `python -m freeshape.importjob` as an Import job's child: it needs its own session for killpg, a stdout pipe for
+# progress lines and a memory watch, which a multiprocessing worker does not give; it is not a git call)
+ALLOWED = {os.path.join(PKG, "importjob.py"), os.path.join(PKG, "bootstrap.py"), os.path.join(PKG, "ui", "home.py"),
            os.path.join(PKG, "ui", "filedlg.py"), os.path.join(PKG, "ui", "interference_ui.py")}
 RUNNERS = {"subprocess", "pty", "popen2", "commands"}
 GIT_LIBS = {"git", "pygit2", "dulwich", "pygit"}

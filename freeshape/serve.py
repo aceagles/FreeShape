@@ -1930,11 +1930,14 @@ class _Server:
         self._open_lock = None                                   # asyncio.Lock, made on the loop
         # I4.1: where chunks wait. Hosted: the object store's uploads/ prefix. Folder mode: <data dir>/uploads, or a
         # temporary folder (removed at close) when the server has no data folder.
-        self._uploads = uploads.Uploads(hosted.upload_staging if hosted is not None else uploads.FolderStaging(
+        # A backend that holds no upload staging (a test stub) gets the folder behaviour.
+        staging = getattr(hosted, "upload_staging", None)
+        self._uploads = uploads.Uploads(staging if staging is not None else uploads.FolderStaging(
             os.path.join(self.data_dir, "uploads") if self.data_dir is not None else None))
         # I4.3: Import jobs. The job store is a table when hosted, a list in memory otherwise; one runner thread
         # takes the oldest queued job and runs it. `_job_stores` holds, in folder mode, where each job's blobs go.
-        if hosted is not None:
+        # A backend without a database connection (a test stub) keeps its jobs in memory, as folder mode does.
+        if hosted is not None and hasattr(hosted, "_connect") and hasattr(hosted, "host_id"):
             from .hosted.jobs import PgJobStore
             self._jobs = PgJobStore(hosted._connect, hosted.host_id)
         else:

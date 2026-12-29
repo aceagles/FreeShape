@@ -11,39 +11,50 @@ export function useImportJobs(store: ConnectionStore, doc: string): ReadonlyMap<
   const [jobs, setJobs] = useState<ReadonlyMap<string, ImportJob>>(new Map())
   useEffect(() => {
     let live = true
-    // an event that lands while the list is on its way is newer than the list: the list must not overwrite it
-    const heard = new Set<string>()
+    // The job carries no ordering field, so order by arrival: an event heard after a list request started is newer than that
+    // request's reply, and the reply must neither drop nor overwrite it. `seq` counts events and requests together.
+    let seq = 0
+    let applied = 0
+    const heard = new Map<string, { job: ImportJob; at: number }>()
+    const finished = (job: ImportJob) => job.state === 'done' || job.state === 'cancelled'
     const put = (job: ImportJob) =>
       setJobs((m) => {
         const next = new Map(m)
-        if (job.state === 'done' || job.state === 'cancelled') next.delete(job.id)
+        if (finished(job)) next.delete(job.id)
         else next.set(job.id, job)
         return next
       })
     const load = () => {
-      heard.clear()
+      const started = ++seq
       fetchImportJobs(doc)
         .then((list) => {
-          if (!live) return
-          setJobs((m) => {
-            const next = new Map<string, ImportJob>()
-            for (const j of list) if (j.state !== 'done' && j.state !== 'cancelled' && !heard.has(j.id)) next.set(j.id, j)
-            for (const id of heard) {
-              const j = m.get(id)
-              if (j) next.set(id, j)
-            }
-            return next
-          })
+          // a reply older than one already applied is stale; so is anything once the hook has gone
+          if (!live || started < applied) return
+          applied = started
+          const next = new Map<string, ImportJob>()
+          for (const j of list) if (!finished(j)) next.set(j.id, j)
+          for (const [id, e] of heard) {
+            if (e.at < started) heard.delete(id) // this reply already reflects it
+            else if (finished(e.job)) next.delete(id)
+            else next.set(id, e.job)
+          }
+          setJobs(next)
         })
         .catch(() => {})
     }
     const off = store.onImportJob((job) => {
       if (job.document !== '' && job.document !== doc) return
-      heard.add(job.id)
+      heard.set(job.id, { job, at: ++seq })
       put(job)
     })
     const offHello = store.onHello(load)
     load()
+    // events that came before this hook subscribed (the rows mount once a tab is chosen) are as new as the first list request
+    for (const job of store.recentImportJobs()) {
+      if (job.document !== '' && job.document !== doc) continue
+      heard.set(job.id, { job, at: seq })
+      put(job)
+    }
     return () => {
       live = false
       off()

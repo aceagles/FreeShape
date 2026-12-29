@@ -181,6 +181,8 @@ export class ConnectionStore {
   private sketchListeners = new Set<(m: Record<string, unknown>) => void>()
   private helloListeners = new Set<() => void>()
   private importJobListeners = new Set<(job: ImportJob) => void>()
+  /** The latest `import_job` event of each job since the last hello, for a listener that subscribes after the event came. */
+  private heardImportJobs = new Map<string, ImportJob>()
   private presenceListeners = new Set<() => void>()
   private claimListeners = new Set<(m: Record<string, unknown>) => void>()
   private presence: readonly Person[] = []
@@ -297,6 +299,11 @@ export class ConnectionStore {
     return () => {
       this.importJobListeners.delete(listener)
     }
+  }
+
+  /** The latest event of each Import job heard since the last hello, including finished ones; the list route is newer than all of these. */
+  recentImportJobs(): readonly ImportJob[] {
+    return [...this.heardImportJobs.values()]
   }
 
   /** Call `listener` each time the server greets the socket (the first connection and every reconnect); returns the unsubscribe function. */
@@ -585,6 +592,7 @@ export class ConnectionStore {
           this.apply(m as unknown as DocumentReply, true)
           this.update({ connected: true })
         }
+        this.heardImportJobs.clear()
         this.helloListeners.forEach((l) => l())
         if (this.hostWasDown) void this.recover().then(() => this.resendParked())
         else this.resendParked()
@@ -624,7 +632,10 @@ export class ConnectionStore {
       }
       case 'import_job': {
         const job = parseImportJob(m.job)
-        if (job !== null) this.importJobListeners.forEach((l) => l(job))
+        if (job !== null) {
+          this.heardImportJobs.set(job.id, job)
+          this.importJobListeners.forEach((l) => l(job))
+        }
         break
       }
       case 'sketch.drag.moved':

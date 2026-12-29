@@ -26,13 +26,22 @@ const job = (extra: object = {}) => ({
   state: 'queued', stage: '', done: 0, total: 0, reason: '', created: 1, ...extra,
 })
 
-async function open(listed: object[] = []) {
+async function open(listed: object[] = [], hold?: Promise<void>) {
   const { bytes } = fixture('bracket')
   const calls = stubFetch((c) => {
     if (c.url.endsWith('/import-jobs') && c.method === 'GET') return { json: { jobs: listed } }
     if (c.url.includes('/import-jobs/')) return { json: {} }
     return displayReply(c, bytes)
   })
+  if (hold) {
+    // the list reply waits for `hold`; every other request is answered at once
+    const answered = globalThis.fetch
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const reply = await answered(url, init)
+      if (url.endsWith('/import-jobs') && (init?.method ?? 'GET') === 'GET') await hold
+      return reply
+    })
+  }
   const { store, sock } = makeStore()
   store.watch('d')
   render(<Shell store={store} documentId="d" onLeave={() => {}} />)
@@ -86,5 +95,34 @@ it('shows a job that was already running when the client connected, from the lis
 it('shows no row for a job of another tab', async () => {
   const { say } = await open()
   await say(job({ tab: 'T9' }))
+  expect(screen.queryByTestId('import-job')).toBeNull()
+})
+
+it('keeps a job announced while the list loads when the list, which the server read before the job, arrives after it', async () => {
+  let release = () => {}
+  const hold = new Promise<void>((r) => { release = r })
+  const { say } = await open([], hold)
+  await say(job())
+  expect(await screen.findByText('Queued')).toBeTruthy()
+  await act(async () => { release(); await hold; await new Promise((r) => setTimeout(r, 20)) })
+  expect(screen.getByText('Queued')).toBeTruthy()
+})
+
+it('remembers an event that came before anything listened, until the next hello', () => {
+  const { store, sock } = makeStore()
+  store.watch('d')
+  sock.say(hello)
+  sock.say({ type: 'import_job', document: 'd', job: job() })
+  expect(store.recentImportJobs().map((j) => j.id)).toEqual(['j1'])
+  sock.say(hello)
+  expect(store.recentImportJobs()).toEqual([])
+})
+
+it('lets a finished event win over a stale list that still shows the job running', async () => {
+  let release = () => {}
+  const hold = new Promise<void>((r) => { release = r })
+  const { say } = await open([job({ state: 'running', stage: 'shapes', done: 1, total: 10 })], hold)
+  await say(job({ state: 'done', stage: 'done', done: 10, total: 10 }))
+  await act(async () => { release(); await hold; await new Promise((r) => setTimeout(r, 20)) })
   expect(screen.queryByTestId('import-job')).toBeNull()
 })

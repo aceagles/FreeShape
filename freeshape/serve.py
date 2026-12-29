@@ -1804,6 +1804,8 @@ class _Open:
         self.burst = None                    # the timer handle that autosaves after a burst of edits
         self.idle = None                     # the timer handle that closes the Document when nobody is connected
         self.opened = []                     # [(stage, seconds)] of the open, for its log line (`open_stages`)
+        self.job_opened = False              # a landing Import job opened it and nobody has opened it since (it closes it again)
+        self.landers = 0                     # landing Import jobs that are working on it now
         self.loading = False                 # I3.2: the background load of the tabs is running
         self.loader = None                   # its asyncio task
         self.tab_list = []                   # the last tab list `_tab_view` built, given while a load holds `lock`
@@ -3460,9 +3462,10 @@ class _Server:
                 raise self.session_error("the new Document could not be recorded in the registry")
             return fd.id
 
-    async def _open_document(self, doc_id):
+    async def _open_document(self, doc_id, by_job=False):
         """POST /documents/<id>/open. Opens the Document's session and takes the lock as `browser`; when the lock
-        is held elsewhere the Document opens read-only. Opening an open Document answers 200 again."""
+        is held elsewhere the Document opens read-only. Opening an open Document answers 200 again. `by_job`: a
+        landing Import job opens it (`_land` closes it again unless someone else opens it meanwhile)."""
         t0, stages = time.perf_counter(), []
         async with self._open_lock:
             d = self.docs.get(doc_id)
@@ -3493,12 +3496,15 @@ class _Server:
                         await self._off_loop(self._release_lease, doc_id)
                     raise
                 stages = d.opened
+                d.job_opened = by_job
                 self.docs[doc_id] = d
                 self.closed_reasons.pop(doc_id, None)
                 self._start_refresh(d)
                 if self.hosted is not None:
                     d.leased = True
                     d.lease_task = asyncio.get_running_loop().create_task(self._lease_loop(d))
+            elif not by_job:
+                d.job_opened = False                             # someone opened it: it stays open
             self._arm_idle(d)                                    # nobody is connected to it yet
         t1 = time.perf_counter()
         try:
@@ -4352,6 +4358,30 @@ class _Server:
         return asyncio.run_coroutine_threadsafe(self._land(job, result), loop).result()
 
     async def _land(self, job, result):
+        """Land `job` (see `_land_into`). A Document the landing had to open is closed again when it is done, so a
+        background job never leaves one open on the server; one that was open, or that someone opened meanwhile (a
+        socket, a dialog, an explicit open), stays open."""
+        key = session_key(job["document"], MAIN)
+        try:
+            return await self._land_into(job, result, key)
+        finally:
+            await self._close_landed(key)
+
+    async def _close_landed(self, key):
+        """Close the Document of session `key` if a landing job opened it and nothing else has a stake in it. Folder
+        mode saves it first (a close only autosaves, and the import must be in the Document when it is opened next)."""
+        async with self._open_lock:
+            d = self.docs.get(key)
+            if d is None or not d.job_opened or d.landers > 0 or d.single or self._others_on(d, None):
+                return
+            try:
+                if not getattr(d.session, "hosted", False):
+                    await self._save(d, None)
+                await self._release_document(d)
+            except Exception as e:                               # noqa: BLE001 -- it stays open (and autosaved)
+                _log(f"closing {_clean(d.id, 16)} after an import landed: {type(e).__name__}: {_clean(str(e), 200)}", "error")
+
+    async def _land_into(self, job, result, key):
         """Add a done Import job to its tab, as the person who started it, through the edit path a client's edit takes
         (so undo, `changed` and the Microversion's author work): the Import feature at the end of the feature list,
         whose params.blob names the uploaded file's blob (no bytes in the edit), and set_stored_build of the entry
@@ -4377,13 +4407,22 @@ class _Server:
             except Denied:
                 who = me.email if me is not None else "the person who started it"
                 return f"{who} may no longer edit this Document, so the import was not added"
-        key = session_key(doc, MAIN)
         d = self.docs.get(key)
         if d is None:
-            await self._open_document(key)
+            await self._open_document(key, by_job=True)
             d = self.docs.get(key)
             if d is None:
                 return "the Document could not be opened to add the import"
+        d.landers += 1                                           # no await since the lookup
+        try:
+            return await self._land_on(job, result, d, doc, tab, me)
+        finally:
+            d.landers -= 1
+
+    async def _land_on(self, job, result, d, doc, tab, me):
+        """The rest of `_land_into`, on the open session `d`."""
+        from . import step_import
+        from .document import HostedIds, id_number
 
         def kind_of():
             return next((t["kind"] for t in d.session.tabs() if t["id"] == tab), None)

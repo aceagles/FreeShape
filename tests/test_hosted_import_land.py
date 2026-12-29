@@ -212,3 +212,44 @@ def test_person_by_id_finds_the_row_and_none_for_another(hosted):
     backend._connect = functools.partial(db.connect, hosted.dsn)
     assert backend.person_by_id(str(who)).email == STARTER
     assert backend.person_by_id(str(uuid.uuid4())) is None and backend.person_by_id("nope") is None
+
+
+def _listed_open(h, doc):
+    status, out = _call(h, "GET", "/documents")
+    assert status == 200, out
+    rows = out["documents"] if isinstance(out, dict) else out
+    return next(x for x in rows if x["id"] == doc)["open"]
+
+
+def _until(fn, what, timeout=240):
+    import time
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if fn():
+            return
+        time.sleep(0.2)
+    raise AssertionError(f"not in time: {what}")
+
+
+def test_a_job_that_lands_into_a_closed_document_closes_it_again_and_one_that_lands_into_an_open_one_does_not(
+        hosted, step_bytes, monkeypatch):
+    monkeypatch.setenv("FS_IMPORT_JOB_DELAY", "6")
+    hosted.start()
+    doc = _open(hosted)
+    hosted.grant(STARTER, "edit")
+    tab = _add_tab(hosted, doc, "Imported")
+    blob = _upload(hosted, doc, step_bytes)
+    # landing while it is open: it stays open
+    job = _job(hosted, doc, tab, blob, STARTER)
+    jobs, _ = _wait(hosted, doc, [job["id"]], ("done", "failed"))
+    assert jobs[job["id"]]["state"] == "done", jobs[job["id"]]
+    assert _listed_open(hosted, doc)
+
+    # landing into a closed Document: opened to land, closed again, the Import kept
+    _job(hosted, doc, tab, blob, STARTER)
+    assert _json(hosted, "POST", f"/documents/{doc}/close", {})[0] == 200
+    assert not _listed_open(hosted, doc)
+    _until(lambda: len(_imports(_head_tabs(hosted)[tab])) == 2, "the second Import landed")
+    _until(lambda: not _listed_open(hosted, doc), "the Document closed again")
+    doc = _open(hosted)
+    assert [f.type for f in _outputs(hosted, doc, tab).features].count("import") == 2

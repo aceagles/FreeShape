@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import { openApp } from './support/app.ts'
-import { closeAll } from './support/docs.ts'
+import { closeAll, listRows } from './support/docs.ts'
 import { mockLibrary } from './support/library.ts'
 import { desktopMode } from './support/mode.ts'
 import { partRow } from './support/parts.ts'
@@ -13,6 +13,14 @@ test.afterEach(async ({ page }) => closeAll(page.request))
 
 const explorer = (page: Page) => page.getByRole('dialog', { name: 'Files' })
 const partCount = (page: Page) => partRow(page, /./).count()
+/** Wait until the open Document has no Import job left queued or running, so a job never outlives its test and lands in the next one. */
+const jobsSettled = (page: Page) =>
+  expect.poll(async () => {
+    const open = (await listRows(page.request)).find((r) => r.open)
+    if (!open) return 'closed'
+    const jobs = ((await (await page.request.get(`/documents/${open.id}/import-jobs`)).json()) as { jobs: Array<{ state: string }> }).jobs
+    return jobs.some((j) => j.state === 'queued' || j.state === 'running') ? 'busy' : 'settled'
+  }, { timeout: 90_000 }).not.toBe('busy')
 
 test.describe('Tablet mode', () => {
   test("the strip's Import: find a part by search, see its licence, add it to the bracket's Part Studio", async ({ page }) => {
@@ -54,6 +62,7 @@ test.describe('Tablet mode', () => {
   })
 
   test('Open in a new Part Studio makes a tab named after the file and shows it', async ({ page }) => {
+    test.setTimeout(120_000)
     const library = await mockLibrary(page)
     await openApp(page)
     await page.locator('.tool-strip').getByRole('button', { name: /^Create/ }).click()
@@ -64,6 +73,7 @@ test.describe('Tablet mode', () => {
     await expect(explorer(page).getByTestId('ex-status')).toHaveText('Importing m3-nut-block in the background.')
     expect(library.imports[0]!.url).toMatch(/\/import\?new_tab=1$/)
     await expect(page.locator('.top-bar-tabs [aria-current="page"]')).toHaveText('m3-nut-block')
+    await jobsSettled(page)                        // the job lands in the background: end the test after it, not during the next
   })
 
   test("an entry the server refuses says the server's reason", async ({ page }) => {

@@ -265,3 +265,47 @@ def test_a_done_job_lands_as_an_import_feature_that_builds_without_reading_the_s
     status, out = _call(r, "POST", f"/documents/{doc}/tabs/T1/edit", {"op": "undo"})
     assert status == 200, out
     assert [f.id for f in _outputs(r, doc).features] == [f.id for f in before.features]
+
+
+# ------------------------------------------------------------------------------ a landing closes what it had to open
+
+def _is_open(r, doc):
+    status, out = _call(r, "GET", "/documents")
+    assert status == 200, out
+    rows = out["documents"] if isinstance(out, dict) else out
+    return next(x for x in rows if x["id"] == doc)["open"]
+
+
+def _wait_done(r, doc, job, timeout=240):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        now = next(j for j in r.server._jobs.list(doc) if j["id"] == job)
+        if now["state"] in ("done", "failed"):
+            return now
+        time.sleep(0.2)
+    raise AssertionError("the job did not finish in time")
+
+
+def test_a_job_that_lands_into_a_closed_document_closes_it_again_with_the_import_saved(root, step_bytes, monkeypatch):
+    monkeypatch.setenv("FREESHAPE_TEST", "1")
+    monkeypatch.setenv("FS_IMPORT_JOB_DELAY", "4")          # the close is made before the job lands
+    r, doc, _ = _open(root)
+    before = [f.id for f in _outputs(r, doc).features]
+    blob = _upload(r, doc, step_bytes)
+    job = _post_job(r, doc, blob)
+    assert _call(r, "POST", f"/documents/{doc}/close", {})[0] == 200
+    assert not _is_open(r, doc)
+    assert _wait_done(r, doc, job["id"])["state"] == "done"
+    assert not _is_open(r, doc)                         # it opened the Document to land, and closed it again
+    r.ok("POST", f"/documents/{doc}/open")
+    assert r.server.wait_loaded(doc)
+    after = _outputs(r, doc).features
+    assert [f.type for f in after[len(before):]] == ["import"] and after[-1].error is None
+
+
+def test_a_job_that_lands_while_the_document_is_open_leaves_it_open(root, step_bytes):
+    r, doc, _ = _open(root)
+    job = _post_job(r, doc, _upload(r, doc, step_bytes))
+    assert _wait_done(r, doc, job["id"])["state"] == "done"
+    assert _is_open(r, doc)
+    assert _outputs(r, doc).features[-1].type == "import"

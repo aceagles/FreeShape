@@ -150,6 +150,60 @@ def test_hiding_a_part_changes_the_etag_keeps_the_12_keys_and_tessellates_nothin
     assert _display(r, doc, {"If-None-Match": h2["etag"]})[0] == 304
 
 
+def _group_of_20(out):
+    """The ids of one Repeated part group of the manifest: 20 copies of one mesh."""
+    by = {}
+    for p in out.parts:
+        by.setdefault(p.mesh, []).append(p.id)
+    ids = next(v for v in by.values() if len(v) == 20)
+    assert len(by) == SHAPES
+    return ids
+
+
+def test_group_hide(served):
+    """I5.2: one request hides a group of 20: 20 parts hidden, the same 12 mesh keys, no undo step, nothing meshed."""
+    r, doc, _ = served
+    status, raw, h = _display(r, doc)
+    first = wire.from_wire(raw)
+    ids = _group_of_20(first)
+    d = _open_doc(r, doc)
+    built = d.display_built
+    r.ok("POST", f"/documents/{doc}/tabs/T1/edit", {"op": "set_part_override", "parts": ids, "hidden": True})
+    status, raw2, h2 = _display(r, doc)
+    second = wire.from_wire(raw2)
+    assert h2["etag"] != h["etag"]
+    assert {p.id for p in second.parts if p.hidden} == set(ids) and len(ids) == 20
+    assert {p.mesh for p in second.parts} == {p.mesh for p in first.parts} and len(second.parts) == PARTS
+    assert d.display_built == built
+    assert second.can_undo == first.can_undo                       # a view setting: no undo step
+    r.ok("POST", f"/documents/{doc}/tabs/T1/edit", {"op": "set_part_override", "parts": ids, "hidden": False})
+    assert not any(p.hidden for p in wire.from_wire(_display(r, doc)[1]).parts)
+
+
+def test_group_hide_refusals(served):
+    r, doc, _ = served
+    ids = _group_of_20(wire.from_wire(_display(r, doc)[1]))
+    url = f"/documents/{doc}/tabs/T1/edit"
+    for bad in ({"parts": [], "hidden": True}, {"parts": ids[:1], "part": ids[0], "hidden": True},
+                {"parts": ["nope"], "hidden": True}, {"parts": ids[:2], "name": "x", "hidden": True}):
+        status, raw, _ = r.request("POST", url, json.dumps({"op": "set_part_override", **bad}).encode())
+        assert status == 400, (bad, status, raw[:200])
+    assert not any(p.hidden for p in wire.from_wire(_display(r, doc)[1]).parts)
+
+
+def test_group_colour(served):
+    """I5.2: one colors edit recolours 20 parts in one undo step; one undo puts all 20 back."""
+    r, doc, _ = served
+    first = wire.from_wire(_display(r, doc)[1])
+    ids = _group_of_20(first)
+    was = {p.id: list(p.color) for p in first.parts}
+    r.ok("POST", f"/documents/{doc}/tabs/T1/edit", {"op": "set_part_override", "colors": {i: [1, 0, 0] for i in ids}})
+    now = {p.id: list(p.color) for p in wire.from_wire(_display(r, doc)[1]).parts}
+    assert all(now[i] == [1, 0, 0] for i in ids)
+    r.ok("POST", f"/documents/{doc}/tabs/T1/edit", {"op": "undo"})
+    assert {p.id: list(p.color) for p in wire.from_wire(_display(r, doc)[1]).parts} == was
+
+
 def test_git_does_not_list_the_display_cache(served):
     r, doc, folder = served
     _display(r, doc)

@@ -30,7 +30,7 @@ interface Props {
   partActions?: { isolate: (id: string) => void; remove: (id: string) => void }
 }
 
-type Dialog = { kind: 'rename' | 'colour'; part: ListedPart }
+type Dialog = { kind: 'rename' | 'colour'; part: ListedPart } | { kind: 'group-colour'; parts: readonly ListedPart[] }
 
 function PartButton({ part, selected, canMenu, onSelect, onMenu, onContext }: { part: ListedPart; selected: boolean; canMenu: boolean; onSelect: () => void; onMenu: (el: HTMLElement) => void; onContext: (x: number, y: number) => void }) {
   const press = useMenuPress(canMenu, onMenu, onContext)
@@ -93,11 +93,13 @@ function scrollParentOf(el: HTMLElement): HTMLElement | null {
   return el.closest<HTMLElement>('[data-testid="panel-body"]')
 }
 
-function GroupRow({ parts, open, selected, onToggle, onSelect }: { parts: readonly ListedPart[]; open: boolean; selected: boolean; onToggle: () => void; onSelect: () => void }) {
+function GroupRow({ parts, open, selected, edits, onToggle, onSelect, onColour }: { parts: readonly ListedPart[]; open: boolean; selected: boolean; edits: FeatureEdits; onToggle: () => void; onSelect: () => void; onColour: () => void }) {
   const first = parts[0]!
   const name = first.name
+  const hidden = parts.every((p) => p.hidden)
+  const { eye, bind } = useRowEye(hidden)
   return (
-    <li className="part-row part-group" data-group-row={groupKeyOf(first) ?? undefined} data-selected={selected ? '' : undefined}>
+    <li className="part-row part-group" data-group-row={groupKeyOf(first) ?? undefined} data-hidden={hidden ? '' : undefined} data-selected={selected ? '' : undefined} {...bind}>
       <button type="button" className="panel-row part-select" data-group={groupKeyOf(first) ?? undefined} aria-current={selected ? 'true' : undefined} onClick={onSelect}>
         <Icon d={paths.cube} px={size.iconSmall} stroke="var(--c-inkSoft)" />
         <span className="row-text">
@@ -107,6 +109,20 @@ function GroupRow({ parts, open, selected, onToggle, onSelect }: { parts: readon
         </span>
         <span className="part-swatch" data-testid="part-swatch" style={{ background: cssColor(first.color) }} />
       </button>
+      <button type="button" className="icon-button part-eye part-colour" aria-label={`Colour ${name} group`} disabled={edits.disabled || edits.busy} onClick={onColour}>
+        <Icon d={paths.drop} px={size.iconSmall} />
+      </button>
+      <button
+        type="button"
+        className="icon-button part-eye"
+        aria-label={hidden ? `Show ${name} group` : `Hide ${name} group`}
+        data-group-eye={groupKeyOf(first) ?? undefined}
+        data-eye={eye}
+        disabled={edits.disabled || edits.busy}
+        onClick={() => edits.setPartsHidden(parts.map((p) => p.id), !hidden)}
+      >
+        <Icon d={hidden ? paths.eyeOff : paths.eye} px={size.iconSmall} />
+      </button>
       <button type="button" className="icon-button part-eye part-disclose" aria-expanded={open} aria-label={`${open ? 'Collapse' : 'Expand'} ${name} group`} onClick={onToggle}>
         <Icon d={open ? paths.chevronDown : paths.chevronRight} px={size.iconSmall} />
       </button>
@@ -114,10 +130,10 @@ function GroupRow({ parts, open, selected, onToggle, onSelect }: { parts: readon
   )
 }
 
-function ColourDialog({ part, onPick, onCancel }: { part: ListedPart; onPick: (rgb: readonly number[] | null) => void; onCancel: () => void }) {
+function ColourDialog({ part, label, onPick, onCancel }: { part: ListedPart; label?: string; onPick: (rgb: readonly number[] | null) => void; onCancel: () => void }) {
   return (
     <Modal title="Part colour" onClose={onCancel}>
-      <p className="modal-message">Colour for {part.name}.</p>
+      <p className="modal-message">Colour for {label ?? part.name}.</p>
       <div className="colour-grid" role="group" aria-label="Colours">
         {PART_PALETTE.map((c) => (
           <button
@@ -134,7 +150,7 @@ function ColourDialog({ part, onPick, onCancel }: { part: ListedPart; onPick: (r
       <ModalButtons
         buttons={[
           { label: 'Cancel', onClick: onCancel },
-          { label: 'Default colour', onClick: () => onPick(null) },
+          ...(label === undefined ? [{ label: 'Default colour', onClick: () => onPick(null) }] : []),
         ]}
       />
     </Modal>
@@ -272,6 +288,8 @@ export function PartsList({ outputs, selected, edits, onSelect, selectedIds, onS
               parts={r.parts}
               open={r.open}
               selected={r.parts.every((p) => chosen.has(p.id))}
+              edits={edits}
+              onColour={() => setDialog({ kind: 'group-colour', parts: r.parts })}
               onToggle={() => setOpen((o) => { const n = new Set(o); if (!n.delete(r.key)) n.add(r.key); return n })}
               onSelect={() => selectMany(r.parts.map((p) => p.id))}
             />
@@ -321,6 +339,18 @@ export function PartsList({ outputs, selected, edits, onSelect, selectedIds, onS
             const problem = await edits.renamePart(dialog.part.id, value)
             if (typeof problem === 'string') return problem
             setDialog(null)
+          }}
+          onCancel={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === 'group-colour' && (
+        <ColourDialog
+          part={dialog.parts[0]!}
+          label={`${dialog.parts[0]!.name} ×${dialog.parts.length}`}
+          onPick={(rgb) => {
+            const parts = dialog.parts
+            setDialog(null)
+            if (rgb !== null) void edits.setPartsColor(parts.map((p) => p.id), rgb)
           }}
           onCancel={() => setDialog(null)}
         />

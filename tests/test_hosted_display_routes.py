@@ -86,3 +86,27 @@ def test_a_mesh_key_of_an_unshared_document_is_refused_through_any_document(host
     assert call(hosted, "GET", f"/documents/{doc}/meshes/{key}", BOB)[0] == 404
     assert call(hosted, "GET", f"/documents/{mine}/meshes/{key}", BOB)[0] == 404
     assert call(hosted, "GET", f"/documents/{doc}/meshes/{key}")[0] == 200
+
+
+def test_group_changes(hosted, tmp_path):
+    """I5.2 (the card says tests/hosted/test_display_routes.py): hiding a group of 20 is a view setting, so no
+    Microversion; recolouring it is one `colors` edit, so exactly one."""
+    doc = _loaded(hosted, tmp_path)
+    out = wire.from_wire(call(hosted, "GET", f"/documents/{doc}/tabs/T1/display")[1])
+    by = {}
+    for p in out.parts:
+        by.setdefault(p.mesh, []).append(p.id)
+    ids = next(v for v in by.values() if len(v) == 20)
+    edit = f"/documents/{doc}/tabs/T1/edit"
+    before = hosted.microversions()
+    status, body = call(hosted, "POST", edit, None, {"op": "set_part_override", "parts": ids, "hidden": True})
+    assert status == 200, body
+    assert hosted.microversions() == before
+    # the person's own view (the manifest does not carry the per-person eye yet: outputs does)
+    shown = wire.from_wire(call(hosted, "GET", f"/documents/{doc}/tabs/T1/outputs")[1])
+    assert {p.id for p in shown.parts if p.hidden} == set(ids)
+    status, body = call(hosted, "POST", edit, None, {"op": "set_part_override", "colors": {i: [1, 0, 0] for i in ids}})
+    assert status == 200, body
+    assert hosted.microversions() == before + 1
+    recoloured = wire.from_wire(call(hosted, "GET", f"/documents/{doc}/tabs/T1/outputs")[1])
+    assert all(list(p.color) == [1, 0, 0] for p in recoloured.parts if p.id in set(ids))

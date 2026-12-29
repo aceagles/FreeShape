@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, renderHook, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Shell } from '../shell/Shell'
 import { LONG_PRESS_MS } from '../shell/longPress'
@@ -7,6 +7,8 @@ import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
 import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { PART_PALETTE } from './partPalette'
+import { useFeatureEdits } from './useFeatureEdits'
+import type { ConnectionStore } from '../net/connection'
 import { PartsList } from './PartsList'
 import type { FeatureEdits } from './useFeatureEdits'
 import type { StudioModel } from '../wire'
@@ -212,7 +214,7 @@ it('a group of one is an ordinary row, with no count and no disclosure', () => {
   render(<PartsList outputs={model([copy(0, 0), copy(1, 0), copy(1, 1)])} selected={null} edits={NO_EDITS} onSelect={() => {}} />)
   expect(rowsIn().length).toBe(2)
   expect(rowsIn()[0]!.textContent).toBe('Part 0')
-  expect(screen.getAllByRole('button', { name: /group$/ }).length).toBe(1)
+  expect(screen.getAllByRole('button', { name: /^(Expand|Collapse) .* group$/ }).length).toBe(1)
 })
 
 it('a group row selects all its part ids in one change', () => {
@@ -241,4 +243,47 @@ it('5,000 parts in 5,000 groups mount fewer than 100 row elements, and the heade
   expect(rowsIn().length).toBeLessThan(100)
   expect(rowsIn().length).toBeGreaterThan(0)
   expect(screen.getByText('Parts (5000)')).toBeTruthy()
+})
+
+// I5.2: the group row's eye and colour control are one request each
+const GROUP_EDITS = (over: object = {}) => ({ ...NO_EDITS, setPartsHidden: vi.fn(), setPartsColor: vi.fn(async () => true), ...over }) as unknown as FeatureEdits
+const ids0 = Array.from({ length: 20 }, (_, n) => `g0/${n}`)
+
+it('the eye on a group row hides its 20 parts in one call, and shows them when all are hidden', () => {
+  const edits = GROUP_EDITS()
+  const { rerender } = render(<PartsList outputs={model(fixture240())} selected={null} edits={edits} onSelect={() => {}} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Hide Part 0 group' }))
+  expect(edits.setPartsHidden).toHaveBeenCalledTimes(1)
+  expect(edits.setPartsHidden).toHaveBeenCalledWith(ids0, true)
+  rerender(<PartsList outputs={model(fixture240().map((p) => (p.id.startsWith('g0/') ? { ...p, hidden: true } : p)))} selected={null} edits={edits} onSelect={() => {}} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Show Part 0 group' }))
+  expect(edits.setPartsHidden).toHaveBeenLastCalledWith(ids0, false)
+})
+
+it('the colour control on a group row sends one colour for its 20 parts', () => {
+  const edits = GROUP_EDITS()
+  render(<PartsList outputs={model(fixture240())} selected={null} edits={edits} onSelect={() => {}} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Colour Part 0 group' }))
+  const group = screen.getByRole('group', { name: 'Colours' })
+  expect(screen.queryByRole('button', { name: 'Default colour' })).toBeNull()
+  fireEvent.click(within(group).getByRole('button', { name: 'Apricot' }))
+  expect(edits.setPartsColor).toHaveBeenCalledTimes(1)
+  const [ids, rgb] = (edits.setPartsColor as unknown as { mock: { calls: [string[], number[]][] } }).mock.calls[0]!
+  expect(ids).toEqual(ids0)
+  expect(rgb).toEqual(PART_PALETTE.find((c) => c.name === 'Apricot')!.rgb)
+})
+
+it('the edits send one set_part_override naming 20 ids, and one colors edit with 20 entries', async () => {
+  const edit = vi.fn(async () => ({ type: 'ok' }))
+  const store = { edit, reload: vi.fn() }
+  const { result } = renderHook(() => useFeatureEdits({ store: store as unknown as ConnectionStore, tab: 'T1', readOnly: false, documentName: 'D', onError: () => {} }))
+  await act(async () => { result.current.setPartsHidden(ids0, true) })
+  expect(edit).toHaveBeenCalledTimes(1)
+  expect(edit).toHaveBeenLastCalledWith('T1', { op: 'set_part_override', parts: ids0, hidden: true })
+  await act(async () => { await result.current.setPartsColor(ids0, [1, 0, 0]) })
+  expect(edit).toHaveBeenCalledTimes(2)
+  const sent = (edit.mock.calls[1] as unknown as [string, { op: string; colors: Record<string, number[]> }])[1]
+  expect(sent.op).toBe('set_part_override')
+  expect(Object.keys(sent.colors)).toEqual(ids0)
+  expect(sent.colors['g0/3']).toEqual([1, 0, 0])
 })

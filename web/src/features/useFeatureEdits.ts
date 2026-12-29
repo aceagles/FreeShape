@@ -22,6 +22,10 @@ export interface FeatureEdits {
   setFeatureHidden(feature: string, hidden: boolean): void
   /** The eye of a part (set_part_override with `hidden`). */
   setPartHidden(part: string, hidden: boolean): void
+  /** The eye of a group of parts: one set_part_override with `parts` (a view setting, no undo step). */
+  setPartsHidden(parts: readonly string[], hidden: boolean): void
+  /** One colour for several parts: one set_part_override with `colors` (one undo step). Resolves false when it failed. */
+  setPartsColor(parts: readonly string[], color: readonly number[]): Promise<boolean>
   /** Rename a part; resolves with a message in plain words when the server refused (the rename dialog shows it). */
   renamePart(part: string, name: string): Promise<string | void>
   /** `color` is r g b in 0..1, or null for the part's own colour. Resolves false when the edit failed. */
@@ -114,6 +118,8 @@ export function useFeatureEdits({ store, tab, readOnly, documentName, onError, h
       setActiveConfig: (name) => void act('Could not switch the configuration', { op: 'set_active_config', config: name }),
       setConfigs: (edit) => act('Could not save the configurations', edit),
       setPartHidden: (part, hidden) => void act(hidden ? 'Could not hide the part' : 'Could not show the part', { op: 'set_part_override', part, hidden }),
+      setPartsHidden: (parts, hidden) => void act(hidden ? 'Could not hide the parts' : 'Could not show the parts', { op: 'set_part_override', parts: [...parts], hidden }),
+      setPartsColor: (parts, color) => act('Could not change the colour', { op: 'set_part_override', colors: Object.fromEntries(parts.map((p) => [p, [...color]])) }),
       async renamePart(part, name) {
         if (disabled) return
         const r = await send({ op: 'set_part_override', part, name })

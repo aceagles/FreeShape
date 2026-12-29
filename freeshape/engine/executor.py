@@ -371,15 +371,28 @@ def export_document(doc, fmt, parts, options):
 
 def apply_part_override(doc, edit):
     """The `set_part_override` edit on a Part Studio Document: a part's name / color (None puts it back) and
-    `hidden` (the eye: true hides the part, false shows it; a view setting, no undo step), or
-    `colors`, a {part: color} for several parts in one undo step. The window runs this too, so both copies of a
+    `hidden` (the eye: true hides the part, false shows it; a view setting, no undo step) which also takes
+    `parts`, a list, for a whole group in one request, or `colors`, a {part: color} for several parts in one undo step. The window runs this too, so both copies of a
     tab change the same way."""
     colors = edit.get("colors")
     if colors is not None:
         doc.set_part_colors(colors)
         return
-    part = _need(edit, "part")
     hidden = edit.get("hidden")
+    if "parts" in edit:
+        parts = edit["parts"]
+        if "part" in edit:
+            raise EngineError("set_part_override: give part or parts, not both")
+        if not isinstance(parts, (list, tuple)) or not parts:
+            raise EngineError("set_part_override: parts is a list of one or more part ids")
+        if not isinstance(hidden, bool) or any(k in edit for k in ("name", "color")):
+            raise EngineError("set_part_override: parts takes only hidden (true or false)")
+        for p in parts:
+            if p not in doc.state.parts:
+                raise EngineError(f"no part {p!r} in “{doc.name}”")
+        doc.set_parts_hidden(parts, hidden)
+        return
+    part = _need(edit, "part")
     if hidden is not None:
         if not isinstance(hidden, bool):
             raise EngineError("set_part_override: hidden is true or false")

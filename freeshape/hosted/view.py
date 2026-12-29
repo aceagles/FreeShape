@@ -100,12 +100,23 @@ def change(view, out, edit):
         # as Document.set_rollback: at or past the end is no bar, so features added later build for this person
         new.rollback = None if index is None or index >= len(out.features) else index
     elif op == "set_part_override":
-        part, hidden = edit.get("part"), edit.get("hidden")
+        hidden = edit.get("hidden")
         if not isinstance(hidden, bool):
             raise SessionError("set_part_override: hidden is true or false")
-        if part not in {p.id for p in out.parts}:
-            raise SessionError(f"no part {part!r} in this tab")
-        new.hidden_parts[part] = hidden
+        if "parts" in edit:
+            if "part" in edit:
+                raise SessionError("set_part_override: give part or parts, not both")
+            ids = edit["parts"]
+            if not isinstance(ids, (list, tuple)) or not ids:
+                raise SessionError("set_part_override: parts is a list of one or more part ids")
+        else:
+            ids = [edit.get("part")]
+        known = {p.id for p in out.parts}
+        for part in ids:
+            if part not in known:
+                raise SessionError(f"no part {part!r} in this tab")
+        for part in ids:
+            new.hidden_parts[part] = hidden
     elif op == "set_features_hidden":
         ids, value = edit.get("ids"), edit.get("value")
         if not isinstance(value, bool) or not isinstance(ids, (list, tuple)):

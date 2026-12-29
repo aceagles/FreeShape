@@ -99,7 +99,7 @@ def step(tmp_path):
 
 def browser_ok(base, person, name, parts, doc_id, tab, *debug):
     return {"first_picture_s": 0.5, "full_s": 1.5, "cold_first_picture_s": 2.5, "cold_full_s": 3.5, "wire_bytes": 1000,
-            "wire_bytes_reload": 10}
+            "wire_bytes_reload": 10, "orbit_ms_p95": 33.4}
 
 
 def fake_memory(monkeypatch, value=123.4):
@@ -353,6 +353,7 @@ def test_browser_program_is_valid_javascript_and_handles_a_resumed_document(tmp_
     # a persistent context keeps an HTTP cache in WebKit (an ephemeral one does not), so the reload can be served from it
     assert "launchPersistentContext" in bench.BROWSER_JS and "browser.newContext" not in bench.BROWSER_JS
     assert "/display`" in bench.BROWSER_JS and "/open`" in bench.BROWSER_JS
+    assert "orbit_ms_p95" in bench.BROWSER_JS and "pointermove" in bench.BROWSER_JS
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
@@ -360,3 +361,25 @@ def test_browser_program_is_valid_javascript_and_handles_a_resumed_document(tmp_
     f.write_text(bench.BROWSER_JS)
     done = subprocess.run([node, "--check", str(f)], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
+
+
+def _browser_says(monkeypatch, said):
+    """measure_browser with a node that prints `said` as the browser step's one JSON line."""
+    import subprocess
+    monkeypatch.setattr(bench.shutil, "which", lambda name: "/bin/node")
+    monkeypatch.setattr(bench.os.path, "isdir", lambda p: True)
+    monkeypatch.setattr(bench.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=json.dumps(said) + "\n", stderr=""))
+    return bench.measure_browser("http://x", None, "n", 7, "d1", "T1")
+
+
+def test_orbit_ms_p95_is_a_number_from_the_browser_step(monkeypatch):
+    out = _browser_says(monkeypatch, {"first_picture_s": 0.5, "full_s": 1.5, "cold_first_picture_s": 2.5, "cold_full_s": 3.5,
+                                      "wire_bytes": 1000, "wire_bytes_reload": 10, "orbit_ms_p95": 41.2345})
+    assert out["orbit_ms_p95"] == 41.2 and out["first_picture_s"] == 0.5 and out["wire_bytes"] == 1000
+    assert set(out) == set(bench.BROWSER_FIELDS)
+
+
+def test_an_orbit_that_did_not_run_fails_only_its_field(monkeypatch):
+    out = _browser_says(monkeypatch, {"first_picture_s": 0.5, "full_s": 1.5, "cold_first_picture_s": 2.5, "cold_full_s": 3.5,
+                                      "wire_bytes": 1000, "wire_bytes_reload": 10, "orbit_ms_p95": None})
+    assert "failed" in out["orbit_ms_p95"] and out["full_s"] == 1.5

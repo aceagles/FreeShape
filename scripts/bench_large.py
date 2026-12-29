@@ -30,6 +30,10 @@ It makes a Document, imports the file into its first Part Studio, and prints ONE
                         there fetches every immutable mesh again
     peak_rss_mb         highest memory seen while the script ran: serve plus its worker processes (/proc, from --pid or
                         the process listening on the base url's port), or `docker stats` with --container
+    orbit_ms_p95        the 95th percentile of the time between viewport frames, milliseconds, over a scripted 3 s orbit of the
+                        opened Document in headless WebKit (one finger dragged round the view, a frame asked for on every
+                        animation frame; the frames are counted by window.__freeshapeViewport.frames). Recorded, never gated:
+                        headless WebKit draws in software, so its frame time is not the iPad's
     parts               parts the tab holds after the import (from GET .../outputs; the Document is new)
     label               --label, or ""
 
@@ -52,8 +56,8 @@ import time
 import urllib.parse
 
 FIELDS = ("import_s", "open_s", "open_outputs_s", "cold_open_s", "first_picture_s", "full_s", "cold_first_picture_s",
-          "cold_full_s", "wire_bytes", "wire_bytes_reload", "peak_rss_mb", "parts")
-BROWSER_FIELDS = ("first_picture_s", "full_s", "cold_first_picture_s", "cold_full_s", "wire_bytes", "wire_bytes_reload")
+          "cold_full_s", "wire_bytes", "wire_bytes_reload", "orbit_ms_p95", "peak_rss_mb", "parts")
+BROWSER_FIELDS = ("first_picture_s", "full_s", "cold_first_picture_s", "cold_full_s", "wire_bytes", "wire_bytes_reload", "orbit_ms_p95")
 BROWSER_WAIT_S = 600                 # per load; the browser step makes two loads and a reload
 SAMPLE_EVERY_S = 0.25
 JOB_POLL_S = 0.5                     # between looks at the Import job
@@ -327,6 +331,38 @@ const tapAndWait = async (row) => {
   }
   return [await page.evaluate(() => window.__fsLoadTimings), t0]
 }
+// A scripted 3 s orbit of the view (one finger dragged round the middle of the canvas, as web/e2e/support/pointer.ts does):
+// the time between viewport frames (window.__freeshapeViewport.frames) is sampled on every animation frame, and the 95th
+// percentile of those times is returned in ms. A frame the view did not draw leaves the previous time running, so a slow
+// frame is one long gap, not several short ones.
+const orbitP95 = (ms) => page.evaluate(async (ms) => {
+  const canvas = document.querySelector('[data-region="viewport"] canvas')
+  const r = canvas.getBoundingClientRect()
+  const cx = r.left + r.width / 2, cy = r.top + r.height / 2
+  const fire = (type, x, y) => canvas.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true,
+    pointerId: 71, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y, button: type === 'pointermove' ? -1 : 0,
+    buttons: type === 'pointerup' ? 0 : 1, pressure: type === 'pointerup' ? 0 : 0.5 }))
+  const frames = () => window.__freeshapeViewport.frames
+  const gaps = []
+  const start = performance.now()
+  fire('pointerdown', cx, cy)
+  let last = start, seen = frames()
+  await new Promise((done) => {
+    const tick = (now) => {
+      const t = now - start
+      if (t >= ms) return done()
+      const a = (t / ms) * Math.PI * 2
+      fire('pointermove', cx + Math.sin(a) * r.width / 4, cy + (1 - Math.cos(a)) * r.height / 8)
+      if (frames() !== seen) { gaps.push(now - last); last = now; seen = frames() }
+      requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+  })
+  fire('pointerup', cx, cy)
+  if (gaps.length < 3) throw new Error(`the orbit drew ${gaps.length} frames`)
+  gaps.sort((p, q) => p - q)
+  return gaps[Math.min(gaps.length - 1, Math.ceil(gaps.length * 0.95) - 1)]
+}, ms)
 // Open the Document and build its first tab's display on the server through the API, as the person the browser is.
 const openOnServer = async () => {
   const doc = `${base}/documents/${encodeURIComponent(docId)}`
@@ -352,6 +388,8 @@ const openOnServer = async () => {
     await openOnServer()
     const [t, t0] = await tapAndWait(row)
     const wire = await page.evaluate(WIRE, t0)
+    let orbit = null
+    try { orbit = await orbitP95(3000) } catch (e) { log(`orbit failed: ${String(e && e.message || e).split('\n')[0]}`) }
     // This Document is now the one open on the server, so after a reload the app resumes it with no tap: the page's whole
     // load (app files and meshes from the cache, then the Document) is what wire_bytes_reload measures.
     await page.reload()
@@ -359,7 +397,7 @@ const openOnServer = async () => {
     const again = await page.evaluate(WIRE, 0)
     console.log(JSON.stringify({ first_picture_s: (t.firstPart - t0) / 1000, full_s: (t.lastPart - t0) / 1000,
       cold_first_picture_s: (cold.firstPart - c0) / 1000, cold_full_s: (cold.lastPart - c0) / 1000, wire_bytes: wire,
-      wire_bytes_reload: again }))
+      wire_bytes_reload: again, orbit_ms_p95: orbit }))
   } catch (e) {
     await snap('failure')
     log(`failed: ${String(e && e.message || e).split('\n')[0]}`)
@@ -397,7 +435,13 @@ def measure_browser(base, person, doc_name, parts, doc_id, tab, debug_dir=None):
         return fail(f"browser step gave no result (exit {r.returncode}): {(r.stderr or r.stdout).strip()[-200:]}")
     if "failed" in got:
         return fail(got["failed"])
-    return {k: (round(got[k], 3) if k.endswith("_s") else int(got[k])) for k in BROWSER_FIELDS}
+    out = {}
+    for k in BROWSER_FIELDS:
+        if got.get(k) is None:       # the step that makes this one failed on its own (see browser.log with --debug-dir)
+            out[k] = {"failed": "the orbit did not run"} if k == "orbit_ms_p95" else {"failed": f"{k} missing from the browser step"}
+        else:
+            out[k] = round(got[k], 3) if k.endswith("_s") else round(got[k], 1) if k == "orbit_ms_p95" else int(got[k])
+    return out
 
 
 # ---------------------------------------------------------------------------------------------------------- the run

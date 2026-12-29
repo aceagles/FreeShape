@@ -1,4 +1,4 @@
-import { BufferAttribute, BufferGeometry, Group, Matrix3, Matrix4, Mesh, Vector3 } from 'three'
+import { BufferAttribute, BufferGeometry, Group, Matrix3, Matrix4, Mesh, Plane, Vector3 } from 'three'
 import type { Material, ShaderMaterial } from 'three'
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js'
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js'
@@ -310,6 +310,22 @@ export class PlacedParts {
     const e = this.entries.get(id)
     if (!e || !e.lo || !e.hi || !(e.lo.x <= e.hi.x)) return null
     return [e.hi.x - e.lo.x, e.hi.y - e.lo.y, e.hi.z - e.lo.z]
+  }
+
+  /**
+   * The ids of the drawn parts that a section leaves in view: those whose placed box reaches the kept side of `plane`
+   * (a point p is kept when plane.distanceToPoint(p) >= 0). A part wholly on the cut side is not drawn by the clip.
+   */
+  keptBy(plane: Plane): string[] {
+    const out: string[] = []
+    const corner = new Vector3()
+    for (const [id, e] of this.entries) {
+      if (!e.object || !e.lo || !e.hi || !(e.lo.x <= e.hi.x)) continue
+      // the box's far corner along the plane's normal is the most kept point of the box
+      corner.set(plane.normal.x >= 0 ? e.hi.x : e.lo.x, plane.normal.y >= 0 ? e.hi.y : e.lo.y, plane.normal.z >= 0 ? e.hi.z : e.lo.z)
+      if (plane.distanceToPoint(corner) >= 0) out.push(id)
+    }
+    return out
   }
 
   /** The decoded mesh a part is drawn with, and its placement; null when it is not drawn. */

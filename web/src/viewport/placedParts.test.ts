@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { readFileSync } from 'node:fs'
-import { Group, Mesh, Ray, Vector3 } from 'three'
+import { Group, Mesh, Plane, Ray, Vector3 } from 'three'
 import type { BufferGeometry } from 'three'
 import { describe, expect, it } from 'vitest'
 import { decodeDisplay, decodeMesh } from '../wire'
@@ -363,5 +363,38 @@ describe('PlacedParts.sync: a manifest at a time (card I2.4)', () => {
     const [cx, cy] = centre(0, COPY3)
     expect((lo[0]! + hi[0]!) / 2).toBeCloseTo(cx, 3)
     expect((lo[1]! + hi[1]!) / 2).toBeCloseTo(cy, 3)
+  })
+})
+
+describe('PlacedParts.keptBy: a section plane cuts the parts where they sit (card I5.3)', () => {
+  it('x >= 125 keeps the copies in the columns at 150 and 200 and none of those in 0..100', () => {
+    const d = studio()
+    const p = layer(d)
+    // the golden display has copies in columns 0..3 (4 copies a shape): only column x = 150 is past the plane
+    const kept = p.keptBy(new Plane(new Vector3(1, 0, 0), -125))
+    const want = d.parts.filter((part) => part.bbox[1][0]! >= 125).map((part) => part.id)
+    expect([...kept].sort()).toEqual([...want].sort())
+    expect(kept.length).toBeGreaterThan(0)
+    expect(kept.length).toBeLessThan(d.parts.length)
+    // the other side of the same plane keeps the rest
+    const other = p.keptBy(new Plane(new Vector3(-1, 0, 0), 125))
+    expect(kept.length + other.length).toBe(d.parts.length)
+    // copies of one shape share a mesh at the origin; the cut follows each copy's own placement, so every shape is split across the plane
+    for (const key of new Set(d.parts.map((q) => q.mesh))) {
+      const copies = d.parts.filter((q) => q.mesh === key).map((q) => q.id)
+      expect(copies.filter((id) => kept.includes(id)).length, key).toBeGreaterThan(0)
+      expect(copies.filter((id) => other.includes(id)).length, key).toBeGreaterThan(0)
+    }
+  })
+
+  it('a hidden part is not kept', () => {
+    const d = studio()
+    const p = new PlacedParts()
+    const hidden = d.parts[3]!.id
+    for (const part of d.parts) p.addPart({ ...part, hidden: part.id === hidden }, meshOf(part.mesh))
+    // a plane every part is on the kept side of (x >= -1000)
+    const kept = p.keptBy(new Plane(new Vector3(1, 0, 0), 1000))
+    expect(kept).toHaveLength(d.parts.length - 1)
+    expect(kept).not.toContain(hidden)
   })
 })

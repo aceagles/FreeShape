@@ -1,4 +1,4 @@
-import { Group, MathUtils, Quaternion, Scene, Vector3, WebGLRenderer } from 'three'
+import { Group, MathUtils, Plane, Quaternion, Scene, Vector3, WebGLRenderer } from 'three'
 import type { Object3D } from 'three'
 import { ManipulatorLayer } from '../dialog/manipulator'
 import { PointerModule } from '../input/pointer'
@@ -80,6 +80,16 @@ export interface ViewportReport extends SceneStats {
   boxHits(x0: number, y0: number, x1: number, y1: number): SelectionItemReport[]
   /** Test hook (I1.6): the box round the drawn parts in model mm, or null when nothing is drawn. */
   modelBounds(): { lo: number[]; hi: number[] } | null
+  /** Ids of the drawn parts a section leaves in view (their placed box reaches the kept side), or null with no section. */
+  sectionKept: string[] | null
+  /** Test hook (card I5.3): cut the model with the plane `normal` . p = `at`, keeping the side where it is at least `at`; null puts the whole model back. */
+  setSection(plane: SectionPlane | null): void
+}
+
+/** A section plane: the model is kept where `normal` . p >= `at` (mm). */
+export interface SectionPlane {
+  normal: [number, number, number]
+  at: number
 }
 
 /** A point of a drawn sketch curve on screen. */
@@ -296,6 +306,8 @@ export class ViewportController implements NavHost {
   private readonly box: BoxSource
   /** The tab's visibility settings (P, Shift+P, Shift+I, Shift+T): what setOutputs draws by. */
   private vis: ViewState = DEFAULT_VIEW
+  /** The section plane (card I5.3): what is on its far side is clipped from the drawing and cannot be picked. Null: no section. */
+  private section: Plane | null = null
   /** Whether the mate connectors were drawn the last time the scene was built (K, or a dialog's field that wants one). */
   private connectorsDrawn = true
   private centresDrawn = false
@@ -910,7 +922,22 @@ export class ViewportController implements NavHost {
    * kept: the pointer wiring (card I4.2) calls it, and so does the test hook `pickAt`.
    */
   pickAt(x: number, y: number, pointer: PickPointer, filter?: PickFilter): PickHit | null {
-    return this.ensurePicker()?.pick(this.view, x, y, pointer, filter) ?? null
+    const hit = this.ensurePicker()?.pick(this.view, x, y, pointer, filter) ?? null
+    // what the section cuts away is not there to pick: a hit on the cut side is a miss
+    if (hit !== null && this.section !== null && 'point' in hit && this.section.distanceToPoint(new Vector3(...(hit.point as [number, number, number]))) < -1e-6) return null
+    return hit
+  }
+
+  /**
+   * Cut the model with a plane (card I5.3): the renderer clips what lies where `normal` . p < `at`, over every placed part, so a
+   * Repeated part is cut where it sits (the clip is in world space; each copy's own placement is in its matrix). Null ends it.
+   */
+  setSection(plane: SectionPlane | null): void {
+    if (this.disposed) return
+    this.section = plane === null ? null : new Plane(new Vector3(...plane.normal).normalize(), -plane.at / Math.hypot(...plane.normal))
+    this.renderer.clippingPlanes = this.section === null ? [] : [this.section]
+    this.report()
+    this.requestRender()
   }
 
   private canvasScreens(): CanvasScreen[] {
@@ -1015,6 +1042,8 @@ export class ViewportController implements NavHost {
         const b = this.modelBounds()
         return b === null ? null : { lo: [...b.lo], hi: [...b.hi] }
       },
+      sectionKept: this.section === null ? null : this.placed.keptBy(this.section),
+      setSection: (plane) => this.setSection(plane),
     }
   }
 

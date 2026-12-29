@@ -98,7 +98,7 @@ def wait_import(port, doc, tab, job, timeout=900):
         check(found["state"] in ("queued", "running"), f"import job {found['state']}: {found.get('reason')}")
         check(time.monotonic() < deadline, f"import job still {found['state']} after {timeout} s")
         time.sleep(0.5)
-    status, raw = call(port, "GET", f"/documents/{doc}/tabs/{tab}/outputs")
+    status, raw, _ = call(port, "GET", f"/documents/{doc}/tabs/{tab}/outputs")
     check(status == 200, f"GET outputs -> {status}")
     return len(wire.from_wire(raw).parts)
 

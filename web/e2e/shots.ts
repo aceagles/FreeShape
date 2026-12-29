@@ -2498,7 +2498,7 @@ export const shots: ShotState[] = [
       await page.getByRole('menuitem', { name: /^Import/ }).click()
       const explorer = page.getByRole('dialog', { name: 'Files' })
       await explorer.getByTestId('ex-device-input').setInputFiles(new URL('./fixtures/box.step', import.meta.url).pathname)
-      await explorer.getByTestId('ex-device-status').filter({ hasText: 'Imported box.step' }).waitFor()
+      await explorer.waitFor({ state: 'detached' })  // I4.5: the dialog closes once the job is queued
       await settled(page)
     },
     after: closeAllDiscard,
@@ -2528,7 +2528,7 @@ export const shots: ShotState[] = [
       await page.keyboard.press('Control+Shift+L')
       const explorer = page.getByRole('dialog', { name: 'Files' })
       await explorer.getByTestId('ex-device-input').setInputFiles(new URL('./fixtures/box.step', import.meta.url).pathname)
-      await explorer.getByTestId('ex-device-status').filter({ hasText: 'Imported box.step' }).waitFor()
+      await explorer.waitFor({ state: 'detached' })  // I4.5: the dialog closes once the job is queued
       await settled(page)
     },
     after: closeAllDiscard,

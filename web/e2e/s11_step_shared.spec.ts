@@ -72,9 +72,10 @@ test('a STEP of two like-named solids draws after the import, after a reload, an
     await page.getByRole('menuitem', { name: /^Import/ }).click()
     await expect(explorer(page)).toBeVisible()
     await explorer(page).getByTestId('ex-device-input').setInputFiles(PAIR)
-    await expect(explorer(page).getByTestId('ex-device-status')).toHaveText('Imported two_boxes.step')
-    await explorer(page).getByRole('button', { name: 'Close dialog' }).click()
+    // I4.5: the dialog closes and the Shell says the import runs in the background; I4.6: a placeholder row stands in until I4.4 lands the Import feature
     await expect(explorer(page)).toHaveCount(0)
+    await expect(page.getByTestId('import-job')).toHaveCount(0, { timeout: 60_000 })
+    await expect(partRow(page, /./)).toHaveCount(2, { timeout: 60_000 })
     await expectBothBoxesDrawn(page)
 
     // the page loaded afresh on the Document the server still has open

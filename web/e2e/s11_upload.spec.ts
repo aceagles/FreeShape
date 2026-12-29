@@ -25,8 +25,15 @@ const jobStates = async (page: Page): Promise<string[]> => {
   const jobs = ((await (await page.request.get(`/documents/${open.id}/import-jobs`)).json()) as { jobs: Array<{ name: string; state: string }> }).jobs
   return jobs.map((j) => `${j.name}:${j.state}`)
 }
-// The part appears when the server turns a finished job into an Import feature (I4.4); until then a device import is done when its job is.
 const jobDone = (page: Page, name = 'box.step') => expect.poll(() => jobStates(page), { timeout: 30_000 }).toContain(`${name}:done`)
+/** From now on, note whether a placeholder row of an Import job (I4.6) was ever in the feature list: a small file's job can finish before a poll sees the row. */
+const watchPlaceholder = (page: Page) =>
+  page.evaluate(() => {
+    const w = window as unknown as { __jobRow?: boolean }
+    w.__jobRow = false
+    new MutationObserver(() => { if (document.querySelector('[data-testid="import-job"]')) w.__jobRow = true }).observe(document.body, { childList: true, subtree: true })
+  })
+const sawPlaceholder = (page: Page) => page.evaluate(() => (window as unknown as { __jobRow?: boolean }).__jobRow === true)
 const currentTab = (page: Page) => page.locator('nav[aria-label="Tabs"] .tab-button[aria-current="page"]')
 
 /** A drop of a file on `selector`: a drop event whose DataTransfer holds it, as a browser makes one. Returns whether the page took the dragover (the browser would otherwise open the file). */
@@ -56,12 +63,17 @@ test.describe('Tablet mode', () => {
   test('From this device… adds the picked STEP to the bracket\'s Part Studio', async ({ page }) => {
     await openApp(page)
     await expect.poll(() => partCount(page)).toBeGreaterThan(0)
+    const before = await partCount(page)
     await openImport(page)
     await expect(explorer(page).getByRole('button', { name: 'From this device…', exact: true })).toBeEnabled()
+    await watchPlaceholder(page)
     await input(page).setInputFiles(BOX)
     await expect(explorer(page)).toHaveCount(0)               // I4.5: the file is queued as an Import job and the dialog closes
     await expect(page.getByTestId('upload-progress')).toHaveCount(0)
     await jobDone(page)
+    await expect.poll(() => partCount(page), { timeout: 30_000 }).toBe(before + 1)  // I4.4: the done job lands as an Import feature
+    await expect(page.getByTestId('import-job')).toHaveCount(0)                    // I4.6: the placeholder row is replaced by it
+    expect(await sawPlaceholder(page)).toBe(true)
   })
 
   test('the second button makes a new Part Studio named after the file and shows it', async ({ page }) => {
@@ -72,6 +84,7 @@ test.describe('Tablet mode', () => {
     await expect(explorer(page)).toHaveCount(0)               // I4.5: the file is queued as an Import job and the dialog closes
     await expect(currentTab(page)).toHaveText('box')
     await jobDone(page)
+    await expect.poll(() => partCount(page), { timeout: 30_000 }).toBe(1)
   })
 
   test("a file that is not STEP shows the server's reason and changes nothing", async ({ page }) => {
@@ -101,9 +114,11 @@ test.describe('Desktop mode', () => {
     await expect.poll(() => partCount(page)).toBeGreaterThan(0)
     await page.keyboard.press('Control+Shift+L')
     await expect(explorer(page)).toBeVisible()
+    const before = await partCount(page)
     await input(page).setInputFiles(BOX)
     await expect(explorer(page)).toHaveCount(0)               // I4.5: the file is queued as an Import job and the dialog closes
     await jobDone(page)
+    await expect.poll(() => partCount(page), { timeout: 30_000 }).toBe(before + 1)
   })
 
   test('a STEP dropped on the view opens in a new Part Studio tab named after it', async ({ page }) => {
@@ -113,6 +128,7 @@ test.describe('Desktop mode', () => {
     await expect(currentTab(page)).toHaveText('box')
     await expect(page.locator('.tab-button')).toHaveCount(tabs + 1)
     await jobDone(page)
+    await expect.poll(() => partCount(page), { timeout: 30_000 }).toBe(1)
     await expect(page.getByTestId('upload-progress')).toHaveCount(0)
   })
 

@@ -189,6 +189,16 @@
   display: flex;
   align-items: center;
   min-height: var(--feature-row);
+  /* the list is windowed on this one height */
+  height: var(--feature-row);
+  box-sizing: border-box;
+}
+.part-child .part-select {
+  padding-left: var(--sp-24, 24px);
+}
+.part-count {
+  color: var(--c-muted);
+  font-variant-numeric: tabular-nums;
 }
 /* the row's button takes what the eye leaves; the eye sits flush at the right end */
 .part-select {
@@ -389,6 +399,7 @@
    drawn and the swatch moves from the right end to the front (card F18). */
 .shell[data-mode='desktop'] .part-row {
   min-height: var(--d-row-part);
+  height: var(--d-row-part);
 }
 .shell[data-mode='desktop'] .part-select {
   min-height: var(--d-row-part);

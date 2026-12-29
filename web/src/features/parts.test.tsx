@@ -7,6 +7,9 @@ import { holderOf, makeStore, stubFetch, tab } from '../test/fakes'
 import { displayReply } from '../test/displayServer'
 import type { Call } from '../test/fakes'
 import { PART_PALETTE } from './partPalette'
+import { PartsList } from './PartsList'
+import type { FeatureEdits } from './useFeatureEdits'
+import type { StudioModel } from '../wire'
 
 afterEach(() => {
   cleanup()
@@ -172,3 +175,70 @@ it('a refusal of the eye is said in plain words', async () => {
   expect(calls.length).toBeGreaterThan(0)
 })
 
+
+// Repeated parts: the list groups copies of one geometry (card I5.1). The list is rendered alone, from a manifest-shaped model.
+const NO_EDITS = { disabled: false, busy: false, setPartHidden: () => {}, renamePart: async () => {}, setPartColor: async () => true } as unknown as FeatureEdits
+const copy = (group: number, n: number, name = `Part ${group}`) => ({
+  id: `g${group}/${n}`, name, color: [0.6, 0.7, 0.8], hidden: false, group: `geom-${group}`,
+})
+const model = (parts: object[]) => ({ parts }) as unknown as StudioModel
+/** 12 groups of 20 copies: the 240-part fixture's shape. */
+const fixture240 = () => Array.from({ length: 12 }, (_, g) => Array.from({ length: 20 }, (_, n) => copy(g, n))).flat()
+const rowsIn = () => document.querySelectorAll('[data-testid="parts-list"] > li')
+
+it('240 parts in 12 groups show 12 rows with x20; opening one lists its 20 copies; the header counts parts', () => {
+  render(<PartsList outputs={model(fixture240())} selected={null} edits={NO_EDITS} onSelect={() => {}} />)
+  expect(rowsIn().length).toBe(12)
+  expect(screen.getByText('Parts (240)')).toBeTruthy()
+  expect(rowsIn()[0]!.textContent).toContain('Part 0 ×20')
+  fireEvent.click(screen.getAllByRole('button', { name: /^Expand Part 3 group$/ })[0]!)
+  expect(rowsIn().length).toBe(32)
+  expect(document.querySelectorAll('[data-part-row]').length).toBe(20)
+  fireEvent.click(screen.getByRole('button', { name: 'Collapse Part 3 group' }))
+  expect(rowsIn().length).toBe(12)
+})
+
+it('a part renamed by the user stays in its group, and the row shows the first name', () => {
+  const parts = fixture240()
+  const { rerender } = render(<PartsList outputs={model(parts)} selected={null} edits={NO_EDITS} onSelect={() => {}} />)
+  rerender(<PartsList outputs={model(parts.map((p) => (p.id === 'g0/5' ? { ...p, name: 'Renamed' } : p)))} selected={null} edits={NO_EDITS} onSelect={() => {}} />)
+  expect(rowsIn().length).toBe(12)
+  expect(rowsIn()[0]!.textContent).toContain('Part 0 ×20')
+  rerender(<PartsList outputs={model(parts.map((p) => (p.id === 'g0/0' ? { ...p, name: 'Renamed' } : p)))} selected={null} edits={NO_EDITS} onSelect={() => {}} />)
+  expect(rowsIn()[0]!.textContent).toContain('Renamed ×20')
+})
+
+it('a group of one is an ordinary row, with no count and no disclosure', () => {
+  render(<PartsList outputs={model([copy(0, 0), copy(1, 0), copy(1, 1)])} selected={null} edits={NO_EDITS} onSelect={() => {}} />)
+  expect(rowsIn().length).toBe(2)
+  expect(rowsIn()[0]!.textContent).toBe('Part 0')
+  expect(screen.getAllByRole('button', { name: /group$/ }).length).toBe(1)
+})
+
+it('a group row selects all its part ids in one change', () => {
+  const onSelectMany = vi.fn()
+  render(<PartsList outputs={model(fixture240())} selected={null} edits={NO_EDITS} onSelect={() => {}} onSelectMany={onSelectMany} />)
+  fireEvent.click(rowsIn()[2]!.querySelector('.part-select')!)
+  expect(onSelectMany).toHaveBeenCalledTimes(1)
+  const ids = onSelectMany.mock.calls[0]![0] as string[]
+  expect(ids.length).toBe(20)
+  expect(new Set(ids.map((i) => i.split('/')[0]))).toEqual(new Set(['g2']))
+})
+
+it('a viewport pick of copy 7 opens its group and marks row 7', () => {
+  const { rerender } = render(<PartsList outputs={model(fixture240())} selected={null} edits={NO_EDITS} onSelect={() => {}} />)
+  expect(rowsIn().length).toBe(12)
+  rerender(<PartsList outputs={model(fixture240())} selected="g4/7" edits={NO_EDITS} onSelect={() => {}} />)
+  expect(document.querySelectorAll('[data-part-row]').length).toBe(20)
+  const row = document.querySelector('[data-part-row="g4/7"]')!
+  expect(row.hasAttribute('data-selected')).toBe(true)
+  expect(document.querySelectorAll('[data-part-row][data-selected]').length).toBe(1)
+})
+
+it('5,000 parts in 5,000 groups mount fewer than 100 row elements, and the header says 5000', () => {
+  const parts = Array.from({ length: 5000 }, (_, i) => copy(i, 0))
+  render(<PartsList outputs={model(parts)} selected={null} edits={NO_EDITS} onSelect={() => {}} />)
+  expect(rowsIn().length).toBeLessThan(100)
+  expect(rowsIn().length).toBeGreaterThan(0)
+  expect(screen.getByText('Parts (5000)')).toBeTruthy()
+})

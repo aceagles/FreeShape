@@ -403,6 +403,8 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
   const only = picked.items.length === 1 ? picked.items[0]! : null
   const selectedPart = studio !== null && only?.kind === 'part' && studio.parts.some((p) => p.id === only.part) ? only.part : null
 
+  const selectedPartIds = useMemo(() => (studio === null ? [] : picked.items.flatMap((i) => (i.kind === 'part' && i.part !== null ? [i.part] : []))), [studio, picked.items])
+
   // what is selected belongs to the tab on screen: a tab change empties it
   useEffect(() => {
     selection.clear()
@@ -1412,6 +1414,8 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
               onEdit={studio !== null && !editingHere && dialog === null && !sketch.open ? startEdit : undefined}
               onSelect={api.selectFeature}
               onSelectPart={api.selectPart}
+              selectedParts={selectedPartIds}
+              onSelectParts={(ids) => selection.set(ids.map(partItem))}
               onCollapsedChange={setPanelCollapsed}
               // both modes: a touch user had no way to hide the default planes without these rows' eyes (FS-78)
               origin={{

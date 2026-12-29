@@ -50,6 +50,9 @@ async function openFromHome(page: Page, name: string) {
   await expect(page.getByTestId('link-status')).toHaveText('Connected', { timeout: 30_000 })
 }
 
+/** How many parts the page's viewport draws (its test hook). */
+const visibleParts = (page: Page) => page.evaluate(() => window.__freeshapeViewport?.visibleParts ?? -1)
+
 /** What a person sees of the model, decoded: the parts (id, hash, hidden), the features (id, hidden) and the bar. */
 const seen = (o: StudioOutputs) => ({
   parts: o.parts.map((p) => [p.id, p.hash, p.hidden]),
@@ -98,8 +101,12 @@ test('A rolls back and hides a part, B sees it whole; A undoes and sees the skip
     await expect(rows).toHaveCount(4)
     await dragRollbackTo(a, /#h = 2/)
     await expect.poll(async () => (await outputs(alice.request, doc, tab)).rollback).toBe(3)
+    await expect.poll(() => visibleParts(a), { timeout: 30_000 }).toBe(1)
     await a.locator(`[data-part-eye="${start.parts[0]!.id}"]`).click()
     await expect.poll(async () => (await outputs(alice.request, doc, tab)).parts[0]!.hidden).toBe(true)
+    // the page draws from /display: A's hide is laid over it, so the viewport drops the part and the row shows it hidden
+    await expect.poll(() => visibleParts(a), { timeout: 30_000 }).toBe(0)
+    await expect(a.locator(`[data-part-row="${start.parts[0]!.id}"]`)).toHaveAttribute('data-hidden', '')
     await a.screenshot({ path: testInfo.outputPath('a-rolled-back-and-hidden.png') })
 
     // B's view, the API and the page, is whole
@@ -108,6 +115,7 @@ test('A rolls back and hides a part, B sees it whole; A undoes and sees the skip
     await openFromHome(b, NAME)
     await expect(b.locator('.panel-row[data-feature]')).toHaveCount(4)
     await expect(b.locator(`[data-part-row="${start.parts[0]!.id}"]`)).not.toHaveAttribute('data-hidden', '')
+    await expect.poll(() => visibleParts(b), { timeout: 30_000 }).toBe(1)
     const barY = (await b.getByTestId('rollback-bar').boundingBox())!.y
     const lastY = (await b.locator('.panel-row[data-feature]').last().boundingBox())!.y
     expect(barY, "B's bar is below the last feature").toBeGreaterThan(lastY)

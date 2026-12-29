@@ -1767,6 +1767,31 @@ class _Display:
         self.etag = '"' + hashlib.sha256(data).hexdigest() + '"'
         self.keys = frozenset(keys)
         self.source = source
+        self._lock = threading.Lock()
+        self._views = {}                     # View.key() -> _Display with that View laid over (hosted, a person's eye)
+
+    def for_view(self, view):
+        """This manifest as a person with `view` (hosted/view.py) sees it: their hidden parts, sketches and open
+        folders laid over the shared flags, as `_Published.for_view` does for the outputs. `self` when the view
+        changes nothing. Same mesh keys, nothing tessellated; the ETag is that of the bytes sent, so a view edit is
+        never a stale 304. Made once per distinct view of this manifest; the shared one is not changed."""
+        from .engine import wire
+        from .hosted import view as V
+        if view is None or view.empty():
+            return self
+        key = view.key()
+        with self._lock:
+            hit = self._views.get(key)
+        if hit is not None:
+            return hit
+        out = wire.from_wire(self.data)
+        laid = V.apply(out, view)
+        hit = self if laid is out else _Display(bytes(wire.to_wire(laid)), self.keys, self.source, self.head)
+        with self._lock:
+            self._views[key] = hit
+            if len(self._views) > 8:
+                self._views.pop(next(iter(self._views)))
+        return hit
 
 
 class _Open:
@@ -3065,7 +3090,9 @@ class _Server:
         manifest last built, at once (as `_read` does for outputs); with the lock free the worker is asked, with the
         keys of the blocks held, so it tessellates only what is new. A tab with no manifest yet waits for the lock, and
         so does one whose manifest predates the outputs last published: an edit publishes before it says the tab
-        changed, and the client asking now must not be given the manifest from before it (I2.4)."""
+        changed, and the client asking now must not be given the manifest from before it (I2.4). Hosted: the request's
+        person's view (hidden parts and sketches, open folders) is laid over what is sent (`_Display.for_view`); a view
+        edit pushes `view` to that person's sockets, and the client fetches again."""
         def current(held):
             return held is not None and held.source is d.published.get(tab)
         stored = await self._off_loop(self._stored_display, d, tab)     # the database and the object store
@@ -3088,6 +3115,9 @@ class _Server:
             took = time.perf_counter() - t0
         else:
             took = 0.0
+        view = await self._person_view(d, tab)                   # hosted: the person's own eye, laid over per request
+        if view is not None and not view.empty():
+            hit = await self._off_loop(hit.for_view, view)
         headers = [("ETag", hit.etag), ("Cache-Control", "no-cache"), ("Server-Timing", _server_timing([("engine", took)]))]
         if _etag_matches(request.headers.get("If-None-Match"), hit.etag):
             return self._send(304, b"", "application/octet-stream", headers)

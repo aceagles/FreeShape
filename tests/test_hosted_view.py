@@ -2,6 +2,7 @@
 `set_folder_open` write the person's person_view row, make no Microversion and send no `changed`; the outputs and
 mesh JSON a person fetches carry that person's settings over the shared ones."""
 import asyncio
+import http.client
 import json
 
 import aiohttp
@@ -78,6 +79,51 @@ def test_a_hidden_part_is_hidden_for_its_person_only_and_makes_no_microversion_o
     assert {m["id"]: m["hidden"] for m in b["meshes"]}[part] is False
     assert _outputs(hosted, doc).parts[0].hidden is True
     assert _outputs(hosted, doc, B).parts[0].hidden is False
+
+
+def _display(h, doc, headers=None, etag=None):
+    """GET the T1 display manifest: (status, decoded manifest or None, ETag)."""
+    c = http.client.HTTPConnection("127.0.0.1", h.port, timeout=60)
+    try:
+        sent = dict(headers or {})
+        if etag is not None:
+            sent["If-None-Match"] = etag
+        c.request("GET", f"/documents/{doc}/tabs/T1/display", headers=sent)
+        r = c.getresponse()
+        body = r.read()
+        return r.status, (wire.from_wire(body) if r.status == 200 else None), r.getheader("ETag")
+    finally:
+        c.close()
+
+
+def test_the_display_carries_each_persons_hidden_parts_and_sketches_and_a_view_edit_is_no_304(hosted):
+    """The browser draws from /display (I2.7), so a person's eye must be laid over it as over /outputs: the ETag
+    held from before the hide is not a 304, A's manifest has the part hidden, B's does not, and the mesh keys stay."""
+    doc = _setup(hosted)
+    status, before, etag = _display(hosted, doc)
+    assert status == 200 and etag
+    part = before.parts[0].id
+    assert before.parts[0].hidden is False
+    sketch = {f.id: f.hidden for f in before.features}["F4"]
+    _edit(hosted, doc, {"op": "set_part_override", "part": part, "hidden": True})
+    _edit(hosted, doc, {"op": "set_features_hidden", "ids": ["F4"], "value": not sketch})
+
+    status, mine, my_etag = _display(hosted, doc, etag=etag)
+    assert status == 200, "a view edit must not leave the held manifest current (a stale 304)"
+    assert my_etag != etag
+    assert {p.id: p.hidden for p in mine.parts}[part] is True
+    assert {f.id: f.hidden for f in mine.features}["F4"] is (not sketch)
+    assert [p.mesh for p in mine.parts] == [p.mesh for p in before.parts]     # laid over, not built again
+    assert _display(hosted, doc, etag=my_etag)[0] == 304                      # unchanged view: 304 again
+
+    status, theirs, their_etag = _display(hosted, doc, B)
+    assert status == 200 and their_etag == etag
+    assert {p.id: p.hidden for p in theirs.parts}[part] is False
+    assert {f.id: f.hidden for f in theirs.features}["F4"] is sketch
+
+    _edit(hosted, doc, {"op": "set_part_override", "part": part, "hidden": False})
+    status, shown, _ = _display(hosted, doc, etag=my_etag)
+    assert status == 200 and {p.id: p.hidden for p in shown.parts}[part] is False
 
 
 def test_a_hidden_sketch_is_hidden_for_its_person_only(hosted):

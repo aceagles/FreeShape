@@ -341,6 +341,9 @@ def test_the_idle_timer_leaves_a_document_with_a_running_job_open_and_closes_it_
         time.sleep(0.2)
     assert now["state"] == "done", now
     assert samples > 20
+    # The short idle timer may have closed the Document since the job landed: reopen before reading it.
+    r.ok("POST", f"/documents/{doc}/open")
+    assert r.server.wait_loaded(doc)
     assert _outputs(r, doc).features[-1].type == "import"
     deadline = time.monotonic() + 30
     while _is_open(r, doc) and time.monotonic() < deadline:

@@ -1949,7 +1949,7 @@ class _Server:
         # A backend that holds no upload staging (a test stub) gets the folder behaviour.
         staging = getattr(hosted, "upload_staging", None)
         self._uploads = uploads.Uploads(staging if staging is not None else uploads.FolderStaging(
-            os.path.join(self.data_dir, "uploads") if self.data_dir is not None else None))
+            os.path.join(self.data_dir, "uploads") if self.data_dir is not None else None), split=uploads.split_from_env())
         # I4.3: Import jobs. The job store is a table when hosted, a list in memory otherwise; one runner thread
         # takes the oldest queued job and runs it. `_job_stores` holds, in folder mode, where each job's blobs go.
         # A backend without a database connection (a test stub) keeps its jobs in memory, as folder mode does.

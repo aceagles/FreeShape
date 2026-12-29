@@ -136,9 +136,15 @@ fi
 mkdir -p "$WORK/data" || exit 2
 printf '[identity]\nmode = "dev"\n' >"$WORK/hosted.toml"
 echo "== starting freeshape serve --hosted (dev identity)"
+# Slice 24 (Import job and chunked upload) needs the server's two test seams (FREESHAPE_TEST=1 only): each upload goes up in 3
+# chunks (FS_UPLOAD_SPLIT, freeshape/uploads.py) and a done Import job waits 12 s, still running, before it lands
+# (FS_IMPORT_JOB_DELAY, freeshape/importjob.py), so a second person can act while it runs. Other slices do not get them.
+split=""
+delay=""
+case " $slices " in *" 24 "*) split=3; delay=12 ;; esac
 FS_MESH_LOG="$WORK/meshes.log"   # the server's record of the mesh blocks it served (serve.py FREESHAPE_MESH_LOG), for the h22 spec
 export FS_MESH_LOG
-(cd "$ROOT" && FREESHAPE_MESH_LOG="$FS_MESH_LOG" FS_S3_KEY="$FS_S3_ACCESS_KEY" FS_S3_SECRET="$FS_S3_SECRET_KEY" FREESHAPE_TEST=1 PYTHONDONTWRITEBYTECODE=1 \
+(cd "$ROOT" && FS_UPLOAD_SPLIT="$split" FS_IMPORT_JOB_DELAY="$delay" FREESHAPE_MESH_LOG="$FS_MESH_LOG" FS_S3_KEY="$FS_S3_ACCESS_KEY" FS_S3_SECRET="$FS_S3_SECRET_KEY" FREESHAPE_TEST=1 PYTHONDONTWRITEBYTECODE=1 \
   exec $py -m freeshape serve --hosted --db "$FS_PG_DSN" --blobs "$FS_S3_URL/$bucket" \
   --hosted-config "$WORK/hosted.toml" --data-dir "$WORK/data" --port 0) >"$WORK/serve.log" 2>&1 &
 SERVE_PID=$!

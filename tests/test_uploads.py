@@ -243,3 +243,17 @@ def test_the_server_sweeps_abandoned_uploads_at_start(tmp_path):
         assert not stale.exists() and recent.exists()
     finally:
         SV.close_all(server, None)
+
+
+def test_the_test_split_cuts_an_upload_into_that_many_chunks_only_under_freeshape_test(tmp_path, monkeypatch):
+    monkeypatch.setenv("FS_UPLOAD_SPLIT", "3")
+    monkeypatch.delenv("FREESHAPE_TEST", raising=False)
+    assert U.split_from_env() is None                       # inert in a real run
+    monkeypatch.setenv("FREESHAPE_TEST", "1")
+    assert U.split_from_env() == 3
+    rules = U.Uploads(U.FolderStaging(str(tmp_path)), split=U.split_from_env())
+    out = rules.start("d1", "p", "f.step", 1000)
+    assert out["chunk_bytes"] == 334 and U.chunk_count(1000, 334) == 3
+    assert rules.status("d1", out["upload"], "p")["chunk_bytes"] == 334
+    monkeypatch.setenv("FS_UPLOAD_SPLIT", "x")
+    assert U.split_from_env() is None

@@ -8,6 +8,8 @@ client runs against, using the app's own modules (doc_registry, doc_lock). No Qt
     doc_tools.py repeated <out.step> [shapes copies seed]   write the generated repeated-parts STEP assembly
                                                  (tests/fixtures/repeated_parts.py) to <out.step>; prints the path
     doc_tools.py spacing                         print the repeated-parts fixture's distance between copy 0 and copy 1, mm
+    doc_tools.py microversions <document id>     hosted: print the Document's Microversions, oldest first, as JSON
+                                                 [{"person": email, "ops": [op names]}]; reads $FS_PG_DSN
     doc_tools.py measure                         read a tab's /outputs body on stdin and print each part's volume, face
                                                  count and straight edges (index, centre, length, direction) as JSON
 """
@@ -78,6 +80,15 @@ def main(argv):
     elif cmd == "spacing":
         from tests.fixtures import repeated_parts as RP
         print(RP.spacing())
+    elif cmd == "microversions":
+        if len(args) != 1:
+            print(__doc__)
+            return 2
+        from freeshape.hosted import db
+        with db.connect(os.environ["FS_PG_DSN"]) as conn:
+            rows = conn.execute("SELECT p.email, m.ops FROM microversion m LEFT JOIN person p ON p.id = m.person "
+                                "WHERE m.document = %s ORDER BY m.created", (args[0],)).fetchall()
+        print(json.dumps([{"person": email, "ops": [o.get("op") for o in ops]} for email, ops in rows]))
     elif cmd == "measure":
         print(json.dumps(measure(sys.stdin.buffer.read())))
     else:

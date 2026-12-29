@@ -41,6 +41,19 @@ _CHUNK = re.compile(r"^c([0-9]{6})$")
 META = "meta"
 
 
+def split_from_env():
+    """Test seam (I4.8): with FREESHAPE_TEST=1 and FS_UPLOAD_SPLIT=<n> in the environment, an upload is cut into n chunks
+    (the chunk size is the file's size over n, rounded up) instead of 32 MiB ones, so a small fixture goes up in several
+    chunks. Inert in every real run (None)."""
+    if os.environ.get("FREESHAPE_TEST") != "1":
+        return None
+    try:
+        n = int(os.environ.get("FS_UPLOAD_SPLIT") or 0)
+    except ValueError:
+        return None
+    return n if 1 < n <= 1000 else None
+
+
 class UploadError(Exception):
     """A refusal: `status` is the HTTP status, `str(error)` the text for the person."""
 
@@ -160,10 +173,11 @@ class FolderStaging:
 class Uploads:
     """The upload rules over a staging area. `clock` is the time source (seconds), for tests."""
 
-    def __init__(self, staging, clock=time.time, chunk_bytes=None):
+    def __init__(self, staging, clock=time.time, chunk_bytes=None, split=None):
         self.staging = staging
         self.clock = clock
         self.chunk_bytes = CHUNK_BYTES if chunk_bytes is None else chunk_bytes
+        self.split = split                # test seam (I4.8): cut each upload into this many chunks (see `split_from_env`)
         self._lock = threading.Lock()
 
     # -- helpers
@@ -207,10 +221,11 @@ class Uploads:
                 raise UploadError(409, f"you already have {MAX_OPEN} uploads open on this Document; finish or delete "
                                        "one before starting another")
             up = secrets.token_hex(16)
-            meta = {"name": step_import.clean_file_name(name), "size": size, "chunk_bytes": self.chunk_bytes,
+            chunk_bytes = self.chunk_bytes if not self.split else min(self.chunk_bytes, max(1, -(-size // self.split)))
+            meta = {"name": step_import.clean_file_name(name), "size": size, "chunk_bytes": chunk_bytes,
                     "person": person, "created": self.clock()}
             self.staging.write(doc, up, META, json.dumps(meta).encode())
-        return {"upload": up, "chunk_bytes": self.chunk_bytes}
+        return {"upload": up, "chunk_bytes": chunk_bytes}
 
     def expected(self, doc, up, person, n):
         """The meta and the byte length chunk `n` must have; 404 for an unknown upload, 400 for a chunk number the

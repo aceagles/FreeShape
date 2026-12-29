@@ -115,11 +115,97 @@ def test_one_mesh_block_per_geometry_under_the_keys_a_tab_of_the_imports_size_as
 
 def test_progress_arrives_in_stage_order_and_ends_with_done_equal_to_total(done):
     _folder, _store, _key, res, lines = done
-    stages = [ln["stage"] for ln in lines]
+    child = [ln for ln in lines if ln["stage"] != J.STORING]
+    stages = [ln["stage"] for ln in child]
     order = [J.STAGES.index(s) for s in stages]
     assert order == sorted(order) and set(stages) == set(J.STAGES)
-    assert lines[-1]["stage"] == "done" and lines[-1]["done"] == lines[-1]["total"] == 240
+    assert child[-1]["stage"] == "done" and child[-1]["done"] == child[-1]["total"] == 240
     assert all(0 <= ln["done"] <= ln["total"] for ln in lines)
+    # then the parent stores the blobs, one progress line per blob: 12 BREPs and 12 meshes
+    storing = lines[len(child):]
+    assert storing and all(ln["stage"] == J.STORING for ln in storing)
+    assert [ln["done"] for ln in storing] == list(range(25)) and {ln["total"] for ln in storing} == {24}
+
+
+def test_a_store_that_stops_answering_fails_the_job_within_the_commit_timeout(step, tmp_path, monkeypatch):
+    """The hosted test bed: the object store could not place writes, so each put took minutes and the job stayed
+    "running" at the child's last progress for ever. The commit now has a time limit and says how far it got; the
+    blobs it put are removed once the stuck put returns, and a cancel meanwhile does not wait for the put."""
+    monkeypatch.setattr(J, "COMMIT_TIMEOUT_S", 3.0)
+    _folder, store, key = _doc_folder(str(tmp_path), step)
+    before = (store.blobs.keys(), store.display.keys())
+    real, release, stuck = store.display.put, threading.Event(), threading.Event()
+
+    def put(data, key=None):
+        if len(store.display.keys()) >= 2:          # two meshes go in, then the store stops answering
+            stuck.set()
+            release.wait(120)
+        return real(data, key=key)
+    store.display.put = put
+    lines = []
+    job = J.ImportJob(key, store, budget_mb=2500, filename=FILENAME, report=lines.append).start()
+    got = []
+    waiter = threading.Thread(target=lambda: got.append(job.wait()))
+    t0 = time.monotonic()
+    waiter.start()
+    assert stuck.wait(120), "the commit never reached the stuck put"
+    t1 = time.monotonic()
+    job.cancel()                                     # returns at once although a put is in progress
+    assert time.monotonic() - t1 < 1.0
+    waiter.join(30)
+    assert got, "wait() did not return while the store was stuck"
+    res = got[0]
+    assert res.state == "cancelled"                  # the cancel came first
+    release.set()
+    _until(lambda: (store.blobs.keys(), store.display.keys()) == before, "the blobs the job put were removed")
+    assert not _children() and time.monotonic() - t0 < 150
+
+    # and without a cancel: failed, past the limit, with the reason naming how far it got
+    release.clear()
+    stuck.clear()
+    job = J.ImportJob(key, store, budget_mb=2500, filename=FILENAME, report=lines.append).start()
+    t0 = time.monotonic()
+    waiter = threading.Thread(target=lambda: got.append(job.wait()))
+    waiter.start()
+    assert stuck.wait(120)
+    waiter.join(30)
+    res = got[-1]
+    assert res.state == "failed", res
+    assert "could not be stored" in res.error and "longer than 3 s" in res.error and "14 of 24 blobs" in res.error, res.error
+    release.set()
+    _until(lambda: (store.blobs.keys(), store.display.keys()) == before, "the blobs the job put were removed")
+    _until(lambda: not os.path.exists(job._staging), "the staging folder was removed")
+
+
+def _until(fn, what, timeout=30):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if fn():
+            return
+        time.sleep(0.1)
+    raise AssertionError(f"not in time: {what}")
+
+
+def test_the_runner_fails_a_job_whose_run_raised_and_keeps_taking_jobs():
+    store = J.MemoryJobStore()
+    runner = J.JobRunner(store, lambda job: None, poll=0.05)
+    real, calls = runner._run, []
+
+    def run(job):
+        calls.append(job["id"])
+        if len(calls) == 1:
+            raise RuntimeError("the store went away")
+        store.finish(job["id"], J.DONE)
+    runner._run = run
+    runner.start()
+    try:
+        first = store.add("doc", "T1", "me", "a.step", "0" * 64)
+        _until(lambda: store.get(first["id"])["state"] == J.FAILED, "the first job failed")
+        assert "the store went away" in store.get(first["id"])["reason"]
+        second = store.add("doc", "T1", "me", "b.step", "0" * 64)
+        _until(lambda: store.get(second["id"])["state"] == J.DONE, "the runner took the next job")
+    finally:
+        runner.stop()
 
 
 def test_over_budget_the_job_fails_with_the_budget_message_and_leaves_no_child(step, tmp_path):

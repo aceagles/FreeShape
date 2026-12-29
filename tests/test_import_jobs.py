@@ -309,3 +309,75 @@ def test_a_job_that_lands_while_the_document_is_open_leaves_it_open(root, step_b
     assert _wait_done(r, doc, job["id"])["state"] == "done"
     assert _is_open(r, doc)
     assert _outputs(r, doc).features[-1].type == "import"
+
+
+# ------------------------------------------------------------------------------ the idle close and a slow store
+
+def _open_short_idle(root, ttl):
+    """A served Bracket whose idle timer runs out after `ttl` seconds: (r, doc)."""
+    r = root()
+    r.server.clients.ttl = ttl
+    doc, _ = r.bracket()
+    r.ok("POST", f"/documents/{doc}/open")
+    assert r.server.wait_loaded(doc)
+    return r, doc
+
+
+def test_the_idle_timer_leaves_a_document_with_a_running_job_open_and_closes_it_after_the_job_lands(
+        root, step_bytes, monkeypatch):
+    monkeypatch.setenv("FREESHAPE_TEST", "1")
+    monkeypatch.setenv("FS_IMPORT_JOB_DELAY", "6")
+    r, doc = _open_short_idle(root, 1.5)
+    blob = _upload(r, doc, step_bytes)
+    r.ok("POST", f"/documents/{doc}/open")                  # opening again starts the idle timer again
+    job = _post_job(r, doc, blob)
+    deadline, samples = time.monotonic() + 240, 0
+    while time.monotonic() < deadline:
+        assert _is_open(r, doc), samples                    # the timer ran out several times meanwhile
+        now = _jobs(r, doc)[job["id"]]
+        samples += 1
+        if now["state"] not in ("queued", "running"):
+            break
+        time.sleep(0.2)
+    assert now["state"] == "done", now
+    assert samples > 20
+    assert _outputs(r, doc).features[-1].type == "import"
+    deadline = time.monotonic() + 30
+    while _is_open(r, doc) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert not _is_open(r, doc)                             # the timer closes it once the job has landed
+
+
+def test_a_job_whose_results_cannot_be_stored_fails_with_a_reason_after_a_close_and_a_reopen(
+        root, step_bytes, monkeypatch):
+    """The hosted bed's hang, in folder mode: storing the results takes 2 minutes (24 blobs, 5 s each) and the limit is
+    6 s; the Document is closed while the job stores and opened again."""
+    monkeypatch.setenv("FREESHAPE_TEST", "1")
+    monkeypatch.setenv("FS_IMPORT_COMMIT_DELAY", "5")
+    monkeypatch.setenv("FS_IMPORT_COMMIT_TIMEOUT", "6")
+    r, doc, _ = _open(root)
+    before = [f.id for f in _outputs(r, doc).features]
+    job = _post_job(r, doc, _upload(r, doc, step_bytes))
+    deadline = time.monotonic() + 240
+    while _jobs(r, doc)[job["id"]]["stage"] != "storing" and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert _call(r, "POST", f"/documents/{doc}/close", {})[0] == 200
+    now = _jobs(r, doc)[job["id"]]                          # listed although the Document is closed
+    assert now["state"] == "running" and now["stage"] == "storing" and now["total"] == 24, now
+    r.ok("POST", f"/documents/{doc}/open")
+    assert r.server.wait_loaded(doc)
+    ended = _wait_done(r, doc, job["id"], timeout=60)
+    assert ended["state"] == "failed" and "could not be stored" in ended["reason"], ended
+    assert "longer than 6 s" in ended["reason"], ended
+    assert [f.id for f in _outputs(r, doc).features] == before
+
+
+def test_the_job_list_answers_for_a_closed_document_and_404_for_an_unknown_one(root, step_bytes):
+    r, doc, _ = _open(root)
+    job = _post_job(r, doc, _upload(r, doc, step_bytes))
+    assert _wait_done(r, doc, job["id"])["state"] == "done"
+    assert _call(r, "POST", f"/documents/{doc}/close", {})[0] == 200
+    assert not _is_open(r, doc)
+    assert _jobs(r, doc)[job["id"]]["state"] == "done"
+    assert not _is_open(r, doc)                             # listing does not open it
+    assert _call(r, "GET", "/documents/nosuchdocument/import-jobs")[0] == 404

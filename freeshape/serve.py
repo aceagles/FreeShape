@@ -97,7 +97,8 @@ Routes (an exact table; no part of a request is ever joined to a file path):
                                 Import job (I4.3; freeshape/importjob.py): reply the job {id, document, tab, person, name, blob,
                                 state, stage, done, total, reason, created, started, ended}; one job runs at a time per
                                 server (hosted: per host), the oldest queued first; 400 for a blob the Document does not hold
-    GET  /documents/<id>/import-jobs           {"jobs": [job, ...]} of the Document, oldest first (view right)
+    GET  /documents/<id>/import-jobs           {"jobs": [job, ...]} of the Document, oldest first (view right; open or
+                                               not: it reads the job store)
     POST /documents/<id>/import-jobs/<job>/cancel  a queued or a running job ends cancelled; reply the job
     POST /documents/<id>/import-jobs/<job>/retry   a failed or cancelled job is queued again from the blob it kept (no new
                                 upload); reply the job; 409 for a job in another state. Every change of a job (progress at most
@@ -2413,13 +2414,32 @@ class _Server:
         self._spawn(self._idle_close(d))
 
     async def _idle_close(self, d):
-        """Autosave `d`, close its session and release its lock, when no client is connected to it; True when closed."""
+        """Autosave `d`, close its session and release its lock, when no client is connected to it; True when closed.
+        A Document with an Import job queued or running (or landing) stays open and its timer starts again: the job
+        lands into it, and a person who polls the job over HTTP holds no socket on it."""
+        if await self._jobs_pending(d):
+            if self.docs.get(d.key) is d:
+                self._arm_idle(d)
+            return False
         async with self._open_lock:
             if self.docs.get(d.key) is not d or d.single or self._watched(d):
                 return False
             self.closed_reasons[d.key] = "idle"
             await self._release_document(d, reason="idle")
         return True
+
+    async def _jobs_pending(self, d):
+        """Whether an Import job of `d`'s Document is queued or running, or one is landing into `d`. A job store that
+        cannot be read counts as pending: the Document stays open until the next idle check."""
+        if d.landers > 0:
+            return True
+        try:
+            jobs = await self._off_loop(self._jobs.list, str(d.id))
+        except Exception as e:                                   # noqa: BLE001
+            _log(f"idle close of {_clean(d.id, 16)}: the job store could not be read: {type(e).__name__}: "
+                 f"{_clean(str(e), 200)}", "error")
+            return True
+        return any(j["state"] in (importjob.QUEUED, importjob.RUNNING) for j in jobs)
 
     def expire_idle_now(self, timeout=60.0):
         """Close every open Document that no client is connected to, as the idle timer would; the ids closed. From any
@@ -2921,6 +2941,12 @@ class _Server:
             if route == "rename":
                 return await self._hosted_rename(doc_id, body)
             return await self._hosted_delete(doc_id)
+        elif route == "import-jobs.list" and doc_id not in self.docs:
+            # The jobs are in the job store, not the session: a closed Document's jobs are listed too, so a person
+            # polling a job over HTTP sees it end after the Document was closed (view right, checked above when hosted)
+            if not await self._off_loop(self._known, doc_id):
+                return self._fail(404, "not found")
+            return self._json(200, {"jobs": await self._off_loop(self._jobs.list, split_key(doc_id)[0])})
         elif route not in ("open", "close"):
             d = await self._find_open(doc_id)
             if not isinstance(d, _Open):
@@ -4355,7 +4381,20 @@ class _Server:
         loop = self._loop
         if loop is None or loop.is_closed():
             return "the server stopped before the import could be added; start it again"
-        return asyncio.run_coroutine_threadsafe(self._land(job, result), loop).result()
+        fut = asyncio.run_coroutine_threadsafe(self._land(job, result), loop)
+        limit = importjob.land_timeout()
+        deadline = time.monotonic() + limit
+        while True:                                              # never wait on a loop that has gone, or for ever
+            try:
+                return fut.result(timeout=1.0)
+            except TimeoutError:                                 # concurrent.futures.TimeoutError is this (3.11+)
+                pass
+            if loop.is_closed():
+                return "the server stopped before the import could be added; start it again"
+            if time.monotonic() >= deadline:
+                fut.cancel()
+                return (f"adding the import to tab {job['tab']} did not finish within {limit:g} s; "
+                        "reopen the Document to see whether it was added")
 
     async def _land(self, job, result):
         """Land `job` (see `_land_into`). A Document the landing had to open is closed again when it is done, so a

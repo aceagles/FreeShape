@@ -61,6 +61,8 @@ it('says how many imports are ahead, and words each stage', async () => {
   expect(await screen.findByText('Building shapes 412 of 1,223')).toBeTruthy()
   await say(job({ id: 'a', state: 'running', stage: 'meshes', done: 3, total: 9, created: 1 }))
   expect(await screen.findByText('Making meshes 3 of 9')).toBeTruthy()
+  await say(job({ id: 'a', state: 'running', stage: 'storing', done: 40, total: 483, created: 1 }))
+  expect(await screen.findByText('Storing the results 40 of 483')).toBeTruthy()
 })
 
 it('shows a failed job with its reason; Retry posts retry and Remove hides the row and posts cancel', async () => {

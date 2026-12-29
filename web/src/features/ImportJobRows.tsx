@@ -63,6 +63,8 @@ export function jobStatus(job: ImportJob, ahead: number): string {
       return `Building shapes${of}`
     case 'meshes':
       return `Making meshes${of}`
+    case 'storing':
+      return `Storing the results${of}`
     case 'done':
       return 'Finishing up'
     default:
@@ -72,7 +74,7 @@ export function jobStatus(job: ImportJob, ahead: number): string {
 
 /** The bar's fill, 0 to 1, or null while the job gives no count to fill it by. */
 const fraction = (job: ImportJob): number | null =>
-  job.state === 'running' && (job.stage === 'shapes' || job.stage === 'meshes') && job.total > 0 ? Math.min(1, job.done / job.total) : null
+  job.state === 'running' && (job.stage === 'shapes' || job.stage === 'meshes' || job.stage === 'storing') && job.total > 0 ? Math.min(1, job.done / job.total) : null
 
 /**
  * The rows for the Import jobs of tab `tab` that are queued, running or failed: file name, state in words, a progress bar and

@@ -19,8 +19,12 @@ once a second (its high-water mark, VmHWM) and kills it when it passes `budget_m
 more than <budget> MB of memory". The child also reports its own peak as its last line, `{"peak_mb": n}`, and a job
 whose peak passed the budget fails the same way without its output being stored, even if it ended between two
 samples. Once the child has finished, the parent copies the staged blobs into the caller's stores (`ImportStore`),
-so the child needs neither serve nor the stores' credentials. `ImportJob.cancel()` kills the child and removes the
-blobs this job put that were not there before it (nothing else names them), and the staging folder.
+so the child needs neither serve nor the stores' credentials. It reports that as its own stage, `{"stage": "storing",
+"done": blobs stored, "total": blobs}`, and it may take at most `commit_timeout()` (FS_IMPORT_COMMIT_TIMEOUT, default
+30 minutes): an object store that cannot place writes retries each put for minutes, and the job would otherwise stay
+running at the child's last progress for ever. Past the limit the job fails, saying how many blobs were stored.
+`ImportJob.cancel()` kills the child and removes the blobs this job put that were not there before it (nothing else
+names them), and the staging folder.
 
 The queue (I4.3, "the queue" below): a job store holds one record per Import job (queued, running, done, failed or
 cancelled, with its stage and progress) and `JobRunner` runs the oldest queued job, one at a time, off serve's event
@@ -57,6 +61,10 @@ from dataclasses import dataclass, field
 IMPORT_MEMORY_MB = 3000          # the default budget (config `import_memory_mb`); to be set from measurement
 WATCH_INTERVAL_S = 1.0           # how often the parent reads the child's resident memory
 STAGES = ("reading", "shapes", "meshes", "done")
+STORING = "storing"              # the parent's own stage: the staged blobs going into the caller's stores
+COMMIT_TIMEOUT_S = 1800.0        # how long storing a finished job's blobs may take before the job fails (see wait)
+CANCEL_JOIN_S = 10.0             # how long a cancel waits for a commit in progress to remove what it put
+LAND_TIMEOUT_S = 1800.0          # how long serve's landing of a finished job may take before the job fails
 _FID = "import"                  # the feature id the child's parts are numbered under; the entry does not hold it
 
 
@@ -139,6 +147,9 @@ class ImportJob:
         #                                              store's put may call cancel on this very thread)
         self._written = []
         self._committed = False
+        self._stored = (0, 0)                        # (blobs stored, blobs to store) of the commit so far
+        self._end_lock = threading.Lock()            # orders wait()'s return against a commit thread it left behind
+        self._committing = False                     # a commit thread is running
 
     @property
     def pid(self):
@@ -253,45 +264,96 @@ class ImportJob:
         if self.proc.returncode != 0:
             return self._finish(ImportResult("failed", peak_mb=peak, error=self._error or
                                              f"the import job stopped (exit {self.proc.returncode})"))
-        try:
-            res = self._commit()
-        except Exception as e:  # noqa: BLE001 -- a store that refused a write
-            with self._lock:
-                self._remove_written()
-            if self._cancelled.is_set():
-                return self._finish(ImportResult("cancelled", error="the import was cancelled"))
-            return self._finish(ImportResult("failed", error=f"the import's results could not be stored: {e}",
-                                             peak_mb=peak))
+        res = self._commit_bounded(peak)
         res.peak_mb = peak
         return self._finish(res)
 
+    def _commit_bounded(self, peak):
+        """Run `_commit` on a thread of its own and wait for it at most `commit_timeout()` seconds. A store that has
+        stopped answering (an object store that cannot place a write retries each put for minutes) would otherwise
+        keep the job running for ever, showing the child's last progress. Past the limit, or on cancel(), this
+        returns at once: the commit thread stops at its next blob and removes what it put (and the staging folder)."""
+        out = {}
+
+        def commit():
+            try:
+                out["res"] = self._commit()
+            except Exception as e:  # noqa: BLE001 -- a store that refused a write
+                with self._lock:
+                    self._remove_written()
+                out["error"] = e
+            finally:
+                with self._end_lock:
+                    self._committing = False
+                    abandoned = self.result is not None
+                if abandoned and self._staging:          # wait() returned before the commit ended
+                    shutil.rmtree(self._staging, ignore_errors=True)
+
+        self._committing = True
+        t = threading.Thread(target=commit, name="freeshape-import-commit", daemon=True)
+        t.start()
+        limit = commit_timeout()
+        deadline = time.monotonic() + limit
+        while t.is_alive():
+            t.join(WATCH_INTERVAL_S)
+            if not t.is_alive():
+                break
+            if self._cancelled.is_set():
+                t.join(CANCEL_JOIN_S)                    # a store that answers: what the job put is gone on return
+                return ImportResult("cancelled", error="the import was cancelled")
+            if time.monotonic() >= deadline:
+                self._cancelled.set()                    # the commit stops at its next blob and removes what it put
+                done, total = self._stored
+                return ImportResult("failed", peak_mb=peak, error=(
+                    f"the import's results could not be stored: the store took longer than {limit:g} s "
+                    f"({done} of {total} blobs stored); start the import again"))
+        if "error" in out:
+            if self._cancelled.is_set():
+                return ImportResult("cancelled", error="the import was cancelled")
+            return ImportResult("failed", error=f"the import's results could not be stored: {out['error']}", peak_mb=peak)
+        return out["res"]
+
     def _commit(self):
-        """Put the staged blobs into the caller's stores; ImportResult("cancelled") if cancel() came first."""
+        """Put the staged blobs into the caller's stores; ImportResult("cancelled") if cancel() came first. Reports
+        {"stage": "storing", "done", "total"} (blobs) as it goes."""
         out = os.path.join(self._staging, "out")
         with self._lock:
             if self._cancelled.is_set():
                 return self._cancel_result(locked=True)
             with open(os.path.join(out, "build.json")) as fh:
                 build = json.load(fh)
-            for name, keys, put in (("blobs", build["entry"]["bases"], lambda s, k, d: s.put(d)),
-                                    ("display", build["meshes"], lambda s, k, d: s.put(d, key=k))):
+            plan = [(name, key) for name, keys in (("blobs", build["entry"]["bases"]), ("display", build["meshes"]))
+                    for key in dict.fromkeys(keys)]
+            pause = commit_delay()
+            self._stored = (0, len(plan))
+            self._say_stored()
+            for n, (name, key) in enumerate(plan, 1):
                 store = getattr(self.store, name)
-                for key in dict.fromkeys(keys):
-                    if self._cancelled.is_set():
-                        return self._cancel_result(locked=True)
-                    if store.has(key):
-                        continue
+                if self._cancelled.is_set():
+                    return self._cancel_result(locked=True)
+                if pause:
+                    time.sleep(pause)
+                if not store.has(key):
                     with open(os.path.join(out, name, key), "rb") as fh:
                         data = fh.read()
-                    got = put(store, key, data)
+                    got = store.put(data) if name == "blobs" else store.put(data, key=key)
                     if name == "blobs" and got != key:
                         raise ValueError(f"blob {key} was stored as {got}")
                     self._written.append((name, key))
+                self._stored = (n, len(plan))
+                self._say_stored()
             if self._cancelled.is_set():
                 return self._cancel_result(locked=True)
             self._committed = True       # from here on the blobs are the caller's: cancel() leaves them
         return ImportResult("done", entry=build["entry"], meshes=list(build["meshes"]),
                             model_diag=build["model_diag"], written=list(self._written))
+
+    def _say_stored(self):
+        done, total = self._stored
+        try:
+            self.report({"stage": STORING, "done": done, "total": total})
+        except Exception:  # noqa: BLE001 -- a listener that fails never stops the commit
+            pass
 
     def _remove_written(self):
         for name, key in self._written:
@@ -307,8 +369,10 @@ class ImportJob:
         return ImportResult("cancelled", error="the import was cancelled")
 
     def _finish(self, res):
-        self.result = res
-        if self._staging:
+        with self._end_lock:
+            self.result = res
+            committing = self._committing
+        if self._staging and not committing:         # a commit still running removes the folder when it ends
             shutil.rmtree(self._staging, ignore_errors=True)
         return res
 
@@ -319,11 +383,17 @@ class ImportJob:
             return
         self._cancelled.set()
         self._kill()
-        with self._lock:                 # a commit in progress stops at its next blob; then remove what it put
-            if not self._committed:
+        # A commit in progress stops at its next blob and removes what it put itself. Never wait for it here: one put
+        # into a store that has stopped answering can take minutes, and cancel() is called from serve's event loop.
+        if not self._lock.acquire(blocking=False):
+            return
+        try:
+            if not self._committed and not self._committing:
                 self._remove_written()
                 if self._staging:
                     shutil.rmtree(self._staging, ignore_errors=True)
+        finally:
+            self._lock.release()
 
 
 def run(blob_key, store: ImportStore, budget_mb=None, report=None, filename="import.step") -> ImportResult:
@@ -362,6 +432,35 @@ CANCEL_REASON = "the import was cancelled"
 PROGRESS_INTERVAL_S = 0.5        # progress is shown at most this often (twice a second); state changes at once
 CANCEL_WATCH_S = 1.0             # how often the runner looks for a cancel made on another host
 MAX_TEST_DELAY_S = 600.0
+
+
+def commit_delay():
+    """Test hook: with FREESHAPE_TEST=1 and FS_IMPORT_COMMIT_DELAY=<seconds>, each blob a finished job stores waits that
+    long first (at most MAX_TEST_DELAY_S), as a slow object store would. Inert in every real run (0)."""
+    if os.environ.get("FREESHAPE_TEST") != "1":
+        return 0.0
+    try:
+        return max(0.0, min(float(os.environ.get("FS_IMPORT_COMMIT_DELAY") or 0), MAX_TEST_DELAY_S))
+    except ValueError:
+        return 0.0
+
+
+def commit_timeout():
+    """How long storing a finished job's blobs may take (seconds): FS_IMPORT_COMMIT_TIMEOUT, else COMMIT_TIMEOUT_S."""
+    try:
+        got = float(os.environ.get("FS_IMPORT_COMMIT_TIMEOUT") or COMMIT_TIMEOUT_S)
+    except ValueError:
+        return COMMIT_TIMEOUT_S
+    return got if got > 0 else COMMIT_TIMEOUT_S
+
+
+def land_timeout():
+    """How long serve waits for a finished job to land (seconds): FS_IMPORT_LAND_TIMEOUT, else LAND_TIMEOUT_S."""
+    try:
+        got = float(os.environ.get("FS_IMPORT_LAND_TIMEOUT") or LAND_TIMEOUT_S)
+    except ValueError:
+        return LAND_TIMEOUT_S
+    return got if got > 0 else LAND_TIMEOUT_S
 
 
 def job_delay():
@@ -547,11 +646,24 @@ class JobRunner:
                 continue
             try:
                 self._run(job)
+            except Exception as e:  # noqa: BLE001 -- the job fails with the reason; the queue goes on
+                self._fail_stuck(job, f"the import stopped: {type(e).__name__}: {e}")
             finally:
                 try:
                     self.store.release()
                 except Exception:  # noqa: BLE001
                     pass
+
+    def _fail_stuck(self, job, reason):
+        """`_run` raised: end the job failed with `reason` (a few tries, the store may be briefly unreachable) rather
+        than leave it running with nothing to end it."""
+        for _ in range(3):
+            try:
+                self._emit(self.store.finish(job["id"], FAILED, reason[:500]))
+                return
+            except Exception:  # noqa: BLE001
+                if self._stop.wait(1.0):
+                    return
 
     def _run(self, job):
         job_id = job["id"]

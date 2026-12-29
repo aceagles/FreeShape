@@ -3,6 +3,8 @@ import { parsePeople } from '../presence/presence'
 import type { Person, Pick } from '../presence/presence'
 import type { DocumentReply, EditReply, Holder } from './api'
 import { getClientId } from './clientId'
+import { parseImportJob } from './importJobs'
+import type { ImportJob } from './importJobs'
 import { RttLog, type RttSummary } from './rtt'
 import { DRAG_POST_EVERY, DragLatency, type DragSample, type DragSummary } from '../sketch/latency'
 
@@ -178,6 +180,7 @@ export class ConnectionStore {
   private previewListeners = new Set<(m: PreviewMessage) => void>()
   private sketchListeners = new Set<(m: Record<string, unknown>) => void>()
   private helloListeners = new Set<() => void>()
+  private importJobListeners = new Set<(job: ImportJob) => void>()
   private presenceListeners = new Set<() => void>()
   private claimListeners = new Set<(m: Record<string, unknown>) => void>()
   private presence: readonly Person[] = []
@@ -285,6 +288,14 @@ export class ConnectionStore {
     this.claimListeners.add(listener)
     return () => {
       this.claimListeners.delete(listener)
+    }
+  }
+
+  /** Call `listener` with the job of every `import_job` message of the Document being watched (an Import job changed, I4.3); returns the unsubscribe function. */
+  onImportJob(listener: (job: ImportJob) => void): () => void {
+    this.importJobListeners.add(listener)
+    return () => {
+      this.importJobListeners.delete(listener)
     }
   }
 
@@ -609,6 +620,11 @@ export class ConnectionStore {
       case 'preview': {
         const p = parsePreview(m)
         if (p !== null) this.previewListeners.forEach((l) => l(p))
+        break
+      }
+      case 'import_job': {
+        const job = parseImportJob(m.job)
+        if (job !== null) this.importJobListeners.forEach((l) => l(job))
         break
       }
       case 'sketch.drag.moved':

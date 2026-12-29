@@ -517,3 +517,37 @@
   font-family: ui-monospace, monospace;
   color: var(--c-muted);
 }
+
+/* An Import job's row after the last feature: file name, state in words, a bar, and its buttons. */
+.import-job {
+  display: grid;
+  gap: var(--sp-6, 6px);
+  padding: var(--sp-10) var(--sp-14);
+  border-top: 1px solid var(--c-line, rgba(128, 128, 128, 0.25));
+}
+.import-job-name {
+  font-size: var(--fs-body, 13px);
+  color: var(--c-ink);
+  overflow-wrap: anywhere;
+}
+.import-job-status,
+.import-job-problem {
+  font-size: var(--fs-small);
+  color: var(--c-muted);
+}
+.import-job[data-state='failed'] .import-job-status,
+.import-job-problem {
+  color: var(--c-danger, #c0392b);
+}
+.import-job-bar {
+  width: 100%;
+  height: 6px;
+}
+.import-job-actions {
+  display: flex;
+  gap: var(--sp-10);
+}
+.import-job-actions button {
+  min-height: 32px;
+  padding: 0 var(--sp-10);
+}

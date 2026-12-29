@@ -47,6 +47,7 @@ import { NEED_TWO_PARTS, preselection, previewOutputs } from '../assembly/mates'
 import type { MateView } from '../assembly/mates'
 import { assemblyCommands, assemblyStrip, assemblyToolState, instancesOf, useAssemblyTypes } from '../assembly/strip'
 import { FeaturePanel } from '../features/FeaturePanel'
+import { ImportJobRows } from '../features/ImportJobRows'
 import { VariablesPanel } from '../features/VariablesPanel'
 import { useFeatureEdits } from '../features/useFeatureEdits'
 import { useStudioOutputs } from '../features/studioOutputs'
@@ -1421,6 +1422,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
                 selected: new Set(picked.items.flatMap((i) => (i.kind === 'plane' && i.key !== null ? [i.key] : []))),
               }}
               claims={claimBadges}
+              after={currentTab !== null ? <ImportJobRows store={store} doc={documentId} tab={currentTab} /> : undefined}
               partActions={desktop ? { isolate: (id) => void tabView.toggleIsolate([id]), remove: (id) => startTool('delete_part', [{ part: id, kind: 'part' }]) } : undefined}
             />
             )}

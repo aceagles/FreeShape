@@ -15,8 +15,10 @@ staging folder of its own:
 
 It reports progress on stdout, one JSON object per line, `{"stage": "reading"|"shapes"|"meshes"|"done", "done": n,
 "total": m}`, in that stage order; the last line has done == total. The parent watches the child's resident memory
-once a second and kills it when it passes `budget_mb`, failing with "this import needs more than <budget> MB of
-memory". Once the child has finished, the parent copies the staged blobs into the caller's stores (`ImportStore`),
+once a second (its high-water mark, VmHWM) and kills it when it passes `budget_mb`, failing with "this import needs
+more than <budget> MB of memory". The child also reports its own peak as its last line, `{"peak_mb": n}`, and a job
+whose peak passed the budget fails the same way without its output being stored, even if it ended between two
+samples. Once the child has finished, the parent copies the staged blobs into the caller's stores (`ImportStore`),
 so the child needs neither serve nor the stores' credentials. `ImportJob.cancel()` kills the child and removes the
 blobs this job put that were not there before it (nothing else names them), and the staging folder.
 
@@ -86,12 +88,14 @@ class ImportResult:
 
 # =========================================================================== parent side
 
-def rss_mb(pid):
-    """Resident memory of process `pid` in MB, or None when it cannot be read (gone, or not Linux)."""
+def rss_mb(pid, peak=False):
+    """Resident memory of process `pid` in MB, or None when it cannot be read (gone, or not Linux). `peak=True`
+    reads the high-water mark (VmHWM) instead, so a rise that fell back between two samples still shows."""
+    field_name = "VmHWM:" if peak else "VmRSS:"
     try:
         with open(f"/proc/{int(pid)}/status") as fh:
             for line in fh:
-                if line.startswith("VmRSS:"):
+                if line.startswith(field_name):
                     return int(line.split()[1]) / 1024.0
     except (OSError, ValueError, IndexError):
         pass
@@ -129,6 +133,7 @@ class ImportJob:
         self._staging = None
         self._lines = []
         self._error = ""
+        self._child_peak = 0.0                       # the child's own VmHWM, which it reports as it exits
         self._cancelled = threading.Event()
         self._lock = threading.RLock()               # held while blobs are put into the stores (re-entrant: a
         #                                              store's put may call cancel on this very thread)
@@ -189,6 +194,11 @@ class ImportJob:
                 self.report(line)
             elif line.get("error"):
                 self._error = str(line["error"])
+            elif "peak_mb" in line:
+                try:
+                    self._child_peak = float(line["peak_mb"])
+                except (TypeError, ValueError):
+                    pass
 
     def _kill(self):
         p = self.proc
@@ -215,7 +225,7 @@ class ImportJob:
         while self.proc.poll() is None:
             if self._cancelled.is_set():
                 break
-            mb = rss_mb(self.proc.pid)
+            mb = rss_mb(self.proc.pid, peak=True)
             if mb is not None:
                 peak = max(peak, mb)
                 if mb > self.budget_mb:
@@ -234,6 +244,12 @@ class ImportJob:
             return self._finish(self._cancel_result())
         self._reader.join(5)
         self._drain()
+        # The child's peak can fall between two samples (a small import ends within one interval). It reports its
+        # own high-water mark as it exits; the budget holds on that too. (wait4's ru_maxrss is no use here: a
+        # forked child starts with its parent's size.)
+        peak = max(peak, self._child_peak)
+        if peak > self.budget_mb:
+            return self._finish(ImportResult("failed", error=budget_message(self.budget_mb), peak_mb=peak))
         if self.proc.returncode != 0:
             return self._finish(ImportResult("failed", peak_mb=peak, error=self._error or
                                              f"the import job stopped (exit {self.proc.returncode})"))
@@ -749,6 +765,10 @@ def main(argv=None):
     _watch_parent()
     try:
         work(a.input, a.blob, a.filename, a.out, lambda s, d, t: _emit(out, s, d, t))
+        peak = rss_mb(os.getpid(), peak=True)
+        if peak is not None:
+            out.write(json.dumps({"peak_mb": peak}) + "\n")
+            out.flush()
     except Exception as e:  # noqa: BLE001 -- the parent shows the message as the job's failure
         out.write(json.dumps({"stage": "failed", "error": f"{type(e).__name__}: {e}"}) + "\n")
         out.flush()

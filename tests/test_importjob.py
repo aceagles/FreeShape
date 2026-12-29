@@ -136,6 +136,19 @@ def test_over_budget_the_job_fails_with_the_budget_message_and_leaves_no_child(s
     assert (store.blobs.keys(), store.display.keys()) == before
 
 
+def test_peak_between_samples_still_fails_the_job_and_stores_nothing(step, tmp_path, monkeypatch):
+    # One sample at start, then none before the child exits: only the child's own reported peak can catch this.
+    monkeypatch.setattr(J, "WATCH_INTERVAL_S", 600)
+    _folder, store, key = _doc_folder(str(tmp_path), step)
+    before = (store.blobs.keys(), store.display.keys())
+    job = J.ImportJob(key, store, budget_mb=50, filename=FILENAME).start()
+    res = job.wait()
+    assert res.state == "failed" and res.error == "this import needs more than 50 MB of memory"
+    assert res.peak_mb > 50
+    assert _gone(job.pid) and not _children()
+    assert (store.blobs.keys(), store.display.keys()) == before
+
+
 def test_cancel_mid_run_leaves_no_child_and_no_new_blob(step, tmp_path):
     _folder, store, key = _doc_folder(str(tmp_path), step)
     before = (store.blobs.keys(), store.display.keys())

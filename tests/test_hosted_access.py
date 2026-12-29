@@ -209,6 +209,8 @@ _DOC_PATTERN_PATHS = {
     "_THUMB_PATH": lambda d, t: [f"{d}/thumbnail"],
     "_UPLOAD_PATH": lambda d, t: [f"{d}/uploads", f"{d}/uploads/{UPLOAD}", f"{d}/uploads/{UPLOAD}/complete",
                                   f"{d}/uploads/{UPLOAD}/0"],
+    "_IMPORT_JOB_PATH": lambda d, t: [f"{t}/import-jobs", f"{d}/import-jobs"]
+    + [f"{d}/import-jobs/{UPLOAD}/{v}" for v in _verbs(SV._IMPORT_JOB_PATH)],
     "_MESH_PATH": lambda d, t: [f"{d}/meshes/{'a' * 64}"],
 }
 # `_respond` turns another method on these routes into a route of its own: route -> (that route, its method).

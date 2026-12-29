@@ -75,3 +75,29 @@ def test_tab_content_keeps_exact_text(conn):
     conn.execute("INSERT INTO tab_content (hash, data) VALUES ('h', %s)", (text,))
     conn.commit()
     assert conn.execute("SELECT data FROM tab_content WHERE hash = 'h'").fetchone()[0] == text
+
+
+def test_the_import_job_migration_applies_to_a_database_with_a_document_and_cascades_with_it(pg_dsn):
+    """I4.3: schema version 6 adds `import_job`; a Document with rows in it can still be deleted."""
+    previous = [(n, p) for n, p in db._migrations() if n < 6]
+    with db.connect(pg_dsn) as c:
+        for n, path in previous:
+            c.execute("CREATE TABLE IF NOT EXISTS schema_version "
+                      "(version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")
+            c.execute(path.read_text(encoding="utf-8"))
+            c.execute("INSERT INTO schema_version (version) VALUES (%s)", (n,))
+        c.commit()
+        person, doc = uuid.uuid4(), uuid.uuid4()
+        c.execute("INSERT INTO person (id, email, name) VALUES (%s, 'a@b.c', 'A')", (person,))
+        c.execute("INSERT INTO document (id, name, owner) VALUES (%s, 'd', %s)", (doc, person))
+        c.commit()
+        assert db.migrate(c) == NEWEST >= 6
+        c.execute("INSERT INTO import_job (id, document, tab, person, name, blob) VALUES (%s, %s, 'T1', 'p', 'a.step', 'k')",
+                  (uuid.uuid4(), doc))
+        assert c.execute("SELECT state, stage, done, total, reason, started, result FROM import_job").fetchone() == \
+            ("queued", "", 0, 0, "", None, None)
+        with pytest.raises(Exception):                             # a state outside the five
+            c.execute("UPDATE import_job SET state = 'paused'")
+        c.rollback()
+        c.execute("DELETE FROM document WHERE id = %s", (doc,))
+        assert c.execute("SELECT count(*) FROM import_job").fetchone()[0] == 0

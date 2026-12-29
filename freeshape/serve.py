@@ -93,6 +93,16 @@ Routes (an exact table; no part of a request is ever joined to a file path):
     GET  /documents/<id>/uploads/<upload>      {"received": [n, ...], "size", "chunk_bytes"}, to resume; DELETE drops it
     POST /documents/<id>/uploads/<upload>/complete  join the chunks into a blob of the Document: reply {"blob"}; 409 naming
                                 a missing chunk, 415 (and the upload is removed) unless the file is STEP or BREP
+    POST /documents/<id>/tabs/<tab>/import-jobs  body: {"blob", "name"} (the blob an upload completed into); queues an
+                                Import job (I4.3; freeshape/importjob.py): reply the job {id, document, tab, person, name, blob,
+                                state, stage, done, total, reason, created, started, ended}; one job runs at a time per
+                                server (hosted: per host), the oldest queued first; 400 for a blob the Document does not hold
+    GET  /documents/<id>/import-jobs           {"jobs": [job, ...]} of the Document, oldest first (view right)
+    POST /documents/<id>/import-jobs/<job>/cancel  a queued or a running job ends cancelled; reply the job
+    POST /documents/<id>/import-jobs/<job>/retry   a failed or cancelled job is queued again from the blob it kept (no new
+                                upload); reply the job; 409 for a job in another state. Every change of a job (progress at most
+                                twice a second) goes to the Document's sockets as {"type": "import_job", "job": job}. A job
+                                running when serve stopped is failed at the next start-up with a restart reason
     GET  /files                                the file roots: {"roots": [{"name", "files", "max_upload"}],
                                 "max_upload", "export_roots": [{"name", "max_bytes"}]} (I11.2, I11.13; see "File roots"
                                 below); "max_upload" is MAX_UPLOAD, the most an upload from a device may be (each root
@@ -853,6 +863,7 @@ from . import doc_thumbs
 from . import export_roots as ER
 from . import file_roots as FR
 from . import gitstore as G
+from . import importjob
 from . import uploads
 
 BIND_HOST = "127.0.0.1"
@@ -968,6 +979,8 @@ _DOC_ACTIONS = {
     "take-over": "edit", "save": "edit", "recover": "edit", "discard-autosave": "edit", "rename": "edit",
     "uploads.start": "edit", "uploads.chunk": "edit", "uploads.complete": "edit", "uploads.drop": "edit",
     "uploads.status": "edit",                                # I4.1: an upload is its starter's; a viewer has none
+    "import-jobs.add": "edit", "import-jobs.cancel": "edit", "import-jobs.retry": "edit",     # I4.3
+    "import-jobs.list": "view",                              # a viewer sees the progress the sockets show them
     "tabs.add": "edit", "tab": "edit", "edit": "edit", "import": "edit", "images.upload": "edit",
     "sketch/import": "edit",                                 # Parity I3.10: puts a file's curves in a sketch
     "export.save": "edit",
@@ -1402,7 +1415,8 @@ class _HostedBackend:
     """The store factory of `serve --hosted` (I1.8): a Document is a row of the hosted database, opened by id as a
     HostedSession on a PostgresStore. `freeshape.hosted` is imported here, when one is made, never at module load."""
 
-    def __init__(self, dsn, blobs, admins=(), metrics_token=None, host_id=None, clock=None, import_timeout=None):
+    def __init__(self, dsn, blobs, admins=(), metrics_token=None, host_id=None, clock=None, import_timeout=None,
+                 import_memory_mb=None):
         import functools
         from .hosted import db
         from .hosted.blobs import ObjectBlobStore, ObjectStaging
@@ -1410,6 +1424,7 @@ class _HostedBackend:
         self.admins = frozenset(admins)                          # I7.3: emails that may read /metrics
         self.metrics_token = metrics_token or None               # I7.3: the bearer token for /metrics, or None
         self.import_timeout = import_timeout                     # hosted.toml: an import edit's limit (None: default)
+        self.import_memory_mb = import_memory_mb                 # hosted.toml: an Import job's memory budget (None: default)
         self._connect = functools.partial(db.connect, dsn)
         self._blobs = ObjectBlobStore(blobs.url, blobs.bucket, blobs.access_key, blobs.secret_key)
         # I1.4: display mesh blocks, keyed by mesh key (not by their bytes' hash), under their own prefix
@@ -1844,6 +1859,10 @@ MAX_IMAGES = 16                 # uploaded images one client keeps a record of (
 # I4.1: chunked uploads. /uploads starts one; /uploads/<upload> reads or drops it; /uploads/<upload>/<n> is chunk n;
 # /uploads/<upload>/complete joins them.
 _UPLOAD_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/uploads(?:/([A-Za-z0-9_-]{1,64})(?:/(complete|[0-9]{1,6}))?)?$")
+# I4.3: Import jobs. POST .../tabs/<tab>/import-jobs queues one, GET /documents/<id>/import-jobs lists them, and
+# .../import-jobs/<job>/cancel and /retry act on one.
+_IMPORT_JOB_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})(?:/tabs/([A-Za-z0-9_-]{1,64}))?/import-jobs"
+                              r"(?:/([A-Za-z0-9_-]{1,64})/(cancel|retry))?$")
 _IMAGE_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/tabs/([A-Za-z0-9_-]{1,64})/images(?:/([0-9a-f]{64}))?$")
 _IMAGE_TYPES = {"png": "image/png", "jpeg": "image/jpeg"}
 CALIBRATE_KEYS = ("p0", "p1", "distance", "centre", "snap")
@@ -1913,6 +1932,17 @@ class _Server:
         # temporary folder (removed at close) when the server has no data folder.
         self._uploads = uploads.Uploads(hosted.upload_staging if hosted is not None else uploads.FolderStaging(
             os.path.join(self.data_dir, "uploads") if self.data_dir is not None else None))
+        # I4.3: Import jobs. The job store is a table when hosted, a list in memory otherwise; one runner thread
+        # takes the oldest queued job and runs it. `_job_stores` holds, in folder mode, where each job's blobs go.
+        if hosted is not None:
+            from .hosted.jobs import PgJobStore
+            self._jobs = PgJobStore(hosted._connect, hosted.host_id)
+        else:
+            self._jobs = importjob.MemoryJobStore()
+        self._job_stores = {}
+        self._runner = importjob.JobRunner(
+            self._jobs, self._job_import_store, self._job_changed,
+            budget_mb=getattr(hosted, "import_memory_mb", None))
         self._create_lock = threading.Lock()                     # one new Document folder at a time
         if session is not None:
             self._adopt(session, folder, lock_program)
@@ -2030,6 +2060,7 @@ class _Server:
             if self.warm_worker:
                 self._loop.run_in_executor(self.pool, self._warm)
             self._loop.run_in_executor(self.pool, self._sweep_uploads)        # I4.1: uploads nobody finished
+            await self._loop.run_in_executor(self.pool, self._start_import_runner)   # I4.3: before the first request
             self._started.set()
             if not self._stop_asked:
                 await self._stop.wait()
@@ -2063,6 +2094,7 @@ class _Server:
 
     def server_close(self):
         self.socket.close()
+        self._runner.stop(5)                                     # I4.3: its running job stays `running`: the next start fails it
         self.pool.shutdown(wait=False)
         self._uploads.staging.close()
 
@@ -2494,6 +2526,14 @@ class _Server:
                 return "uploads.status", m.group(1), None, "GET"      # DELETE drops it (see `_respond`)
             return ("uploads.complete", m.group(1), None, "POST") if m.group(3) == "complete" else \
                 ("uploads.chunk", m.group(1), None, "PUT")
+        m = _IMPORT_JOB_PATH.match(path)
+        if m is not None:                                    # I4.3
+            if m.group(4) is not None:
+                return "import-jobs." + m.group(4), m.group(1), None, "POST"
+            if m.group(3) is not None:
+                return None
+            return ("import-jobs.add", m.group(1), m.group(2), "POST") if m.group(2) else \
+                ("import-jobs.list", m.group(1), None, "GET")
         m = _IMAGE_PATH.match(path)
         if m is not None:                                    # I12.2: the upload's body is the image's bytes, not JSON
             return ("images.get", m.group(1), m.group(2), "GET") if m.group(3) else \
@@ -2895,6 +2935,8 @@ class _Server:
             return await self._import(d, tab, request)
         if route.startswith("uploads."):
             return await self._upload_route(route[8:], d, request, body)
+        if route.startswith("import-jobs."):
+            return await self._import_job_route(route[12:], d, tab, request, body)
         if route == "images.upload":
             return await self._image_upload(d, tab, request)
         if route == "sketch/import":
@@ -4248,6 +4290,85 @@ class _Server:
                 _log(f"removed {gone} abandoned upload(s)")
         except Exception as e:                                   # noqa: BLE001 -- a sweep never stops the server
             _log(f"upload sweep failed: {type(e).__name__}: {_clean(str(e), 200)}", "error")
+
+    def _start_import_runner(self):
+        """Pool thread. A job this server left `running` was cut short by its stop: fail it (its blob is kept, so it can
+        be retried), tell the Document's sockets, and start the runner (I4.3)."""
+        try:
+            for job in self._jobs.fail_running(importjob.RESTART_REASON):
+                self._job_changed(job)
+        except Exception as e:                                   # noqa: BLE001 -- the queue still runs
+            _log(f"import jobs: failing the jobs a restart cut short did not work: {type(e).__name__}: "
+                 f"{_clean(str(e), 200)}", "error")
+        self._runner.start()
+
+    def _job_import_store(self, job):
+        """Runner thread. Where `job`'s blobs and meshes go: the hosted object stores, or what its Document gave."""
+        if self.hosted is not None:
+            return importjob.ImportStore(self.hosted._blobs, self.hosted.display_blobs)
+        stores = self._job_stores.get(job["id"])
+        if stores is None:
+            raise RuntimeError("its Document is no longer open")
+        return stores
+
+    def _job_changed(self, job):
+        """Any thread. Tell the sockets of `job`'s Document that it changed (I4.3)."""
+        loop = self._loop
+        if loop is None or job is None:
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(self._push_job(job), loop)
+        except RuntimeError:                                     # the loop has closed
+            pass
+
+    async def _push_job(self, job):
+        for d in [d for d in list(self.docs.values()) if str(d.id) == job["document"]]:
+            await self._broadcast({"type": "import_job", "document": d.id, "job": job}, d)
+
+    async def _import_job_route(self, route, d, tab, request, body):
+        """The Import job routes (I4.3): `route` is add, list, cancel or retry."""
+        doc = str(d.id)
+        if route == "list":
+            return self._json(200, {"jobs": await self._off_loop(self._jobs.list, doc)})
+        if route == "add":
+            blob, name = body.get("blob"), body.get("name")
+            if not isinstance(blob, str) or not re.fullmatch(r"[0-9a-f]{64}", blob):
+                return self._fail(400, "blob must be the key an upload completed into")
+            if not isinstance(name, str) or not name.strip() or len(name) > uploads.MAX_NAME:
+                return self._fail(400, f"name must be a file name of 1 to {uploads.MAX_NAME} characters")
+            from . import step_import
+            await self._in_session(d, d.check_writable)
+            if not await self._in_session(d, lambda: d.session.store.has_blob(blob)):
+                return self._fail(400, "this Document holds no blob with that key; upload the file first")
+            stores = None
+            if self.hosted is None:
+                if d.folder is None:
+                    return self._fail(409, "this Document has no folder to import into")
+                stores = importjob.ImportStore(d.session.store.blobs(None), blobstore.BlobStore(
+                    os.path.join(d.folder, "display-cache")))
+            job = await self._off_loop(self._jobs.add, doc, tab, self._upload_person(request),
+                                       step_import.clean_file_name(
+                                           name, "brep" if name.lower().endswith((".brep", ".brp")) else "step"), blob)
+            if stores is not None:
+                self._job_stores[job["id"]] = stores
+            self._job_changed(job)
+            self._runner.wake()
+            return self._json(200, job)
+        m = _IMPORT_JOB_PATH.match(request.raw_path.split("?", 1)[0])
+        job = await self._off_loop(self._jobs.get, m.group(3))
+        if job is None or job["document"] != doc:
+            return self._fail(404, "not found")
+        if route == "cancel":
+            job = await self._off_loop(self._jobs.cancel, job["id"])
+            if job["state"] == importjob.CANCELLED:
+                self._runner.cancel(job["id"])
+        else:
+            if job["state"] not in (importjob.FAILED, importjob.CANCELLED):
+                return self._fail(409, f"a job that is {job['state']} cannot be started again")
+            job = await self._off_loop(self._jobs.retry, job["id"])
+            self._runner.wake()
+        self._job_changed(job)
+        return self._json(200, job)
 
     def _upload_person(self, request):
         """Whose uploads these are: the hosted person's id, an identified person's email, else the one local user."""
@@ -6751,7 +6872,8 @@ def _main_hosted(args, origins, file_roots, export_roots, hosted_cfg):
     global _JSON_LOG
     _JSON_LOG = True                                             # I7.3: hosted log lines are JSON objects
     backend = _HostedBackend(args.db, blobs, hosted_cfg.admins, os.environ.get(hosted_cfg.metrics_token_env),
-                              args.host_id, import_timeout=hosted_cfg.import_timeout)
+                              args.host_id, import_timeout=hosted_cfg.import_timeout,
+                              import_memory_mb=hosted_cfg.import_memory_mb)
     try:
         backend.migrate()
     except db.SchemaTooNew as e:

@@ -20,6 +20,11 @@ memory". Once the child has finished, the parent copies the staged blobs into th
 so the child needs neither serve nor the stores' credentials. `ImportJob.cancel()` kills the child and removes the
 blobs this job put that were not there before it (nothing else names them), and the staging folder.
 
+The queue (I4.3, "the queue" below): a job store holds one record per Import job (queued, running, done, failed or
+cancelled, with its stage and progress) and `JobRunner` runs the oldest queued job, one at a time, off serve's event
+loop. A done job keeps its result (the stored build entry, mesh keys, model diagonal, blob keys written) in the store:
+in a table when hosted (`hosted/jobs.py`, so it survives a restart), in memory otherwise.
+
 Memory: the parent holds no copy of a folder blob (the child reads the file in place, hash-checking it as it
 streams); a store without files (the hosted object store) is copied to a staging file once. The child holds the
 reader's OCAF document and shapes. Measured peak resident memory of the child (28 Dec 2026, OCP 8, 1 s samples):
@@ -304,6 +309,271 @@ def run(blob_key, store: ImportStore, budget_mb=None, report=None, filename="imp
     """Run one import job to its end (see the module docstring) and return its ImportResult."""
     return ImportJob(blob_key, store, budget_mb, report, filename).start().wait()
 
+
+
+
+# =========================================================================== the queue (I4.3)
+#
+# One record per Import job, in a job store; one runner thread per serve process takes the oldest queued job from the
+# store and runs it as an ImportJob, one at a time. The store is `MemoryJobStore` here (folder mode: an in-memory
+# list, gone when serve stops) or `hosted.jobs.PgJobStore` (a table, a Postgres advisory lock per host); both have
+# the calls the runner and serve use:
+#
+#   add(document, tab, person, name, blob) -> job       get(id) -> job or None        list(document) -> [job]
+#   claim() -> job or None     the oldest queued job becomes running (None: nothing queued, or this host is busy)
+#   progress(id, stage, done, total) -> job or None      None when the job is no longer running
+#   finish(id, state, reason="", result=None) -> job or None   running -> done|failed|cancelled; None otherwise
+#   cancel(id) -> job or None  queued or running -> cancelled (other states are returned as they are)
+#   retry(id) -> job or None   failed or cancelled -> queued, at the back (other states: returned unchanged)
+#   fail_running(reason) -> [job]   at start-up: this host's running jobs -> failed
+#   result(id) -> dict or None the result a done job kept: {"entry", "meshes", "model_diag", "written"}
+#   release()                  the runner is done with the job it claimed (hosted: lets go of the host lock)
+#
+# A job is a dict: id, document, tab, person, name, blob, state, stage, done, total, reason, created, started, ended
+# (times are seconds since the epoch, None until they happen). It never carries the result.
+
+QUEUED, RUNNING, DONE, FAILED, CANCELLED = "queued", "running", "done", "failed", "cancelled"
+JOB_STATES = (QUEUED, RUNNING, DONE, FAILED, CANCELLED)
+JOB_FIELDS = ("id", "document", "tab", "person", "name", "blob", "state", "stage", "done", "total", "reason",
+              "created", "started", "ended")
+RESTART_REASON = "the server restarted during this import; start it again"
+PROGRESS_INTERVAL_S = 0.5        # progress is shown at most this often (twice a second); state changes at once
+CANCEL_WATCH_S = 1.0             # how often the runner looks for a cancel made on another host
+
+
+class MemoryJobStore:
+    """The job store of folder mode: a list in memory (an import job does not outlive the serve process)."""
+
+    def __init__(self, clock=time.time):
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._jobs = []                  # every job, oldest created first; a record also holds `queued` and `result`
+
+    def _public(self, rec):
+        return {k: rec[k] for k in JOB_FIELDS}
+
+    def _find(self, job_id):
+        return next((r for r in self._jobs if r["id"] == job_id), None)
+
+    def add(self, document, tab, person, name, blob):
+        now = self._clock()
+        rec = {"id": os.urandom(8).hex(), "document": str(document), "tab": tab, "person": person, "name": name,
+               "blob": blob, "state": QUEUED, "stage": "", "done": 0, "total": 0, "reason": "", "created": now,
+               "started": None, "ended": None, "queued": now, "result": None}
+        with self._lock:
+            self._jobs.append(rec)
+            return self._public(rec)
+
+    def get(self, job_id):
+        with self._lock:
+            rec = self._find(job_id)
+            return self._public(rec) if rec else None
+
+    def list(self, document):
+        with self._lock:
+            return [self._public(r) for r in self._jobs if r["document"] == str(document)]
+
+    def claim(self):
+        with self._lock:
+            queued = [r for r in self._jobs if r["state"] == QUEUED]
+            if not queued:
+                return None
+            rec = min(queued, key=lambda r: r["queued"])     # sorted is stable: ties keep list order
+            rec.update(state=RUNNING, started=self._clock(), ended=None, stage="", done=0, total=0, reason="")
+            return self._public(rec)
+
+    def progress(self, job_id, stage, done, total):
+        with self._lock:
+            rec = self._find(job_id)
+            if rec is None or rec["state"] != RUNNING:
+                return None
+            rec.update(stage=stage, done=int(done), total=int(total))
+            return self._public(rec)
+
+    def finish(self, job_id, state, reason="", result=None):
+        with self._lock:
+            rec = self._find(job_id)
+            if rec is None or rec["state"] != RUNNING:
+                return None
+            rec.update(state=state, reason=reason, ended=self._clock(), result=result)
+            if state == DONE:
+                rec.update(stage="done", done=rec["total"] or rec["done"], total=rec["total"] or rec["done"])
+            return self._public(rec)
+
+    def cancel(self, job_id):
+        with self._lock:
+            rec = self._find(job_id)
+            if rec is None:
+                return None
+            if rec["state"] in (QUEUED, RUNNING):
+                rec.update(state=CANCELLED, reason="the import was cancelled", ended=self._clock())
+            return self._public(rec)
+
+    def retry(self, job_id):
+        with self._lock:
+            rec = self._find(job_id)
+            if rec is None:
+                return None
+            if rec["state"] in (FAILED, CANCELLED):
+                rec.update(state=QUEUED, stage="", done=0, total=0, reason="", started=None, ended=None,
+                           queued=self._clock(), result=None)
+            return self._public(rec)
+
+    def fail_running(self, reason):
+        with self._lock:
+            out = []
+            for rec in self._jobs:
+                if rec["state"] == RUNNING:
+                    rec.update(state=FAILED, reason=reason, ended=self._clock())
+                    out.append(self._public(rec))
+            return out
+
+    def result(self, job_id):
+        with self._lock:
+            rec = self._find(job_id)
+            return rec["result"] if rec else None
+
+    def release(self):
+        pass
+
+
+class JobRunner:
+    """One thread that runs the store's queued jobs, one at a time, oldest first.
+
+    `resolve(job)` gives the ImportStore the job's blobs and meshes go to (it may raise: the job fails with the
+    message); `on_change(job)` is called from the runner's thread with the job's dict after every state change and
+    after progress, at most every PROGRESS_INTERVAL_S; `budget_mb` is the memory budget of each job. The job runs as
+    `ImportJob(...).wait()` in this thread; a cancel (`cancel(id)` on this process, or `store.cancel` from another
+    host, seen within CANCEL_WATCH_S) stops it. `poll` is how long the thread sleeps with nothing queued (`wake()`
+    cuts it short)."""
+
+    def __init__(self, store, resolve, on_change=None, budget_mb=None, poll=1.0, clock=time.monotonic,
+                 job_class=None):
+        self.store = store
+        self._resolve = resolve
+        self._on_change = on_change or (lambda _job: None)
+        self.budget_mb = budget_mb
+        self._poll = poll
+        self._clock = clock
+        self._job_class = job_class or ImportJob
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._thread = None
+        self._running = {}               # job id -> ImportJob, while it runs here
+        self._cancel_asked = set()
+        self._lock = threading.Lock()
+
+    def start(self):
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._loop, name="freeshape-import-runner", daemon=True)
+            self._thread.start()
+        return self
+
+    def wake(self):
+        self._wake.set()
+
+    def stop(self, wait=10.0):
+        """Stop taking jobs and kill the one running (it is left `running`: the next start-up fails it)."""
+        self._stop.set()
+        self._wake.set()
+        with self._lock:
+            running = list(self._running.values())
+        for ij in running:
+            ij.cancel()
+        if self._thread is not None:
+            self._thread.join(wait)
+
+    def cancel(self, job_id):
+        """Stop job `job_id` if it runs in this process (the store's own cancel has been made by the caller)."""
+        with self._lock:
+            self._cancel_asked.add(job_id)
+            ij = self._running.get(job_id)
+        if ij is not None:
+            ij.cancel()
+
+    def _emit(self, job):
+        if job is not None:
+            try:
+                self._on_change(job)
+            except Exception:  # noqa: BLE001 -- a listener that fails never stops the queue
+                pass
+
+    def _loop(self):
+        while not self._stop.is_set():
+            try:
+                job = self.store.claim()
+            except Exception:  # noqa: BLE001 -- the store is unreachable for now: look again
+                job = None
+            if job is None:
+                self._wake.wait(self._poll)
+                self._wake.clear()
+                continue
+            try:
+                self._run(job)
+            finally:
+                try:
+                    self.store.release()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def _run(self, job):
+        job_id = job["id"]
+        self._emit(job)
+        last_emit = self._clock()
+        seen = {"stage": "", "done": 0, "total": 0}
+        try:
+            istore = self._resolve(job)
+            ij = self._job_class(job["blob"], istore, self.budget_mb, filename=job["name"])
+        except Exception as e:  # noqa: BLE001 -- no stores, or a file that cannot be named
+            self._emit(self.store.finish(job_id, FAILED, f"the import could not start: {e}"))
+            return
+
+        def report(line):
+            nonlocal last_emit
+            seen.update(stage=line["stage"], done=line.get("done", 0), total=line.get("total", 0))
+            now = self._clock()
+            if now - last_emit >= PROGRESS_INTERVAL_S:
+                last_emit = now
+                self._emit(self.store.progress(job_id, seen["stage"], seen["done"], seen["total"]))
+
+        ij.report = report
+        with self._lock:
+            self._running[job_id] = ij
+        watching = threading.Event()
+
+        def watch():                         # a cancel another host made shows in the store
+            while not watching.wait(CANCEL_WATCH_S):
+                try:
+                    now = self.store.get(job_id)
+                except Exception:  # noqa: BLE001
+                    continue
+                if now is not None and now["state"] != RUNNING:
+                    ij.cancel()
+                    self._emit(now)
+                    return
+        threading.Thread(target=watch, name="freeshape-import-cancel-watch", daemon=True).start()
+        try:
+            ij.start()
+            if job_id in self._cancel_asked or self._stop.is_set():
+                ij.cancel()                  # asked while the file was being staged, before the child ran
+            res = ij.wait()
+        except Exception as e:  # noqa: BLE001 -- anything the job did not expect
+            ij.cancel()
+            res = ImportResult(FAILED, error=f"the import stopped: {type(e).__name__}: {e}")
+        finally:
+            watching.set()
+            with self._lock:
+                self._running.pop(job_id, None)
+                self._cancel_asked.discard(job_id)
+        if self._stop.is_set() and res.state == CANCELLED:
+            return                           # serve is stopping: the job stays running, the next start fails it
+        if res.state == DONE:
+            keep = {"entry": res.entry, "meshes": res.meshes, "model_diag": res.model_diag,
+                    "written": [list(w) for w in res.written]}
+            self._emit(self.store.finish(job_id, DONE, "", keep))
+        else:
+            self._emit(self.store.finish(job_id, res.state if res.state in (FAILED, CANCELLED) else FAILED,
+                                         res.error))
 
 # =========================================================================== child side
 

@@ -1,0 +1,215 @@
+"""I4.3: the Import job queue (freeshape/importjob.py: MemoryJobStore, JobRunner; the /import-jobs routes of serve),
+folder mode: a list in memory, one job at a time, oldest first, progress and state sent to the Document's sockets,
+cancel of a queued and of a running job. Jobs run for real (a child process, on the generated repeated-parts file).
+The hosted twin, with the table, the advisory lock and a restart, is tests/test_hosted_import_jobs.py."""
+import asyncio
+import http.client
+import json
+import time
+
+import aiohttp
+import pytest
+
+from freeshape import importjob as J
+from test_serve_import import OCTET, _open, root  # noqa: F401  (root is a fixture)
+from tests.fixtures import repeated_parts as RP
+
+CLIENT = "client-aaaa1111"
+
+
+@pytest.fixture(scope="module")
+def step_bytes(tmp_path_factory):
+    with open(RP.build(tmp_path_factory.mktemp("fixture") / "repeated.step"), "rb") as fh:
+        return fh.read()
+
+
+def _call(r, method, path, body=None, data=None, ctype=None):
+    c = http.client.HTTPConnection("127.0.0.1", r.port, timeout=120)
+    try:
+        payload = json.dumps(body).encode() if body is not None else data
+        c.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+        c.putheader("Host", f"127.0.0.1:{r.port}")
+        c.putheader("X-Client-Id", CLIENT)
+        if ctype or body is not None:
+            c.putheader("Content-Type", ctype or "application/json")
+        if payload is not None:
+            c.putheader("Content-Length", str(len(payload)))
+        c.endheaders(payload)
+        resp = c.getresponse()
+        raw = resp.read()
+        return resp.status, (json.loads(raw) if raw and resp.getheader("Content-Type", "").startswith("application/json")
+                             else raw)
+    finally:
+        c.close()
+
+
+def _upload(r, doc, data, name="repeated.step"):
+    status, out = _call(r, "POST", f"/documents/{doc}/uploads", {"name": name, "size": len(data)})
+    assert status == 200, out
+    cb = out["chunk_bytes"]
+    for n in range(-(-len(data) // cb)):
+        assert _call(r, "PUT", f"/documents/{doc}/uploads/{out['upload']}/{n}", data=data[n * cb:(n + 1) * cb],
+                     ctype=OCTET)[0] == 200
+    status, done = _call(r, "POST", f"/documents/{doc}/uploads/{out['upload']}/complete", {})
+    assert status == 200, done
+    return done["blob"]
+
+
+def _post_job(r, doc, blob, name="repeated.step", tab="T1", expect=200):
+    status, out = _call(r, "POST", f"/documents/{doc}/tabs/{tab}/import-jobs", {"blob": blob, "name": name})
+    assert status == expect, (status, out)
+    return out
+
+
+def _jobs(r, doc):
+    status, out = _call(r, "GET", f"/documents/{doc}/import-jobs")
+    assert status == 200, out
+    return {j["id"]: j for j in out["jobs"]}
+
+
+def _wait(r, doc, ids, states, timeout=240):
+    """Poll until every job in `ids` is in one of `states`; the sampled lists, to check one runs at a time."""
+    deadline, seen = time.monotonic() + timeout, []
+    while time.monotonic() < deadline:
+        jobs = _jobs(r, doc)
+        seen.append(jobs)
+        if all(jobs[i]["state"] in states for i in ids):
+            return jobs, seen
+        time.sleep(0.2)
+    raise AssertionError(f"jobs not in {states} in time: {[(j['state'], j['stage']) for j in jobs.values()]}")
+
+
+# ------------------------------------------------------------------------------------------ the store, no server
+
+def test_the_store_takes_the_oldest_queued_job_and_a_retry_goes_to_the_back():
+    clock = iter(range(1, 1000))
+    s = J.MemoryJobStore(clock=lambda: next(clock))
+    a, b, c = (s.add("d", "T1", "me", f"{n}.step", "k" * 64) for n in "abc")
+    assert [j["state"] for j in s.list("d")] == ["queued"] * 3 and s.list("other") == []
+    assert s.claim()["id"] == a["id"] and s.get(a["id"])["state"] == "running" and s.get(a["id"])["started"]
+    assert s.cancel(b["id"])["state"] == "cancelled"
+    assert s.finish(a["id"], J.FAILED, "boom")["reason"] == "boom"
+    assert s.finish(a["id"], J.DONE) is None                       # only a running job finishes
+    assert s.retry(a["id"])["state"] == "queued"
+    assert s.claim()["id"] == c["id"]                              # c was queued before a's retry
+    assert s.claim()["id"] == a["id"] and s.claim() is None
+    assert s.fail_running("restart")[0]["state"] == "failed" and s.retry(c["id"])["state"] == "queued"
+    assert s.retry(c["id"])["state"] == "queued" and s.retry("nope") is None
+
+
+def test_progress_is_shown_at_most_twice_a_second_and_a_state_change_at_once():
+    s = J.MemoryJobStore()
+    now = [0.0]
+    seen = []
+
+    class Fake:
+        def __init__(self, blob, store, budget, filename=None):
+            self.report = None
+
+        def start(self):
+            return self
+
+        def cancel(self):
+            pass
+
+        def wait(self):
+            for i in range(100):                                   # 100 lines over 5 s of the fake clock
+                now[0] += 0.05
+                self.report({"stage": "meshes", "done": i + 1, "total": 100})
+            return J.ImportResult("done", entry={"parts": []}, meshes=["m"], model_diag=1.0)
+
+    runner = J.JobRunner(s, lambda job: None, seen.append, clock=lambda: now[0], job_class=Fake)
+    job = s.add("d", "T1", "me", "a.step", "k" * 64)
+    runner._run(s.claim())
+    states = [(j["state"], j["done"]) for j in seen]
+    assert states[0][0] == "running" and states[-1] == ("done", 100)
+    shown = [j for j in seen if j["state"] == "running" and j["stage"]]
+    assert 9 <= len(shown) <= 10                                   # 5 s of lines, one shown per 0.5 s
+    assert s.result(job["id"]) == {"entry": {"parts": []}, "meshes": ["m"], "model_diag": 1.0, "written": []}
+
+
+# ------------------------------------------------------------------------------------------ the routes
+
+def test_two_jobs_posted_together_run_one_after_the_other(root, step_bytes):
+    r, doc, _ = _open(root)
+    blob = _upload(r, doc, step_bytes)
+    first = _post_job(r, doc, blob)
+    second = _post_job(r, doc, blob, name="again.step")
+    assert first["state"] in ("queued", "running") and first["tab"] == "T1" and first["blob"] == blob
+    assert first["name"] == "repeated.step" and first["person"] == "local" and first["document"] == doc
+    jobs, seen = _wait(r, doc, [first["id"], second["id"]], ("done",))
+    for sample in seen:                                            # never two running; the second waits for the first
+        assert sum(j["state"] == "running" for j in sample.values()) <= 1
+    assert any(s[first["id"]]["state"] == "running" and s[second["id"]]["state"] == "queued" for s in seen)
+    a, b = jobs[first["id"]], jobs[second["id"]]
+    assert a["started"] <= a["ended"] <= b["started"] <= b["ended"]
+    assert a["stage"] == "done" and a["done"] == a["total"] > 0
+    result = r.server._jobs.result(a["id"])
+    assert result["meshes"] and result["entry"]["parts"] and result["model_diag"] > 0     # kept for I4.4
+
+
+def test_a_websocket_client_gets_import_job_events_ending_in_done_at_most_twice_a_second(root, step_bytes):
+    r, doc, _ = _open(root)
+    blob = _upload(r, doc, step_bytes)
+
+    async def go():
+        events = []
+        async with aiohttp.ClientSession() as s, \
+                s.ws_connect(f"http://127.0.0.1:{r.port}/ws?client={CLIENT}&document={doc}") as ws:
+            await asyncio.wait_for(ws.receive(), 30)                                # hello
+            job = await asyncio.get_running_loop().run_in_executor(None, _post_job, r, doc, blob)
+            while True:
+                msg = await asyncio.wait_for(ws.receive(), 240)
+                data = json.loads(msg.data)
+                if data.get("type") == "import_job":
+                    events.append((time.monotonic(), data))
+                    if data["job"]["state"] == "done":
+                        return job, events
+    job, events = asyncio.run(go())
+    assert {d["job"]["id"] for _, d in events} == {job["id"]} and events[-1][1]["document"] == doc
+    states = [d["job"]["state"] for _, d in events]
+    assert states[-1] == "done" and "running" in states and states.count("done") == 1
+    running = [t for t, d in events if d["job"]["state"] == "running"]
+    assert len(running) >= 2
+    assert all(sum(t <= u < t + 1.0 for u in running) <= 2 for t in running), running
+
+
+def test_cancel_a_queued_and_a_running_job(root, step_bytes):
+    r, doc, _ = _open(root)
+    blob = _upload(r, doc, step_bytes)
+    first, second, third = (_post_job(r, doc, blob, name=f"{n}.step") for n in "abc")
+    _wait(r, doc, [first["id"]], ("running",))
+    status, out = _call(r, "POST", f"/documents/{doc}/import-jobs/{third['id']}/cancel", {})
+    assert status == 200 and out["state"] == "cancelled" and out["ended"], out        # queued
+    status, out = _call(r, "POST", f"/documents/{doc}/import-jobs/{first['id']}/cancel", {})
+    assert status == 200 and out["state"] == "cancelled", out                          # running
+    jobs, _ = _wait(r, doc, [second["id"]], ("running", "done"))                       # the queue moved on
+    _wait(r, doc, [second["id"]], ("done",))
+    assert jobs[first["id"]]["state"] == "cancelled" == _jobs(r, doc)[third["id"]]["state"]
+    assert r.server._jobs.result(first["id"]) is None
+    status, out = _call(r, "POST", f"/documents/{doc}/import-jobs/{second['id']}/cancel", {})
+    assert status == 200 and out["state"] == "done"                                    # an ended job is left as it is
+    assert _call(r, "POST", f"/documents/{doc}/import-jobs/{'0' * 16}/cancel", {})[0] == 404
+
+
+def test_a_cancelled_job_is_retried_from_the_blob_it_kept_and_a_running_one_is_not(root, step_bytes):
+    r, doc, _ = _open(root)
+    blob = _upload(r, doc, step_bytes)
+    job = _post_job(r, doc, blob)
+    _wait(r, doc, [job["id"]], ("running",))
+    assert _call(r, "POST", f"/documents/{doc}/import-jobs/{job['id']}/retry", {})[0] == 409
+    _call(r, "POST", f"/documents/{doc}/import-jobs/{job['id']}/cancel", {})
+    _wait(r, doc, [job["id"]], ("cancelled",))
+    status, out = _call(r, "POST", f"/documents/{doc}/import-jobs/{job['id']}/retry", {})
+    assert status == 200 and out["state"] in ("queued", "running") and out["blob"] == blob and not out["ended"]
+    jobs, _ = _wait(r, doc, [job["id"]], ("done",))
+    assert jobs[job["id"]]["reason"] == ""
+
+
+def test_a_blob_the_document_does_not_hold_and_a_bad_body_are_refused(root):
+    r, doc, _ = _open(root)
+    assert _post_job(r, doc, "ab" * 32, expect=400)
+    assert _post_job(r, doc, "nothex", expect=400)
+    assert _call(r, "POST", f"/documents/{doc}/tabs/T1/import-jobs", {"blob": "ab" * 32})[0] == 400
+    assert _call(r, "POST", f"/documents/{doc}/tabs/NOPE/import-jobs", {"blob": "ab" * 32, "name": "a.step"})[0] == 404
+    assert _jobs(r, doc) == {}

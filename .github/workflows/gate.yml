@@ -54,6 +54,11 @@ env:
   # (AMD EPYC, or Xeons with AVX-512) are not the dev box (AVX2, Haswell kernels). An ill-conditioned
   # sketch solve then differs in the 7th decimal and misses its golden (abs_tol 1e-7). Pinning the
   # kernel type makes the arithmetic the same as where the goldens were recorded.
+  # Haswell is only the fallback: each run step below takes SkylakeX on a runner with AVX-512 (every EPYC and
+  # Xeon runner seen). Forced Haswell kernels segfault a least-squares solve of about 500 x 250 and up on AMD
+  # Zen 4/5 (numpy's scipy-openblas 0.3.34; EPYC 9V45/9V74 runners and the Ryzen 7900X dev box, 2027-01-01),
+  # which upstream 3.4's sketch solver reaches (test_qa_sketch_solver_fuzz). The sketch goldens pass with
+  # SkylakeX kernels on both OCP versions.
   OPENBLAS_CORETYPE: Haswell
 
 jobs:
@@ -175,6 +180,7 @@ jobs:
           CMD: ${{ fromJSON(needs.prepare.outputs.commands)[matrix.step] }}
         run: |
           lscpu | grep 'Model name'
+          if grep -q avx512f /proc/cpuinfo; then export OPENBLAS_CORETYPE=SkylakeX; fi; echo "OPENBLAS_CORETYPE=$OPENBLAS_CORETYPE"
           docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e OPENBLAS_CORETYPE \
             -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e "GIT_CONFIG_VALUE_0=*" \
             -v "$PWD:$PWD" -v "$PWD/.git:$PWD/.git:ro" -w "$PWD" \
@@ -237,6 +243,7 @@ jobs:
             exit "$rc"
         run: |
           lscpu | grep 'Model name'
+          if grep -q avx512f /proc/cpuinfo; then export OPENBLAS_CORETYPE=SkylakeX; fi; echo "OPENBLAS_CORETYPE=$OPENBLAS_CORETYPE"
           docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e OCP -e SHARD -e SHARDS \
             -e OPENBLAS_CORETYPE -e PYTHONFAULTHANDLER=1 \
             -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e "GIT_CONFIG_VALUE_0=*" \

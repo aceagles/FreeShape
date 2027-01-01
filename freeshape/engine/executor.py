@@ -2423,6 +2423,21 @@ class DrawingTab(_ConsumerTab):
     def _auto_layout(self, edit):
         self.doc.auto_layout()
 
+    # -- the restore edits a per-person undo applies (freeshape/hosted/drawing_inverse.py)
+    def _restore_edit(self, edit):
+        from ..hosted import drawing_inverse      # here: folder mode loads nothing of the hosted package
+        source = edit.get("key") == ["source"] and edit.get("item") is None
+        if source and links.is_cross_link(edit.get("value") or {}, self.engine.document_id):
+            raise EngineError("set_value: a drawing shows a part of this Document, not another Document's")
+        try:
+            drawing_inverse.apply(self.doc, edit)
+        except ValueError as ex:
+            raise EngineError(f"{edit['op']}: {ex}") from ex
+        if source:
+            self.sync(force=True)
+
+    _move_item = _set_value = _add_item = _remove_items = _restore_edit
+
     def export(self, fmt, parts, options):
         """The sheet as it is now as SVG, DXF or PDF bytes (I4.10, I4.11, freeshape/drawing_export.py)."""
         from .. import drawing_export

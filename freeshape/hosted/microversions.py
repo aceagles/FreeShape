@@ -5,9 +5,8 @@ uses), stages it on the store and commits one Microversion: `ops` the edit dicts
 a short summary such as "set_param Extrude 1 depth", `inverse` the ops that undo it (I5.2, below) and the tab hash
 map of the whole Document (the store builds it from its base head plus the staged tabs). One edit, one transaction.
 
-`inverse` is inverse.inverse_ops of the edited Part Studio, Assembly or Variable Studio tab (INVERSE_KINDS, I5.2 and
-I5.3), its head data before the edit against its data after ([] when the edit left the tab's data as it was). It is
-None for a tab of another kind (a Drawing), and for a tab the head does not hold yet.
+`inverse` is inverse.inverse_ops of the edited Part Studio, Assembly, Variable Studio or Drawing tab (INVERSE_KINDS), its head data before the edit against its data after ([] when the edit left the tab's data as it was). It is
+None for a tab of another kind, and for a tab the head does not hold yet.
 
 An edit the engine refuses writes nothing. When a batch (`submit_edits`) fails part way, or the commit itself
 fails, the tabs the batch touched are reopened in the engine from the store's head data and nothing is staged, so
@@ -40,7 +39,7 @@ from ..session import DocumentSession, SessionError
 from .inverse import inverse_ops
 from .store_pg import content_hash
 
-INVERSE_KINDS = ("studio", "assembly", "variables")     # the tab kinds inverse_ops covers
+INVERSE_KINDS = ("studio", "assembly", "variables", "drawing")     # the tab kinds inverse_ops covers
 OP_FORMAT_VERSION = 1           # microversion.op_format: the shape of the edit dicts in `ops`
 KEEPS_VALUES = ("set_param", "rename_feature", "set_suppressed")     # ops that leave a feature's other values alone
 

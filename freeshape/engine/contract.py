@@ -223,6 +223,15 @@ DRAWING_OPS = {
                "source is neither an Assembly nor all the parts of a Part Studio) and one that has the table already",
     "auto_layout": "",
     "refresh": "",
+    "move_item": "item (a view or annotation id), delta (paper mm, 2 numbers), expect (optional: its position now, "
+                 "relative to the view that carries it). What a view carries comes along; one undo step",
+    # restore edits (freeshape/hosted/drawing_inverse.py): they change the data as given; each one undo step
+    "set_value": "item (a view or annotation id; None: the sheet, title or source), key ([name] of an item, "
+                 "[sheet, name], [title, name] or [source]), value (or remove: drop the key), expect (optional; or "
+                 "expect_missing)",
+    "add_item": "list (views | annots), item (a whole item dict; its id must be free), index (optional), anchor_o "
+                "(optional: where its view was; it is placed against where the view is now)",
+    "remove_items": "list, ids (nothing else may sit on them), expect_hashes (optional, drawing_inverse.fingerprint)",
     "undo": "", "redo": "",
     "save": "path (optional)",
 }

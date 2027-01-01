@@ -3,7 +3,8 @@
 Each case opens the hinge Document (Part Studio T1, Assembly T2) or a Variable Studio in an InProcessEngine, runs the
 case's setup edits, applies one edit, takes `inverse_ops` of the tab data before and after, applies the inverse
 (through JSON, as stored) and expects the tab data from before. Every op of ASSEMBLY_OPS and VARIABLES_OPS has a case.
-The rule table names the inverse of every op of STUDIO_OPS, ASSEMBLY_OPS and VARIABLES_OPS."""
+The rule table names the inverse of every op of STUDIO_OPS, ASSEMBLY_OPS, DRAWING_OPS and
+VARIABLES_OPS (the Drawing's cases are in test_hosted_drawing_undo.py)."""
 import base64
 import copy
 import json
@@ -15,7 +16,7 @@ import pytest
 
 from freeshape import kernel as K
 from freeshape.engine import EngineError, InProcessEngine
-from freeshape.engine.contract import ASSEMBLY_OPS, STUDIO_OPS, VARIABLES_OPS
+from freeshape.engine.contract import ASSEMBLY_OPS, DRAWING_OPS, STUDIO_OPS, VARIABLES_OPS
 from freeshape.hosted import inverse as INV
 from freeshape.hosted.inverse import RULES, inverse_ops, item_hash, missing_rules
 
@@ -448,21 +449,22 @@ def test_a_variable_row_inverse_is_refused_when_the_row_changed_since(tmp_path):
 
 def test_every_contract_op_has_an_inverse_rule():
     assert missing_rules() == []
-    for kind, ops in (("studio", STUDIO_OPS), ("assembly", ASSEMBLY_OPS), ("variables", VARIABLES_OPS)):
+    for kind, ops in (("studio", STUDIO_OPS), ("assembly", ASSEMBLY_OPS), ("variables", VARIABLES_OPS),
+                      ("drawing", DRAWING_OPS)):
         assert set(ops) <= set(RULES[kind]), kind
         assert all(isinstance(RULES[kind][op], str) and RULES[kind][op] for op in ops)
 
 
-@pytest.mark.parametrize("kind", ["studio", "assembly", "variables"])
+@pytest.mark.parametrize("kind", ["studio", "assembly", "variables", "drawing"])
 def test_a_new_contract_op_without_a_rule_fails_the_check(kind):
     contract = {k: dict(v) for k, v in INV.CONTRACT.items()}
     contract[kind]["frobnicate"] = "a fake op"
     assert missing_rules(contract) == [(kind, "frobnicate")]
 
 
-def test_a_drawing_has_no_inverse_yet():
+def test_an_unknown_tab_kind_has_no_inverse():
     with pytest.raises(ValueError):
-        inverse_ops({}, {}, "drawing")
+        inverse_ops({}, {}, "spreadsheet")
 
 
 # =========================================================================== a hosted session stores the inverse

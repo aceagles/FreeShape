@@ -2,7 +2,7 @@
 
 `inverse_ops(before, after, kind)` reads two snapshots of one tab (its parsed tab data, or for a Part Studio
 `history.snapshot`) and returns the ops, in order, that undo what changed between them. `kind` is the tab kind:
-"studio" (the default), "assembly" or "variables". `RULES` names the inverse rule of every op of the engine
+"studio" (the default), "assembly", "variables" or "drawing" (drawing_inverse.py). `RULES` names the inverse rule of every op of the engine
 contract (`engine/contract.py`), per tab kind; `missing_rules()` lists the contract ops that have none.
 
 Part Studio ("studio"), from the features list:
@@ -54,8 +54,9 @@ import copy
 import hashlib
 import json
 
-from ..engine.contract import ASSEMBLY_OPS, STUDIO_OPS, VARIABLES_OPS
+from ..engine.contract import ASSEMBLY_OPS, DRAWING_OPS, STUDIO_OPS, VARIABLES_OPS
 from ..history import _lcs_ids, changed_keys
+from . import drawing_inverse
 
 _OWN_OPS = ("name", "suppressed", "params")      # the feature keys an op other than replace_feature changes
 
@@ -68,7 +69,9 @@ def feature_hash(feature) -> str:
 
 def inverse_ops(before, after, kind="studio") -> list:
     """The ops that take snapshot `after` of a tab of kind `kind` back to `before` (see the module docstring); []
-    when nothing an inverse covers changed. Raises ValueError for a kind with no inverses (a Drawing: PRD 2 I3.5)."""
+    when nothing an inverse covers changed. Raises ValueError for a kind with no inverses."""
+    if kind == "drawing":
+        return drawing_inverse.inverse_ops(before, after)
     if kind == "assembly":
         return _assembly_inverse(before, after)
     if kind == "variables":
@@ -142,6 +145,7 @@ def _at(node, path):
 _NO_CHANGE = "none: changes no model data, so it needs no inverse"
 _VIEW = "none: a Per-person view setting (I5.5), not model data"
 _DIFF = "the diff of the tab's data before and after (as the edit it undoes, any edit's)"
+_ADDED = "remove_items of what it added, expect_hashes of each (positions relative to the view carrying it)"
 _NOT_YET = "none yet: a Part Studio inverse reads the features list only; an undo of this edit changes nothing"
 
 RULES = {
@@ -218,9 +222,35 @@ RULES = {
         "remove_row": "add_row with the old name and expression at the old index",
         "save": _NO_CHANGE,
     },
+    "drawing": {
+        "set_source": "set_value [source] with the old source, and of each dimension end that followed the new model",
+        "set_sheet": "set_value [sheet, name] of each changed setting, value <old>, expect <new>",
+        "add_base_view": _ADDED,
+        "add_projected_view": _ADDED,
+        "add_section_view": _ADDED,
+        "add_detail_view": _ADDED,
+        "move_view": "move_item of the moved view back, expect where it is now; what it carries comes with it",
+        "delete_items": "add_item of each whole old view and annotation at its old index",
+        "set_title": "set_value [title, cell] of each changed cell with the old text",
+        "set_view": "set_value of each changed key of the view and of its projected views, and move_item back",
+        "add_dimension": _ADDED,
+        "set_dimension": "move_item of its text back; set_value of dp and text with the old values",
+        "add_note": _ADDED,
+        "add_balloon": _ADDED,
+        "auto_balloons": _ADDED,
+        "add_bom": _ADDED,
+        "auto_layout": "remove_items of the views and annotations it laid out, then add_item of the old ones",
+        "refresh": "set_value of each changed key of an annotation",
+        "move_item": "move_item back, expect where it is now",
+        "set_value": "set_value of the same key with the old value, expect <new>",
+        "add_item": "remove_items of the added item",
+        "remove_items": "add_item of each whole old item at its old index",
+        "undo": _DIFF, "redo": _DIFF,
+        "save": _NO_CHANGE,
+    },
 }
 
-CONTRACT = {"studio": STUDIO_OPS, "assembly": ASSEMBLY_OPS, "variables": VARIABLES_OPS}
+CONTRACT = {"studio": STUDIO_OPS, "assembly": ASSEMBLY_OPS, "drawing": DRAWING_OPS, "variables": VARIABLES_OPS}
 
 
 def missing_rules(contract=None, rules=None) -> list:

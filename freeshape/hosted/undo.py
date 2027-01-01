@@ -26,7 +26,9 @@ The other ops are applied, in order, as one batch. Undoing a change others built
 show the error. Each skipped entry is {tab, feature, key, reason, by}: `by` is the name of the last person whose
 Microversion changed that value (or feature) after the undone one, None when nobody did.
 
-An edit whose Microversion has no inverse (None: a Drawing edit, a tab added, renamed or deleted) cannot be put
+A Drawing's ops are checked by drawing_inverse.check, per drawing item id.
+
+An edit whose Microversion has no inverse (None: a tab added, renamed or deleted) cannot be put
 back. Its undo is still recorded, as a Microversion with only the undo op, so the person's next undo reaches the
 edit before it; the reply skips it with reason "no_inverse". An inverse of [] (the edit changed no data) applies
 nothing and is recorded the same way.
@@ -40,6 +42,7 @@ import copy
 import json
 
 from ..session import SessionError
+from . import drawing_inverse
 from .inverse import feature_hash, inverse_ops, item_hash
 
 UNDO, REDO = "undo", "redo"
@@ -243,6 +246,8 @@ def _check(kind, ops, data):
         return _check_assembly(ops, data)
     if kind == "variables":
         return _check_variables(ops, data)
+    if kind == "drawing":
+        return drawing_inverse.check(ops, data)
     return ops, []
 
 

@@ -83,7 +83,7 @@ def create(connect, person, document, body):
     document = _key(document)
     version_id = uuid.uuid4()
     with connect() as conn:
-        row = conn.execute("SELECT id, head FROM workspace WHERE document = %s AND name = %s",
+        row = conn.execute("SELECT id, head FROM workspace WHERE document = %s AND name = %s AND deleted IS NULL",
                            (document, workspace)).fetchone()
         if row is None:
             raise NotFound()

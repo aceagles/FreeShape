@@ -25,11 +25,11 @@ from datetime import timezone
 INTERVAL = 5.0          # seconds: a sketch that keeps changing is written at least this often
 BURST = 1.0             # seconds after the last change of a burst
 
-_WS = "(SELECT id FROM workspace WHERE document = %(document)s AND name = %(workspace)s)"
+_WS = "(SELECT id FROM workspace WHERE document = %(document)s AND name = %(workspace)s AND deleted IS NULL)"
 _WRITE = f"""
 INSERT INTO sketch_draft (document, workspace, tab, feature, person, data, updated)
 SELECT %(document)s, w.id, %(tab)s, %(feature)s, %(person)s, %(data)s, now()
-  FROM workspace w WHERE w.document = %(document)s AND w.name = %(workspace)s
+  FROM workspace w WHERE w.document = %(document)s AND w.name = %(workspace)s AND w.deleted IS NULL
 ON CONFLICT (document, workspace, tab, feature) DO UPDATE
    SET person = EXCLUDED.person, data = EXCLUDED.data, updated = EXCLUDED.updated
 """

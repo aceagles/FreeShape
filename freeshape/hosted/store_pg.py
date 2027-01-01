@@ -102,7 +102,7 @@ class PostgresStore(DocumentStore):
 
     def refresh(self):
         """Reload the base from the Workspace's current head. Staged writes are kept, on top of the new base."""
-        row = self.conn.execute("SELECT id, head FROM workspace WHERE document = %s AND name = %s",
+        row = self.conn.execute("SELECT id, head FROM workspace WHERE document = %s AND name = %s AND deleted IS NULL",
                                 (self.document_id, self.workspace)).fetchone()
         if row is None:
             raise K.KernelError(f"{self.describe()}: no such Workspace")

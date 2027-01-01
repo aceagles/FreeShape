@@ -56,13 +56,13 @@ class HostedResolver(SourceResolver):
         key = self._need(doc_id)
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT v.note, EXTRACT(EPOCH FROM v.created), v.microversion, w.name, m.tabs, m.manifest_hash "
-                "FROM version v JOIN workspace w ON w.id = v.workspace JOIN microversion m ON m.id = v.microversion "
+                "SELECT v.note, EXTRACT(EPOCH FROM v.created), v.microversion, m.tabs, m.manifest_hash "
+                "FROM version v JOIN microversion m ON m.id = v.microversion "
                 "WHERE v.document = %s AND v.name = %s", (key, name)).fetchone()
         if row is None:
             raise K.KernelError(f"Document “{doc_id}” has no Version named {name!r}")
-        note, when, mv, workspace, tabs, manifest = row
-        base = PostgresStore(self._connect, self._blobs, key, workspace)
+        note, when, mv, tabs, manifest = row
+        base = PostgresStore(self._connect, self._blobs, key)    # main: the Version's own Workspace may be deleted
         try:
             store = base.at_tabs(dict(tabs), manifest)
             try:

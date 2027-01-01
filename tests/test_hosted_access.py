@@ -24,6 +24,7 @@ AS_BOB = {"X-Dev-Person": BOB}
 DIALOG = "0123456789abcdef"
 IMAGE = "ab" * 32
 UPLOAD = "cd" * 16
+WORKSPACE = "00000000-0000-0000-0000-000000000000"
 
 
 def _open(h):
@@ -213,11 +214,14 @@ _DOC_PATTERN_PATHS = {
     "_IMPORT_JOB_PATH": lambda d, t: [f"{t}/import-jobs", f"{d}/import-jobs"]
     + [f"{d}/import-jobs/{UPLOAD}/{v}" for v in _verbs(SV._IMPORT_JOB_PATH)],
     "_MESH_PATH": lambda d, t: [f"{d}/meshes/{'a' * 64}"],
+    "_WORKSPACES_PATH": lambda d, t: [f"{d}/workspaces", f"{d}/workspaces/{WORKSPACE}"],
 }
 # `_respond` turns another method on these routes into a route of its own: route -> (that route, its method).
 _METHOD_ROUTES = {"tabs": ("tabs.add", "POST"), "export": ("export.save", "POST"), "shares": ("shares.put", "PUT"),
                   "versions": ("versions.add", "POST"),
-                  "thumbnail": ("thumbnail.put", "POST"), "uploads.status": ("uploads.drop", "DELETE")}
+                  "thumbnail": ("thumbnail.put", "POST"), "uploads.status": ("uploads.drop", "DELETE"),
+                  "workspaces.list": ("workspaces.create", "POST"),
+                  "workspaces.rename": ("workspaces.delete", "DELETE")}
 
 
 def _document_routes(doc="d0c"):

@@ -159,8 +159,19 @@ Routes (an exact table; no part of a request is ever joined to a file path):
   An edit or save on a Document this server does not hold the lock of answers 423 {"error", "document", "holder"}.
   Under --hosted (I1.10) every Document-scoped route takes ?workspace=<name> (default main), and /ws takes
   &workspace=<name> beside &document=<id>; an open session is one (Document, Workspace). Workspaces of one Document
-  open as separate sessions and count as one open Document. No route makes a Workspace yet. In folder mode the
-  Workspace is always main and any other name is a 404.
+  open as separate sessions and count as one open Document. In folder mode the Workspace is always main and any other
+  name is a 404.
+  Workspaces (hosted-versions I2.1, hosted only, freeshape/hosted/workspaces.py):
+    GET    /documents/<id>/workspaces      view: {"workspaces": [{id, name, head, created, person, from}]}, oldest
+                                first; `person` made it and `from` is the Microversion it was branched from (both null
+                                for main and imported ones)
+    POST   /documents/<id>/workspaces      edit: {"name", "from": {"version": id} | {"microversion": id}} (`from`
+                                absent: main's head); 201 the Workspace, its head that Microversion, none written; 400
+                                bad name or `from`, 404 unknown Version or Microversion, 409 name in use
+    PATCH  /documents/<id>/workspaces/<w>  edit: {"name"}; 200 the Workspace (`w` is its id)
+    DELETE /documents/<id>/workspaces/<w>  edit: 200 {"deleted": w}; its Versions and Microversions stay, and the
+                                name can be used again
+  PATCH and DELETE answer 400 for main, 404 for an unknown Workspace and 409 while any host has a session open on it.
   Under --hosted (I7.1, freeshape/hosted/lease.py) opening a (Document, Workspace) takes its placement lease in the
   database; another host holding it answers the open 409 {"error", "holder": <that host's --host-id>}. The host renews
   the lease every 10 s (it lasts 30 s) and deletes it on close; a renewal that finds it gone closes the session and
@@ -970,6 +981,7 @@ _DOC_VERBS = {"open": "POST", "close": "POST", "take-over": "POST", "save": "POS
               "discard-autosave": "POST", "archive": "GET", "rename": "POST", "shares": "GET",
               "versions": "GET", "history": "GET", "restore": "POST"}
 _HOSTED_DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})$")       # DELETE, hosted mode only (I1.9)
+_WORKSPACES_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/workspaces(?:/([A-Za-z0-9_-]{1,64}))?$")  # hosted
 _TEAM_PATH = re.compile(r"^/teams(?:/([A-Za-z0-9_-]{1,64})(/members)?)?$")  # I2.4, hosted mode only
 _DIALOG_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/tabs/([A-Za-z0-9_-]{1,64})"
                           r"(?:/features/(?:([A-Za-z0-9_.-]{1,64})/(dialog)|(dialog|types))"
@@ -1013,6 +1025,8 @@ _DOC_ACTIONS = {
     "relations.open": "edit", "relations.update": "edit", "relations.accept": "edit",     # Parity I2.4: as mates.*
     "relations.cancel": "edit",
     "document.delete": "delete",
+    "workspaces.list": "view", "workspaces.create": "edit",      # hosted-versions I2.1
+    "workspaces.rename": "edit", "workspaces.delete": "edit",
     "shares": "view", "shares.put": "share",                 # I2.4: GET and PUT /documents/<id>/shares
     "versions": "view", "versions.add": "edit", "version": "view",     # GET and POST versions, GET one
     "history": "view", "restore": "edit",                    # hosted only: a Workspace's history and restore
@@ -1575,7 +1589,7 @@ class _HostedBackend:
         from .hosted.store_pg import PostgresStore
         with self._connect() as conn:
             row = conn.execute("SELECT d.name FROM document d JOIN workspace w ON w.document = d.id "
-                               "WHERE d.id = %s AND w.name = %s AND d.deleted IS NULL",
+                               "WHERE d.id = %s AND w.name = %s AND w.deleted IS NULL AND d.deleted IS NULL",
                                (doc_id, workspace)).fetchone()
         if row is None:
             return None
@@ -1602,7 +1616,7 @@ class _HostedBackend:
     def workspace_exists(self, doc_id, workspace):
         """True when the Document has a Workspace called `workspace` (I1.10)."""
         with self._connect() as conn:
-            return conn.execute("SELECT 1 FROM workspace WHERE document = %s AND name = %s",
+            return conn.execute("SELECT 1 FROM workspace WHERE document = %s AND name = %s AND deleted IS NULL",
                                 (doc_id, workspace)).fetchone() is not None
 
     def session(self, doc_id, folder=None, workspace="main", **extra):
@@ -2655,6 +2669,11 @@ class _Server:
                     return "teams", None, None, None         # GET lists, POST makes one
                 return ("teams.members", None, m.group(1), "PUT") if m.group(2) else \
                     ("teams.delete", None, m.group(1), "DELETE")
+            m = _WORKSPACES_PATH.match(path)
+            if m is not None:                                # POST and DELETE: see `_respond`
+                if m.group(2) is None:
+                    return "workspaces.list", m.group(1), None, "GET"
+                return "workspaces.rename", m.group(1), m.group(2), "PATCH"
             m = _HOSTED_DOC_PATH.match(path)
             if m is not None and m.group(1) != "archive":
                 return "document.delete", m.group(1), None, "DELETE"
@@ -2698,7 +2717,8 @@ class _Server:
             if self.hosted is not None and person is not None:   # I2.2: the person row, on the request and its socket
                 _PERSON.set(await self._off_loop(self.hosted.person, person))
         if method not in ("GET", "POST", "DELETE") and not (method == "PUT" and (
-                self.hosted is not None or _UPLOAD_PATH.match(raw_path) is not None)):
+                self.hosted is not None or _UPLOAD_PATH.match(raw_path) is not None)) and not (
+                method == "PATCH" and self.hosted is not None and _WORKSPACES_PATH.match(raw_path) is not None):
             return self._fail(405, "method not allowed", [("Allow", "GET, POST")])      # PUT only under --hosted (I2.4)
         # the route comes from the raw request target, never from a decoded or normalised path
         path = request.raw_path.split("?", 1)[0]
@@ -2738,6 +2758,10 @@ class _Server:
                 route, want = "tabs.add", "POST"
             if route == "export" and method == "POST":             # I11.13: POST saves it into an export root
                 route, want = "export.save", "POST"
+            if route == "workspaces.list" and method == "POST":
+                route, want = "workspaces.create", "POST"
+            if route == "workspaces.rename" and method == "DELETE":
+                route, want = "workspaces.delete", "DELETE"
             if tab is not None and doc_id is None and not route.startswith("teams."):   # old route: the tab must exist, as it always did
                 one = self._single
                 if tab not in one.tab_ids:
@@ -2771,7 +2795,7 @@ class _Server:
                                               and _PERSON.get().email.strip().lower() in self.hosted.admins):
             return self._fail(403, "only an admin may do that")  # I2.4: the team routes are admin only
         body = None
-        if method in ("POST", "PUT") and route not in ("import", "archive.upload", "images.upload", "sketch/import",
+        if method in ("POST", "PUT", "PATCH") and route not in ("import", "archive.upload", "images.upload", "sketch/import",
                                                        "thumbnail.put", "uploads.chunk"):
             body = await self._body(request, DRAG_BODY if route == "diagnostics.drag" else MAX_BODY)
             if not isinstance(body, dict):
@@ -2992,6 +3016,8 @@ class _Server:
             return await self._archive(doc_id, request)
         if route.startswith("teams."):
             return await self._teams(route[6:], tab, body)
+        if route.startswith("workspaces."):                      # `tab` is the Workspace id here
+            return await self._workspaces(route[11:], split_key(doc_id)[0], tab, body)
         if route in ("shares", "shares.put"):
             return await self._shares(doc_id, body if route == "shares.put" else None)
         if route in ("versions", "versions.add", "version"):
@@ -3568,6 +3594,30 @@ class _Server:
             return self._json(200, {"versions": await self._off_loop(self.hosted.versions, document)})
         except Denied as e:
             return self._fail(e.status, str(e))
+
+    async def _workspaces(self, verb, document, workspace_id, body):
+        """The Workspace routes (freeshape/hosted/workspaces.py). A rename or delete holds `_open_lock` and is refused
+        while this host has a session on the Workspace: the session's key holds its name."""
+        from .hosted import workspaces
+        from .hosted.access import Denied
+        connect = self.hosted._connect
+        try:
+            if verb == "list":
+                return self._json(200, {"workspaces": await self._off_loop(workspaces.listed, connect, document)})
+            if verb == "create":
+                return self._json(201, await self._off_loop(workspaces.create, connect, _PERSON.get(), document, body))
+            async with self._open_lock:
+                name = await self._off_loop(workspaces.changeable, connect, document, workspace_id)
+                key = session_key(document, name)
+                if key in self.docs or key in self._closing:
+                    return self._fail(409, "the Workspace is open; close it first")
+                if verb == "rename":
+                    return self._json(200, await self._off_loop(
+                        workspaces.rename, connect, self.hosted.lease, document, workspace_id, body))
+                await self._off_loop(workspaces.delete, connect, self.hosted.lease, document, workspace_id)
+        except Denied as e:
+            return self._fail(e.status, str(e))
+        return self._json(200, {"deleted": workspace_id})
 
     async def _teams(self, verb, team, body):
         """The admin team routes (I2.4; the caller is checked in `_respond`): list, create, members, delete."""

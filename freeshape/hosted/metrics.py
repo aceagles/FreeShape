@@ -6,7 +6,8 @@ variable the config names in `metrics_token_env` (default FS_METRICS_TOKEN), nev
 
     freeshape_open_documents            gauge      Documents open in this server
     freeshape_workers                   gauge      engine worker processes of the open Documents (one per tab)
-    freeshape_worker_rss_bytes{document,tab}  gauge   resident memory of each tab's worker (VmRSS; Linux)
+    freeshape_worker_rss_bytes{document,tab}  gauge   resident memory of each tab's worker (VmRSS; Linux); a worker of
+                                                      a Workspace other than main also has workspace=<name>
     freeshape_edit_seconds              histogram  time to apply and commit one edit
     freeshape_clients                   gauge      clients the live channel knows (connected or inside their expiry)
     freeshape_drag_rtt_seconds          histogram  round trip of each sketch drag move, from POST /diagnostics/drag (I7.4)
@@ -66,7 +67,8 @@ def _label(value):
 
 
 def render(histogram, open_documents, workers, clients, drag_rtt=None, drag_solve=None):
-    """The exposition text. `workers` is [(document id, tab id, rss bytes or None)], one per worker process."""
+    """The exposition text. `workers` is [(document id, Workspace name, tab id, rss bytes or None)], one per worker
+    process. A series names its Workspace only when it is not main, so main's keep their labels."""
     out = ["# HELP freeshape_open_documents Documents open in this server.",
            "# TYPE freeshape_open_documents gauge",
            f"freeshape_open_documents {open_documents}",
@@ -75,9 +77,10 @@ def render(histogram, open_documents, workers, clients, drag_rtt=None, drag_solv
            f"freeshape_workers {len(workers)}",
            "# HELP freeshape_worker_rss_bytes Resident memory of a tab's engine worker.",
            "# TYPE freeshape_worker_rss_bytes gauge"]
-    for document, tab, rss in workers:
+    for document, workspace, tab, rss in workers:
         if rss is not None:
-            out.append(f'freeshape_worker_rss_bytes{{document="{_label(document)}",tab="{_label(tab)}"}} {rss}')
+            where = "" if workspace == "main" else f',workspace="{_label(workspace)}"'
+            out.append(f'freeshape_worker_rss_bytes{{document="{_label(document)}"{where},tab="{_label(tab)}"}} {rss}')
     out += ["# HELP freeshape_edit_seconds Time to apply and commit one edit.",
             "# TYPE freeshape_edit_seconds histogram", *histogram.lines("freeshape_edit_seconds"),
             "# HELP freeshape_clients Clients known to the live channel.",

@@ -157,6 +157,10 @@ class HostedSession(DocumentSession):
         self._need_alive()
         return self.store.commit(list(ops), person, summary, OP_FORMAT_VERSION, [])
 
+    def set_document_name(self, name):
+        """The Document was renamed (I2.2): show `name`, and write it with the next manifest."""
+        self.name = self._fd.name = name
+
     def tab_kind(self, tab):
         """The kind of tab `tab` ("studio", "assembly", ...), or None for a tab the session does not have."""
         return next((e["kind"] for e in self._entries if e["id"] == tab), None)

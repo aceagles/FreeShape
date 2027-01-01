@@ -575,7 +575,8 @@ that open Document (a single-Document server subscribes to its one Document when
 send {"type": "subscribe", "document": id} and {"type": "unsubscribe", "document": id}. A message that acts on a
 Document names it in "document" (an edit; the single-Document server defaults it). The server sends
     {"type": "hello", "client", "document": {"id", "name"}, "tabs": [tab entries + "revision"], "read_only", "holder"}
-A subscribe, unsubscribe or edit message may carry "workspace": <name> (default main). Under --hosted the hello, the
+A subscribe, unsubscribe, edit or sketch.* message may carry "workspace": <name> (default main); a sketch.* message
+for a sketch in another Workspace must. Under --hosted the hello, the
 open reply and every push carry "workspace" beside "document"; a socket gets only the pushes of the (Document,
 Workspace) it subscribed to.
 and then pushes, to every socket subscribed to that Document, each message carrying "document": <id>,
@@ -884,6 +885,7 @@ import contextvars
 import errno
 import functools
 import gzip
+import functools
 import json
 import math
 import os
@@ -1662,7 +1664,10 @@ class _HostedBackend:
         else:
             store = PostgresStore(self._connect, self._blobs, doc_id, workspace)
         try:
-            return HostedSession(store, sources=self.resolver, **extra)
+            session = HostedSession(store, sources=self.resolver, **extra)
+            if workspace != MAIN and at_of(workspace) is None:   # I2.2: a rename since the branch is not in its manifest
+                session.set_document_name(self.resolver.document(doc_id))
+            return session
         except BaseException:
             store.close()
             raise
@@ -2835,6 +2840,8 @@ class _Server:
             at = next(filter(None, map(at_of, request.query.getall("workspace", []))), None)
             if at is not None and action in _CHANGES:
                 return self._fail(409, "read_only", at=at)
+            if doc_id != document and doc_id not in self.docs and not await self._off_loop(self._known, doc_id):
+                return self._fail(404, "not found")              # I2.2: an unknown Workspace, whatever the route
         if route == "open" and "at" in request.query:
             doc_id = await self._at_key(document, request)
             if not isinstance(doc_id, str):
@@ -2857,7 +2864,7 @@ class _Server:
         """Test hook (I3.7, FREESHAPE_TEST=1 only): per open Document, the mesh blocks the worker made for display
         (`display_built`), the tessellations its tabs' workers have run (`meshes_built`, summed over the tabs) and the
         STEP files they have read (`step_reads`, I4.4; a tab's worker is its own process)."""
-        return {"documents": {str(d.id): {"display_built": d.display_built,
+        return {"documents": {str(d.key): {"display_built": d.display_built,
                                           "meshes_built": sum(d.session._eng.meshes_built(t) for t in sorted(d.tab_ids)),
                                           "step_reads": sum(d.session._eng.step_reads(t) for t in sorted(d.tab_ids))}
                               for d in list(self.docs.values())}}
@@ -2967,8 +2974,8 @@ class _Server:
                 pids = await self._in_session(d, d.session.pids)
             except Exception:                                    # noqa: BLE001  (a session that is closing)
                 continue
-            workers += [(d.id, tab, M.rss_bytes(pid)) for tab, pid in sorted(pids.items())]
-        text = M.render(self.edit_seconds, len(self.docs), workers, len(self.clients.ids()),
+            workers += [(d.id, d.workspace, tab, M.rss_bytes(pid)) for tab, pid in sorted(pids.items())]
+        text = M.render(self.edit_seconds, len({d.id for d in self.docs.values()}), workers, len(self.clients.ids()),
                         self.drag_rtt, self.drag_solve)
         return self._send(200, text.encode("utf-8"), "text/plain; version=0.0.4; charset=utf-8")
 
@@ -3506,14 +3513,15 @@ class _Server:
                 else:                                            # through the open session's store, then its name
                     def renamed():
                         name = self.hosted.rename(doc_id, body.get("name"), me, d.session.store)
-                        d.session.name = name
-                        d.session._fd.name = name
+                        d.session.set_document_name(name)
                         return name
                     name = await self._in_session(d, renamed)
             except SessionError as e:
                 return self._fail(400, str(e))
             except HeadMoved:
                 return self._fail(409, "the Document changed while it was renamed; try again")
+            for other in [o for o in self.docs.values() if o.id == doc_id and o is not d and at_of(o.workspace) is None]:
+                await self._in_session(other, lambda s=other.session: s.set_document_name(name))
         return self._json(200, {"id": doc_id, "name": name})
 
     async def _history(self, doc_id, request):
@@ -4482,7 +4490,7 @@ class _Server:
             client = self._dialog_client(request)
             table = self._client_dialogs(client)
             hit = None if table is None else table.get(did)
-            if hit is None or hit[0] != d.id or hit[1].tab != tab:
+            if hit is None or hit[0] != d.key or hit[1].tab != tab:
                 return self._fail(404, "not found")                  # another client's dialog is not found either
             dialog = hit[1]
         items, revision = await self._in_session(d, lambda: (d.session.refs(tab, picks, dialog),
@@ -4673,7 +4681,7 @@ class _Server:
             del data
         self._watch_sketch(sk, "sketch.changed", out)
         for ws, owner in list(self._sockets.items()):
-            if owner == client and d.id in self._subs.get(ws, ()):
+            if owner == client and d.key in self._subs.get(ws, ()):
                 await self._push(ws, out)
         return self._json(200, out)
 
@@ -4745,7 +4753,12 @@ class _Server:
         """Land `job` (see `_land_into`). A Document the landing had to open is closed again when it is done, so a
         background job never leaves one open on the server; one that was open, or that someone opened meanwhile (a
         socket, a dialog, an explicit open), stays open."""
-        key = session_key(job["document"], MAIN)
+        workspace = MAIN
+        if self.hosted is not None:                              # I2.2: where the job was started, by its name now
+            workspace = await self._off_loop(self._jobs.workspace_of, job["id"])
+            if workspace is None:
+                return "the Workspace the import was started in was deleted, so nothing was added"
+        key = session_key(job["document"], workspace)
         try:
             return await self._land_into(job, result, key)
         finally:
@@ -4772,7 +4785,7 @@ class _Server:
         the job wrote, sent first so the feature builds from it and never reads the file. The entry goes in as a
         blob of the tab (`build_blob`), and the uploaded file and the entry's BREP blobs become blobs of the tab, so
         the edit stays small. Hosted, the two are one batch: one Microversion. Folder mode sends them one after the
-        other (set_stored_build is no undo step). The Document's main Workspace is opened when it is not open. Returns
+        other (set_stored_build is no undo step). The job's Workspace (session `key`) is opened when it is not open. Returns
         None, or the reason nothing was added: the tab was deleted, is not a Part Studio, or the starter may no
         longer edit the Document. The tab is not locked while the job runs: other edits go on meanwhile. The edit
         publishes no outputs (`_edit(publish=False)`), and the job's mesh keys are told to the worker as known when the
@@ -4857,7 +4870,9 @@ class _Server:
                 return None, self._fail(409, "this Document has no folder to import into")
             stores = importjob.ImportStore(d.session.store.blobs(None), blobstore.BlobStore(
                 os.path.join(d.folder, "display-cache")))
-        job = await self._off_loop(self._jobs.add, str(d.id), tab, self._upload_person(request), name, blob)
+        where = {} if self.hosted is None else {"workspace": await self._in_session(d, d.session.store._workspace)}
+        job = await self._off_loop(functools.partial(
+            self._jobs.add, str(d.id), tab, self._upload_person(request), name, blob, **where))
         if stores is not None:
             self._job_stores[job["id"]] = stores
         self._job_changed(job)
@@ -5056,7 +5071,7 @@ class _Server:
         made = {"filename": filename, "format": info.format, "pixels": list(info.shown_pixels()),
                 "width": width, "height": height}
         table = self._client_images(client, make=True)
-        mine = table.setdefault((d.id, tab), {})
+        mine = table.setdefault((d.key, tab), {})
         mine.pop(key, None)
         mine[key] = made
         while sum(len(v) for v in table.values()) > MAX_IMAGES:  # the oldest record of this client goes
@@ -5073,7 +5088,7 @@ class _Server:
         client = request.headers.get("X-Client-Id")
         if client is not None:
             client = self._edit_meta(client, None)[0]
-        mine = {} if client is None else ((self._client_images(client) or {}).get((d.id, tab)) or {})
+        mine = {} if client is None else ((self._client_images(client) or {}).get((d.key, tab)) or {})
 
         def work():
             named = key in mine or any(c.blob == key for c in getattr(d.session.outputs(tab), "canvases", ()))
@@ -5529,11 +5544,11 @@ class _Server:
                 did, got = d.session.open_relation_dialog(tab, body.get("type"), body.get("relation"))
                 return did, got, d.revisions.get(tab)
             did, got, revision = await self._in_session(d, work)
-            table[did] = (d.id, tab)
+            table[did] = (d.key, tab)
             return self._json(201, {"dialog": did, "document": d.id, "tab": tab, "revision": revision, **got})
         did = _RELATION_PATH.match(request.raw_path.split("?", 1)[0]).group(3)
         table = self._client_relation_dialogs(client)
-        if table is None or table.get(did) != (d.id, tab):
+        if table is None or table.get(did) != (d.key, tab):
             return self._fail(404, "not found")                  # another client's dialog is not found either
         if verb == "update":
             got = await self._in_session(d, lambda: (d.session.update_relation_dialog(tab, did, body),
@@ -5541,12 +5556,12 @@ class _Server:
             return self._json(200, {"dialog": did, "document": d.id, "tab": tab, "revision": got[1], **got[0]})
         if verb == "cancel":
             table.pop(did, None)
-            await self._close_relations([(d.id, tab, did)])
+            await self._close_relations([(d.key, tab, did)])
             return self._json(200, {"cancelled": True})
         edit = await self._in_session(d, lambda: d.session.relation_dialog_edit(tab, did))       # accept
         rebuilt = await self._edit(d, tab, edit, client, None)
         table.pop(did, None)
-        await self._close_relations([(d.id, tab, did)])
+        await self._close_relations([(d.key, tab, did)])
         return self._json(200, {"rebuilt": rebuilt, "revision": d.revisions.get(tab),
                                 "relation": edit["relation"]["id"]})
 
@@ -5575,7 +5590,7 @@ class _Server:
             return self._json(201, {"dialog": did, "document": d.id, "tab": tab, "revision": revision, **got})
         did = _MATE_PATH.match(request.raw_path.split("?", 1)[0]).group(3)
         table = self._client_mate_dialogs(client)
-        if table is None or table.get(did) != (d.id, tab):
+        if table is None or table.get(did) != (d.key, tab):
             return self._fail(404, "not found")                  # another client's dialog is not found either
         if verb == "update":
             got = await self._in_session(d, lambda: (d.session.update_mate_dialog(tab, did, body),
@@ -5583,12 +5598,12 @@ class _Server:
             return self._json(200, {"dialog": did, "document": d.id, "tab": tab, "revision": got[1], **got[0]})
         if verb == "cancel":
             table.pop(did, None)
-            await self._close_mates([(d.id, tab, did)])
+            await self._close_mates([(d.key, tab, did)])
             return self._json(200, {"cancelled": True})
         edit = await self._in_session(d, lambda: d.session.mate_dialog_edit(tab, did))       # accept
         rebuilt = await self._edit(d, tab, edit, client, None)
         table.pop(did, None)
-        await self._close_mates([(d.id, tab, did)])
+        await self._close_mates([(d.key, tab, did)])
         return self._json(200, {"rebuilt": rebuilt, "revision": d.revisions.get(tab), "mate": edit["mate"]["id"]})
 
     async def _dialog(self, d, tab, verb, body, request):
@@ -5608,7 +5623,7 @@ class _Server:
             return await self._dialog_open(d, tab, None, client, body)
         table = self._client_dialogs(client)
         hit = None if table is None else table.get(match.group(6))
-        if hit is None or hit[0] != d.id or hit[1].tab != tab:
+        if hit is None or hit[0] != d.key or hit[1].tab != tab:
             return self._fail(404, "not found")                  # another client's dialog is not found either
         dialog, did = hit[1], match.group(6)
         if verb == "preview":
@@ -6655,7 +6670,7 @@ class _Server:
         fields = self._SKETCH_FIELDS.get(kind)
         if fields is None:
             raise SketchError(f"type: unknown sketch message (one of {', '.join(self._SKETCH_FIELDS)})")
-        extra = sorted(str(k) for k in msg if k not in fields | {"type", "id", "document"})
+        extra = sorted(str(k) for k in msg if k not in fields | {"type", "id", "document", "workspace"})
         if extra:
             raise SketchError(f"{extra[0][:40]}: unknown field")
         entry = self.clients.get(client)

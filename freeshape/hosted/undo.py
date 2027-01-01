@@ -90,7 +90,9 @@ class _History:
         chain.reverse()
         self.chain = [r[0] for r in chain]
         self.index = {mv: i for i, mv in enumerate(self.chain)}
-        self.rows = {r[0]: {"person": r[2], "op": r[3], "of": r[4], "summary": r[5]} for r in chain}
+        # the parent of the Workspace's first Microversion is the branch point, which another Workspace made
+        self.rows = {r[0]: {"parent": r[1][0] if r[1] else None, "person": r[2], "op": r[3], "of": r[4],
+                            "summary": r[5]} for r in chain}
         self._names = {}
         self._tabs = {}
 
@@ -134,8 +136,7 @@ class _History:
         return self._tabs[mv]
 
     def parent(self, mv):
-        i = self.index.get(mv)
-        return self.chain[i - 1] if i else None
+        return self.rows[mv]["parent"]
 
     def data(self, h, tab):
         return json.loads(self.store._read_content(h, f"tab {tab!r}").decode("utf-8"))

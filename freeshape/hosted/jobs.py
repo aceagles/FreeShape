@@ -37,13 +37,25 @@ class PgJobStore:
         self.host = host
         self._lock_conn = None              # the connection that holds this host's advisory lock while a job runs
 
-    def add(self, document, tab, person, name, blob):
+    def add(self, document, tab, person, name, blob, workspace=None):
+        """Queue a job; `workspace` is the id of the Workspace it lands in (None: main)."""
         with self._connect() as conn:
             row = conn.execute(
-                f"INSERT INTO import_job (id, document, tab, person, name, blob) VALUES (%s, %s, %s, %s, %s, %s) "
-                f"RETURNING {_COLS}", (uuid.uuid4(), str(document), tab, person, name, blob)).fetchone()
+                f"INSERT INTO import_job (id, document, tab, person, name, blob, workspace) "
+                f"VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING {_COLS}",
+                (uuid.uuid4(), str(document), tab, person, name, blob, workspace)).fetchone()
             conn.commit()
         return _job(row)
+
+    def workspace_of(self, job_id):
+        """The name now of the Workspace job `job_id` lands in ("main" for a job that names none); None when that
+        Workspace was deleted."""
+        with self._connect() as conn:
+            name, deleted = conn.execute(
+                "SELECT COALESCE(w.name, 'main'), w.deleted FROM import_job j LEFT JOIN workspace w "
+                "ON w.id = j.workspace WHERE j.id = %s", (uuid.UUID(str(job_id)),)).fetchone()
+            conn.commit()
+        return None if deleted is not None else name
 
     def get(self, job_id):
         try:

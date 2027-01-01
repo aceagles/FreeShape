@@ -1,4 +1,5 @@
 import { ApiError, docPath, json, seg } from './api'
+import { documentUrl } from './workspace'
 
 /** What `uploadFile` needs. Nothing here is specific to one kind of file: the route, the query and the reply are the caller's. */
 export interface UploadOptions {
@@ -50,7 +51,7 @@ export function uploadFile(file: Blob, opts: UploadOptions): Promise<unknown> {
     const stop = () => xhr.abort()
     opts.signal?.addEventListener('abort', stop, { once: true })
     const done = () => opts.signal?.removeEventListener('abort', stop)
-    xhr.open(opts.method ?? 'POST', uploadUrl(opts.url, opts.query))
+    xhr.open(opts.method ?? 'POST', documentUrl(uploadUrl(opts.url, opts.query)))
     xhr.setRequestHeader('Content-Type', 'application/octet-stream')
     for (const [k, v] of Object.entries(opts.headers ?? {})) xhr.setRequestHeader(k, v)
     xhr.upload.onprogress = (e) => {

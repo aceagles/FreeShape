@@ -22,8 +22,8 @@ export interface Team {
 /** The body of PUT: a person is named by email, a team by id. */
 export type GrantBody = { kind: 'person'; email: string; role: 'view' | 'edit' } | { kind: 'team'; id: string; role: 'view' | 'edit' }
 
-export const fetchShares = (doc: string) => json<Shares>('GET', `${docPath(doc)}/shares`)
-export const putShares = (doc: string, grants: GrantBody[]) => json<Shares>('PUT', `${docPath(doc)}/shares`, { body: { grants } })
+export const fetchShares = (doc: string) => json<Shares>('GET', `${docPath(doc)}/shares`, { bare: true })
+export const putShares = (doc: string, grants: GrantBody[]) => json<Shares>('PUT', `${docPath(doc)}/shares`, { body: { grants }, bare: true })
 /** Admin only: a non-admin gets 403. */
 export const fetchTeams = async (): Promise<Team[]> => (await json<{ teams: Team[] }>('GET', '/teams')).teams
 

@@ -1,3 +1,4 @@
+import { expect } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import { openApp } from './support/app.ts'
 import { dropFixture, FIXTURE, makeFixture } from './support/create.ts'
@@ -12,7 +13,7 @@ import { canvasCentre, fingerDrag, fingerTap, penStroke, sendPointer, twoFingers
 import type { PointerStep } from './support/pointer.ts'
 import { chooseWithRing, place, regionSpot, screenFor } from './support/draw.ts'
 import { openNewSketch, openSketchFeature, screenOf, settledSketch, uvAt } from './support/sketch.ts'
-import { readViewport, settled } from './support/viewport.ts'
+import { readViewport, settled, waitForModel } from './support/viewport.ts'
 import { CONFIG_FIXTURE, CONFIG_TABLE_FIXTURE, dropConfigFixture, dropConfigTableFixture, makeConfigFixture, makeConfigTableFixture } from './support/configs.ts'
 import { gizmoOf, openAssemblyTab, readAssembly, settledAssembly } from './support/assembly.ts'
 import { dropStandardFixture, makeStandardFixture, openPlateAssembly, openScrewPane, pickBothRims } from './support/standard.ts'
@@ -4487,6 +4488,95 @@ shots.push(
       await page.getByTestId('sketch-done').click()
       await page.locator('[data-strip="feature"]').waitFor()
       await page.waitForFunction(() => (window.__freeshapeViewport?.sketchCurveScreens().length ?? 0) > 4)
+    },
+    after: closeAllDiscard,
+  },
+)
+
+/**
+ * The Versions panel (card I1.4). The shots server is folder mode, so the hosted routes are answered here: /me, the
+ * Versions and history, and a past state's open and close. The socket's "workspace" field is dropped on the way out.
+ */
+async function versionsPanel(page: Page, opts: { role?: 'edit' | 'view' } = {}): Promise<void> {
+  const time = 1_798_120_800
+  const versions = [
+    { id: 'v1', name: 'First cut', note: 'Sent for review', person: 'Alice Moreno', created: time - 172800, microversion: 'm1', workspace: 'main' },
+    { id: 'v2', name: 'Machining release', note: '', person: 'Bob Stone', created: time - 3600, microversion: 'm3', workspace: 'main' },
+  ]
+  const summaries = [['Changed Extrude 1: depth 10 mm to 25 mm'], ['Added Fillet 1', 'Renamed Sketch 2 to Hole layout'], ['Restored to Version "First cut"'], ['Added Extrude 1'], ['Added Sketch 1']]
+  const items = Array.from({ length: 14 }, (_, i) => ({ id: `m${14 - i}`, parents: [], person: i % 3 === 0 ? 'Bob Stone' : 'Alice Moreno', created: time - i * 5400, kind: i === 2 ? 'restore' : 'edit', summary: summaries[i % summaries.length] }))
+  // the folder server knows no past state: it is asked for the Workspace instead (the routes below come first)
+  await page.route(/[?&]workspace=%40/, (r) => r.continue({ url: r.request().url().replace(/[?&]workspace=%40[^&]*/, '') }))
+  await page.route('**/me', (r) => r.fulfill({ json: { id: 'p1', email: 'alice@example.test', name: 'Alice Moreno', admin: false } }))
+  await page.route('**/documents/*/versions', (r) => r.fulfill({ json: versions }))
+  await page.route('**/documents/*/history?*', (r) => r.fulfill({ json: { items, next: null } }))
+  await page.route('**/documents/*/restore', (r) => r.fulfill({ status: 409, json: { error: 'claimed', holders: [{ person: 'p2', name: 'Bob Stone' }] } }))
+  await page.route('**/documents/*/close?workspace=%40*', (r) => r.fulfill({ json: { closed: true } }))
+  await page.route(/\/documents\/[^/]+\/open(\?.*)?$/, async (r) => {
+    const past = r.request().url().includes('?at=')
+    const reply = await r.fetch({ url: r.request().url().split('?')[0]! })
+    await r.fulfill({ json: { ...(await reply.json()), role: opts.role ?? 'edit', ...(past ? { at: 'm1', workspace: '@m1' } : {}) } })
+  })
+  await page.routeWebSocket(/\/ws\?/, (ws) => {
+    const server = ws.connectToServer()
+    ws.onMessage((m) => {
+      const msg = JSON.parse(String(m)) as Record<string, unknown>
+      delete msg['workspace']
+      server.send(JSON.stringify(msg))
+    })
+  })
+  await openApp(page)
+  await page.getByRole('button', { name: 'Versions' }).click()
+  await page.getByTestId('version-row').first().waitFor()
+}
+
+shots.push(
+  { name: 'versions-panel', mock: 'browsing', steps: (page) => versionsPanel(page), after: closeAllDiscard },
+  { name: 'versions-view-only', mock: 'browsing', steps: (page) => versionsPanel(page, { role: 'view' }), after: closeAllDiscard },
+  {
+    name: 'versions-create',
+    mock: 'browsing',
+    steps: async (page) => {
+      await versionsPanel(page)
+      await page.getByRole('button', { name: 'Create Version' }).click()
+      const dialog = page.getByRole('dialog', { name: 'Create Version' })
+      await dialog.getByRole('textbox', { name: 'Name' }).fill('Prototype B')
+      await dialog.getByRole('textbox', { name: 'Note' }).fill('Before the wall change')
+    },
+    after: closeAllDiscard,
+  },
+  {
+    name: 'versions-past',
+    mock: 'browsing',
+    steps: async (page) => {
+      await versionsPanel(page)
+      await page.getByTestId('version-row').first().getByRole('button').first().click()
+      await page.getByTestId('past-banner').waitFor()
+      await page.getByTestId('version-row').first().waitFor()
+      await expect(page.getByTestId('tab-loading')).toHaveCount(0)
+      await waitForModel(page)
+      await settled(page)
+    },
+    after: closeAllDiscard,
+  },
+  {
+    name: 'versions-restore-confirm',
+    mock: 'browsing',
+    steps: async (page) => {
+      await versionsPanel(page)
+      await page.getByRole('button', { name: /^Restore Version "First cut"/ }).click()
+      await page.getByRole('dialog', { name: 'Restore?' }).waitFor()
+    },
+    after: closeAllDiscard,
+  },
+  {
+    name: 'versions-restore-claimed',
+    mock: 'browsing',
+    steps: async (page) => {
+      await versionsPanel(page)
+      await page.getByRole('button', { name: /^Restore Version "First cut"/ }).click()
+      await page.getByRole('dialog', { name: 'Restore?' }).getByRole('button', { name: 'Restore' }).click()
+      await page.locator('.versions-error').waitFor()
     },
     after: closeAllDiscard,
   },

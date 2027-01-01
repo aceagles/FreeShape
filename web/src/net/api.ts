@@ -1,5 +1,6 @@
 import type { NewTabKind, TabInfo } from './connection'
 import type { Owner, Role } from './me'
+import { documentUrl, MAIN, workspaceOf } from './workspace'
 
 /** Who holds a Document's lock, as the server's routes and socket messages report it. */
 export interface Holder {
@@ -58,6 +59,9 @@ export interface DocumentReply {
   autosave?: AutosaveOffer | null
   /** Hosted mode only: the person's role on the Document (view means no edits). */
   role?: Role | null
+  /** Hosted, on the open of a past state: its Microversion and the session's name, `@<microversion>`. */
+  at?: string
+  workspace?: string
 }
 
 /** What POST .../recover answers: the tabs now in the open Document (all unsaved), and what could not be put back. */
@@ -99,10 +103,14 @@ export const seg = encodeURIComponent
 export const docPath = (doc: string): string => `/documents/${seg(doc)}`
 export const tabPath = (doc: string, tab: string): string => `${docPath(doc)}/tabs/${seg(tab)}`
 
-export async function request(method: string, path: string, init: { body?: unknown; headers?: Record<string, string>; signal?: AbortSignal } = {}): Promise<Response> {
+/**
+ * One call to the server. A Document's URL gets the Workspace the client is on (workspace.ts); `bare` leaves it as given,
+ * for the routes about the whole Document.
+ */
+export async function request(method: string, path: string, init: { body?: unknown; headers?: Record<string, string>; signal?: AbortSignal; bare?: boolean } = {}): Promise<Response> {
   let res: Response
   try {
-    res = await fetch(path, {
+    res = await fetch(init.bare ? path : documentUrl(path), {
       method,
       headers: { ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...init.headers },
       body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
@@ -134,16 +142,23 @@ export async function listDocuments(signal?: AbortSignal): Promise<DocumentRow[]
 
 /** Where the picture of a Document's card is, or null when the server has none. The stamp makes a new picture a new address. */
 export const thumbnailUrl = (row: Pick<DocumentRow, 'id' | 'thumbnail'>): string | null =>
-  typeof row.thumbnail === 'number' ? `${docPath(row.id)}/thumbnail?v=${row.thumbnail}` : null
+  typeof row.thumbnail === 'number' ? documentUrl(`${docPath(row.id)}/thumbnail?v=${row.thumbnail}`) : null
 
 /** Give the server a new picture (a PNG) of a Document for its card. */
 export async function postThumbnail(doc: string, png: Blob): Promise<void> {
-  const res = await fetch(`${docPath(doc)}/thumbnail`, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: png })
+  const res = await fetch(documentUrl(`${docPath(doc)}/thumbnail`), { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: png })
   if (!res.ok) throw new ApiError(res.status, `The server answered ${res.status}.`)
 }
 
 export const createDocument = (name: string) => json<{ id: string; name: string }>('POST', '/documents', { body: { name } })
-export const openDocument = (doc: string) => json<DocumentReply>('POST', `${docPath(doc)}/open`, { body: {} })
+/**
+ * Open a Document on `workspace`: the one the client is on unless another is named. A past state (`@<microversion>`, or
+ * `@v:<version id>`) opens read-only with ?at=.
+ */
+export function openDocument(doc: string, workspace: string = workspaceOf(doc)): Promise<DocumentReply> {
+  const query = workspace.startsWith('@') ? `?at=${seg(workspace.slice(1))}` : workspace === MAIN ? '' : `?workspace=${seg(workspace)}`
+  return json<DocumentReply>('POST', `${docPath(doc)}/open${query}`, { body: {}, bare: true })
+}
 /** Close a Document. Unsaved changes are kept as an autosave, or removed with `discard` (the user chose Discard). */
 export const closeDocument = (doc: string, client: string, discard = false) =>
   json<{ closed: boolean; open_for_others?: boolean }>('POST', `${docPath(doc)}/close`, {

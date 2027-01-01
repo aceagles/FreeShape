@@ -2,6 +2,7 @@ import { ApiError, fetchDocumentTabs, openDocument, postEdit } from './api'
 import { parsePeople } from '../presence/presence'
 import type { Person, Pick } from '../presence/presence'
 import type { DocumentReply, EditReply, Holder } from './api'
+import { documentMessage, MAIN, setWorkspace, workspaceOf } from './workspace'
 import { getClientId } from './clientId'
 import { parseImportJob } from './importJobs'
 import type { ImportJob } from './importJobs'
@@ -193,6 +194,8 @@ export class ConnectionStore {
   /** The socket closed while /health failed: the next hello means the host came back and the Document must be reopened. */
   private hostWasDown = false
   private wanted: string | null = null
+  /** The Workspaces of that Document moved away from: a late push about one of them is not news. */
+  private readonly left = new Set<string>()
   /** The Document this client is closing itself (`leaving`): its `closed` message is not news, so it sets no `ended`. */
   private closing: string | null = null
   private stopped = true
@@ -342,7 +345,7 @@ export class ConnectionStore {
   /** Send one JSON message on the socket. False when the socket is not open (nothing is queued). */
   send(msg: Record<string, unknown>): boolean {
     if (!this.socket || this.socket.readyState !== OPEN) return false
-    this.socket.send(JSON.stringify(msg))
+    this.socket.send(JSON.stringify(documentMessage(msg)))
     if (msg.type === 'sketch.drag.end') this.uploadDragSamples()
     return true
   }
@@ -370,6 +373,7 @@ export class ConnectionStore {
    */
   watch(id: string, seed?: DocumentReply): void {
     const same = this.state.document?.id === id
+    if (!same) this.left.clear()
     if (!same) this.setPresence([])
     this.wanted = id
     this.closing = null
@@ -392,9 +396,31 @@ export class ConnectionStore {
     const id = this.wanted
     this.wanted = null
     this.closing = null
+    this.left.clear()
     this.setPresence([])
-    if (id !== null) this.sendJson({ type: 'unsubscribe', document: id })
+    if (id !== null) {
+      this.sendJson({ type: 'unsubscribe', document: id })
+      setWorkspace(id, MAIN) // the next open of it starts on main
+    }
     this.update({ document: null, tabs: [], revisions: {}, readOnly: false, holder: null, ended: null })
+  }
+
+  /**
+   * Move to another Workspace (or a past state) of the Document watched: `go` records it (workspace.ts) and `reply` is
+   * the open call's answer for it. The socket leaves the old one first and takes nothing more from it.
+   */
+  move(reply: DocumentReply, go: () => void): void {
+    const id = reply.document.id
+    if (this.wanted !== id) return
+    this.sendJson({ type: 'unsubscribe', document: id })
+    this.left.add(workspaceOf(id))
+    go()
+    this.left.delete(workspaceOf(id))
+    this.setPresence([])
+    this.heardImportJobs.clear()
+    this.update({ tabs: [], revisions: {}, readOnly: false, holder: null, ended: null })
+    this.apply(reply, false)
+    this.sendSubscribe()
   }
 
   /** Take in a tab list the server answered over HTTP (the socket pushes the same list to everyone). */
@@ -473,7 +499,7 @@ export class ConnectionStore {
   }
 
   private sendJson(msg: object): void {
-    if (this.socket && this.socket.readyState === OPEN) this.socket.send(JSON.stringify(msg))
+    if (this.socket && this.socket.readyState === OPEN) this.socket.send(JSON.stringify(documentMessage(msg)))
   }
 
   start(): void {
@@ -571,6 +597,9 @@ export class ConnectionStore {
     if (typeof msg !== 'object' || msg === null) return
     const m = msg as Record<string, unknown>
     const about = typeof m.document === 'string' ? m.document : null
+    // a push about a Workspace of the Document just left is not news either
+    const elsewhere = typeof m.workspace === 'string' && this.left.has(m.workspace)
+    if (elsewhere) return
     if (m.type !== 'hello' && about !== null && this.wanted !== null && about !== this.wanted) return
     if (typeof m.type === 'string' && (m.type.startsWith('sketch.') || (m.type === 'error' && typeof m.for === 'string' && m.for.startsWith('sketch.')))) {
       this.sketchListeners.forEach((l) => l(m))

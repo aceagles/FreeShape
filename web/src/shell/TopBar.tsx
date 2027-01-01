@@ -103,6 +103,8 @@ interface Props {
   onToggleDebug: () => void
   /** Hosted mode, for the owner and admins: opens the Share dialog. Absent: no Share button. */
   onShare?: () => void
+  /** Hosted mode: the button of the Versions and history panel. Absent: no button. */
+  versions?: { open: boolean; toggle: () => void }
   /** Why the edit buttons are off, as their tooltip (a read-only Document). */
   readOnlyReason?: string
   /** The current Part Studio's configurations (absent when it has none): the picker follows the outputs. */
@@ -123,7 +125,7 @@ interface Props {
  * The top bar: back to the home screen, the Document name, the tab switcher with add tab, undo and redo (on while the current
  * Part Studio can undo or redo), save with a dot while something is unsaved, and the connection state.
  */
-export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, onUndo, onRedo, debugOpen, onSelectTab, onAddTab, onRenameTab, onDeleteTab, onBack, onSave, onExport, canExport, onDownload, onToggleDebug, onShare, readOnlyReason, configs, menu, palette, narrow, compact = false, panel }: Props) {
+export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, onUndo, onRedo, debugOpen, onSelectTab, onAddTab, onRenameTab, onDeleteTab, onBack, onSave, onExport, canExport, onDownload, onToggleDebug, onShare, versions, readOnlyReason, configs, menu, palette, narrow, compact = false, panel }: Props) {
   const { document, tabs } = useConnection(store)
   const mode = useMode()
   const setMode = useSetMode()
@@ -159,6 +161,11 @@ export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, 
   const person = (
     <>
       <PresenceStrip store={store} />
+      {versions && (
+        <button type="button" className="icon-button" aria-label="Versions" title="Versions and history" aria-pressed={versions.open} onClick={versions.toggle}>
+          <Icon d={paths.history} />
+        </button>
+      )}
       {onShare && (
         <button type="button" className="share-button" aria-label="Share" title="Share this Document" onClick={onShare}>
           Share

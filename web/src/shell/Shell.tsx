@@ -104,6 +104,12 @@ import { ConfirmDialog } from './Modal'
 import { ReadOnlyBanner } from './ReadOnlyBanner'
 import { ViewOnlyBanner } from '../app/ViewOnlyBanner'
 import { ShareDialog } from '../share/ShareDialog'
+import { baseWorkspace, pastOf, useWorkspace } from '../net/workspace'
+import { PastBanner } from '../versions/PastBanner'
+import { useVersions } from '../versions/useVersions'
+import type { VersionsApi } from '../versions/useVersions'
+import { closeSession } from '../versions/versionsApi'
+import { VersionsPanel } from '../versions/VersionsPanel'
 import { canShare, isViewOnly, useMe, VIEW_ONLY_REASON } from '../net/me'
 import type { Role } from '../net/me'
 import { othersOnTab, tabMarks } from '../presence/presence'
@@ -139,6 +145,8 @@ import { anyPlaneShown, visibilityCommands } from './visibilityCommands'
 import { tokenVars } from './vars'
 import './shell.css'
 
+/** Why every edit control is off while a past state is on screen. */
+const PAST_REASON = 'This is a past state. Go back to the Workspace to edit.'
 /** Below this window width the desktop's Home and Search tools show their icons only. */
 const NARROW_BELOW = 1180
 /** How long leaving a Document waits for its picture to reach the server before going home anyway (FS-78). */
@@ -204,9 +212,14 @@ declare global {
  * The connection state in the top bar opens the debug panel (round trips) over the viewport.
  */
 export function Shell(props: ShellProps) {
+  // the Versions panel and the tab on screen outlast a change of Workspace or past state; everything else is built anew
+  // for it, so nothing read from the one left stays on screen
+  const workspace = useWorkspace(props.documentId)
+  const versions = useVersions(props.store, props.documentId, useMe() !== null)
+  const [selected, setSelected] = useState<string | null>(null)
   return (
     <ModeProvider>
-      <ShellBody {...props} />
+      <ShellBody key={workspace} {...props} versions={versions} selected={selected} setSelected={setSelected} />
     </ModeProvider>
   )
 }
@@ -221,16 +234,24 @@ interface ShellProps {
   onLeave: (next?: { id: string; name: string }) => void
 }
 
-function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
+/** What the body is given by `Shell`, which keeps it over a change of Workspace. */
+interface ShellBodyProps extends ShellProps {
+  versions: VersionsApi
+  /** The tab chosen, or null for the first. */
+  selected: string | null
+  setSelected: (id: string) => void
+}
+
+function ShellBody({ store, documentId, version, role, onLeave, versions, selected, setSelected }: ShellBodyProps) {
   const mode = useMode()
   const { tabs, document: doc, readOnly: lockReadOnly, holder, client } = useConnection(store)
   const me = useMe()
   // a view-only Document (hosted role view) is read-only for good: there is nobody to take it over from
   const viewOnly = isViewOnly(role)
   // the Document itself takes no change here (the lock is elsewhere, or the role is view): the tab list, Save, the archive
-  const docReadOnly = lockReadOnly || viewOnly
+  const past = versions.past
+  const docReadOnly = lockReadOnly || viewOnly || past !== null
   const [sharing, setSharing] = useState(false)
-  const [selected, setSelected] = useState<string | null>(null)
   // One selection for the view, the chip and the Parts list; a part is one kind of item in it (see ShellApi.selection)
   const [selection] = useState(() => new SelectionStore())
   const picked = useSelection(selection)
@@ -361,7 +382,7 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
   // I3.2: the current tab's model is still loading on the server; every tool that needs it is off until it is ready
   const tabLoading = isLoading(tabs.find((t) => t.id === currentTab))
   const readOnly = docReadOnly || tabLoading
-  const readOnlyWhy = viewOnly ? VIEW_ONLY_REASON : lockReadOnly ? 'This Document is open read-only here' : LOADING_MODEL
+  const readOnlyWhy = past !== null ? PAST_REASON : viewOnly ? VIEW_ONLY_REASON : lockReadOnly ? 'This Document is open read-only here' : LOADING_MODEL
   const currentTabRef = useRef(currentTab)
   const docId = useRef(doc?.id ?? null)
   useEffect(() => {
@@ -798,7 +819,8 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
    * copied from the view at once; sending it may fail without anyone being told (the card keeps its last picture).
    */
   const sendPicture = (): Promise<void> =>
-    snapshot()
+    // the card shows the Workspace as it is now, never a past state
+    pastOf(documentId) !== null ? Promise.resolve() : snapshot()
       .then((png) => (png ? postThumbnail(documentId, png) : undefined))
       .catch(() => {})
   /** Save, then take in the new dirty marks at once (the socket tells everyone else). */
@@ -826,7 +848,11 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
     // our own close: the server's `closed` must not send the screen home early with a "closed on the server" notice
     store.leaving(documentId)
     try {
-      await closeDocument(documentId, client, discard)
+      // from a past state both sessions are closed: this one here, and the Workspace's below
+      if (past !== null) {
+        await closeSession(documentId, `@${past.at}`, client)
+        await closeSession(documentId, baseWorkspace(documentId), client)
+      } else await closeDocument(documentId, client, discard)
     } catch (e) {
       if (!(e instanceof ApiError && (e.status === 409 || e.status === 404))) {
         store.leaving(null)
@@ -1288,7 +1314,8 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
           onBack={() => back()}
           onSave={() => void save()}
           onExport={() => openExport()}
-          onDownload={downloadDocument}
+          onDownload={past === null ? downloadDocument : undefined}
+          versions={me === null ? undefined : { open: versions.open, toggle: () => versions.setOpen(!versions.open) }}
           canExport={exportable}
           onToggleDebug={debug.toggle}
           onShare={me !== null && canShare(role) ? () => setSharing(true) : undefined}
@@ -1306,7 +1333,13 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
             <UploadProgress upload={dropping} onCancel={() => dropCtl.current?.abort()} />
           </div>
         )}
-        {viewOnly ? <ViewOnlyBanner name={name} /> : lockReadOnly && <ReadOnlyBanner name={name} holder={holder} onTakeOver={() => setModal({ kind: 'takeover' })} />}
+        {past !== null ? (
+          <PastBanner past={past} busy={versions.busy} onBack={() => void versions.back()} />
+        ) : viewOnly ? (
+          <ViewOnlyBanner name={name} />
+        ) : (
+          lockReadOnly && <ReadOnlyBanner name={name} holder={holder} onTakeOver={() => setModal({ kind: 'takeover' })} />
+        )}
         {loadError !== null && <LoadErrorBanner {...loadError} />}
         <ClaimPrompts store={claims} nameOf={claimNames} />
         <ClaimNotices store={claims} nameOf={claimNames} />
@@ -1606,6 +1639,13 @@ function ShellBody({ store, documentId, version, role, onLeave }: ShellProps) {
             {tabKind === 'drawing' && currentTab !== null && <DrawingMenu documentId={documentId} tab={currentTab} tabName={tabs.find((t) => t.id === currentTab)?.name ?? ''} onError={failText} />}
             {measured.measure !== null && <MeasureReadout measure={measured.measure} pending={measured.pending} />}
           </div>
+          {me !== null && versions.open && (
+            <VersionsPanel
+              api={versions}
+              viewOnly={viewOnly}
+              blocked={editing !== null || dialog !== null || mating || sketch.open || sketch.opening ? 'Finish or cancel what is open to look at another state.' : null}
+            />
+          )}
         </div>
         {desktop && (
           <TabBar

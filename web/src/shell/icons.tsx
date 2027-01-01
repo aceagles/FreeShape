@@ -7,6 +7,7 @@ export const paths = {
   fillet: 'M5 19v-8a6 6 0 0 1 6-6h8',
   plane: 'M3 16l6-9h12l-6 9z',
   mirror: 'M12 3v18 M9 7l-5 5 5 5z M15 7l5 5-5 5z',
+  history: 'M4 12a8 8 0 1 0 2.5-5.8 M4 4v4h4 M12 8v4l3 2',
   undo: 'M8 5L3 10l5 5 M3 10h11a5 5 0 0 1 0 10h-3',
   redo: 'M16 5l5 5-5 5 M21 10H10a5 5 0 0 0 0 10h3',
   save: 'M5 4h11l3 3v13H5z M8 4v5h7V4 M8 20v-6h8v6',

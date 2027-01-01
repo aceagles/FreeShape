@@ -196,6 +196,7 @@ def _verbs(pattern):
 # pattern in serve gets a line here and its routes an action in serve._DOC_ACTIONS; the tests below then cover it.
 _DOC_PATTERN_PATHS = {
     "_HOSTED_DOC_PATH": lambda d, t: [d],
+    "_VERSION_PATH": lambda d, t: [f"{d}/versions/{UPLOAD}"],
     "_DOC_PATH": lambda d, t: [t] + [f"{d}/{v}" for v in SV._DOC_VERBS] + [f"{t}/{e}" for e in SV._EDGE_METHODS],
     "_IMPORT_PATH": lambda d, t: [f"{t}/import"],
     "_IMAGE_PATH": lambda d, t: [f"{t}/images", f"{t}/images/{IMAGE}"],
@@ -215,6 +216,7 @@ _DOC_PATTERN_PATHS = {
 }
 # `_respond` turns another method on these routes into a route of its own: route -> (that route, its method).
 _METHOD_ROUTES = {"tabs": ("tabs.add", "POST"), "export": ("export.save", "POST"), "shares": ("shares.put", "PUT"),
+                  "versions": ("versions.add", "POST"),
                   "thumbnail": ("thumbnail.put", "POST"), "uploads.status": ("uploads.drop", "DELETE")}
 
 

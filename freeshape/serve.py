@@ -223,6 +223,11 @@ Routes (an exact table; no part of a request is ever joined to a file path):
   GET /teams -> {"teams": [{id, name, members: [{id, name, email}]}]}, POST /teams {"name"} -> 201 a team (409 when
   the name is taken), PUT /teams/<id>/members {"emails": [...]} replaces its members, DELETE /teams/<id> removes it
   and its grants.
+  Versions (hosted only): GET /documents/<id>/versions (view) -> {"versions": [{id, name, note, person, created,
+  microversion, workspace}]}, oldest first; GET /documents/<id>/versions/<vid> (view) -> one of them. POST
+  /documents/<id>/versions (edit) body {"name", "note", "workspace"} (note empty, workspace main by default) names that
+  Workspace's head: 201 the Version; 400 for an empty name or one over 100 characters, 404 for an unknown Workspace,
+  409 for a name in use. A Version is never renamed or deleted. An imported one has person "import".
   A Document id is a key into the open table and the registry; it is never joined to a path. A new Document's
   folder name is made from its name by `folder_name_for`.
 
@@ -907,9 +912,10 @@ def split_key(key):
     return doc_id, workspace or MAIN
 _TAB_PATH = re.compile(r"^/tabs/([A-Za-z0-9_-]{1,64})/(outputs|mesh\.json|edit)$")
 _DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})"
-                       r"(?:/(open|close|take-over|save|tabs|recover|discard-autosave|archive|rename|shares)"
+                       r"(?:/(open|close|take-over|save|tabs|recover|discard-autosave|archive|rename|shares|versions)"
                        r"|/tabs/([A-Za-z0-9_-]{1,64})(?:/(outputs|mesh\.json|display|edit|rename|refs|measure|assembly/types"
                        r"|assembly/standard-parts|assembly/standard-plan|sketch/import))?)$")
+_VERSION_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/versions/([A-Za-z0-9_-]{1,64})$")   # hosted only
 _MESH_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/meshes/([^?]{1,200})$")     # I1.3: the key is checked by the route
 
 # A browser spec's view of the server (I2.8): with FREESHAPE_MESH_LOG=<file> in the environment, each GET of a mesh block
@@ -951,7 +957,8 @@ def _log_mesh_request(request, resp):
         pass
 _THUMB_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/thumbnail$")
 _DOC_VERBS = {"open": "POST", "close": "POST", "take-over": "POST", "save": "POST", "tabs": "GET", "recover": "POST",
-              "discard-autosave": "POST", "archive": "GET", "rename": "POST", "shares": "GET"}
+              "discard-autosave": "POST", "archive": "GET", "rename": "POST", "shares": "GET",
+              "versions": "GET"}
 _HOSTED_DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})$")       # DELETE, hosted mode only (I1.9)
 _TEAM_PATH = re.compile(r"^/teams(?:/([A-Za-z0-9_-]{1,64})(/members)?)?$")  # I2.4, hosted mode only
 _DIALOG_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/tabs/([A-Za-z0-9_-]{1,64})"
@@ -997,6 +1004,7 @@ _DOC_ACTIONS = {
     "relations.cancel": "edit",
     "document.delete": "delete",
     "shares": "view", "shares.put": "share",                 # I2.4: GET and PUT /documents/<id>/shares
+    "versions": "view", "versions.add": "edit", "version": "view",     # GET and POST versions, GET one
     "thumbnail": "view", "thumbnail.put": "edit",            # FS-78: the home-page picture (hosted has no data dir:
 }                                                            # GET 404, POST 409)
 # ADR 0020: the server-wide file routes (and saving an export into a root) have no place in hosted mode.
@@ -1489,6 +1497,19 @@ class _HostedBackend:
         """Replace a Document's grants; the new `shares` (I2.4). Raises access.Invalid / access.NotFound."""
         from .hosted import access
         return access.set_shares(self._connect, person, doc_id, body)
+
+    def versions(self, doc_id):
+        from .hosted import versions
+        return versions.listed(self._connect, doc_id)
+
+    def version(self, doc_id, version_id):
+        from .hosted import versions
+        return versions.get(self._connect, doc_id, version_id)
+
+    def create_version(self, person, doc_id, body):
+        """Name a Workspace's head. Raises access.Invalid / access.NotFound / access.Conflict."""
+        from .hosted import versions
+        return versions.create(self._connect, person, doc_id, body)
 
     def teams(self):
         from .hosted import access
@@ -2626,10 +2647,13 @@ class _Server:
             m = _HOSTED_DOC_PATH.match(path)
             if m is not None and m.group(1) != "archive":
                 return "document.delete", m.group(1), None, "DELETE"
+        m = _VERSION_PATH.match(path)
+        if m is not None:                                    # the Version id travels in the tab's place
+            return None if self.hosted is None else ("version", m.group(1), m.group(2), "GET")
         m = _DOC_PATH.match(path)
         if m is not None:
             doc_id, verb, tab, edge = m.group(1), m.group(2), m.group(3), m.group(4)
-            if verb == "rename" and self.hosted is None:     # folder mode has no such route
+            if verb in ("rename", "versions") and self.hosted is None:     # folder mode has no such route
                 return None
             if tab is not None and edge is None:
                 return "tab", doc_id, tab, "DELETE"          # DELETE /documents/<id>/tabs/<tab>
@@ -2693,6 +2717,8 @@ class _Server:
                 route = "teams.list" if method == "GET" else "teams.create"
             if route == "shares" and method == "PUT":              # I2.4: PUT replaces the grants
                 route, want = "shares.put", "PUT"
+            if route == "versions" and method == "POST":           # POST names a Version, GET lists them
+                route, want = "versions.add", "POST"
             if route == "thumbnail" and method == "POST":          # FS-78: POST replaces the picture
                 route, want = "thumbnail.put", "POST"
             if route == "uploads.status" and method == "DELETE":   # I4.1: DELETE drops the upload
@@ -2957,6 +2983,8 @@ class _Server:
             return await self._teams(route[6:], tab, body)
         if route in ("shares", "shares.put"):
             return await self._shares(doc_id, body if route == "shares.put" else None)
+        if route in ("versions", "versions.add", "version"):
+            return await self._versions(route, doc_id, tab, body)
         if route in ("thumbnail", "thumbnail.put"):
             return await self._thumbnail(doc_id, request, put=route == "thumbnail.put")
         d = None
@@ -3387,6 +3415,19 @@ class _Server:
         if body is not None:
             await self._drop_unviewed()
         return self._json(200, out)
+
+    async def _versions(self, route, doc_id, version_id, body):
+        """GET /documents/<id>/versions, POST of the same (201) and GET .../versions/<vid>."""
+        from .hosted.access import Denied
+        document = split_key(doc_id)[0]
+        try:
+            if route == "versions.add":
+                return self._json(201, await self._off_loop(self.hosted.create_version, _PERSON.get(), document, body))
+            if route == "version":
+                return self._json(200, await self._off_loop(self.hosted.version, document, version_id))
+            return self._json(200, {"versions": await self._off_loop(self.hosted.versions, document)})
+        except Denied as e:
+            return self._fail(e.status, str(e))
 
     async def _teams(self, verb, team, body):
         """The admin team routes (I2.4; the caller is checked in `_respond`): list, create, members, delete."""

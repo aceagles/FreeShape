@@ -6,7 +6,7 @@ rows for that tab, unless pinned: a moving head leaves one row per tab, plus the
 row stays in the store, since another row may name the same bytes.
 
 `pin` and `unpin` mark every row of a Microversion. A pinned row is never deleted by a moving head. Hosted Versions
-(PRD 2) pin in create-version; nothing here calls `pin` yet. Both act only on rows that exist: pin a Microversion
+(PRD 2) pin in create-version (versions.create). Both act only on rows that exist: pin a Microversion
 whose display has been built.
 
 `manifest` and `manifests` read the bytes back (I3.4); `readable` says whether the code can still read them. A manifest

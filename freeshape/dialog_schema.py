@@ -2075,7 +2075,8 @@ def manipulators(ftype, params, base_state, built=None, fid=None):
 # The desktop draws SCHEMAS["variable_studio_ref"] with `_make_studio_choice` / `_make_studio_names`
 # (freeshape/ui/dialogs.py). The server's dialog describes the same rows with standard kinds and writes the desktop's
 # params: source {"kind": "variables", "tab", "name"} and `names` (a list; no key when every name is ticked).
-# Only a Studio in this Document: another Document and a Version pin stay on the desktop.
+# Folder mode offers only a Studio in this Document: another Document and a Version pin stay on the desktop. Hosted mode
+# (a context with `cross`) also offers another Document at one of its Versions, as a Derived does.
 
 VSREF_NO_STUDIO = "— no Variable Studio in this Document —"
 VSREF_SCOPED = ("⚠ This reference reads another Document or a Version of this one: change that on the desktop. "
@@ -2086,11 +2087,17 @@ VSREF_GROUP = "vsref_names"
 class VsrefContext(NamedTuple):
     studios: list           # [(tab id, name)]: the Variable Studio tabs of this Document, in manifest order
     names: list             # the variable names the chosen Studio defines now, in table order (none: no Studio chosen)
+    why: str = ""           # hosted: why the other Document's Version cannot be read, "" when it can
+    cross: object = None    # hosted: the LinkRows of the source (studios and names are then of its Version)
 
 
-def vsref_source(tab_id, name):
-    """The source dict of a Variable Studio tab of this Document (the desktop's `_ref_source`)."""
-    return {"kind": "variables", "tab": tab_id, "name": name}
+def vsref_source(tab_id, name, document=None, version=None):
+    """The source dict of a Variable Studio tab (the desktop's `_ref_source`): of this Document, or of another one at
+    `version`."""
+    src = {"kind": "variables", "tab": tab_id, "name": name}
+    if document:
+        src.update(document=document, version=version)
+    return src
 
 
 def vsref_names_of(rows, values):
@@ -2099,9 +2106,13 @@ def vsref_names_of(rows, values):
 
 
 def vsref_default(params, ctx):
-    """The desktop's start: a reference with no source takes the first Variable Studio tab of this Document."""
-    if not (params.get("source") or {}).get("tab") and ctx.studios:
-        params["source"] = vsref_source(*ctx.studios[0])
+    """The desktop's start: a reference with no Studio takes the first Variable Studio tab of this Document, or of
+    the other Document's Version it names. True when it chose one."""
+    src = params.get("source") or {}
+    if src.get("tab") or not ctx.studios:
+        return False
+    params["source"] = vsref_source(*ctx.studios[0], src.get("document"), src.get("version"))
+    return True
 
 
 def _vsref_name_options(params, ctx):
@@ -2114,20 +2125,34 @@ def vsref_describe(params, ctx):
         source  choice of this Document's Variable Studio tabs; a source in another Document is listed with
                 `disabled` {tab: "Desktop only for now"}
         _note   info: the desktop's words when the source is in another Document or a Version
-        names   ticks: the chosen Studio's variable names, every one ticked when `names` is not stored"""
+        names   ticks: the chosen Studio's variable names, every one ticked when `names` is not stored
+    Hosted (ctx.cross): a `document` choice (This Document / Another Document) and link_rows' Document and Version rows
+    come first, and `source` then lists the Variable Studios of that Version."""
     p = params or {}
     src = p.get("source") or {}
     tab = src.get("tab")
     studios = [[t, n] for t, n in ctx.studios]
-    scoped = _scoped(src)
-    if tab and (scoped or tab not in dict(ctx.studios)):
-        studios.append([tab, f"{src.get('name') or tab} ({DESKTOP_ONLY if scoped else 'not in this Document'})"])
+    locked, other = _locked(src, ctx), _other(src, ctx)
+    if tab and (locked or tab not in dict(ctx.studios)):
+        where = DESKTOP_ONLY if locked else "not in this Version" if other else "not in this Document"
+        studios.append([tab, f"{src.get('name') or tab} ({where})"])
     if not studios:
-        studios = [["", VSREF_NO_STUDIO]]
+        none = VSREF_NO_STUDIO
+        if other:
+            none = "— no Variable Studio in this Version —" if src.get("version") else "— choose a Version first —"
+        studios = [["", none]]
+    rows = []
+    if ctx.cross is not None:
+        rows = [{"key": "document", "kind": "choice", "standard": True, "visible": True, "label": "Document",
+                 "options": [["this", "This Document"], ["other", "Another Document"],
+                             ["version", "A Version of this Document"]], "disabled": {"version": DESKTOP_ONLY}},
+                *link_rows(ctx.cross, src)]
+    note = VSREF_SCOPED if locked else f"⚠ {ctx.why}" if ctx.why else ""
     fields = [
+        *rows,
         {"key": "source", "kind": "choice", "standard": True, "visible": True, "label": "Variable Studio",
-         "options": studios, "disabled": {tab: DESKTOP_ONLY} if tab and scoped else {}},
-        {"key": "_note", "kind": "info", "standard": True, "visible": True, "text": VSREF_SCOPED if scoped else ""},
+         "options": studios, "disabled": {tab: DESKTOP_ONLY} if tab and locked else {}},
+        {"key": "_note", "kind": "info", "standard": True, "visible": True, "text": note},
         {"key": "names", "kind": "ticks", "standard": True, "visible": True, "label": "Variables",
          "options": _vsref_name_options(p, ctx), "group": VSREF_GROUP},
     ]
@@ -2138,7 +2163,12 @@ def vsref_values(params, ctx):
     """{key: {"value"}} of the reference dialog's rows."""
     p = params or {}
     listed = p.get("names")
-    return {"source": {"value": (p.get("source") or {}).get("tab") or ""},
+    src = p.get("source") or {}
+    linked = {}
+    if ctx.cross is not None:
+        scope = "other" if src.get("document") else "version" if src.get("version") else "this"
+        linked = {"document": {"value": scope}, **link_values(ctx.cross, src)}
+    return {**linked, "source": {"value": src.get("tab") or ""},
             "names": {"value": [i for i, _l in _vsref_name_options(p, ctx)] if listed is None else list(listed)}}
 
 
@@ -2153,14 +2183,46 @@ def vsref_set(key, value, params, ctx):
     Studio no longer has keeps its place at the end). `value` must be one the description offers. Returns VsrefSet."""
     p = params
     src = p.get("source") or {}
+    other = _other(src, ctx)
+    if key == "document" and ctx.cross is not None:
+        if value == "version":
+            return VsrefSet(DESKTOP_ONLY, False)
+        if value == "other":
+            if src.get("document"):
+                return VsrefSet("", False)
+            if not ctx.cross.documents:
+                return VsrefSet("There is no other Document you can view", False)
+            pins = [(i, ctx.cross.newest(i)) for i, _n in ctx.cross.documents]
+            doc, version = next((pin for pin in pins if pin[1]), pins[0])
+            p.pop("names", None)
+            p["source"] = vsref_source("", "", doc, version)
+            return VsrefSet("", True)
+        if not _scoped(src):
+            return VsrefSet("", False)
+        p.pop("names", None)
+        p["source"] = {}
+        return VsrefSet("", True)
+    if key in ("source_document", "source_version") and other:
+        pin = link_set(key, value, ctx.cross, src)
+        if (pin["document"], pin["version"]) == (src.get("document"), src.get("version")):
+            return VsrefSet("", False)
+        if pin["document"] == src.get("document"):     # another Version: the same Studio and ticks
+            p["source"] = {**src, **pin}
+        else:
+            p.pop("names", None)
+            p["source"] = vsref_source("", "", pin["document"], pin["version"])
+        return VsrefSet("", True)
     if key == "source":
-        if value and value == src.get("tab") and not _scoped(src):
+        if value and value == src.get("tab") and not _locked(src, ctx):
             return VsrefSet("", False)
         names = dict(ctx.studios)
         if value not in names:
-            return VsrefSet(DESKTOP_ONLY if _scoped(src) else "That Variable Studio is not in this Document", False)
+            where = "Version" if other else "Document"
+            return VsrefSet(DESKTOP_ONLY if _locked(src, ctx) else f"That Variable Studio is not in this {where}",
+                            False)
         p.pop("names", None)
-        p["source"] = vsref_source(value, names[value])
+        pin = (src.get("document"), src.get("version")) if other else ()
+        p["source"] = vsref_source(value, names[value], *pin)
         return VsrefSet("", True)
     if key == "names":
         order = [i for i, _l in _vsref_name_options(p, ctx)]

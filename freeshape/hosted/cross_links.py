@@ -61,6 +61,32 @@ class LinkChoices:
             self._views[key] = self._resolver.open_version(document, version)
         return self._views[key]
 
+    def variables(self, params, ctx):
+        """`ctx` (the VsrefContext of this Document) with the link rows, and for a source in another Document its
+        Version's Variable Studios and the names the chosen one defines."""
+        src = params.get("source") or {}
+        rows = self.rows(src)
+        document, tab = src.get("document"), src.get("tab") or ""
+        if not document or document == self.own:
+            return ctx._replace(cross=rows)
+        ctx = ctx._replace(studios=[], names=[], why="", cross=rows)
+        if not rows.viewable:                # the stored Studio and names only: nothing is read from the Document
+            return ctx._replace(studios=[(tab, src.get("name") or tab)] if tab else [],
+                                names=list(params.get("names") or []), why="You cannot view the Document this reads")
+        if not src.get("version"):
+            return ctx._replace(why="That Document has no Versions")
+        try:
+            view = self.view(document, src["version"])
+        except K.KernelError as e:
+            return ctx._replace(why=str(e))
+        ctx = ctx._replace(studios=[(t.id, t.name) for t in view.tabs if t.kind == "variables"])
+        if not tab:
+            return ctx
+        studio = view.tab(tab)
+        if studio is None or studio.kind != "variables" or studio.doc is None:
+            return ctx._replace(why="That Variable Studio is not in this Version")
+        return ctx._replace(names=DSC.vsref_names_of(studio.doc.rows, studio.doc.values()[0]))
+
     def derived(self, src, ctx):
         """`ctx` (the DerivedContext of this Document) with the link rows, and for a source in another Document its
         Version's Part Studios and what the chosen one publishes."""

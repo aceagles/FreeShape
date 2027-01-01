@@ -267,8 +267,8 @@ Routes (an exact table; no part of a request is ever joined to a file path):
   update_available}]}]}, one per linked Document; `name` and `latest` are null and `error` says so for one the person
   cannot view. POST of the same (edit) body {"document"} re-pins every source from that Document to its newest Version
   in one Microversion and rebuilds: {"rebuilt", "updated", "latest"}; 403 without view on that Document. An edit that
-  creates or changes such a link needs view on its Document (403). The Derived dialog lists Another Document's
-  Documents, Versions and Part Studios.
+  creates or changes such a link needs view on its Document (403). The Derived and Variable Studio reference dialogs
+  list Another Document's Documents, Versions and Part Studios or Variable Studios.
   A Document id is a key into the open table and the registry; it is never joined to a path. A new Document's
   folder name is made from its name by `folder_name_for`.
 

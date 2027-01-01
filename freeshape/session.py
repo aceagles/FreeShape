@@ -405,6 +405,8 @@ class FeatureDialog:
                 self.note = got.note
             if got.reread:
                 self.derived = self.context(self.params)
+                if self.type == "variable_studio_ref" and DSC.vsref_default(self.params, self.derived):
+                    self.derived = self.context(self.params)
         return errors, None
 
     @staticmethod
@@ -945,7 +947,8 @@ class DocumentSession:
         `image` ({"blob", "filename", "width", "height"}, a Canvas only, I12.2) is the uploaded image the dialog
         starts with. `at` (I5.8, hosted) is the index the feature goes at, the person's own rollback bar: the dialog
         builds, previews and picks against the model before it (FeatureDialog.at). `cross` (hosted, a
-        hosted.cross_links.LinkChoices; open_dialog takes it too) offers other Documents as a Derived's source."""
+        hosted.cross_links.LinkChoices; open_dialog takes it too) offers other Documents as the source of a Derived or a
+        Variable Studio reference."""
         self._need_open(tab)
         kw = {} if at is None else {"at": at}
         try:
@@ -1019,7 +1022,8 @@ class DocumentSession:
         shows its new contents), the source's configuration names (I1.8) and this Part Studio's Mate connectors
         above the Derived (read once, from the model the dialog picks against). None for any other type. Called under the Document's session lock, as every dialog call is."""
         if ftype == "variable_studio_ref":
-            return self._vsref_context()
+            local = self._vsref_context()
+            return local if cross is None else lambda params: cross.variables(params, local(params))
         if ftype != "derived":
             return None
         studios = [(t["id"], t["name"]) for t in self.tabs() if t["kind"] == "studio" and t["id"] != tab]

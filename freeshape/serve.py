@@ -107,10 +107,8 @@ Routes (an exact table; no part of a request is ever joined to a file path):
                                 running when serve stopped is failed at the next start-up with a restart reason. A job
                                 that ends done lands first (I4.4): one Import feature at the end of the tab's feature list
                                 and its stored build, as one Microversion by the starter (the job fails instead, naming
-                                why, when the tab was deleted or the starter lost edit right). Folder mode saves the
-                                Document after the landing when it had nothing unsaved and no sketch open before it, so
-                                a reopen after "done" shows the import (else it joins the unsaved edits). Cancel of a
-                                failed job makes it cancelled (removed from view); cancel of a done or cancelled one changes nothing
+                                why, when the tab was deleted or the starter lost edit right). Cancel of a failed job
+                                makes it cancelled (removed from view); cancel of a done or cancelled one changes nothing
     GET  /files                                the file roots: {"roots": [{"name", "files", "max_upload"}],
                                 "max_upload", "export_roots": [{"name", "max_bytes"}]} (I11.2, I11.13; see "File roots"
                                 below); "max_upload" is MAX_UPLOAD, the most an upload from a device may be (each root
@@ -4532,19 +4530,15 @@ class _Server:
             return f"tab {tab} is not a Part Studio, so the import was not added"
         entry = result["entry"]
 
-        hosted = getattr(d.session, "hosted", False)
-
         def prepare():
             d.check_writable()
-            # folder mode: nothing unsaved before the landing, so a save after it writes the import alone
-            clean = not hosted and not d.session.has_unsaved()
             build = d.session.keep_stored_build(tab, entry, [job["blob"], *entry.get("bases", [])])
             ids = [f.id for f in d.session.outputs(tab).features]
             # an id of the engine's form, with a random suffix so no edit made meanwhile can have taken it
             fid = HostedIds()(f"F{max((id_number(i) for i in ids), default=0) + 1}")
-            return build, fid, len(ids), clean
+            return build, fid, len(ids)
         try:
-            build, fid, at, clean = await self._in_session(d, prepare)
+            build, fid, at = await self._in_session(d, prepare)
         except Exception as e:                                   # noqa: BLE001 -- the job fails with the reason
             return f"the import could not be added: {_clean(str(e), 300)}"
         feature = {**step_import.import_feature_blob(job["name"], job["blob"]), "id": fid}
@@ -4552,7 +4546,7 @@ class _Server:
                  {"op": "add_feature", "feature": feature, "index": at}]
         token = _PERSON.set(me)
         try:
-            if hosted:
+            if getattr(d.session, "hosted", False):
                 await self._edit(d, tab, edits, None, None, publish=False)
             else:
                 for e in edits:
@@ -4565,24 +4559,7 @@ class _Server:
         cache = self._display_cache(d)
         if cache.objects is not None:                            # hosted: the job's meshes are known to the worker
             cache.landed.setdefault(tab, set()).update(result.get("meshes") or ())
-        if clean and not self._sketch_open_on(d):
-            # Folder mode: an edit lives in the session until a save, and an idle close only autosaves, so a Document
-            # nobody has open in a client would lose the import from the next open. Saved before the job is "done".
-            try:
-                await self._save(d, None)
-            except Exception as e:                               # noqa: BLE001 -- the import stays in the session
-                _log(f"saving {_clean(d.id, 16)} after an import landed: {type(e).__name__}: {_clean(str(e), 200)}",
-                     "error")
         return None
-
-    def _sketch_open_on(self, d):
-        """Whether any client has a sketch open on session `d` (a save would commit it; FS-78)."""
-        for c in self.clients.ids():
-            entry = self.clients.get(c)
-            sk = entry.data.get("sketch") if entry is not None else None
-            if sk is not None and sk.key == d.key:
-                return True
-        return False
 
     async def _add_import_job(self, d, tab, request, blob, name):
         """Queue an Import job on `tab` of `d` for the Document's blob `blob` and wake the runner: (job, None), or

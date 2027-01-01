@@ -114,6 +114,27 @@ class LinkChoices:
         return ctx._replace(package=package, configs=tuple(package["config_names"]))
 
 
+def version_studios(resolver, document, version):
+    """The Insert picker's Part Studios of the Version `version` of `document`: [{tab, name, parts: [{id, name,
+    color}], configs: [name], active}]. Parts are those of the active configuration; a Part Studio that cannot be read
+    has none. The caller has checked that the person may view `document`."""
+    view = resolver.open_version(document, version)
+    out = []
+    for t in view.tabs:
+        if t.kind != "studio":
+            continue
+        entry = {"tab": t.id, "name": t.name, "parts": [], "configs": [], "active": 0}
+        if t.doc is not None:
+            names, active = list(t.doc.config_names()), t.doc.active_config()
+            entry.update(parts=[{"id": str(p.id), "name": str(p.name), "color": [float(c) for c in p.color]}
+                                for p in t.doc.state.parts.values()
+                                if not p.reference and not K.is_surface(p.shape)],
+                         configs=names,
+                         active=names.index(active) if active in names else 0)
+        out.append(entry)
+    return out
+
+
 def _published(doc, config):
     """What a Derived's tick lists read of a Part Studio document (ProcessEngine.published's shape, names only)."""
     state = doc.state_for(config)

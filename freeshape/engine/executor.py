@@ -1318,36 +1318,63 @@ class AssemblyTab(_ConsumerTab):
     def _set_suppressed(self, edit):
         self.doc.set_suppressed(self._mate(_need(edit, "mate")), bool(_need(edit, "value")))
 
+    def _insert_pinned(self, tab, document, version, config):
+        """(the package of the Part Studio `tab` of `document` at `version` in configuration `config`, its name, the
+        keys an instance's source carries for them)."""
+        if not (isinstance(tab, str) and isinstance(document, str) and document and isinstance(version, str)
+                and version):
+            raise EngineError("insert: another Document needs its id, one of its Version names and a tab")
+        if document == self.engine.inputs.resolver.own_id:
+            raise EngineError("insert: leave out document and version for a Part Studio of this Document")
+        src = {"kind": "studio", "tab": tab, "part": None, "document": document, "version": version,
+               **({"config": config} if config else {})}
+        try:
+            view = self.engine.inputs.external(src, "studio")
+            if config and config not in view.config_names():
+                raise EngineError(f"insert: “{view.name}” has no configuration {config!r}")
+            package = self.engine.inputs.studio(src)
+        except K.KernelError as e:
+            raise EngineError(f"insert: {e}") from e
+        return package, str(view.name), {"document": document, "version": version}
+
     def _insert(self, edit):
-        """Parts of a Part Studio tab of this Document, in one undo step (AssemblyDoc.insert_parts: the desktop's
-        Insert panel runs the same code)."""
+        """Parts of a Part Studio tab of this Document, or of another one at a pinned Version, in one undo step
+        (AssemblyDoc.insert_parts: the desktop's Insert panel runs the same code)."""
         tab, part = _need(edit, "tab"), edit.get("part")
         T = edit.get("T")
         if T is not None:
             T = np.asarray(T, float)
             if T.shape != (4, 4):
                 raise EngineError("T must be a 4x4 matrix")
-        hit = self.engine.provide("studio", tab=tab) if isinstance(tab, str) else None
-        if hit is None:
-            raise EngineError(f"insert: {tab!r} is not a Part Studio of this Document")
-        studio = hit[1]
         config = edit.get("config")
-        if config not in (None, "") and not (isinstance(config, str) and config in studio.config_names()):
-            raise EngineError(f"insert: “{studio.name}” has no configuration {config!r}")
-        st = studio.state_for(config) if config else studio.state       # I1.8: the parts as that configuration has them
-        insertable = {pid: p for pid, p in st.parts.items()
+        if edit.get("document") is not None or edit.get("version") is not None:
+            if config not in (None, "") and not isinstance(config, str):
+                raise EngineError(f"insert: {config!r} is not a configuration name")
+            package, name, pin = self._insert_pinned(tab, edit.get("document"), edit.get("version"), config)
+            parts = package.parts                              # what that Version publishes
+        else:
+            hit = self.engine.provide("studio", tab=tab) if isinstance(tab, str) else None
+            if hit is None:
+                raise EngineError(f"insert: {tab!r} is not a Part Studio of this Document")
+            studio = hit[1]
+            name, pin = studio.name, {}
+            if config not in (None, "") and not (isinstance(config, str) and config in studio.config_names()):
+                raise EngineError(f"insert: “{name}” has no configuration {config!r}")
+            st = studio.state_for(config) if config else studio.state   # I1.8: the parts as that configuration has them
+            parts = st.parts
+        insertable = {pid: p for pid, p in parts.items()
                       if not getattr(p, "reference", False) and not K.is_surface(p.shape)}
         if part is None:
             pids = list(insertable)
             if not pids:
-                raise EngineError(f"insert: “{studio.name}” has no parts to insert")
+                raise EngineError(f"insert: “{name}” has no parts to insert")
         elif isinstance(part, str) and part in insertable:
             pids = [part]
-        elif isinstance(part, str) and part in st.parts:
-            raise EngineError(f"insert: “{st.parts[part].name}” is a reference body or surface, which is not inserted")
+        elif isinstance(part, str) and part in parts:
+            raise EngineError(f"insert: “{parts[part].name}” is a reference body or surface, which is not inserted")
         else:
-            raise EngineError(f"insert: “{studio.name}” has no part {part!r}")
-        entries = [({**links.studio_source(SimpleNamespace(id=tab, name=studio.name), pid),
+            raise EngineError(f"insert: “{name}” has no part {part!r}")
+        entries = [({**links.studio_source(SimpleNamespace(id=tab, name=name), pid, **pin),
                      **({"config": config} if config else {})}, insertable[pid].shape)     # as insert_studio_parts
                    for pid in pids]
         ids, errors = self.doc.insert_parts(entries, whole=part is None, T=T)

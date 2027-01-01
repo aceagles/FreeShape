@@ -268,7 +268,10 @@ Routes (an exact table; no part of a request is ever joined to a file path):
   cannot view. POST of the same (edit) body {"document"} re-pins every source from that Document to its newest Version
   in one Microversion and rebuilds: {"rebuilt", "updated", "latest"}; 403 without view on that Document. An edit that
   creates or changes such a link needs view on its Document (403). The Derived and Variable Studio reference dialogs
-  list Another Document's Documents, Versions and Part Studios or Variable Studios.
+  list Another Document's Documents, Versions and Part Studios or Variable Studios. An Assembly `insert` takes
+  `document` and `version` (the same view rule); the Insert picker reads GET /documents/<id>/versions/<vid>/studios
+  (view on <id>) -> {"studios": [{tab, name, parts: [{id, name, color}], configs, active}]}, 409 for a Version that
+  cannot be read.
   A Document id is a key into the open table and the registry; it is never joined to a path. A new Document's
   folder name is made from its name by `folder_name_for`.
 
@@ -969,7 +972,7 @@ _DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})"
                        r"|versions|history|restore|compare|link-updates)"
                        r"|/tabs/([A-Za-z0-9_-]{1,64})(?:/(outputs|mesh\.json|display|edit|rename|refs|measure|assembly/types"
                        r"|assembly/standard-parts|assembly/standard-plan|sketch/import))?)$")
-_VERSION_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/versions/([A-Za-z0-9_-]{1,64})$")   # hosted only
+_VERSION_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/versions/([A-Za-z0-9_-]{1,64})(/studios)?$")   # hosted only
 _MESH_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/meshes/([^?]{1,200})$")     # I1.3: the key is checked by the route
 
 # A browser spec's view of the server (I2.8): with FREESHAPE_MESH_LOG=<file> in the environment, each GET of a mesh block
@@ -1062,6 +1065,7 @@ _DOC_ACTIONS = {
     "workspaces.rename": "edit", "workspaces.delete": "edit",
     "shares": "view", "shares.put": "share",                 # I2.4: GET and PUT /documents/<id>/shares
     "versions": "view", "versions.add": "edit", "version": "view",     # GET and POST versions, GET one
+    "version.studios": "view",                               # hosted-versions I4.3: the Insert picker
     "history": "view", "restore": "edit",                    # hosted only: a Workspace's history and restore
     "compare": "view",                                       # hosted-versions I3.4
     "link-updates": "view", "link-updates.apply": "edit",    # POST also needs view on the source Document
@@ -2738,7 +2742,8 @@ class _Server:
                 return "document.delete", m.group(1), None, "DELETE"
         m = _VERSION_PATH.match(path)
         if m is not None:                                    # the Version id travels in the tab's place
-            return None if self.hosted is None else ("version", m.group(1), m.group(2), "GET")
+            route = "version.studios" if m.group(3) else "version"
+            return None if self.hosted is None else (route, m.group(1), m.group(2), "GET")
         m = _DOC_PATH.match(path)
         if m is not None:
             doc_id, verb, tab, edge = m.group(1), m.group(2), m.group(3), m.group(4)
@@ -3112,7 +3117,7 @@ class _Server:
             return await self._workspaces(route[11:], split_key(doc_id)[0], tab, body)
         if route in ("shares", "shares.put"):
             return await self._shares(doc_id, body if route == "shares.put" else None)
-        if route in ("versions", "versions.add", "version"):
+        if route in ("versions", "versions.add", "version", "version.studios"):
             return await self._versions(route, doc_id, tab, body)
         if route in ("history", "restore"):
             if self.hosted is None:
@@ -3692,9 +3697,23 @@ class _Server:
                 return self._json(201, await self._off_loop(self.hosted.create_version, _PERSON.get(), document, body))
             if route == "version":
                 return self._json(200, await self._off_loop(self.hosted.version, document, version_id))
+            if route == "version.studios":
+                return await self._version_studios(document, version_id)
             return self._json(200, {"versions": await self._off_loop(self.hosted.versions, document)})
         except Denied as e:
             return self._fail(e.status, str(e))
+
+    async def _version_studios(self, document, version_id):
+        """GET /documents/<id>/versions/<vid>/studios (hosted, freeshape/hosted/cross_links.py). Opens no session."""
+        from . import kernel as K
+        from .hosted import cross_links
+        version = await self._off_loop(self.hosted.version, document, version_id)
+        try:
+            studios = await self._off_loop(cross_links.version_studios, self.hosted.resolver, document,
+                                           version["name"])
+        except K.KernelError as e:
+            return self._fail(409, str(e))
+        return self._json(200, {"studios": studios})
 
     async def _compare(self, doc_id, request):
         """GET /documents/<id>/compare?old=<ref>&new=<ref> (freeshape/hosted/compare.py). Opens no session."""

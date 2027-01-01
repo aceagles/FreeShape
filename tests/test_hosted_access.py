@@ -197,7 +197,7 @@ def _verbs(pattern):
 # pattern in serve gets a line here and its routes an action in serve._DOC_ACTIONS; the tests below then cover it.
 _DOC_PATTERN_PATHS = {
     "_HOSTED_DOC_PATH": lambda d, t: [d],
-    "_VERSION_PATH": lambda d, t: [f"{d}/versions/{UPLOAD}"],
+    "_VERSION_PATH": lambda d, t: [f"{d}/versions/{UPLOAD}", f"{d}/versions/{UPLOAD}/studios"],
     "_DOC_PATH": lambda d, t: [t] + [f"{d}/{v}" for v in SV._DOC_VERBS] + [f"{t}/{e}" for e in SV._EDGE_METHODS],
     "_IMPORT_PATH": lambda d, t: [f"{t}/import"],
     "_IMAGE_PATH": lambda d, t: [f"{t}/images", f"{t}/images/{IMAGE}"],

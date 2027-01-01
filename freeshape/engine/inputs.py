@@ -46,11 +46,13 @@ def cross_package(kind, doc, enc, configs=()):
     pkg = {"kind": kind, "uid": None, "name": str(doc.name), "path": None}
     if kind == "studio":
         def body(st):
-            return {"parts": [lean_part(enc, p, hidden=p.id in doc.hidden_parts) for p in st.parts.values()],
+            return {"parts": [lean_part(enc, p, hidden=p.id in doc.hidden_parts) for p in st.parts.values()
+                              if not p.reference],          # Context bodies are never published (I5.3)
                     "sketches": [plain(asdict(sketch_out(fid, (doc.feature(fid) or {}).get("name", fid), res)))
                                  for fid, res in st.sketches.items()],
                     "connectors": [plain(asdict(connector_out(fid, c))) for fid, c in st.connectors.items()]}
-        pkg.update(aliases=dict(doc.part_aliases), vars=plain(dict(doc.state.vars)), **body(doc.state))
+        pkg.update(aliases=dict(doc.part_aliases), vars=plain(dict(doc.state.vars)),
+                   config_names=list(doc.config_names()), **body(doc.state))
         if configs:
             pkg["configs"] = {c: body(doc.state_for(c)) for c in configs}
     elif kind == "variables":
@@ -102,6 +104,12 @@ class CrossTabInputs:
             raise K.KernelError(f"Document “{src.get('document')}” at Version “{src.get('version')}” "
                                 f"was not handed to this tab")
         return hit[1]
+
+    def external(self, src, kind):
+        """The tab document a cross-Document source names, at its pinned Version (KernelError when it cannot be
+        read)."""
+        with self._resolving(src):
+            return self._external_doc(src, kind)
 
     def _cur(self):
         return self._srcs[-1] if self._srcs else {}

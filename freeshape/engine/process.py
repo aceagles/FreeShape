@@ -51,6 +51,7 @@ from concurrent.futures.process import BrokenProcessPool
 from .. import blobstore
 from .. import document as D
 from .. import gui_gc
+from .. import kernel as K
 from .. import links
 from .. import migrations as M
 from ..sources import as_resolver
@@ -709,14 +710,28 @@ class ProcessEngine(Engine):
 
     def _insert_source(self, t, edit):
         """The source an Assembly's `insert` edit reads: the whole Part Studio tab it names, in the configuration it
-        names (I1.8), so the Studio's package goes to the worker with the edit, carrying that configuration. None for
-        any other edit, or a tab that is no Part Studio of this Document (the worker refuses it)."""
+        names (I1.8), so the Studio's package goes to the worker with the edit, carrying that configuration. With
+        `document` and `version` it is that pinned Version's tab. None for any other edit, or a tab that is no Part
+        Studio there (the worker refuses it)."""
         if t.kind != "assembly" or not isinstance(edit, dict) or edit.get("op") != "insert":
             return None
         tab = edit.get("tab")
         src = {"kind": "studio", "tab": tab, "part": None}
         if edit.get("config") and isinstance(edit["config"], str):
             src["config"] = edit["config"]
+        document, version = edit.get("document"), edit.get("version")
+        if document is not None or version is not None:
+            if not (isinstance(tab, str) and isinstance(document, str) and isinstance(version, str)
+                    and document != self.document_id):
+                return None
+            src.update(document=document, version=version)
+            ext = self._external(src)
+            if ext is None and self.cross is not None:
+                try:                    # say why here: the worker is handed nothing and could only say that
+                    self.cross._cross_doc(src, "studio")
+                except K.KernelError as e:
+                    raise EngineError(f"insert: {e}") from e
+            return None if ext is None else dict(src, studio_name=ext[1]["name"])
         hit = self._match(src) if isinstance(tab, str) else None
         return None if hit is None else dict(src, studio_name=str(hit.name))
 

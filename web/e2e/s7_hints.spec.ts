@@ -89,9 +89,12 @@ test('a constraint note, alone and with the Dimension hint under it, stays off t
   await openApp(page)
   await openSketchFeature(page, 'Bracket profile')
   await settledSketch(page)
-  // a line held horizontal, then Vertical on it: refused, the note shows
+  // the L's inner horizontal (no length of its own), then Vertical on it: a real conflict, refused, the note shows
+  // (see s7_constraints.spec.ts; Vertical on a dimensioned horizontal just replaces it)
   const sk = opened!.sketch
-  const ent = sk.entities[sk.constraints.find((c) => c.type === 'horizontal')!.refs[0]!]!
+  const cons = sk.constraints
+  const held = cons.find((c) => c.type === 'horizontal' && !cons.some((d) => d.type === 'distance' && d.refs.join() === c.refs.join()))!
+  const ent = sk.entities[held.refs[0]!]!
   const a = await screenOf(page, 'point', ent.p1)
   const b = await screenOf(page, 'point', ent.p2)
   await fingerTap(page, { x: a.x + (b.x - a.x) * 0.25, y: a.y + (b.y - a.y) * 0.25 })

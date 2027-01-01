@@ -73,10 +73,13 @@ test('a conflict shows a message and changes nothing; Delete on a selected glyph
   await openApp(page)
   await openSketchFeature(page, 'Bracket profile')
   await settledSketch(page)
-  // a line that is held horizontal already, then Vertical on it: the solve cannot meet both
+  // Vertical on a horizontal line replaces the horizontal (sketch_ops.apply_constraints), so it is only a conflict
+  // where the rest of the sketch cannot follow. The L's inner horizontal, the one with no length of its own, is such
+  // a line: vertical, it joins its neighbours in one upright chain from the 60 long base to the 6 wide top, which no
+  // solve can meet (tests/test_sketch_session_relations.py pins this and the base line's accepted swap)
   const opened = w.got.find((m) => m['type'] === 'sketch.opened')!
   const cons = (opened['sketch'] as { constraints: { id: string; type: string; refs: string[] }[] }).constraints
-  const horizontal = cons.find((c) => c.type === 'horizontal')!
+  const horizontal = cons.find((c) => c.type === 'horizontal' && !cons.some((d) => d.type === 'distance' && d.refs.join() === c.refs.join()))!
   const line = horizontal.refs[0]!
   await tapLine(page, w, line)
   await expect.poll(() => (w.got.filter((m) => m['type'] === 'sketch.fitted').at(-1)?.['selection'] as string[] | undefined)?.[0]).toBe(line)

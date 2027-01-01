@@ -245,3 +245,18 @@ def test_an_update_in_a_workspace_leaves_main_and_a_past_state_is_read_only(worl
     assert _json(world.h, "GET", f"{path}?workspace={past}")["links"][0]["pinned"] == "v1"
     refused = _json(world.h, "POST", f"{path}?workspace={past}", body={"document": world.d1}, expect=409)
     assert refused["error"] == "read_only"
+
+
+def test_an_uploaded_archive_may_not_link_a_document_the_person_cannot_view(world):
+    """C may edit D2, whose Derived reads D1. Uploading D2's archive would make a Document of C's own that reads D1."""
+    from test_hosted_archive_upload import _rows, _upload
+    assert world.link()[0] == 200
+    status, archive = world.h.request("GET", f"/documents/{world.d2}/archive", {"X-Dev-Person": CAROL})
+    assert status == 200, archive
+    before = _rows(world.h)
+    status, body = _upload(world.h, archive, headers={"X-Dev-Person": CAROL})
+    assert status == 422 and b"may not view" in body, body
+    assert _rows(world.h) == before
+    world.h.grant(CAROL, "view", world.d1)
+    status, body = _upload(world.h, archive, headers={"X-Dev-Person": CAROL})
+    assert status == 201, body

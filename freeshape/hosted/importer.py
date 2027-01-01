@@ -103,8 +103,9 @@ def _uncommitted(path):
 
 
 class _Importer:
-    def __init__(self, path, owner, connect, blobs, id_map):
+    def __init__(self, path, owner, connect, blobs, id_map, may_link=None):
         self.path, self.connect, self.blobs, self.id_map = path, connect, blobs, id_map
+        self.may_link = may_link
         self.owner = _owner_id(owner)
         self.bytes = {}             # git blob sha -> bytes
         self.uploaded = {}          # git blob sha -> blob key (None: content is not its name)
@@ -169,6 +170,8 @@ class _Importer:
             else:
                 new = self.id_map.get(doc)
             if new is None:
+                if self.may_link is not None and not self.may_link(doc):
+                    raise K.KernelError(f"tab {tab_id!r} links to a Document you may not view")
                 key = (doc, tab_id, src.get("version"))
                 self.missing.setdefault(key, {"document": doc, "tab": tab_id, "version": src.get("version")})
             elif new != doc:
@@ -311,15 +314,16 @@ class _Importer:
                         (doc_uuid, tab, key))
 
 
-def import_folder(path, owner, db, blobs, id_map) -> ImportReport:
+def import_folder(path, owner, db, blobs, id_map, may_link=None) -> ImportReport:
     """Import the git-folder Document at `path` as a new hosted Document owned by `owner` (a people.Person or a
     person id); `db` returns a new psycopg connection, `blobs` is the ObjectBlobStore. `id_map` ({old Document id:
     hosted id}) gains this Document's entry and rewrites links to Documents already in it. Raises K.KernelError
-    for a folder that is not a Document with commits, or whose id is already in `id_map`."""
-    return _Importer(path, owner, db, blobs, id_map).run()
+    for a folder that is not a Document with commits, or whose id is already in `id_map`, and for a link, at any
+    commit, to another Document that `may_link(document id)` refuses (None: links are not checked)."""
+    return _Importer(path, owner, db, blobs, id_map, may_link).run()
 
 
-def import_archive(data, name, owner, db, blobs, id_map, data_dir=None) -> ImportReport:
+def import_archive(data, name, owner, db, blobs, id_map, data_dir=None, may_link=None) -> ImportReport:
     """Import the `.fsdoc` archive `data` (bytes) as a new hosted Document owned by `owner` (I6.5): unpack it with
     `doc_archive.unpack` into a fresh temporary folder under `data_dir` (the system's temp folder when None), with a
     registry of its own so the app's registry is not touched, then `import_folder` it. The temporary folder is
@@ -335,6 +339,6 @@ def import_archive(data, name, owner, db, blobs, id_map, data_dir=None) -> Impor
     tmp = tempfile.mkdtemp(prefix="fsdoc-upload-", dir=data_dir)
     try:
         folder = DA.unpack(data, tmp, name, registry=R.DocRegistry(os.path.join(tmp, "registry.json")))
-        return import_folder(folder, owner, db, blobs, id_map)
+        return import_folder(folder, owner, db, blobs, id_map, may_link)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

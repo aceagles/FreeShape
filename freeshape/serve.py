@@ -361,6 +361,8 @@ Archive (I11.5; freeshape/doc_archive.py, ADR 0017). A Document travels as one `
                          "name": the Document's name from its manifest}; the Document then shows in GET /documents. 422
                          {"error": reason} for an archive `unpack` refuses (not a zip, zip-slip, too many or too large
                          entries, a bad manifest, ...); a refused archive leaves nothing in the root or the registry.
+                         Under --hosted also 422 when a tab, at any commit, links to a Document here that the uploader
+                         may not view.
                          507 when the disk is full. 415 for another Content-Type. No reply names a server path.
 
 Assembly types (I9.5). GET .../tabs/<tab>/assembly/types answers what the Assembly toolbar draws, read from
@@ -1650,9 +1652,14 @@ class _HostedBackend:
         return documents.delete_document(self._connect, doc_id)
 
     def import_archive(self, data, name, person, data_dir):
-        """Pool thread. The ImportReport of the `.fsdoc` bytes `data` imported as a new Document owned by `person` (I6.5)."""
+        """Pool thread. The ImportReport of the `.fsdoc` bytes `data` imported as a new Document owned by `person` (I6.5).
+        A link in it to a Document here that the person may not view is refused (K.KernelError): links are read as the
+        service, so it would show them that Document."""
         from .hosted import importer
-        return importer.import_archive(data, name, person, self._connect, self._blobs, {}, data_dir)
+
+        def may_link(document):
+            return self.resolver.document(document) is None or self._access.role(person, document) is not None
+        return importer.import_archive(data, name, person, self._connect, self._blobs, {}, data_dir, may_link)
 
     def pack(self, doc_id, workspace):
         """Pool thread. `(archive bytes, Document name)` of the head of one (Document, Workspace), read through a store

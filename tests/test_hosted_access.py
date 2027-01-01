@@ -221,7 +221,8 @@ _METHOD_ROUTES = {"tabs": ("tabs.add", "POST"), "export": ("export.save", "POST"
                   "versions": ("versions.add", "POST"),
                   "thumbnail": ("thumbnail.put", "POST"), "uploads.status": ("uploads.drop", "DELETE"),
                   "workspaces.list": ("workspaces.create", "POST"),
-                  "workspaces.rename": ("workspaces.delete", "DELETE")}
+                  "workspaces.rename": ("workspaces.delete", "DELETE"),
+                  "link-updates": ("link-updates.apply", "POST")}
 
 
 def _document_routes(doc="d0c"):

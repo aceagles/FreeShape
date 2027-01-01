@@ -1076,8 +1076,9 @@ def startable_feature_types():
 # The desktop draws SCHEMAS["derived"] with its own widgets (freeshape/ui/dialogs.py `_make_derived_*`). The server's
 # dialog describes the same rows with standard kinds, filled from the Document the dialog is on (a DerivedContext the
 # session makes), and changes the params with the desktop's rules, in the desktop's order of keys, so a Derived made
-# in the browser saves the bytes the desktop saves for the same choices. Only a source in this Document: another
-# Document and a Version pin stay on the desktop.
+# in the browser saves the bytes the desktop saves for the same choices. Folder mode offers only a source in this
+# Document: another Document and a Version pin stay on the desktop. Hosted mode (a context with `cross`) also offers
+# another Document at one of its Versions.
 
 SERVED_TYPES = ("derived", "mate_connector", "variable_studio_ref", "hole", "split", "fill")       # hand-built on the desktop, all standard rows in the server's dialog
 
@@ -1100,10 +1101,61 @@ class DerivedContext(NamedTuple):
     why: str                # why there is no package, "" when there is or no source is chosen
     locations: list         # [(connector id, name)]: this Part Studio's Mate connectors above the Derived
     configs: tuple = ()     # I1.8: the source's configuration names, in its order (none: no source, or it has none)
+    cross: object = None    # hosted: the LinkRows of the source (studios, package and configs are then of its Version)
 
 
 def _scoped(src):
     return bool(src.get("document") or src.get("version"))
+
+
+# ------------------------------------------------------------------ another Document's rows (hosted-versions I4.1)
+# Shared by every dialog whose source can be another hosted Document (Derived; the Variable Studio reference).
+
+class LinkRows(NamedTuple):
+    documents: list         # [(id, name)] the person may view, never the linking Document
+    versions: list          # Version names of the source's Document, newest first ([]: none, or it may not be viewed)
+    viewable: bool          # False: the source names a Document the person may not view (its name is not told)
+    newest: object          # callable document id -> its newest Version name, "" for none
+
+
+def link_rows(rows, src):
+    """The "source_document" and "source_version" choice rows of the source `src`, visible when it names another
+    Document."""
+    doc, version = src.get("document") or "", src.get("version") or ""
+    docs = [[i, n] for i, n in rows.documents]
+    if doc and doc not in dict(rows.documents):
+        docs.append([doc, "A Document you cannot view"])
+    vers = [[v, v] for v in rows.versions]
+    if version not in rows.versions:
+        vers.append([version, version or "— no Versions —"])
+
+    def row(key, label, options):
+        return {"key": key, "kind": "choice", "standard": True, "visible": bool(doc), "label": label,
+                "options": options}
+    return [row("source_document", "Document name", docs), row("source_version", "Version", vers)]
+
+
+def link_values(rows, src):
+    return {"source_document": {"value": src.get("document") or ""},
+            "source_version": {"value": src.get("version") or ""}}
+
+
+def link_set(key, value, rows, src):
+    """The {"document", "version"} a change of one of link_rows' rows pins: another Document at its newest Version, or
+    another Version of the same one."""
+    if key == "source_document":
+        return {"document": value, "version": rows.newest(value)}
+    return {"document": src.get("document"), "version": value}
+
+
+def _other(src, ctx):
+    """Whether the source is another Document the dialog can show (hosted only)."""
+    return ctx.cross is not None and bool(src.get("document"))
+
+
+def _locked(src, ctx):
+    """Whether the source is one only the desktop changes."""
+    return _scoped(src) and not _other(src, ctx)
 
 
 def _published(ctx, key):
@@ -1135,15 +1187,21 @@ def _part_ticked(ctx, params, cid, owner):
     return owner.get(cid) is None or owner[cid] in [_alias(ctx, i) for i in params.get("parts") or []]
 
 
+def _cross_studio(tab, name, document, version):
+    """studio_source for a Part Studio of another Document; `tab` "" until one is chosen."""
+    from . import links as L
+    return L.studio_source(SimpleNamespace(id=tab, name=name), document=document, version=version)
+
+
 def derived_note(params, ctx):
     """The note under the Part Studio chooser when nothing was just refused or unticked (the desktop's fill)."""
     src = params.get("source") or {}
-    if _scoped(src):
+    if _locked(src, ctx):
         return DERIVED_SCOPED
     err = ctx.why or (ctx.package or {}).get("error") or ""
     if err:
         return "⚠ " + err
-    return "" if ctx.studios else DERIVED_NO_SOURCE
+    return "" if ctx.studios or _other(src, ctx) else DERIVED_NO_SOURCE
 
 
 def derived_describe(params, ctx, note=None):
@@ -1159,7 +1217,9 @@ def derived_describe(params, ctx, note=None):
                     ticks: `options` [[id, label], ...] of what the source publishes, `group` "derived_tabs" (the
                     three are the tabs of one row)
         location    choice: "" (not placed) or one of this Part Studio's Mate connectors above the Derived
-        base        choice: "origin" or one of the ticked connectors; shown once a Location is chosen"""
+        base        choice: "origin" or one of the ticked connectors; shown once a Location is chosen
+    Hosted (ctx.cross): Another Document is enabled, link_rows' Document and Version rows follow `document`, and
+    `source` then lists the Part Studios of that Version."""
     p = params or {}
     src = p.get("source") or {}
     place = p.get("placement") or {}
@@ -1168,8 +1228,9 @@ def derived_describe(params, ctx, note=None):
         return {"key": key, "kind": kind, "standard": True, "visible": True, "label": label, **more}
     tab = src.get("tab")
     studios = [[t, n] for t, n in ctx.studios]
-    if tab and (_scoped(src) or tab not in dict(ctx.studios)):
-        suffix = DESKTOP_ONLY if _scoped(src) else "not in this Document"
+    locked = _locked(src, ctx)
+    if tab and (locked or tab not in dict(ctx.studios)):
+        suffix = DESKTOP_ONLY if locked else "not in this Version" if _other(src, ctx) else "not in this Document"
         studios.append([tab, f"{src.get('studio_name') or tab} ({suffix})"])
     cfg = src.get("config") or ""
     cfgs = [[n, n] for n in ctx.configs]
@@ -1184,11 +1245,12 @@ def derived_describe(params, ctx, note=None):
     fields = [
         row("document", "choice", "Document",
             options=[["this", "This Document"], ["other", "Another Document"], ["version", "A Version of this Document"]],
-            disabled={"other": DESKTOP_ONLY, "version": DESKTOP_ONLY}),
+            disabled={"version": DESKTOP_ONLY, **({} if ctx.cross is not None else {"other": DESKTOP_ONLY})}),
+        *(link_rows(ctx.cross, src) if ctx.cross is not None else ()),
         row("source", "choice", "Part Studio", options=[["", "— choose a Part Studio —"], *studios], picker="studio",
-            disabled={tab: DESKTOP_ONLY} if tab and _scoped(src) else {}),
+            disabled={tab: DESKTOP_ONLY} if tab and locked else {}),
         row("config", "choice", "Configuration", options=[["", DERIVED_ACTIVE_CONFIG], *cfgs],
-            visible=bool(cfgs) and not _scoped(src)),
+            visible=bool(cfgs) and not locked),
         {"key": "_note", "kind": "info", "standard": True, "visible": True,
          "text": derived_note(p, ctx) if note is None else note},
         row("parts", "ticks", "Parts", options=_tick_options(ctx, "parts", p.get("parts") or []), group=DERIVED_GROUP),
@@ -1211,7 +1273,8 @@ def derived_values(params, ctx):
     place = p.get("placement") or {}
     doc = "other" if src.get("document") else "version" if src.get("version") else "this"
     base = place.get("base") or "origin"
-    return {"document": {"value": doc}, "source": {"value": src.get("tab") or ""},
+    return {**(link_values(ctx.cross, src) if ctx.cross is not None else {}),
+            "document": {"value": doc}, "source": {"value": src.get("tab") or ""},
             "config": {"value": src.get("config") or ""},
             **{k: {"value": list(p.get(k) or [])} for k in DERIVED_TICKS},
             "location": {"value": place.get("location") or ""},
@@ -1244,6 +1307,30 @@ def derived_set(key, value, params, ctx):
     one the description offers (FeatureDialog.check). Returns DerivedSet."""
     p = params
     src = p.get("source") or {}
+    if key == "document" and value == "other" and ctx.cross is not None:
+        if src.get("document"):
+            return DerivedSet("", None, False)
+        if not ctx.cross.documents:
+            return DerivedSet("There is no other Document you can view", None, False)
+        pins = [(i, ctx.cross.newest(i)) for i, _n in ctx.cross.documents]
+        doc, version = next((pin for pin in pins if pin[1]), pins[0])
+        for k in DERIVED_TICKS:
+            p[k] = []
+        p["source"] = _cross_studio("", "", doc, version)
+        _write_placement(p, ctx)
+        return DerivedSet("", None, True)
+    if key in ("source_document", "source_version") and _other(src, ctx):
+        pin = link_set(key, value, ctx.cross, src)
+        if (pin["document"], pin["version"]) == (src.get("document"), src.get("version")):
+            return DerivedSet("", None, False)
+        if pin["document"] == src.get("document"):     # another Version: the same studio, ticks and configuration
+            p["source"] = {**src, **pin}
+        else:
+            for k in DERIVED_TICKS:
+                p[k] = []
+            p["source"] = _cross_studio("", "", pin["document"], pin["version"])
+        _write_placement(p, ctx)
+        return DerivedSet("", None, True)
     if key == "document":
         if value != "this":
             return DerivedSet(DESKTOP_ONLY, None, False)
@@ -1255,23 +1342,26 @@ def derived_set(key, value, params, ctx):
         _write_placement(p, ctx)
         return DerivedSet("", None, True)
     if key == "source":
-        if value and value == src.get("tab") and not _scoped(src):
+        if value and value == src.get("tab") and not _locked(src, ctx):
             return DerivedSet("", None, False)
         names = dict(ctx.studios)
         if value and value not in names:
-            return DerivedSet(DESKTOP_ONLY if _scoped(src) else "That Part Studio is not in this Document", None,
-                              False)
+            return DerivedSet(DESKTOP_ONLY if _locked(src, ctx) else "That Part Studio is not in this Document",
+                              None, False)
         for k in DERIVED_TICKS:               # another source: its own parts and sketches
             p[k] = []
         from . import links as L
-        p["source"] = L.studio_source(SimpleNamespace(id=value, name=names[value])) if value else {}
+        if _other(src, ctx):
+            p["source"] = _cross_studio(value, names.get(value, ""), src["document"], src.get("version"))
+        else:
+            p["source"] = L.studio_source(SimpleNamespace(id=value, name=names[value])) if value else {}
         _write_placement(p, ctx)
         return DerivedSet("", None, True)
     if key == "config":
         # I1.8: the desktop's way of naming a configuration (ui/assembly_ui.py insert_studio_parts, the drawing
         # sources): the source dict as studio_source writes it, then "config"; none named: no key. The tick lists
         # stay (a part keeps its id across configurations); the package is read again in the new configuration.
-        if _scoped(src):
+        if _locked(src, ctx):
             return DerivedSet(DESKTOP_ONLY, None, False)
         if not src.get("tab"):
             return DerivedSet("Choose a Part Studio first", None, False)

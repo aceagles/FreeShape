@@ -129,7 +129,13 @@ class HostedSession(DocumentSession):
         is refused; then no edit of the batch stays applied and nothing is committed. `prefix` (ops the engine never
         sees, such as undo.py's {"op": "undo", "of": id}) goes before the edits in `ops`; `summary` replaces the
         summary made from the edits."""
-        edits = list(edits)
+        return self.submit_tab_edits([(tab, edits)], person, prefix=prefix, summary=summary)
+
+    def submit_tab_edits(self, batches, person=None, *, prefix=None, summary=None):
+        """submit_edits over several tabs: `batches` is [(tab, edits)] and the one Microversion holds all their ops.
+        With more than one tab each op also names its "tab" and there is no inverse (undo records it and skips it)."""
+        batches = [(tab, list(edits)) for tab, edits in batches]
+        edits = [e for _, es in batches for e in es]
         if not edits:
             raise SessionError("submit_edits needs at least one edit")
         if any(has_inline_import(e) for e in edits):
@@ -137,15 +143,16 @@ class HostedSession(DocumentSession):
                                "(upload the file and queue an Import job)")
         rebuilt = []
         try:
-            for edit in edits:
-                for t in DocumentSession.submit_edit(self, tab, edit):
-                    if t not in rebuilt:
-                        rebuilt.append(t)
+            for tab, es in batches:
+                for edit in es:
+                    for t in DocumentSession.submit_edit(self, tab, edit):
+                        if t not in rebuilt:
+                            rebuilt.append(t)
         except BaseException:
-            self._roll_back(rebuilt or [tab])
+            self._roll_back(rebuilt + [t for t, _ in batches if t not in rebuilt])
             raise
         try:
-            self._commit(tab, edits, rebuilt, self.person if person is None else person, prefix, summary)
+            self._commit(batches, rebuilt, self.person if person is None else person, prefix, summary)
         except BaseException:
             self._roll_back(rebuilt)
             raise
@@ -165,7 +172,7 @@ class HostedSession(DocumentSession):
         """The kind of tab `tab` ("studio", "assembly", ...), or None for a tab the session does not have."""
         return next((e["kind"] for e in self._entries if e["id"] == tab), None)
 
-    def _commit(self, tab, edits, rebuilt, person, prefix=None, summary=None):
+    def _commit(self, batches, rebuilt, person, prefix=None, summary=None):
         changed = {}
         for tid in rebuilt:
             if tid in self._failed:
@@ -173,15 +180,18 @@ class HostedSession(DocumentSession):
             data = self._tab_bytes(tid, self.store.blobs(tid))
             if not self.store.has_tab(tid) or bytes(self.store.read_tab(tid)) != data:
                 changed[tid] = data
-        head = bytes(self.store.read_tab(tab)) if self.store.has_tab(tab) else None
-        inverse = self._inverse(tab, head, changed.get(tab, head))
+        heads = {t: bytes(self.store.read_tab(t)) if self.store.has_tab(t) else None for t, _ in batches}
+        inverse = None
+        if len(batches) == 1:
+            tab = batches[0][0]
+            inverse = self._inverse(tab, heads[tab], changed.get(tab, heads[tab]))
         for tid, data in changed.items():
             self.store.write_tab(tid, data)
-        named = changed.get(tab) or head
         if summary is None:
-            summary = "; ".join(self._summary(tab, e, named) for e in edits)
-        self.store.commit(list(prefix or []) + list(edits), person, summary, OP_FORMAT_VERSION, inverse)
-        self.pending_sets = self._record_sets(tab, edits, person)
+            summary = "; ".join(self._summary(t, e, changed.get(t) or heads[t]) for t, es in batches for e in es)
+        ops = [e if len(batches) == 1 else {**e, "tab": t} for t, es in batches for e in es]
+        self.store.commit(list(prefix or []) + ops, person, summary, OP_FORMAT_VERSION, inverse)
+        self.pending_sets = [s for t, es in batches for s in self._record_sets(t, es, person)]
         for tid in rebuilt:
             self._edited[tid] = 0
         for tid, data in changed.items():

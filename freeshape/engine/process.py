@@ -679,9 +679,9 @@ class ProcessEngine(Engine):
         """Send one edit to the tab's worker; the Future gives the tab's new revision, or raises EngineError
         for an edit the tab refuses and TabErrored if the worker died first."""
         t = self._get(tab)
-        src = links.source_edit(edit) or self._insert_source(t, edit)
-        if src is not None and src not in t.sources:
-            t.sources.append(copy.deepcopy(src))                     # so its input goes with the edit
+        for src in links.edit_sources(edit, t.sources) or [self._insert_source(t, edit)]:
+            if src is not None and src not in t.sources:
+                t.sources.append(copy.deepcopy(src))                 # so its input goes with the edit
         logged = copy.deepcopy(edit)
         blobs = fetch_blobs(edit, t.lookup, t.blobs) if t.lookup is not None else {}
         t.blobs.update(blobs)                                        # a restart sends them with the load

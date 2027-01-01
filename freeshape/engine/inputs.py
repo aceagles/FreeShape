@@ -41,14 +41,15 @@ def cross_package(kind, doc, enc, configs=()):
     `configs` names the configurations of a Part Studio it carries besides its active one (under "configs")."""
     from dataclasses import asdict
     from .contract import plain
-    from .encode import sketch_out
+    from .encode import connector_out, sketch_out
     from .worker import lean_part
     pkg = {"kind": kind, "uid": None, "name": str(doc.name), "path": None}
     if kind == "studio":
         def body(st):
             return {"parts": [lean_part(enc, p, hidden=p.id in doc.hidden_parts) for p in st.parts.values()],
                     "sketches": [plain(asdict(sketch_out(fid, (doc.feature(fid) or {}).get("name", fid), res)))
-                                 for fid, res in st.sketches.items()]}
+                                 for fid, res in st.sketches.items()],
+                    "connectors": [plain(asdict(connector_out(fid, c))) for fid, c in st.connectors.items()]}
         pkg.update(aliases=dict(doc.part_aliases), vars=plain(dict(doc.state.vars)), **body(doc.state))
         if configs:
             pkg["configs"] = {c: body(doc.state_for(c)) for c in configs}

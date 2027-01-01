@@ -19,6 +19,7 @@ link at any file on the machine. Loose files outside any Document keep uid + pat
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import os
 from dataclasses import asdict, dataclass, field
@@ -574,6 +575,36 @@ def source_edit(edit):
         if key in SOURCE_FEATURES.values() and isinstance(edit.get("value"), dict):
             return edit["value"]
     return None
+
+
+def edit_sources(edit, held=()):
+    """The source dicts `edit` leaves in a tab: source_edit's, plus those of a write inside a source (set_param
+    ["source", "version"], as a link update writes) and of the restore ops an undo is made of. `held` are the sources
+    such a nested write may change."""
+    if not isinstance(edit, dict):
+        return []
+    whole = source_edit(edit)
+    if whole is not None:
+        return [whole]
+    op, out = edit.get("op"), []
+    if op in ("add_item", "replace_item") and isinstance(edit.get("item"), dict):
+        item = edit["item"]
+        out = [feature_source(item) or item.get("source")]
+    elif op in ("set_param", "set_value"):
+        key = edit.get("key")
+        key = list(key) if isinstance(key, (list, tuple)) else [key]
+        if key[:1] == ["source"] and all(isinstance(k, str) for k in key):
+            for base in (held or [{}]) if len(key) > 1 else [None]:
+                new = edit.get("value")
+                if base is not None:
+                    new = node = copy.deepcopy(base)
+                    for k in key[1:-1]:
+                        if not isinstance(node.get(k), dict):
+                            node[k] = {}
+                        node = node[k]
+                    node[key[-1]] = edit.get("value")
+                out.append(new)
+    return [s for s in out if isinstance(s, dict)]
 
 
 def tab_sources(kind, data):

@@ -925,7 +925,7 @@ class DocumentSession:
         except EngineError as e:
             raise SessionError(f"tab {tab!r}: {e}") from e
 
-    def open_dialog(self, tab, fid):
+    def open_dialog(self, tab, fid, cross=None):
         """A FeatureDialog on the stored feature `fid` of a Part Studio tab (the engine's `feature` query: nothing
         changes). Raises SessionError for an unknown tab or feature or a tab that is not a Part Studio."""
         self._need_open(tab)
@@ -934,17 +934,18 @@ class DocumentSession:
         except EngineError as e:
             raise SessionError(f"tab {tab!r}: {e}") from e
         return FeatureDialog(tab, got["feature"], got["variables"], got.get("defaults"),
-                             context=self._derived_context(tab, fid, got["feature"]["type"]),
+                             context=self._derived_context(tab, fid, got["feature"]["type"], cross=cross),
                              owners=self._mate_owners(tab, fid, got["feature"]["type"]),
                              sketches=self._hole_sketches(tab, fid, got["feature"]["type"]))
 
-    def start_dialog(self, tab, ftype, picks=(), image=None, at=None):
+    def start_dialog(self, tab, ftype, picks=(), image=None, at=None, cross=None):
         """A FeatureDialog in create mode for a new feature of `ftype` at the rollback position, its selection
         fields seeded from `picks` (the refs route's picks, 1-based; see contract.Engine.start_feature). A query:
         nothing changes. Raises SessionError for a bad pick, an unknown type or a tab that is not a Part Studio.
         `image` ({"blob", "filename", "width", "height"}, a Canvas only, I12.2) is the uploaded image the dialog
         starts with. `at` (I5.8, hosted) is the index the feature goes at, the person's own rollback bar: the dialog
-        builds, previews and picks against the model before it (FeatureDialog.at)."""
+        builds, previews and picks against the model before it (FeatureDialog.at). `cross` (hosted, a
+        hosted.cross_links.LinkChoices; open_dialog takes it too) offers other Documents as a Derived's source."""
         self._need_open(tab)
         kw = {} if at is None else {"at": at}
         try:
@@ -955,7 +956,7 @@ class DocumentSession:
             raise SessionError(f"tab {tab!r}: {e}") from e
         dialog = FeatureDialog(tab, got["feature"], got["variables"], got.get("defaults"),
                                {k: [tuple(i) for i in v] for k, v in got["fields"].items()}, got["params"],
-                               context=self._derived_context(tab, None, got["feature"]["type"], at),
+                               context=self._derived_context(tab, None, got["feature"]["type"], at, cross),
                                owners=self._mate_owners(tab, None, got["feature"]["type"], at),
                                sketches=self._hole_sketches(tab, None, got["feature"]["type"], at))
         dialog.at = at
@@ -1011,7 +1012,7 @@ class DocumentSession:
                 out.append((s.id, s.name, circles))
         return out
 
-    def _derived_context(self, tab, fid, ftype, at=None):
+    def _derived_context(self, tab, fid, ftype, at=None, cross=None):
         """For a Derived dialog on `tab` (the feature `fid`, None for a new one), a callable params ->
         dialog_schema.DerivedContext (I10.2): the other Part Studio tabs of this Document, what the source the
         params name publishes, in the configuration it names (read again on each call, so a source that changed
@@ -1045,7 +1046,9 @@ class DocumentSession:
             if pkg is None:
                 return DSC.DerivedContext(studios, None, f"Part Studio “{label}” isn't open", locations)
             return DSC.DerivedContext(studios, pkg, "", locations, tuple(pkg.get("config_names") or ()))
-        return context
+        if cross is None:
+            return context
+        return lambda params: cross.derived(params.get("source") or {}, context(params))
 
     def _vsref_context(self):
         """For a Variable Studio reference dialog, a callable params -> dialog_schema.VsrefContext (I1.4): this

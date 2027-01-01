@@ -259,6 +259,13 @@ Routes (an exact table; no part of a request is ever joined to a file path):
   {"old_label", "new_label", "tabs": [{id, name, kind, label, status, lines, features, other}]}, as
   history.compare_documents gives it. A ref is v:<version id>, m:<microversion id> or w:<workspace name or id> (its
   head now). 400 for a ref left out, 404 for one naming nothing in this Document, 409 for a Workspace with no state.
+  Links to other Documents (hosted only, freeshape/hosted/cross_links.py): GET /documents/<id>/link-updates (view) ->
+  {"links": [{document, name, pinned, latest, update_available, error, tabs, sources: [{tab, id, pinned,
+  update_available}]}]}, one per linked Document; `name` and `latest` are null and `error` says so for one the person
+  cannot view. POST of the same (edit) body {"document"} re-pins every source from that Document to its newest Version
+  in one Microversion and rebuilds: {"rebuilt", "updated", "latest"}; 403 without view on that Document. An edit that
+  creates or changes such a link needs view on its Document (403). The Derived dialog lists Another Document's
+  Documents, Versions and Part Studios.
   A Document id is a key into the open table and the registry; it is never joined to a path. A new Document's
   folder name is made from its name by `folder_name_for`.
 
@@ -956,7 +963,7 @@ def split_key(key):
 _TAB_PATH = re.compile(r"^/tabs/([A-Za-z0-9_-]{1,64})/(outputs|mesh\.json|edit)$")
 _DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})"
                        r"(?:/(open|close|take-over|save|tabs|recover|discard-autosave|archive|rename|shares"
-                       r"|versions|history|restore|compare)"
+                       r"|versions|history|restore|compare|link-updates)"
                        r"|/tabs/([A-Za-z0-9_-]{1,64})(?:/(outputs|mesh\.json|display|edit|rename|refs|measure|assembly/types"
                        r"|assembly/standard-parts|assembly/standard-plan|sketch/import))?)$")
 _VERSION_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/versions/([A-Za-z0-9_-]{1,64})$")   # hosted only
@@ -1002,7 +1009,7 @@ def _log_mesh_request(request, resp):
 _THUMB_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/thumbnail$")
 _DOC_VERBS = {"open": "POST", "close": "POST", "take-over": "POST", "save": "POST", "tabs": "GET", "recover": "POST",
               "discard-autosave": "POST", "archive": "GET", "rename": "POST", "shares": "GET",
-              "versions": "GET", "history": "GET", "restore": "POST", "compare": "GET"}
+              "versions": "GET", "history": "GET", "restore": "POST", "compare": "GET", "link-updates": "GET"}
 _HOSTED_DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})$")       # DELETE, hosted mode only (I1.9)
 _WORKSPACES_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/workspaces(?:/([A-Za-z0-9_-]{1,64}))?$")  # hosted
 _TEAM_PATH = re.compile(r"^/teams(?:/([A-Za-z0-9_-]{1,64})(/members)?)?$")  # I2.4, hosted mode only
@@ -1054,6 +1061,7 @@ _DOC_ACTIONS = {
     "versions": "view", "versions.add": "edit", "version": "view",     # GET and POST versions, GET one
     "history": "view", "restore": "edit",                    # hosted only: a Workspace's history and restore
     "compare": "view",                                       # hosted-versions I3.4
+    "link-updates": "view", "link-updates.apply": "edit",    # POST also needs view on the source Document
     "thumbnail": "view", "thumbnail.put": "edit",            # FS-78: the home-page picture (hosted has no data dir:
 }                                                            # GET 404, POST 409)
 # ADR 0020: the server-wide file routes (and saving an export into a root) have no place in hosted mode.
@@ -1564,6 +1572,11 @@ class _HostedBackend:
         """What changed between two states (I3.4). Raises access.Invalid / access.NotFound / access.Conflict."""
         from .hosted import compare
         return compare.compare(self._connect, self._blobs, doc_id, old, new)
+
+    def link_choices(self, person, doc_id):
+        """The other Documents `person` may link Document `doc_id` to."""
+        from .hosted.cross_links import LinkChoices
+        return LinkChoices(self._access, self.resolver, person, doc_id)
 
     def teams(self):
         from .hosted import access
@@ -2726,7 +2739,7 @@ class _Server:
         m = _DOC_PATH.match(path)
         if m is not None:
             doc_id, verb, tab, edge = m.group(1), m.group(2), m.group(3), m.group(4)
-            if verb in ("rename", "versions", "compare") and self.hosted is None: # folder mode has no such route
+            if verb in ("rename", "versions", "compare", "link-updates") and self.hosted is None: # folder mode has no such route
                 return None
             if tab is not None and edge is None:
                 return "tab", doc_id, tab, "DELETE"          # DELETE /documents/<id>/tabs/<tab>
@@ -2793,6 +2806,8 @@ class _Server:
                 route, want = "shares.put", "PUT"
             if route == "versions" and method == "POST":           # POST names a Version, GET lists them
                 route, want = "versions.add", "POST"
+            if route == "link-updates" and method == "POST":       # POST re-pins, GET lists
+                route, want = "link-updates.apply", "POST"
             if route == "thumbnail" and method == "POST":          # FS-78: POST replaces the picture
                 route, want = "thumbnail.put", "POST"
             if route == "uploads.status" and method == "DELETE":   # I4.1: DELETE drops the upload
@@ -3142,6 +3157,8 @@ class _Server:
                                     **await self._off_loop(d.lock_state)})
         if route == "tabs.add":
             return await self._add_tab(d, body)
+        if route in ("link-updates", "link-updates.apply"):
+            return await self._link_updates(d, body, request)
         if tab is not None and tab not in d.tab_ids:
             return self._fail(404, "not found")
         if route == "rename":
@@ -4293,7 +4310,7 @@ class _Server:
         if me is not None and self.hosted is not None and isinstance(edit, dict) and edit.get("op") in ("undo", "redo"):
             return await self._hosted_undo(d, edit["op"], me, client, base, reply)
         if me is not None and self.hosted is not None:
-            await self._check_link_view(d, edit)
+            await self._check_link_view(d, tab, edit)
         placing = None                                           # I5.8: the person's View when adding a feature
         if me is not None and self.hosted is not None and V.adds_feature(edit):
             placing = await self._person_view(d, tab)
@@ -4390,18 +4407,66 @@ class _Server:
             reply.update(msg)
         return rebuilt
 
-    async def _check_link_view(self, d, edit):
+    async def _check_link_view(self, d, tab, edit):
         """Hosted (I6.2): an edit that creates or changes a link to another Document needs view on that Document, or it
-        is refused (LinkRefused, 403) naming it. Reading the link later runs as the service, so those who can view
-        this Document need no grant on the source. An unchanged link carried by a replace_feature is checked too."""
-        from . import links
-        for e in edit if isinstance(edit, list) else [edit]:
-            src = links.source_edit(e)
-            if src is None or not links.is_cross_link(src, split_key(d.id)[0]):
-                continue
-            target = src["document"]
+        is refused (LinkRefused, 403). Reading the link later runs as the service, so those who can view this Document
+        need no grant on the source. An unchanged link carried by a replace_feature is checked too."""
+        from .hosted import cross_links
+        held = {}
+        if cross_links.writes_inside(edit):              # which Document it names is in the tab
+            held = await self._in_session(d, lambda: cross_links.held_sources(d.session, tab))
+        for target in cross_links.edit_targets(edit, split_key(d.id)[0], held):
             if not isinstance(target, str) or await self._refused(target, "view") is not None:
                 raise LinkRefused(f"you may not link to Document {_clean(str(target), 64)}: you need view on it")
+
+    def _link_choices(self, d):
+        """The LinkChoices of the request's person on session `d`; None in folder mode or with no person."""
+        me = _PERSON.get()
+        return None if me is None or self.hosted is None else self.hosted.link_choices(me, split_key(d.id)[0])
+
+    async def _link_updates(self, d, body, request):
+        """GET (`body` None) and POST /documents/<id>/link-updates (hosted, freeshape/hosted/cross_links.py)."""
+        from .hosted import cross_links
+        choices = self._link_choices(d)
+        if choices is None:
+            return self._fail(404, "not found")
+        if body is None:
+            found = await self._in_session(d, lambda: cross_links.cross_sources(d.session))
+            return self._json(200, {"links": await self._off_loop(cross_links.statuses, choices, found)})
+        source = body.get("document")
+        if set(body) != {"document"} or not isinstance(source, str):
+            return self._fail(400, 'the body is {"document": <id>}')
+        if await self._refused(source, "view") is not None:
+            return self._fail(403, f"you may not link to Document {_clean(source, 64)}: you need view on it")
+        client, base = self._edit_meta(request.headers.get("X-Client-Id"), request.headers.get("X-Base-Revision"))
+        me = _PERSON.get()
+
+        def work():
+            d.check_writable()
+            latest, batches = cross_links.repins(choices, cross_links.cross_sources(d.session), source)
+            if not batches:
+                return latest, 0, [], None
+            try:
+                # the summary is read by people who may not view the source: it does not name it
+                rebuilt = d.session.submit_tab_edits(batches, me.id, summary=f"Update links to Version {latest}")
+                d.seq += 1
+                view = self._tab_view(d, d.tab_ids if d.session.cycle else rebuilt)
+                return latest, sum(len(edits) for _, edits in batches), rebuilt, view
+            except BaseException:
+                self._republish(d)
+                raise
+        try:
+            latest, updated, rebuilt, tabs = await self._in_session(d, work)
+        except DocumentLocked:
+            if d.lost:
+                await self._lost(d)
+            raise
+        if updated:
+            self._arm_burst(d)
+            revisions = {t["id"]: t["revision"] for t in tabs if t["id"] in rebuilt}
+            await self._announce(d, {"type": "changed", "document": d.id, "client": client, "base": base,
+                                     "rebuilt": rebuilt, "revisions": revisions, "saved": []}, tabs)
+        return self._json(200, {"rebuilt": rebuilt, "updated": updated, "latest": latest})
 
     async def _person_view(self, d, tab):
         """The View of the request's person on `tab` (I5.5); None in folder mode or with no person."""
@@ -5749,15 +5814,18 @@ class _Server:
             return self._fail(409, "too many open dialogs")
         pview = None if fid is not None else await self._person_view(d, tab)    # I5.8: hosted, a new feature
 
+        choices = self._link_choices(d)                          # hosted: other Documents as a source
+        cross = {} if choices is None else {"cross": choices}
+
         def work():
             if fid is not None:
-                dialog = d.session.open_dialog(tab, fid)
+                dialog = d.session.open_dialog(tab, fid, **cross)
             elif pview is None:
-                dialog = d.session.start_dialog(tab, ftype, picks, image)
+                dialog = d.session.start_dialog(tab, ftype, picks, image, **cross)
             else:                                                # at the person's own bar
                 from .hosted import view as V
                 at = V.insert_index(pview, d.session.outputs(tab))
-                dialog = d.session.start_dialog(tab, ftype, picks, image, **_at_kw(at))
+                dialog = d.session.start_dialog(tab, ftype, picks, image, **_at_kw(at), **cross)
             return dialog, self._dialog_view(dialog), d.revisions.get(tab)
         try:                                                     # I4.1: an existing feature's dialog takes its claim
             claim = self._claim(d, tab, fid, _PERSON.get(), client) if fid is not None else None

@@ -115,6 +115,16 @@ class Drafts:
                              f"AND workspace = {_WS} AND tab = %(tab)s AND feature = %(feature)s", args)
             conn.commit()
 
+    def holders(self, document, workspace, tabs):
+        """[{"person", "name"}] of the people with a draft in one of `tabs`."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT DISTINCT d.person, p.name FROM sketch_draft d LEFT JOIN person p ON p.id = d.person "
+                f"WHERE d.document = %(document)s AND d.workspace = {_WS} AND d.tab = ANY(%(tabs)s)",
+                {"document": str(document), "workspace": workspace, "tabs": list(tabs)}).fetchall()
+            conn.commit()
+        return [{"person": None if person is None else str(person), "name": name} for person, name in rows]
+
     def delete(self, document, workspace, tab, feature):
         """Remove the draft, if there is one."""
         with self._connect() as conn:

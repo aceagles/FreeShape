@@ -149,6 +149,7 @@ def test_each_microversion_is_authored_by_import_with_its_commit_message_and_sha
     (env.bracket / "notes.txt").write_text("not committed")
     report = env.import_(env.bracket, {})
     doc = uuid.UUID(report.document_id)
+    assert env.sql("SELECT DISTINCT kind FROM microversion WHERE document = %s", (doc,)) == [("import",)]
     rows = env.sql("SELECT id, person, summary, ops, parents, tabs FROM microversion WHERE document = %s", (doc,))
     assert len(rows) == 3                                # c1, c2, c3: c1 is shared by main and b, imported once
     by_commit = {r[3][0]["commit"]: r for r in rows}

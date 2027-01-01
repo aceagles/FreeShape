@@ -610,9 +610,10 @@ class ProcessEngine(Engine):
             data = fh.read()
         return self.open_tab_data(kind, data, tab, path=path)
 
-    def open_tab_data(self, kind, data, tab=None, name=None, blobs=None, path=None):
+    def open_tab_data(self, kind, data, tab=None, name=None, blobs=None, path=None, revision=0):
         """The worker builds the tab from `data` (never from a file). The blobs the data names are read from
-        `blobs` here and sent with the load, once; an edit that names blobs the worker was not sent carries them."""
+        `blobs` here and sent with the load, once; an edit that names blobs the worker was not sent carries them.
+        `revision` is where the tab's revision starts: a tab reopened on other data starts past its old one."""
         d = read_data(kind, data, path)
         if tab is not None and tab in self._tabs:
             raise EngineError(f"tab id {tab!r} is already open")
@@ -624,6 +625,7 @@ class ProcessEngine(Engine):
         t.lookup = blobs
         t.blobs = fetch_blobs(d, blobs, {}) if blobs is not None else {}
         t.sources = _file_sources(kind, d, path)
+        t.revision = revision
         return self._register(t, tab)
 
     def tab_data(self, tab, blobs=None):

@@ -27,6 +27,8 @@ of the latest `set_param` on it (the person, the value and, once the server stam
 and `pending_sets` lists what the latest commit set, each beside the SetValue it replaced. An op that names a feature
 and may change it in other ways (replace_feature, delete_feature, ...) drops that feature's records, since they no
 longer say who set its values. hosted/notices.py turns them into `overwritten` notices.
+
+A restore (and a merge) writes whole tabs and a manifest instead of edits: `write_whole`.
 """
 from __future__ import annotations
 
@@ -76,6 +78,24 @@ def has_inline_import(edit) -> bool:
             and isinstance(f.get("params"), dict) and "data" in f["params"])
 
 
+def write_whole(store, tabs, manifest, *, ops, person, summary, kind, extra_parents=(), inverse=None):
+    """One Microversion of kind `kind` on `store`'s head that holds whole tabs: `tabs` maps tab id to its new data, or
+    None to remove it (a tab not named stays), and `manifest` is the new manifest's bytes. `extra_parents` are parents
+    besides the head. Returns its id. A refused commit (HeadMoved) leaves nothing staged. A session open on `store`
+    uses `HostedSession.write_whole`, which also reloads its engine."""
+    for tid, data in tabs.items():
+        if data is None:
+            store.delete_tab(tid)
+        else:
+            store.write_tab(tid, data)
+    store.write_manifest(manifest)
+    try:
+        return store.commit(ops, person, summary, OP_FORMAT_VERSION, inverse, kind, extra_parents)
+    except BaseException:
+        store.discard()
+        raise
+
+
 class HostedSession(DocumentSession):
     """A DocumentSession over `store` (a PostgresStore) whose edits are committed as Microversions. `person` is the
     default author of each Microversion (None: no person); an edit names its own through `person` (the id of a
@@ -88,6 +108,7 @@ class HostedSession(DocumentSession):
         self.person = person
         self.set_values = {}            # (tab, feature, key path) -> SetValue of the latest set_param on it (I3.4)
         self.pending_sets = []          # [((tab, feature, key path), new SetValue, replaced SetValue or None)]
+        self._gone = {}                 # tab id -> its revision when it was removed, for one that comes back
         super().__init__(store, **kw)
 
     def keep_import_blob(self, tab, data):
@@ -248,7 +269,9 @@ class HostedSession(DocumentSession):
         """DocumentSession.delete_tab (refused with TabLinked while another tab links to it), then one Microversion
         with the op `delete_tab` {tab, name, manifest}."""
         entry = next((e for e in self._entries if e["id"] == tab), None)
+        revision = self._revision_of(tab)
         DocumentSession.delete_tab(self, tab)
+        self._gone[tab] = revision
         self._commit_tab_list("delete_tab", {"tab": tab, "name": entry["name"]}, f"delete_tab {entry['name']}", tab,
                               delete=True)
 
@@ -276,6 +299,83 @@ class HostedSession(DocumentSession):
             self._edited.pop(tab, None)
         else:
             self._edited[tab] = 0
+
+    # ------------------------------------------------------------------ whole tabs
+    def write_whole(self, tabs, manifest, **commit):
+        """`write_whole` on this session's store, then the engine reloads what changed. Returns (the Microversion's
+        id, the ids of the tabs reopened: those changed, added or renamed and those that consume them)."""
+        self._need_alive()
+        self.load_all()                                  # a loading tab holds the old bytes
+        consumers = set(self.consumers(tabs))
+        mv = write_whole(self.store, tabs, manifest, **commit)
+        return mv, self._reload(set(tabs), consumers)
+
+    def _revision_of(self, tab):
+        """The revision of tab `tab` in the engine, or 0 when it has none."""
+        try:
+            return self._eng.state(tab)["revision"]
+        except Exception:                                # noqa: BLE001  (not open: never opened, or failed)
+            return 0
+
+    def _reload(self, changed, consumers):
+        """Bring the tab list and the engine in step with the store's head: `changed` are the tab ids whose data was
+        written or removed, `consumers` the tabs that read them. A reopened tab's revision goes on from its old one,
+        so a client takes it as newer."""
+        before = {e["id"]: e for e in self._entries}
+        manifest = self._read_manifest()
+        after = [{"id": e["id"], "kind": e.get("kind"), "file": e.get("file"),
+                  "name": e.get("name") or e.get("kind") or ""} for e in manifest.get("tabs", [])]
+        ids = {e["id"] for e in after}
+        self.name = manifest.get("name", "")
+        self._entries, self._fd = after, self._manifest_folder(manifest)
+
+        raw = {}
+        for e in after:
+            tid = e["id"]
+            try:
+                self.store.place_tab(tid, e["file"])
+                raw[tid] = bytes(self.store.read_tab(tid))
+            except Exception as ex:                      # noqa: BLE001 -- that tab's failure
+                self._failed[tid] = f"{type(ex).__name__}: {ex}"
+        order = self._order(raw)                         # also says what each tab consumes, as it now is
+        reopen = (changed | consumers | {e["id"] for e in after if before.get(e["id"]) != e}) & ids
+        for e in order:                                  # upstream first, so this reaches their consumers
+            if reopen.intersection(self._ups.get(e["id"], ())):
+                reopen.add(e["id"])
+
+        open_now = {t[0] for t in self._eng.tabs()}
+        revisions = {}
+        for tid in reopen | (set(before) - ids):
+            if tid in open_now:
+                revisions[tid] = self._revision_of(tid)
+                self._eng.close_tab(tid)
+        for tid in set(before) - ids:
+            self._gone[tid] = revisions.get(tid, 0)
+            for table in (self._failed, self._state, self._edited, self._base, self._ups):
+                table.pop(tid, None)
+            self._outside.discard(tid)
+            self._renamed.discard(tid)
+        for e in order:
+            tid = e["id"]
+            if tid not in reopen or tid not in raw:
+                continue
+            self._failed.pop(tid, None)
+            self._renamed.discard(tid)
+            revision = revisions.get(tid, self._gone.pop(tid, None))
+            try:
+                self._eng.open_tab_data(e["kind"], raw[tid], tid, e["name"], blobs=self.store.blobs(tid),
+                                        revision=0 if revision is None else revision + 1)
+            except Exception as ex:                      # noqa: BLE001
+                self._failed[tid] = f"{type(ex).__name__}: {ex}"
+                continue
+            self._base[tid] = hashlib.sha256(raw[tid]).hexdigest()
+            self._edited[tid] = 0
+        for tid in reopen:
+            self._refresh_state(tid)
+        for k in [k for k in self.set_values if k[0] in changed]:
+            del self.set_values[k]
+        self.pending_sets = []
+        return [e["id"] for e in order if e["id"] in reopen]
 
     # ------------------------------------------------------------------ save
     def save(self):

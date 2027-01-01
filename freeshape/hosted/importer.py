@@ -9,7 +9,7 @@ tree is never read as the source of a Microversion) and writes one `document` ro
   default branch becomes "main-imported", named in the report).
 * Microversions: every commit from the root to each head (and to each tag) becomes one whole-tab Microversion: the
   manifest and every tab file at that commit (read with `tree_entries` and the object store), authored "import"
-  (person null, ops `[{"op": "import", "commit": <sha>}]`, no inverse), the commit message as summary, the commit
+  (person null, kind import, ops `[{"op": "import", "commit": <sha>}]`, no inverse), the commit message as summary, the commit
   time as `created`, parents mapped from the commit's parents. A commit shared by several branches is imported once,
   on the first Workspace (main first, then by name) whose head reaches it. A commit with no `document.json` makes no
   Microversion; its children take its mapped parents.
@@ -291,7 +291,8 @@ class _Importer:
         for mv, wid, parents, created, ops, summary, tabs, manifest_hash in rows:
             cur.execute(
                 "INSERT INTO microversion (id, document, workspace, parents, person, created, ops, inverse, summary, "
-                "op_format, tabs, manifest_hash) VALUES (%s, %s, %s, %s::uuid[], NULL, %s, %s, NULL, %s, %s, %s, %s)",
+                "op_format, tabs, manifest_hash, kind) VALUES (%s, %s, %s, %s::uuid[], NULL, %s, %s, NULL, %s, %s, %s, %s, "
+                "'import')",
                 (mv, doc_uuid, wid, parents, created, Jsonb(ops), summary, OP_FORMAT_VERSION, Jsonb(tabs),
                  manifest_hash))
         for w, wid in ws_ids.items():

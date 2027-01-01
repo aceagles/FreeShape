@@ -62,6 +62,15 @@ Routes (an exact table; no part of a request is ever joined to a file path):
     POST /documents/<id>/recover     loads the recoverable autosave(s) into the open session as unsaved edits (never
                                 writes the Document), then removes them; 404 when there is none (see "Autosave")
     POST /documents/<id>/discard-autosave   deletes the recoverable autosave(s) of the Document
+    GET  /documents/<id>/history[?workspace=&before=<microversion>&limit=]  (--hosted, view; hosted/timeline.py)
+                                {"items": [{id, parents, person (name; "import" for an imported one), created, kind
+                                (edit, merge, restore, import), summary, merged (a merge row: the Workspace merged
+                                in)}], "next"}, newest first along first parents; limit 50, at most 200
+    POST /documents/<id>/restore               (--hosted, edit) body {"microversion", "workspace"}: write that
+                                Microversion's tabs and manifest back as one Microversion of kind restore; reply 200
+                                {"microversion"}, or {"unchanged": true} when nothing differs; 409 {"error": "claimed",
+                                "holders": [{person, name}]} while anyone holds a Feature claim, an open sketch or a
+                                sketch draft in a tab it would change
     GET  /documents/<id>/tabs                  {"document": {"id", "name"}, "tabs": [...], "read_only", "holder"}
     GET  /documents/<id>/tabs/<tab>/outputs    the tab's outputs in the engine wire format (octet-stream)
     GET  /documents/<id>/tabs/<tab>/mesh.json  display meshes, see `mesh_document`
@@ -851,6 +860,7 @@ import asyncio
 import base64
 import contextvars
 import errno
+import functools
 import gzip
 import json
 import math
@@ -912,7 +922,7 @@ def split_key(key):
     return doc_id, workspace or MAIN
 _TAB_PATH = re.compile(r"^/tabs/([A-Za-z0-9_-]{1,64})/(outputs|mesh\.json|edit)$")
 _DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})"
-                       r"(?:/(open|close|take-over|save|tabs|recover|discard-autosave|archive|rename|shares|versions)"
+                       r"(?:/(open|close|take-over|save|tabs|recover|discard-autosave|archive|rename|shares|versions|history|restore)"
                        r"|/tabs/([A-Za-z0-9_-]{1,64})(?:/(outputs|mesh\.json|display|edit|rename|refs|measure|assembly/types"
                        r"|assembly/standard-parts|assembly/standard-plan|sketch/import))?)$")
 _VERSION_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/versions/([A-Za-z0-9_-]{1,64})$")   # hosted only
@@ -958,7 +968,7 @@ def _log_mesh_request(request, resp):
 _THUMB_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/thumbnail$")
 _DOC_VERBS = {"open": "POST", "close": "POST", "take-over": "POST", "save": "POST", "tabs": "GET", "recover": "POST",
               "discard-autosave": "POST", "archive": "GET", "rename": "POST", "shares": "GET",
-              "versions": "GET"}
+              "versions": "GET", "history": "GET", "restore": "POST"}
 _HOSTED_DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})$")       # DELETE, hosted mode only (I1.9)
 _TEAM_PATH = re.compile(r"^/teams(?:/([A-Za-z0-9_-]{1,64})(/members)?)?$")  # I2.4, hosted mode only
 _DIALOG_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/tabs/([A-Za-z0-9_-]{1,64})"
@@ -1005,6 +1015,7 @@ _DOC_ACTIONS = {
     "document.delete": "delete",
     "shares": "view", "shares.put": "share",                 # I2.4: GET and PUT /documents/<id>/shares
     "versions": "view", "versions.add": "edit", "version": "view",     # GET and POST versions, GET one
+    "history": "view", "restore": "edit",                    # hosted only: a Workspace's history and restore
     "thumbnail": "view", "thumbnail.put": "edit",            # FS-78: the home-page picture (hosted has no data dir:
 }                                                            # GET 404, POST 409)
 # ADR 0020: the server-wide file routes (and saving an export into a root) have no place in hosted mode.
@@ -2985,6 +2996,12 @@ class _Server:
             return await self._shares(doc_id, body if route == "shares.put" else None)
         if route in ("versions", "versions.add", "version"):
             return await self._versions(route, doc_id, tab, body)
+        if route in ("history", "restore"):
+            if self.hosted is None:
+                return self._fail(404, "not found")
+            if route == "history":
+                return await self._history(doc_id, request)
+            return await self._restore(doc_id, body, request)
         if route in ("thumbnail", "thumbnail.put"):
             return await self._thumbnail(doc_id, request, put=route == "thumbnail.put")
         d = None
@@ -3399,6 +3416,129 @@ class _Server:
             except HeadMoved:
                 return self._fail(409, "the Document changed while it was renamed; try again")
         return self._json(200, {"id": doc_id, "name": name})
+
+    async def _history(self, doc_id, request):
+        """GET /documents/<id>/history (hosted, view; hosted/timeline.py): a page of the Workspace's Microversions."""
+        from .hosted import timeline as T
+        try:
+            out = await self._off_loop(T.history, self.hosted._connect, self.hosted._blobs, *split_key(doc_id),
+                                       request.query.get("before"), request.query.get("limit"))
+        except T.Invalid as e:
+            return self._fail(400, str(e))
+        except T.NotFound as e:
+            return self._fail(404, str(e))
+        return self._json(200, out)
+
+    async def _restore(self, doc_id, body, request):
+        """POST /documents/<id>/restore {"workspace", "microversion"} (hosted, edit): write that Microversion's tabs
+        and manifest back as one Microversion of kind restore (hosted/timeline.py), through the open session when
+        there is one. 200 {"microversion"} or {"unchanged": true}; 409 claimed while anyone holds a claim or a sketch
+        draft in a tab it would change."""
+        from .hosted import timeline as T
+        from .hosted.store_pg import HeadMoved
+        document, workspace = split_key(doc_id)
+        workspace, target = body.get("workspace", workspace), body.get("microversion")
+        if set(body) - {"workspace", "microversion"} or not isinstance(target, str) \
+                or not isinstance(workspace, str) or _WORKSPACE.fullmatch(workspace) is None:
+            return self._fail(400, "body must be {microversion, workspace (optional)}")
+        async with self._open_lock:                          # no open or close of the session meanwhile
+            if not await self._off_loop(self.hosted.workspace_exists, document, workspace):
+                return self._fail(404, "not found")
+            d = self.docs.get(session_key(document, workspace))
+            try:
+                if d is not None:
+                    return await self._restore_open(d, target, request)
+                holder = await self._off_loop(self.hosted.lease.take, document, workspace)
+                if holder is not None:
+                    return self._fail(409, f"the Document is open on another host: {holder}", holder=holder)
+                try:
+                    return await self._restore_closed(document, workspace, target)
+                finally:
+                    await self._off_loop(self._release_lease, session_key(document, workspace))
+            except T.NotFound as e:
+                return self._fail(404, str(e))
+            except HeadMoved:
+                return self._fail(409, "the Document changed while it was restored; try again")
+
+    async def _restore_closed(self, document, workspace, target):
+        from .hosted import timeline as T
+        from .hosted.microversions import write_whole
+        from .hosted.store_pg import PostgresStore
+        store = PostgresStore(self.hosted._connect, self.hosted._blobs, document, workspace)
+        try:
+            plan = await self._off_loop(T.plan_restore, store, target)
+            if plan is None:
+                return self._json(200, {"unchanged": True})
+            holders = await self._holders(document, workspace, plan.affected)
+            if holders:
+                return self._json(409, {"error": "claimed", "holders": holders})
+            mv = await self._off_loop(functools.partial(
+                write_whole, store, plan.tabs, plan.manifest, ops=plan.ops, person=_PERSON.get().id,
+                summary=plan.summary, kind="restore"))
+        finally:
+            store.close()
+        return self._json(200, {"microversion": str(mv)})
+
+    async def _restore_open(self, d, target, request):
+        """`_restore` on the open session `d`, then the usual `changed` and `tabs` pushes."""
+        from .hosted import timeline as T
+        me = _PERSON.get()
+
+        def look():
+            d.check_writable()
+            return T.plan_restore(d.session.store, target)
+
+        def apply(checked):
+            d.check_writable()
+            try:
+                plan = T.plan_restore(d.session.store, target)       # the head may have moved since `look`
+                if plan is None or not plan.affected <= checked:
+                    return None
+                mv, reopened = d.session.write_whole(plan.tabs, plan.manifest, ops=plan.ops, person=me.id,
+                                                     summary=plan.summary, kind="restore")
+                d.seq += 1
+                d.refresh_tab_ids()
+                return mv, reopened, self._tab_view(d, reopened)
+            except BaseException:
+                self._republish(d)
+                raise
+
+        done = None
+        while done is None:                                  # again only when an edit widened what would change
+            plan = await self._in_session(d, look)
+            if plan is None:
+                return self._json(200, {"unchanged": True})
+            holders = await self._holders(d.id, d.workspace, plan.affected)
+            if holders:
+                return self._json(409, {"error": "claimed", "holders": holders})
+            done = await self._in_session(d, functools.partial(apply, plan.affected))
+        mv, reopened, tabs = done
+        self._arm_burst(d)
+        client = request.headers.get("X-Client-Id")
+        await self._announce(d, {"type": "changed", "document": d.id,
+                                 "client": client if client and _CLIENT_ID.match(client) else None, "base": None,
+                                 "rebuilt": reopened,
+                                 "revisions": {t["id"]: t["revision"] for t in tabs if t["id"] in reopened},
+                                 "saved": []}, tabs)
+        return self._json(200, {"microversion": str(mv)})
+
+    async def _holders(self, document, workspace, tabs):
+        """[{"person", "name"}] of whoever holds a Feature claim, an open sketch or a sketch draft in one of `tabs`."""
+        self.claims.sweep()
+        found = [c.holder() for c in self.claims.held.values()
+                 if c.key[:2] == (document, workspace) and c.key[2] in tabs]
+        key = session_key(document, workspace)
+        for client in list(self.clients.ids()):
+            entry = self.clients.get(client)
+            sk = entry.data.get("sketch") if entry is not None and entry.data else None
+            if sk is not None and sk.key == key and sk.tab in tabs:
+                person = getattr(sk, "person", None)
+                found.append({"person": None if person is None else str(person.id),
+                              "name": None if person is None else person.name})
+        drafts = self._drafts()
+        if drafts is not None:
+            found += await self._off_loop(drafts.holders, document, workspace, tabs)
+        return list({h["person"]: h for h in found}.values())
 
     async def _shares(self, doc_id, body):
         """GET /documents/<id>/shares (view) and PUT (share; `body` is the new grant list), I2.4: 200

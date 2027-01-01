@@ -129,6 +129,11 @@ class PostgresStore(DocumentStore):
         view._manifest, view._staged, view._files = None, {}, {}
         return view
 
+    def tab_hashes(self):
+        """{tab id: content hash} at the base head."""
+        self._load()
+        return dict(self._base_tabs)
+
     def _read_content(self, h, label) -> bytes:
         data = self._content.get(h)
         if data is None:
@@ -204,8 +209,10 @@ class PostgresStore(DocumentStore):
         """True when writes are staged that no commit has made visible yet."""
         return self._manifest is not None or bool(self._staged)
 
-    def commit(self, ops, person, summary, op_format, inverse=None):
-        """Make the staged writes the Workspace's new head Microversion, and return its id. Raises HeadMoved
+    def commit(self, ops, person, summary, op_format, inverse=None, kind="edit", extra_parents=()):
+        """Make the staged writes the Workspace's new head Microversion, and return its id. `kind` is its
+        microversion.kind; `extra_parents` are parents besides the base head, which stays the first (a merge's source
+        head). Raises HeadMoved
         (writing nothing, keeping the staged writes) when the head is no longer this store's base head, and
         K.KernelError when there is no manifest to commit."""
         self._load()
@@ -227,25 +234,36 @@ class PostgresStore(DocumentStore):
         with self.conn.transaction():
             cur = self.conn.cursor()
             self._insert_contents(cur, contents)
-            self._insert_microversion(cur, new, tabs, manifest, ops, person, summary, op_format, inverse)
+            self._insert_microversion(cur, new, tabs, manifest, ops, person, summary, op_format, inverse, kind,
+                                      extra_parents)
             self._move_head(cur, new)
         self._content.update(contents)
         self.head, self._base_tabs, self._base_manifest = new, tabs, manifest
         self._manifest, self._staged = None, {}
         return new
 
+    def discard(self):
+        """Drop the staged writes."""
+        self._manifest, self._staged = None, {}
+
+    def set_summary(self, microversion, summary):
+        """Keep a summary worked out after the fact for a Microversion of this Document (hosted/timeline.py)."""
+        self.conn.execute("UPDATE microversion SET summary = %s WHERE id = %s AND document = %s",
+                          (summary, microversion, self.document_id))
+
     def _insert_contents(self, cur, contents):
         for h, data in contents.items():
             cur.execute("INSERT INTO tab_content (hash, data) VALUES (%s, %s) ON CONFLICT (hash) DO NOTHING",
                         (h, data.decode("utf-8")))
 
-    def _insert_microversion(self, cur, new, tabs, manifest, ops, person, summary, op_format, inverse):
-        parents = [] if self.head is None else [self.head]
+    def _insert_microversion(self, cur, new, tabs, manifest, ops, person, summary, op_format, inverse, kind,
+                             extra_parents):
+        parents = ([] if self.head is None else [self.head]) + list(extra_parents)
         cur.execute(
             "INSERT INTO microversion (id, document, workspace, parents, person, ops, inverse, summary, op_format, "
-            "tabs, manifest_hash) VALUES (%s, %s, %s, %s::uuid[], %s, %s, %s, %s, %s, %s, %s)",
+            "tabs, manifest_hash, kind) VALUES (%s, %s, %s, %s::uuid[], %s, %s, %s, %s, %s, %s, %s, %s)",
             (new, self.document_id, self._workspace_id, parents, person, Jsonb(ops),
-             None if inverse is None else Jsonb(inverse), summary, op_format, Jsonb(tabs), manifest))
+             None if inverse is None else Jsonb(inverse), summary, op_format, Jsonb(tabs), manifest, kind))
 
     def _move_head(self, cur, new):
         cur.execute("UPDATE workspace SET head = %s WHERE id = %s AND head IS NOT DISTINCT FROM %s",

@@ -92,6 +92,8 @@ it('opening a Version shows the banner, disables editing and puts the Workspace 
   expect(sock.sent.at(-1)).toMatchObject({ type: expect.any(String), document: 'd', workspace: '@m1' })
   expect(sock.sent).toContainEqual({ type: 'subscribe', document: 'd', workspace: '@m1' })
   expect(calls.some((c) => c.url === '/documents/d/tabs/T1/display?workspace=%40m1')).toBe(true)
+  // the feature types are a dialog route, which a past state refuses: not asked
+  expect(calls.some((c) => c.url.includes('/features/types') && c.url.includes('%40m1'))).toBe(false)
 
   await act(async () => screen.getByRole('button', { name: 'Back to Workspace' }).click())
   expect(screen.queryByTestId('past-banner')).toBeNull()
@@ -117,7 +119,8 @@ it('a 409 claimed reply to Restore names the holders', async () => {
 })
 
 it('a view-only person sees neither Create Version nor Restore', async () => {
-  await mount('view')
+  const { calls } = await mount('view')
+  expect(calls.some((c) => c.url.includes('/features/types'))).toBe(false)
   expect(screen.queryByRole('button', { name: 'Create Version' })).toBeNull()
   expect(screen.queryByRole('button', { name: /^Restore/ })).toBeNull()
 })

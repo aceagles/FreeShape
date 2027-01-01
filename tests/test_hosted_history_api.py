@@ -91,6 +91,16 @@ def test_history_lists_newest_first_with_each_person_and_pages(hosted):
     assert hosted.request("GET", f"/documents/{doc}/history", {"X-Dev-Person": "x@example.test"})[0] == 404
 
 
+def test_adding_renaming_and_deleting_a_tab_name_who_did_it(hosted):
+    doc = _start(hosted)
+    status, made = _json(hosted, "POST", f"/documents/{doc}/tabs", {"kind": "studio"}, AS_BOB)
+    assert status == 201, made
+    tab = made["tab"]["id"]
+    assert _json(hosted, "POST", f"/documents/{doc}/tabs/{tab}/rename", {"name": "Spare"})[0] == 200
+    assert _json(hosted, "DELETE", f"/documents/{doc}/tabs/{tab}", headers=AS_BOB)[0] == 200
+    assert [i["person"] for i in _history(hosted, doc)["items"][:3]] == ["bob", "Dev", "bob"]
+
+
 def test_an_imported_row_gets_its_summary_once_and_lists_person_import(hosted):
     doc = _start(hosted)
     _sql(hosted, "UPDATE microversion SET person = NULL, kind = 'import', summary = 'import' WHERE document = %s",

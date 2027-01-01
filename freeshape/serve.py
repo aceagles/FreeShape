@@ -4558,11 +4558,22 @@ class _Server:
         """Run `work` (a tab-list change on the session) under the session lock after `check_writable`; refresh the
         tab ids, push `tabs` to the Document's sockets; returns (work's result, the tab views). A tab the change made
         (an added or imported one) is published, as an edited one is: it was built here, so a read during the next
-        edit answers at once. Only a tab loaded from the files takes its revision from the worker's state unmeshed."""
+        edit answers at once. Only a tab loaded from the files takes its revision from the worker's state unmeshed.
+        Hosted, the change's Microversion names the request's person."""
+        me = None if self.hosted is None else _PERSON.get()
+
         def run():
             d.check_writable()
             before = d.tab_ids
-            out = work()
+            if me is None:
+                out = work()
+            else:
+                before_person = d.session.person
+                d.session.person = me.id                     # the default author, ours while the lock is held
+                try:
+                    out = work()
+                finally:
+                    d.session.person = before_person
             d.seq += 1
             d.refresh_tab_ids()
             return out, self._tab_view(d, d.tab_ids - before)

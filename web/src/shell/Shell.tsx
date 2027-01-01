@@ -598,7 +598,8 @@ function ShellBody({ store, documentId, version, role, onLeave, versions, worksp
   }, [claimState.claims, currentTab, people, me])
   // what each tool can do with the selection, from the server; a tool tap opens the create dialog with the selection as picks
   const picks = useMemo(() => picksOf(picked.items), [picked.items])
-  const toolTypes = useToolTypes(doc?.id ?? null, tabKind === 'studio' ? currentTab : null, studio?.revision ?? 0, picks, editing !== null || dialog !== null)
+  // not asked in a past state or by a viewer: the server counts the feature types as a dialog route and refuses them
+  const toolTypes = useToolTypes(doc?.id ?? null, tabKind === 'studio' ? currentTab : null, studio?.revision ?? 0, picks, editing !== null || dialog !== null || past !== null || viewOnly)
   const startTool = useCallback(
     (type: string, withPicks?: Pick[], params?: Record<string, unknown>) => {
       if (currentTab === null || tabKind !== 'studio' || editing !== null || dialog !== null || readOnly) return false

@@ -2,8 +2,9 @@ import { Vector3 } from 'three'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ViewCamera } from '../viewport/camera'
 import { PointerModule, TWIST_DEAD_ZONE } from './pointer'
+import { HOVER_IDLE_MS } from './penHover'
 import { installSurfaceGuards } from './surface'
-import type { NavHost, PenHandler } from './pointer'
+import type { HandleHandler, HoldHandler, NavHost, PenHandler } from './pointer'
 
 const deg = (r: number) => (r * 180) / Math.PI
 const rad = (d: number) => (d * Math.PI) / 180
@@ -496,5 +497,235 @@ describe('a drag that starts on something a Drag handle handler can take (FS-78)
     r.fire('pointerup', touch(1, 160, 120))
     expect(calls).toEqual([])
     expect(state(r.view).back).not.toEqual(before.back)
+  })
+})
+
+describe('pen hover (I1.2)', () => {
+  // a pen in the air: pointerId 7, no buttons, no pressure; `down` is the same pen touching (tip button, pressure)
+  const air = (x: number, y: number, extra: PointerEventInit = {}): PointerEventInit => ({ pointerId: 7, pointerType: 'pen', clientX: x, clientY: y, buttons: 0, pressure: 0, ...extra })
+  const down = (x: number, y: number): PointerEventInit => ({ pointerId: 7, pointerType: 'pen', clientX: x, clientY: y, buttons: 1, pressure: 0.5 })
+  const up = (x: number, y: number): PointerEventInit => ({ ...down(x, y), buttons: 0, pressure: 0 })
+
+  function hovered(): { calls: string[]; h: PenHandler } {
+    const calls: string[] = []
+    const h: PenHandler = {
+      aim: (p) => void calls.push(`aim ${p.x},${p.y}`),
+      commit: (p) => void calls.push(`commit ${p.x},${p.y}`),
+      cancel: () => void calls.push('cancel'),
+      boxStart: () => (calls.push('boxStart'), true),
+      boxMove: (b) => void calls.push(`boxMove ${b.x1},${b.y1}`),
+      boxEnd: () => void calls.push('boxEnd'),
+      hover: (p) => void calls.push(`hover ${p.x},${p.y}`),
+      hoverEnd: () => void calls.push('hoverEnd'),
+    }
+    r.module.setPenHandler(h)
+    return { calls, h }
+  }
+  const frame = () => vi.advanceTimersToNextFrame()
+  const ends = (calls: string[]) => calls.filter((c) => c === 'hoverEnd').length
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('sends at most one hover per animation frame, with the latest sample', () => {
+    const { calls } = hovered()
+    r.fire('pointermove', air(10, 10))
+    r.fire('pointermove', air(20, 20))
+    r.fire('pointermove', air(30, 30))
+    expect(calls).toEqual([]) // nothing before the frame
+    frame()
+    expect(calls).toEqual(['hover 30,30'])
+    frame() // no new sample: no new hover
+    expect(calls).toEqual(['hover 30,30'])
+    r.fire('pointermove', air(40, 40))
+    frame()
+    expect(calls).toEqual(['hover 30,30', 'hover 40,40'])
+  })
+
+  it('never aims on a hover, and a pen move with a button down is no hover', () => {
+    const { calls } = hovered()
+    r.fire('pointermove', air(10, 10, { buttons: 2 })) // the barrel button held in the air
+    frame()
+    expect(calls).toEqual([])
+  })
+
+  it('a pen down sends one hoverEnd, and the press then aims, boxes and commits as it did', () => {
+    const { calls } = hovered()
+    r.fire('pointermove', air(100, 100))
+    frame()
+    calls.length = 0
+    r.fire('pointerdown', down(100, 100))
+    r.fire('pointermove', down(105, 100))
+    r.fire('pointermove', down(140, 100))
+    frame()
+    r.fire('pointerup', up(140, 100))
+    frame()
+    expect(calls).toEqual(['hoverEnd', 'aim 100,100', 'aim 105,100', 'boxStart', 'boxMove 140,100', 'boxEnd'])
+    // after the lift the pen in the air hovers again
+    r.fire('pointermove', air(150, 100))
+    frame()
+    expect(calls.at(-1)).toBe('hover 150,100')
+  })
+
+  it('the press sequence is the same for a handler with hover as for one without', () => {
+    const press = () => {
+      r.fire('pointermove', air(100, 100))
+      vi.advanceTimersByTime(HOVER_IDLE_MS + 20)
+      r.fire('pointerdown', down(100, 100))
+      r.fire('pointermove', down(104, 102))
+      r.fire('pointerup', up(104, 102))
+    }
+    const { calls } = hovered()
+    press()
+    const plain: string[] = []
+    r.module.setPenHandler({ aim: (p) => void plain.push(`aim ${p.x},${p.y}`), commit: (p) => void plain.push(`commit ${p.x},${p.y}`), cancel: () => void plain.push('cancel') })
+    press()
+    expect(calls.filter((c) => !c.startsWith('hover'))).toEqual(plain)
+    expect(plain).toEqual(['aim 100,100', 'aim 104,102', 'commit 104,102'])
+  })
+
+  it('the pen leaving the view sends one hoverEnd', () => {
+    const { calls } = hovered()
+    r.fire('pointermove', air(10, 10))
+    frame()
+    r.fire('pointerleave', air(10, 10))
+    expect(calls).toEqual(['hover 10,10', 'hoverEnd']) // at once, not from the idle timer
+    r.fire('pointerleave', air(10, 10))
+    vi.advanceTimersByTime(HOVER_IDLE_MS * 2)
+    expect(calls).toEqual(['hover 10,10', 'hoverEnd'])
+  })
+
+  it('a pen pointercancel sends one hoverEnd', () => {
+    const { calls } = hovered()
+    r.fire('pointermove', air(10, 10))
+    frame()
+    r.fire('pointercancel', air(10, 10))
+    expect(calls).toEqual(['hover 10,10', 'hoverEnd']) // at once, not from the idle timer
+    vi.advanceTimersByTime(HOVER_IDLE_MS * 2)
+    expect(calls).toEqual(['hover 10,10', 'hoverEnd'])
+  })
+
+  it('a finger landing sends one hoverEnd, and no hover comes while it is down', () => {
+    const { calls } = hovered()
+    r.fire('pointermove', air(10, 10))
+    frame()
+    r.fire('pointerdown', touch(1, 400, 300))
+    expect(calls).toEqual(['hover 10,10', 'hoverEnd']) // at once, not from the idle timer
+    r.fire('pointermove', touch(1, 440, 300))
+    r.fire('pointermove', air(20, 20))
+    frame()
+    r.fire('pointerdown', touch(2, 500, 300))
+    vi.advanceTimersByTime(HOVER_IDLE_MS * 2)
+    expect(calls).toEqual(['hover 10,10', 'hoverEnd'])
+    r.fire('pointerup', touch(2, 500, 300))
+    r.fire('pointerup', touch(1, 440, 300))
+    r.fire('pointermove', air(30, 30))
+    frame()
+    expect(calls.at(-1)).toBe('hover 30,30')
+  })
+
+  it(`sends one hoverEnd ${HOVER_IDLE_MS} ms after the last hover move, and none before`, () => {
+    const { calls } = hovered()
+    r.fire('pointermove', air(10, 10))
+    frame()
+    vi.advanceTimersByTime(HOVER_IDLE_MS - 50)
+    r.fire('pointermove', air(12, 10)) // a move restarts the wait
+    frame()
+    vi.advanceTimersByTime(HOVER_IDLE_MS - 20)
+    expect(ends(calls)).toBe(0)
+    vi.advanceTimersByTime(20)
+    expect(ends(calls)).toBe(1)
+    vi.advanceTimersByTime(HOVER_IDLE_MS * 4)
+    expect(calls).toEqual(['hover 10,10', 'hover 12,10', 'hoverEnd'])
+  })
+
+  it('sends no hoverEnd when no hover was sent: a sample still waiting for its frame is dropped', () => {
+    const { calls } = hovered()
+    r.fire('pointermove', air(10, 10))
+    r.fire('pointerdown', down(10, 10)) // before the frame
+    frame()
+    r.fire('pointerup', up(10, 10))
+    r.fire('pointerleave', air(10, 10))
+    r.fire('pointerdown', touch(1, 400, 300))
+    r.fire('pointerup', touch(1, 400, 300))
+    vi.advanceTimersByTime(HOVER_IDLE_MS * 2)
+    expect(calls).toEqual(['aim 10,10', 'commit 10,10'])
+  })
+
+  it('no hover while a Drag handle has the pen: its moves are the handle\'s', () => {
+    const { calls } = hovered()
+    const handle: HandleHandler = { press: () => true, move: (p) => void calls.push(`move ${p.x},${p.y}`), release: () => void calls.push('release'), cancel: vi.fn() }
+    r.module.setHandleHandler(handle)
+    r.fire('pointermove', air(10, 10))
+    frame()
+    r.fire('pointerdown', down(10, 10))
+    r.fire('pointermove', { ...down(30, 10), buttons: 0 }) // even with no buttons reported
+    frame()
+    r.fire('pointerup', up(30, 10))
+    expect(calls).toEqual(['hover 10,10', 'hoverEnd', 'move 30,10', 'release'])
+  })
+
+  it('no hover while the hold menu has the pen', () => {
+    const { calls } = hovered()
+    const hold: HoldHandler = { open: () => true, move: (p) => void calls.push(`hold move ${p.x},${p.y}`), release: () => void calls.push('hold release'), cancel: vi.fn(), isOpen: () => false, dismiss: vi.fn() }
+    r.module.setHoldHandler(hold)
+    r.fire('pointerdown', down(10, 10))
+    vi.advanceTimersByTime(500)
+    r.fire('pointermove', { ...down(40, 10), buttons: 0 })
+    frame()
+    r.fire('pointerup', up(40, 10))
+    expect(calls.filter((c) => c.startsWith('hover') || c.startsWith('hold'))).toEqual(['hold move 40,10', 'hold release'])
+  })
+
+  it('a handler without hover sees nothing and no frame or timer is started', () => {
+    const h: PenHandler = { aim: vi.fn(), commit: vi.fn(), cancel: vi.fn() }
+    r.module.setPenHandler(h)
+    r.fire('pointermove', air(10, 10))
+    r.fire('pointerleave', air(10, 10))
+    expect(vi.getTimerCount()).toBe(0)
+    expect(h.aim).not.toHaveBeenCalled()
+    expect(h.cancel).not.toHaveBeenCalled()
+  })
+
+  it('the mouse still aims on hover and the finger still orbits; neither reaches the pen\'s hover', () => {
+    const { calls } = hovered()
+    const mouse: PenHandler = { aim: vi.fn(), commit: vi.fn(), cancel: vi.fn(), hover: vi.fn(), hoverEnd: vi.fn() }
+    r.module.setMouseHandler(mouse)
+    r.fire('pointermove', { pointerId: 1, pointerType: 'mouse', clientX: 50, clientY: 50, buttons: 0 })
+    r.fire('pointerleave', { pointerId: 1, pointerType: 'mouse', clientX: 50, clientY: 50 })
+    const back = state(r.view).back
+    r.fire('pointerdown', touch(2, 400, 300))
+    r.fire('pointermove', touch(2, 460, 300))
+    r.fire('pointerup', touch(2, 460, 300))
+    frame()
+    expect(mouse.aim).toHaveBeenCalledTimes(1)
+    expect(mouse.cancel).toHaveBeenCalledTimes(1)
+    expect(mouse.hover).not.toHaveBeenCalled()
+    expect(state(r.view).back).not.toEqual(back)
+    expect(calls).toEqual([])
+  })
+
+  it('a new pen handler or dispose ends the hover with the handler that had it, and drops a waiting frame', () => {
+    const { calls } = hovered()
+    r.fire('pointermove', air(10, 10))
+    frame()
+    r.fire('pointermove', air(20, 20)) // waiting for its frame
+    const next: PenHandler = { aim: vi.fn(), commit: vi.fn(), cancel: vi.fn(), hover: vi.fn(), hoverEnd: vi.fn() }
+    r.module.setPenHandler(next)
+    frame()
+    expect(calls).toEqual(['hover 10,10', 'hoverEnd'])
+    expect(next.hover).not.toHaveBeenCalled()
+    r.fire('pointermove', air(30, 30))
+    frame()
+    r.fire('pointermove', air(40, 40))
+    r.module.dispose()
+    expect(next.hoverEnd).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+    frame()
+    expect(next.hover).toHaveBeenCalledTimes(1)
   })
 })

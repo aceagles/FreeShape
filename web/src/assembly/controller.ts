@@ -196,7 +196,7 @@ export class AssemblyController implements NavHost {
   setDragSender(sender: DragSender | null): void {
     this.sender?.listen(null)
     this.sender = sender
-    sender?.listen((placements, T, current) => this.solvedStep(placements, T, current))
+    sender?.listen((placements, T, current, revision) => this.solvedStep(placements, T, current, revision))
     this.gizmo.setSender(sender)
   }
 
@@ -221,16 +221,22 @@ export class AssemblyController implements NavHost {
   }
 
   /** A move_to answered: the instances its solve moved go where it put them; a dragged one no mate holds keeps following the pointer. */
-  private solvedStep(placements: Record<string, number[][]>, T: number[][], current: boolean): void {
+  private solvedStep(placements: Record<string, number[][]> | null, T: number[][], current: boolean, revision: number | null): void {
     if (this.disposed || !this.poses.active) return
-    this.poses.answer(placements, T, current)
+    this.poses.answer(placements, T, current, revision)
     this.placeOverrides()
   }
 
   /** The server has answered the whole drag: draw what it solved until the next outputs arrive. */
   private liveDone(): void {
     if (this.disposed) return
-    this.poses.done()
+    const drawn = this.poses.overrides().map(([id]) => id)
+    // outputs as new as the drag's last answer came while it was being answered (an undo, another person's edit): the
+    // solved poses are dropped, and what they drew goes back to where those outputs put it
+    if (this.poses.done() && this.built) for (const id of drawn) {
+      const T = this.pose(id) === null ? this.outputsT(id) : null
+      if (T) this.built.place(id, T)
+    }
     this.placeOverrides()
     if (this.latest && this.built) this.picker = new AssemblyPickIndex(this.latest, this.built)
   }
@@ -269,7 +275,7 @@ export class AssemblyController implements NavHost {
     reconcileAssembly(this.selection, outputs)
     this.drop()
     // outputs that arrive once a drag is done are newer than anything its replies said
-    this.poses.outputs()
+    this.poses.outputs(outputs.revision)
     this.latest = outputs
     this.gizmo.setOutputs(outputs)
     this.built = buildAssemblyScene(outputs, { transparent: new Set(this.vis.transparent), connectors: this.connectorsDrawn, mates: this.vis.mates })

@@ -339,7 +339,7 @@ describe('the drag sender', () => {
       replies.push(d)
       return d.promise
     }
-    const heard: [Record<string, number[][]>, number[][]][] = []
+    const heard: [Record<string, number[][]> | null, number[][]][] = []
     const s = makeDragSender(post, () => {}, false)
     s.listen((p, T) => heard.push([p, T]))
     const T = (x: number) => translationMotion([1, 0, 0], x)
@@ -445,5 +445,71 @@ describe('AssemblyLoader', () => {
     r.asked[3]!.resolve(r.at(1, 'T4'))
     await flush()
     expect(r.shown).toEqual([5, 1])
+  })
+})
+
+describe('outputs that overtake a drag while its end is being answered (FS-78)', () => {
+  // The hinge's leaf is turned and let go; before move_end is answered, an undo (from another tab, or another person)
+  // lands, and its outputs arrive while the drag is still open. move_end moved nothing, so no outputs follow it: the
+  // outputs on screen are the newest there are, and the leaf must be drawn where they put it, not where the drag's
+  // replies did. CI (run 53128480357) drew it 39.26 mm off for good.
+  const start = I.map((r) => [...r])
+  const turned = translationMotion([1, 0, 0], 39)
+
+  it('drops the drag\'s poses when the outputs on screen are at least as new as its last reply', () => {
+    const poses = new DragPoses()
+    poses.outputs(5)
+    poses.begin('I2', start, true)
+    poses.answer({ I2: turned }, turned, true, 6)
+    poses.answer({ I2: turned }, turned, true, 7)
+    poses.outputs(8) // the undo's outputs, while move_end is on its way
+    expect(poses.pose('I2')).toEqual(turned) // the drag is still open: its live pose stands
+    poses.answer(null, turned, true, null) // move_end: it moved nothing, so the tab was not rebuilt
+    expect(poses.done()).toBe(true)
+    expect(poses.pose('I2')).toBeNull()
+    expect(poses.overrides()).toEqual([])
+  })
+
+  it('keeps them when the outputs on screen are older than its last reply, until newer ones arrive', () => {
+    const poses = new DragPoses()
+    poses.outputs(5)
+    poses.begin('I2', start, true)
+    poses.answer({ I2: turned }, turned, true, 6)
+    poses.outputs(6)
+    poses.answer(null, turned, true, 7) // move_end finished the last move: revision 7, outputs not here yet
+    expect(poses.done()).toBe(false)
+    expect(poses.pose('I2')).toEqual(turned)
+    poses.outputs(7)
+    expect(poses.pose('I2')).toBeNull()
+  })
+
+  it('keeps them when the replies carry no revision (an older server), as before', () => {
+    const poses = new DragPoses()
+    poses.outputs(5)
+    poses.begin('I2', start, true)
+    poses.answer({ I2: turned }, turned)
+    poses.outputs(9)
+    expect(poses.done()).toBe(false)
+    expect(poses.pose('I2')).toEqual(turned)
+  })
+
+  it('the sender hands over a reply\'s revision, and a revision alone from a move_end that moved nothing', async () => {
+    const heard: [Record<string, number[][]> | null, number | null][] = []
+    const s = makeDragSender(async (edit) => (edit['op'] === 'move_end' ? { rebuilt: [], revision: null } : { rebuilt: ['T2'], placements: { I2: turned }, revision: 6 }), () => {}, false)
+    s.listen((p, _T, _current, revision) => heard.push([p, revision]))
+    s.begin('I2')
+    s.move(turned)
+    await s.end()
+    expect(heard).toEqual([[{ I2: turned }, 6]])
+    const s2 = makeDragSender(async (edit) => (edit['op'] === 'move_end' ? { rebuilt: ['T2'], revision: 7 } : { rebuilt: ['T2'], placements: { I2: turned }, revision: 6 }), () => {}, false)
+    const heard2: [Record<string, number[][]> | null, number | null][] = []
+    s2.listen((p, _T, _current, revision) => heard2.push([p, revision]))
+    s2.begin('I2')
+    s2.move(turned)
+    await s2.end()
+    expect(heard2).toEqual([
+      [{ I2: turned }, 6],
+      [null, 7],
+    ])
   })
 })

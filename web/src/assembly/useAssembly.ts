@@ -223,8 +223,12 @@ export function makeDragSender(
   let ending: Promise<void> | null = null
   let listener: SolvedListener | null = null
   const solved = (d: Drag, reply: unknown, T: number[][]): void => {
-    const placements = (reply as { placements?: unknown } | null)?.placements
-    if (placements && typeof placements === 'object') listener?.(placements as Record<string, number[][]>, T, d === current)
+    const r = reply as { placements?: unknown; revision?: unknown } | null
+    const revision = typeof r?.revision === 'number' ? r.revision : null
+    const placements = r?.placements
+    if (placements && typeof placements === 'object') listener?.(placements as Record<string, number[][]>, T, d === current, revision)
+    // (a move_end that moved nothing still says how new the drag's last answer is)
+    else if (revision !== null) listener?.(null, T, d === current, revision)
   }
   const fail = (d: Drag, e: unknown): void => {
     if (d.ok) onError(e)

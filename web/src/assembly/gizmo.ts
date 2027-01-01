@@ -114,9 +114,11 @@ export interface GizmoFrame {
 
 /**
  * The placements a move_to changed, as its reply carries them (F17), and the motion `T` that move_to sent. `current`: the
- * move_to belongs to the drag begun last; false for a late answer to the drag before it (FS-78).
+ * move_to belongs to the drag begun last; false for a late answer to the drag before it (FS-78). `revision`: the tab's
+ * revision after the move, as the reply says it (null when it does not); a reply with a revision and no placements (a
+ * move_end that moved nothing) comes with `placements` null.
  */
-export type SolvedListener = (placements: Record<string, number[][]>, T: number[][], current: boolean) => void
+export type SolvedListener = (placements: Record<string, number[][]> | null, T: number[][], current: boolean, revision: number | null) => void
 
 /** What sends a drag to the server: `AssemblyEdits.drag`. `move` keeps only the newest transform while one is in flight. */
 /** A typed value of a handle: `value` degrees about `axis` through `origin` (a turn), or mm along `axis` (a slide). */

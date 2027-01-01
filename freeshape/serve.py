@@ -76,6 +76,7 @@ Routes (an exact table; no part of a request is ever joined to a file path):
                                 in <Document folder>/display-cache/ (git-ignored), or in memory with no folder
     POST /documents/<id>/tabs/<tab>/edit       body: a contract edit dict; reply {"rebuilt": [ids]}; an Assembly's
                                 move_to also replies "placements": {instance id: 4x4} of the instances it changed
+                                and "revision": the tab's revision after it (move_begin that moves and move_end too)
     POST /documents/<id>/tabs/<tab>/refs       body: {"picks": [pick, ...]}; reply {"document", "tab", "revision",
                                 "items": [item, ...]}, one item per pick, in order (I4.3; see "Refs" below)
     POST /documents/<id>/tabs/<tab>/measure    body: {"picks": [pick, ...]}; reply {"document", "tab", "revision",
@@ -4048,6 +4049,10 @@ class _Server:
         entry = self.clients.get(client) if client else None
         if entry is not None:
             entry.last_edit = {"document": d.id, "tab": tab, "base": base, "revision": revisions.get(tab)}
+        if moving:
+            # the tab's revision after this move (None when it was not rebuilt): outputs at or past it are newer than
+            # the placements above, so a client drops the drag's poses for them even if they came before this answer
+            reply["revision"] = revisions.get(tab)
         await self._announce(d, {"type": "changed", "document": d.id, "client": client, "base": base,
                                  "rebuilt": rebuilt, "revisions": revisions, "saved": []}, tabs)
         for person, message in notices:

@@ -115,3 +115,22 @@ def test_other_edits_reply_with_no_placements(tmp_path):
         assert "placements" not in h.edit({"op": "set_hidden", "instance": "I3", "value": True})
     finally:
         h.close()
+
+
+def test_a_move_replies_with_the_revision_its_placements_are_at(tmp_path):
+    """A drag's replies say the tab's revision after the move, so the Browser client can tell outputs that overtook them
+    (an undo or another person's edit landing while the drag's end was being answered) from outputs they are newer than:
+    the outputs read after each move are at exactly that revision. Edits that are not moves say nothing new."""
+    h = _Hinge(tmp_path)
+    try:
+        out = h.outputs()
+        h.edit({"op": "move_begin", "instance": "I2"})
+        got = h.edit({"op": "move_to", "T": _turn_about_pin(out, 20)})
+        assert isinstance(got["revision"], int) and got["revision"] == h.outputs().revision, got
+        ended = h.edit({"op": "move_end"})
+        assert "revision" in ended and ended["revision"] in (None, h.outputs().revision), ended
+        assert ended["revision"] is None or ended["revision"] >= got["revision"]
+        assert "revision" not in h.edit({"op": "undo"})
+        assert "revision" not in h.edit({"op": "set_hidden", "instance": "I3", "value": True})
+    finally:
+        h.close()

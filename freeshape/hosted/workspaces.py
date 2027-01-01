@@ -15,6 +15,8 @@ import contextlib
 import re
 import uuid
 
+from psycopg.errors import UniqueViolation
+
 from .access import Conflict, Invalid, NotFound
 
 MAIN = "main"
@@ -124,11 +126,12 @@ def rename(connect, lease, document, workspace_id, body):
     doc = _key(document)
     with _held(lease, document, old), connect() as conn:
         if new != old:
-            if conn.execute("SELECT 1 FROM workspace WHERE document = %s AND name = %s AND deleted IS NULL",
-                            (doc, new)).fetchone() is not None:
-                raise Conflict("a Workspace with that name exists")
-            if conn.execute("UPDATE workspace SET name = %s WHERE id = %s AND name = %s AND deleted IS NULL",
-                            (new, _key(workspace_id), old)).rowcount != 1:
+            try:
+                done = conn.execute("UPDATE workspace SET name = %s WHERE id = %s AND name = %s AND deleted IS NULL",
+                                    (new, _key(workspace_id), old)).rowcount
+            except UniqueViolation:
+                raise Conflict("a Workspace with that name exists") from None
+            if done != 1:
                 raise Conflict("the Workspace changed; try again")
             conn.execute("DELETE FROM person_view WHERE document = %s AND workspace = %s", (doc, new))
             conn.execute("UPDATE person_view SET workspace = %s WHERE document = %s AND workspace = %s",

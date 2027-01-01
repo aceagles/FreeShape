@@ -1,11 +1,14 @@
 """Workspaces over HTTP (hosted-versions I2.1, freeshape/hosted/workspaces.py): list, branch from a Version or a
 Microversion, rename, delete. Serve runs in dev identity mode on the Hosted fixture of test_serve_hosted, whose owner
 makes the requests that carry no X-Dev-Person."""
+import functools
 import http.client
 import json
 import uuid
 
 from freeshape.hosted import db
+from freeshape.hosted.blobs import ObjectBlobStore
+from freeshape.hosted.resolver import HostedResolver
 from test_serve_hosted import hosted  # noqa: F401  (hosted is a fixture)
 
 VIEWER = {"X-Dev-Person": "viewer@example.test"}
@@ -174,6 +177,16 @@ def test_a_name_used_again_starts_clean_and_a_rename_keeps_each_persons_view(hos
     _edit(hosted, 14, "beta")
     heads = dict(_sql(hosted, "SELECT id::text, head::text FROM workspace WHERE document = %s", hosted.document))
     assert heads[alt] == again["from"] != heads[again["id"]]                      # the deleted one did not move
+
+
+def test_a_link_still_reads_a_version_made_in_a_deleted_workspace(hosted):
+    hosted.start()
+    alt = _make(hosted, "alt")[1]["id"]
+    _version(hosted, "in-alt", "alt")
+    assert _call(hosted, "DELETE", f"/workspaces/{alt}")[0] == 200
+    blobs = ObjectBlobStore(hosted.s3.url, hosted.s3.bucket, hosted.s3.access_key, hosted.s3.secret_key)
+    view = HostedResolver(functools.partial(db.connect, hosted.dsn), blobs).open_version(str(hosted.document), "in-alt")
+    assert view.read_only and view.version["name"] == "in-alt"
 
 
 def test_a_version_made_in_a_deleted_workspace_still_opens(hosted):

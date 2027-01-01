@@ -216,6 +216,23 @@ export class SketchMode {
         this.store.aim(null)
         this.store.setPreview(null)
       },
+      // the pen held above the view (I1.4): the item under it is highlighted and a picking tool shows its preview, as an Aim
+      // does, but nothing is armed and the pen is not down: no drag starts from a hover, and the press that follows starts fresh
+      ...(kind === 'pen'
+        ? {
+            hover: (pt: PenPoint) => {
+              const hit = itemAt(pt.x, pt.y, kind)
+              this.store.aim(hit)
+              this.store.aimTools(hit, this.uvAt(pt.x, pt.y), kind, this.mmPerPx(), this.viewAim(pt.x, pt.y))
+            },
+            hoverEnd: () => {
+              this.store.aim(null)
+              // the tools hear an Aim at nothing, so one that keeps what it last previewed (Mirror's aimed line) lets it go
+              this.store.aimTools(null, null, kind, this.mmPerPx())
+              this.store.setPreview(null)
+            },
+          }
+        : {}),
     })
     p.setPenHandler({ ...this.draw.wrap('pen', picking('pen')), ...this.penBoxing(itemAt) })
     p.setMouseHandler({ ...this.draw.wrap('mouse', picking('mouse')), ...this.boxing() })

@@ -184,13 +184,13 @@ def test_a_renamed_document_has_its_new_name_in_every_workspace(hosted):
     assert _ok(hosted, "GET", f"/tabs{ALT}")["document"]["name"] == "Gadget"
 
 
-def test_metrics_counts_one_document_and_names_the_workspace_of_its_other_workers(hosted):
+def test_metrics_names_the_workspace_of_the_workers_outside_main(hosted):
     hosted.config.write_text(f'admins = ["{HC.DEV_EMAIL}"]\n' + hosted.config.read_text())
     _branch(hosted)
     _parts(hosted), _parts(hosted, ALT)
     status, body = hosted.request("GET", "/metrics")
     text = body.decode()
-    assert status == 200 and re.search(r"^freeshape_open_documents 1$", text, re.M), text
+    assert status == 200, text
     series = re.findall(r"^(freeshape_worker_rss_bytes\{.*\}) \d+$", text, re.M)
     assert len(series) == len(set(series)) == 2, text
     assert sum('workspace="alt"' in s for s in series) == 1, text

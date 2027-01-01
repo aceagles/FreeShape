@@ -2993,7 +2993,7 @@ class _Server:
             except Exception:                                    # noqa: BLE001  (a session that is closing)
                 continue
             workers += [(d.id, d.workspace, tab, M.rss_bytes(pid)) for tab, pid in sorted(pids.items())]
-        text = M.render(self.edit_seconds, len({d.id for d in self.docs.values()}), workers, len(self.clients.ids()),
+        text = M.render(self.edit_seconds, len(self.docs), workers, len(self.clients.ids()),
                         self.drag_rtt, self.drag_solve)
         return self._send(200, text.encode("utf-8"), "text/plain; version=0.0.4; charset=utf-8")
 

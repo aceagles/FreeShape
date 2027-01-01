@@ -28,6 +28,8 @@ Microversion changed that value (or feature) after the undone one, None when nob
 
 A Drawing's ops are checked by drawing_inverse.check, per drawing item id.
 
+A merge is undone by its merger like any edit of theirs: its inverse covers several tabs (merge_apply.py).
+
 An edit whose Microversion has no inverse (None: a tab added, renamed or deleted) cannot be put
 back. Its undo is still recorded, as a Microversion with only the undo op, so the person's next undo reaches the
 edit before it; the reply skips it with reason "no_inverse". An inverse of [] (the edit changed no data) applies
@@ -202,6 +204,13 @@ def _apply(session, hist, person, source, inverse, verb, summary, of=None):
     marker = {"op": verb, "of": str(of)}
     applied, skipped, rebuilt = [], [], []
     tab = None
+    if inverse and "merge" in inverse[0]:                  # a merge's, over several tabs (merge_apply.py)
+        from . import merge_apply
+        applied, skipped, rebuilt = merge_apply.revert(
+            session, inverse, person, marker, summary,
+            lambda tab, probe: hist.last_changer(source, tab, probe))
+        return {"type": "undone", "of": str(of), "microversion": str(session.store.head), "summary": summary,
+                "applied": applied, "skipped": skipped, "rebuilt": rebuilt}
     if inverse is None:
         skipped.append({"tab": None, "feature": None, "key": None, "reason": "no_inverse", "by": None})
     elif inverse:

@@ -187,6 +187,9 @@ Routes (an exact table; no part of a request is ever joined to a file path):
   re-makes the person's own last edit in the Workspace, not the shared snapshot undo: one Microversion by them, a
   `changed` push to all, and {"type": "undone", "of", "microversion", "summary", "applied", "skipped": [{tab,
   feature, key, reason, by}]} in the reply and pushed to that person's sockets. Nothing to undo is a 400.
+  A merge into a Workspace (I3.2, freeshape/hosted/merge_apply.py) is one Microversion: every socket of it gets
+  `changed`, then {"type": "merged", document, client, source, microversion, applied, clashes, skipped, failed}. The
+  merger's undo takes it back.
   Under --hosted (I2.3,freeshape/hosted/access.py) every route with a Document id, and every socket subscribe, edit
   and sketch.* message, runs access.check first: an action (`_DOC_ACTIONS`: view, edit or delete) against the
   person's role. The owner and admins (the config's `admins`) may do everything, an edit grant gives view and edit, a
@@ -4383,6 +4386,7 @@ class _Server:
             try:
                 out = (U.undo if verb == "undo" else U.redo)(d.session, me.id)
                 d.seq += 1
+                d.refresh_tab_ids()                      # a merge taken back can add or remove tabs
                 return out, self._tab_view(d, d.tab_ids if d.session.cycle else out["rebuilt"])
             except BaseException:
                 self._republish(d)

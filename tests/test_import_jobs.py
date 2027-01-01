@@ -5,6 +5,7 @@ The hosted twin, with the table, the advisory lock and a restart, is tests/test_
 import asyncio
 import http.client
 import json
+import os
 import time
 
 import aiohttp
@@ -309,6 +310,39 @@ def test_a_job_that_lands_while_the_document_is_open_leaves_it_open(root, step_b
     assert _wait_done(r, doc, job["id"])["state"] == "done"
     assert _is_open(r, doc)
     assert _outputs(r, doc).features[-1].type == "import"
+
+
+def test_an_idle_close_after_a_job_lands_keeps_the_import_in_the_document_a_reopen_reads(root, step_bytes):
+    """Folder mode: a job that lands into a Document with nothing unsaved saves it, so "done" means a reopen shows the
+    import. The idle close only autosaves; before this the import was left in the autosave and a reopen lost it."""
+    r, doc, _ = _open(root)
+    job = _post_job(r, doc, _upload(r, doc, step_bytes))
+    assert _wait_done(r, doc, job["id"])["state"] == "done"
+    r.server.expire_idle_now()                              # the idle timer runs out straight after the landing
+    assert not _is_open(r, doc)
+    opened = r.ok("POST", f"/documents/{doc}/open")
+    assert r.server.wait_loaded(doc)
+    assert _outputs(r, doc).features[-1].type == "import"
+    assert opened["autosave"] is None                       # saved: nothing left to recover
+
+
+def test_a_job_that_lands_into_a_document_with_unsaved_edits_does_not_save_them(root, step_bytes):
+    """A landing saves only a Document with nothing unsaved: someone's unsaved edit is never written for them. The
+    import joins it in the session, as a client's edit would (the idle close autosaves both when serve has a data
+    directory; this bed has none)."""
+    r, doc, folder = _open(root)
+
+    def files():
+        return {n: open(os.path.join(folder, n), "rb").read() for n in sorted(os.listdir(folder))
+                if n.endswith(".fshape") or n == "document.json"}
+    before = files()
+    r.ok("POST", f"/documents/{doc}/tabs/T1/edit", {"op": "set_param", "feature": "F2", "key": "depth", "value": 30.0})
+    job = _post_job(r, doc, _upload(r, doc, step_bytes))
+    assert _wait_done(r, doc, job["id"])["state"] == "done"
+    assert _outputs(r, doc).features[-1].type == "import"   # landed in the session
+    r.server.expire_idle_now()
+    assert not _is_open(r, doc)
+    assert files() == before                                # neither the edit nor the import was saved
 
 
 # ------------------------------------------------------------------------------ the idle close and a slow store

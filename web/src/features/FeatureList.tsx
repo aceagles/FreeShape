@@ -34,6 +34,8 @@ interface Props {
   /** A feature to bring into view: its folder is opened and its row scrolled to, then `onRevealed` is called. */
   reveal?: string | null
   onRevealed?: () => void
+  /** Features whose source in another Document has a newer Version (hosted mode): their row says so. */
+  outdated?: ReadonlySet<string>
   /** Rows (`<li>`s) after the last feature: the Import jobs still to finish. */
   after?: ReactNode
   origin?: { hidden: ReadonlySet<string>; toggle: (name: string) => void; pick?: (name: string) => void; selected?: ReadonlySet<string> }
@@ -63,9 +65,10 @@ const DOUBLE_TAP_MS = 400
 /** Sketches, planes and axes have an eye; the other features do not. */
 export const hasEye = (f: FeatureEntry): boolean => f.type === 'sketch' || f.type === 'plane' || f.type === 'axis'
 
-function FeatureButton({ feature, holder, index, indent, selected, rolledBack, slot, canMenu, eyeLocked, onSelect, onEdit, onMenu, onContext, onEye }: {
+function FeatureButton({ feature, holder, outdated, index, indent, selected, rolledBack, slot, canMenu, eyeLocked, onSelect, onEdit, onMenu, onContext, onEye }: {
   feature: FeatureEntry
   holder?: { name: string; colour?: string }
+  outdated: boolean
   index: number
   indent: boolean
   selected: boolean
@@ -113,6 +116,11 @@ function FeatureButton({ feature, holder, index, indent, selected, rolledBack, s
           <span className="row-name">{rowTitle(feature)}</span>
           {feature.error !== null && <span className="row-message">{rowMessage(feature)}</span>}
         </span>
+        {outdated && (
+          <span className="row-update" title="The Document this reads has a newer Version">
+            Update
+          </span>
+        )}
         {holder !== undefined && <HolderBadge name={holder.name} colour={holder.colour} />}
       </button>
       {hasEye(feature) && (
@@ -207,7 +215,7 @@ interface Drag {
  * (Rename, Hide or Show for a sketch, plane or axis, Suppress or Unsuppress, Delete, Roll to here); the eye at the right of such a row does the same as Hide or Show. The bar moves only by its Drag handle, and one set_rollback
  * is sent when the handle is released. Delete asks first; Rename asks for the new name.
  */
-export function FeatureList({ outputs, selected, edits, onEdit, onSelect, origin, claims, after, reveal, onRevealed }: Props) {
+export function FeatureList({ outputs, selected, edits, onEdit, onSelect, origin, claims, outdated, after, reveal, onRevealed }: Props) {
   const [menu, setMenu] = useState<{ feature: FeatureEntry; index: number; anchor: Anchor } | null>(null)
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const [openChoice, setOpenChoice] = useState<Record<string, boolean>>({})
@@ -362,6 +370,7 @@ export function FeatureList({ outputs, selected, edits, onEdit, onSelect, origin
                 <FeatureButton
                   feature={row.feature}
                   holder={claims?.get(row.feature.id)}
+                  outdated={outdated?.has(row.feature.id) === true}
                   index={row.index}
                   indent={row.inFolder}
                   selected={row.feature.id === selected}

@@ -1,0 +1,75 @@
+/* The top bar's notice of linked Documents (LinkUpdates.tsx). */
+.updates-button {
+  position: relative;
+}
+.updates-count {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  min-width: 16px;
+  padding: 0 3px;
+  border-radius: 8px;
+  background: var(--c-accent);
+  color: var(--c-white);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+}
+.updates-panel {
+  position: fixed;
+  z-index: 31;
+  box-sizing: border-box;
+  width: min(380px, calc(100vw - 16px));
+  max-height: 70vh;
+  overflow-y: auto;
+  padding: var(--sp-8) var(--sp-14);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: var(--c-white);
+  color: var(--c-ink);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+  font-size: var(--fs-body);
+  text-align: left;
+}
+.updates-title {
+  margin: var(--sp-4) 0;
+  font-size: var(--fs-body);
+}
+.updates-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.updates-entry {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-12);
+  padding: var(--sp-8) 0;
+  border-top: 1px solid var(--c-line);
+}
+.updates-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.updates-name {
+  font-weight: 600;
+}
+.updates-used {
+  color: var(--c-muted);
+}
+.updates-error {
+  color: var(--c-danger);
+}
+.row-update {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--c-accent);
+  border-radius: 8px;
+  color: var(--c-accent);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+}

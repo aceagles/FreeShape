@@ -100,6 +100,7 @@ import { featureListPick } from '../dialog/featureField'
 import { DialogArea, DialogHost } from './DialogArea'
 import { explainError, explainLoadError } from './errors'
 import { DebugPopover, useDebugPanel } from './LinkStatus'
+import { LinkUpdates, useLinkUpdates } from './LinkUpdates'
 import { ConfirmDialog } from './Modal'
 import { ReadOnlyBanner } from './ReadOnlyBanner'
 import { ViewOnlyBanner } from '../app/ViewOnlyBanner'
@@ -302,6 +303,7 @@ function ShellBody({ store, documentId, version, role, onLeave, versions, worksp
   // after Accept the preview stays drawn until the revision it made arrives, so the view does not flash the old model
   const [holdUntil, setHoldUntil] = useState<number | null>(null)
   const debug = useDebugPanel()
+  const linkUpdates = useLinkUpdates(store, documentId, me !== null)
   // the right-click menus of the view, the Instances and Mates lists (card I9.10); the Features, Parts and tab menus open from their own components
   const context = useContextMenu()
   // the sketch this client has open (one at a time, kept on the server); the sketch strip and view show it on its tab
@@ -1342,6 +1344,7 @@ function ShellBody({ store, documentId, version, role, onLeave, versions, worksp
           workspace={me === null ? undefined : { name: workspaces.current, open: workspaces.show }}
           canExport={exportable}
           onToggleDebug={debug.toggle}
+          updates={<LinkUpdates api={linkUpdates} tabs={tabs} canUpdate={!docReadOnly} />}
           onShare={me !== null && canShare(role) ? () => setSharing(true) : undefined}
           readOnlyReason={docReadOnly ? readOnlyWhy : undefined}
           configs={studio !== null && studio.configNames.length > 0 ? { names: studio.configNames, active: studio.activeConfig, disabled: readOnly || edits.busy || editingHere !== null || sketch.open, pick: edits.setActiveConfig } : undefined}
@@ -1472,6 +1475,7 @@ function ShellBody({ store, documentId, version, role, onLeave, versions, worksp
               failed={studioError !== null}
               selected={selectedFeature}
               selectedPart={selectedPart}
+              outdated={linkUpdates.outdated(currentTab)}
               edits={panelEdits}
               onEdit={studio !== null && !editingHere && dialog === null && !sketch.open ? startEdit : undefined}
               onSelect={api.selectFeature}

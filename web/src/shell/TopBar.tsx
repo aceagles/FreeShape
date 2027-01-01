@@ -1,5 +1,6 @@
 import type { ConnectionStore, NewTabKind, TabInfo } from '../net/connection'
 import { useMemo, useState } from 'react'
+import type { ReactNode } from 'react'
 import { useConnection } from '../net/react'
 import { Icon, paths } from './icons'
 import { anchorOf, Popover, PopoverItem } from './Popover'
@@ -101,6 +102,8 @@ interface Props {
   /** Tablet mode: Download Document, the Export menu's second item (card I11.10). Absent: the button opens the dialog as it did. */
   onDownload?: () => void
   onToggleDebug: () => void
+  /** Hosted mode: the notice of linked Documents with a newer Version (LinkUpdates). */
+  updates?: ReactNode
   /** Hosted mode, for the owner and admins: opens the Share dialog. Absent: no Share button. */
   onShare?: () => void
   /** Hosted mode: the button of the Versions and history panel. Absent: no button. */
@@ -127,7 +130,7 @@ interface Props {
  * The top bar: back to the home screen, the Document name, the tab switcher with add tab, undo and redo (on while the current
  * Part Studio can undo or redo), save with a dot while something is unsaved, and the connection state.
  */
-export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, onUndo, onRedo, debugOpen, onSelectTab, onAddTab, onRenameTab, onDeleteTab, onBack, onSave, onExport, canExport, onDownload, onToggleDebug, onShare, versions, workspace, readOnlyReason, configs, menu, palette, narrow, compact = false, panel }: Props) {
+export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, onUndo, onRedo, debugOpen, onSelectTab, onAddTab, onRenameTab, onDeleteTab, onBack, onSave, onExport, canExport, onDownload, onToggleDebug, updates, onShare, versions, workspace, readOnlyReason, configs, menu, palette, narrow, compact = false, panel }: Props) {
   const { document, tabs } = useConnection(store)
   const mode = useMode()
   const setMode = useSetMode()
@@ -180,6 +183,7 @@ export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, 
   const person = (
     <>
       <PresenceStrip store={store} />
+      {updates}
       {versions && (
         <button type="button" className="icon-button" aria-label="Versions" title="Versions and history" aria-pressed={versions.open} onClick={versions.toggle}>
           <Icon d={paths.history} />

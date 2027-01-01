@@ -4738,3 +4738,51 @@ shots.push(
   }),
   shot('compare-panel', comparePanel),
 )
+
+/**
+ * Another Document's links (card I4.2). Hosted routes answered here as for the Versions panel: the updates notice and the
+ * feature badge from link-updates, and a Derived dialog of another Document opened in place of Extrude 1's.
+ */
+async function linkedDocument(page: Page, opts: { role?: 'edit' | 'view' } = {}): Promise<void> {
+  const link = (document: string, name: string | null, more: object) => ({ document, name, pinned: 'v1', latest: 'v2', update_available: true, error: null, tabs: ['T1'], sources: [], ...more })
+  const badge = { tab: 'T1', id: 'F2', pinned: 'v1', update_available: true }
+  const links = [
+    link('d2', 'Flange assembly parts', { sources: [badge] }),
+    link('d3', null, { latest: null, update_available: false, error: 'you cannot view this Document' }),
+  ]
+  await page.route('**/documents/*/link-updates*', (r) => r.fulfill({ json: { links } }))
+  await versionsPanel(page, { role: opts.role, panel: false })
+  await page.getByRole('button', { name: /^Linked Documents/ }).waitFor()
+}
+async function linkUpdatesPanel(page: Page, opts: { role?: 'edit' | 'view' } = {}): Promise<void> {
+  await linkedDocument(page, opts)
+  await page.getByRole('button', { name: /^Linked Documents/ }).click()
+  await page.getByRole('dialog', { name: 'Linked Documents' }).waitFor()
+}
+async function derivedOtherDocument(page: Page): Promise<void> {
+  const row = (key: string, kind: string, label: string, more: object = {}) => ({ key, kind, standard: true, visible: true, label, ...more })
+  const fields = [
+    row('document', 'choice', 'Document', { options: [['this', 'This Document'], ['other', 'Another Document'], ['version', 'A Version of this Document']], disabled: { version: 'Desktop only for now' } }),
+    row('source_document', 'choice', 'Document name', { options: [['d2', 'Flange assembly parts'], ['d3', 'Hinges']] }),
+    row('source_version', 'choice', 'Version', { options: [['v2', 'v2'], ['v1', 'v1']] }),
+    row('source', 'choice', 'Part Studio', { options: [['', '— choose a Part Studio —'], ['T1', 'Flange'], ['T2', 'Gasket']], picker: 'studio' }),
+    row('parts', 'ticks', 'Parts', { options: [['F2/1', 'Flange plate']], group: 'derived_tabs' }),
+    row('sketches', 'ticks', 'Sketches', { options: [], group: 'derived_tabs' }),
+  ]
+  const values = { document: { value: 'other' }, source_document: { value: 'd2' }, source_version: { value: 'v2' }, source: { value: 'T1' }, parts: { value: ['F2/1'] }, sketches: { value: [] } }
+  const reply = { dialog: 'did1', document: 'd', tab: 'T1', feature: 'F2', name: 'Derived 1', revision: 1, description: { type: 'derived', fields, custom: [] }, values, fields: {}, active: null }
+  await page.route('**/features/*/dialog', (r) => r.fulfill({ status: 201, json: reply }))
+  await page.route('**/dialog*/*/cancel*', (r) => r.fulfill({ json: { cancelled: true } }))
+  await linkedDocument(page)
+  await featureRow(page, 'Extrude 1').dblclick()
+  await page.getByTestId('version-studios').waitFor()
+}
+
+shots.push(
+  shot('link-updates-badge', (page) => linkedDocument(page)),
+  shot('link-updates-panel', (page) => linkUpdatesPanel(page)),
+  shot('link-updates-view-only', (page) => linkUpdatesPanel(page, { role: 'view' })),
+  shot('derived-other-document', derivedOtherDocument),
+  { ...shot('desktop-link-updates', (page) => linkUpdatesPanel(page)), mode: 'desktop', mock: null },
+  { ...shot('desktop-derived-other-document', derivedOtherDocument), mode: 'desktop', mock: null },
+)

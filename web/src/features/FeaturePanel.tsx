@@ -33,6 +33,8 @@ interface Props {
   selectedParts?: readonly string[]
   onSelectParts?: (ids: readonly string[]) => void
   onCollapsedChange: (collapsed: boolean) => void
+  /** Features whose source has a newer Version (see FeatureList). */
+  outdated?: ComponentProps<typeof FeatureList>['outdated']
   /** Who has a feature open, by feature id (see FeatureList). */
   claims?: ComponentProps<typeof FeatureList>['claims']
   /** Rows after the last feature (see FeatureList). */
@@ -74,7 +76,7 @@ function emptyText(tabKind: string | null, outputs: StudioModel | null, failed: 
  * The feature panel and its 56 px rail. The body is the open Part Studio's feature list and, under it in the same
  * scrolling body, its Parts list.
  */
-export function FeaturePanel({ collapsed, locked, tabKind, outputs, failed = false, selected, selectedPart, edits, onEdit, onSelect, onSelectPart, selectedParts, onSelectParts, onCollapsedChange, origin, claims, partActions, after, reveal, onRevealed }: Props) {
+export function FeaturePanel({ collapsed, locked, tabKind, outputs, failed = false, selected, selectedPart, edits, onEdit, onSelect, onSelectPart, selectedParts, onSelectParts, onCollapsedChange, origin, claims, outdated, partActions, after, reveal, onRevealed }: Props) {
   const empty = emptyText(tabKind, outputs, failed)
   const list = empty === null ? outputs : null
   if (collapsed) {
@@ -105,7 +107,7 @@ export function FeaturePanel({ collapsed, locked, tabKind, outputs, failed = fal
         </button>
       </div>
       <div className="panel-body" data-testid="panel-body">
-        {list ? <FeatureList outputs={list} selected={selected} edits={edits} onEdit={onEdit} onSelect={onSelect} origin={origin} claims={claims} after={after} reveal={reveal} onRevealed={onRevealed} /> : empty && <p className="panel-empty">{empty}</p>}
+        {list ? <FeatureList outputs={list} selected={selected} edits={edits} onEdit={onEdit} onSelect={onSelect} origin={origin} claims={claims} outdated={outdated} after={after} reveal={reveal} onRevealed={onRevealed} /> : empty && <p className="panel-empty">{empty}</p>}
         <div className="panel-parts-slot" data-testid="parts-slot">
           {list && <PartsList outputs={list} selected={selectedPart} edits={edits} onSelect={onSelectPart} selectedIds={selectedParts} onSelectMany={onSelectParts} partActions={partActions} />}
         </div>

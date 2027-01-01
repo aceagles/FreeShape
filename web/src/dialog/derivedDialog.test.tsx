@@ -187,3 +187,39 @@ it('Desktop mode: checkboxes in the tabs, and the Document combo lists the other
   expect(other.getAttribute('title')).toBe(DESKTOP_ONLY)
   expect(within(form).getByTestId('part-picker')).toBeTruthy()
 })
+
+/** A hosted Derived of the Document d2's Part Studio "Flange" at `version`. */
+function linked(document: string, version: string): OpenReply {
+  const open = derived({ parts: [], connectors: [] })
+  const studios: [string, string][] = document === 'd2' ? [['T1', version === 'v2' ? 'Flange Mk2' : 'Flange']] : [['T1', 'Hinge leaf']]
+  const fields = open.description.fields.flatMap((f): FieldSpec[] => {
+    if (f.key === 'document') return [{ ...f, disabled: { version: DESKTOP_ONLY } }, row('source_document', 'choice', 'Document name', { options: [['d2', 'Flanges'], ['d3', 'Hinges']] }), row('source_version', 'choice', 'Version', { options: [['v2', 'v2'], ['v1', 'v1']] })]
+    if (f.key === 'source') return [{ ...f, options: [['', '— choose a Part Studio —'], ...studios] }]
+    return [f]
+  })
+  return { ...open, description: { ...open.description, fields }, values: { ...open.values, document: { value: 'other' }, source_document: { value: document }, source_version: { value: version }, source: { value: '' } } }
+}
+
+it('another Document and a Version are sent, and the Part Studio list is read again from the Version', async () => {
+  let at = { document: 'd3', version: 'v1' }
+  const { form, updates } = await setup(linked('d3', 'v1'), (values) => {
+    if (typeof values.source_document === 'string') at = { document: values.source_document, version: 'v1' }
+    if (typeof values.source_version === 'string') at = { ...at, version: values.source_version }
+    const { description, values: now } = linked(at.document, at.version)
+    return { description, values: now }
+  })
+  const studios = () => within(within(form).getByTestId('version-studios')).getAllByRole('button').map((b) => b.textContent)
+  expect(studios()).toEqual(['Hinge leaf'])
+  // nothing of this Document's tab T1 is shown under the other Document's tab T1
+  expect(within(form).queryByTestId('part-picker')).toBeNull()
+  const pick = (label: string, option: string) => {
+    const group = within(form).queryByRole('radiogroup', { name: label })
+    if (group === null) fireEvent.click(within(form).getByRole('button', { name: new RegExp(`^${label},`) }))
+    fireEvent.click(within(within(form).getByRole('radiogroup', { name: label })).getByRole('radio', { name: option }))
+  }
+  pick('Document name', 'Flanges')
+  await waitFor(() => expect(studios()).toEqual(['Flange']))
+  pick('Version', 'v2')
+  await waitFor(() => expect(studios()).toEqual(['Flange Mk2']))
+  expect(updates()).toEqual([{ source_document: 'd2' }, { source_version: 'v2' }])
+})

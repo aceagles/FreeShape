@@ -218,7 +218,7 @@ export function FeatureDialog({ store, documentId, documentName, tab, feature, c
             const v = values[key]
             if (spec.kind === 'ticks') return tickRow(i, key)
             if (spec.kind === 'choice' && spec.picker === 'studio')
-              return <StudioChoiceRow key={`${key}:${i}`} spec={spec} value={dlg.sent[key] ?? v?.value} error={messageOf(key)} store={store} documentId={documentId} onPick={(x) => dlg.set({ [key]: x })} />
+              return <StudioChoiceRow key={`${key}:${i}`} spec={spec} value={dlg.sent[key] ?? v?.value} error={messageOf(key)} store={store} documentId={documentId} foreign={rows.some((r) => r.spec.key === 'source_document')} onPick={(x) => dlg.set({ [key]: x })} />
             if (desktop) {
               switch (spec.kind) {
                 case 'num':

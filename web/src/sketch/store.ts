@@ -1,5 +1,6 @@
 import { SketchDrag } from './drag'
-import type { LiveDrag } from './drag'
+import type { Frames } from './drag'
+import type { LiveDrag } from './predict'
 import type { SketchHit } from './pick'
 import type { PickPointer } from '../viewport/pick'
 import { rememberPlane, samePlane, stdPlaneOf } from './plane'
@@ -196,8 +197,11 @@ export class SketchStore {
   /** Moving by dragging (I7.9). */
   readonly drag: SketchDrag
 
-  constructor(private readonly transport: SketchTransport) {
-    this.drag = new SketchDrag(transport, this)
+  constructor(
+    private readonly transport: SketchTransport,
+    frames?: Frames,
+  ) {
+    this.drag = new SketchDrag(transport, this, frames)
     this.attach()
   }
 

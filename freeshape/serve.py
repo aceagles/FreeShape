@@ -248,6 +248,10 @@ Routes (an exact table; no part of a request is ever joined to a file path):
   /documents/<id>/versions (edit) body {"name", "note", "workspace"} (note empty, workspace main by default) names that
   Workspace's head: 201 the Version; 400 for an empty name or one over 100 characters, 404 for an unknown Workspace,
   409 for a name in use. A Version is never renamed or deleted. An imported one has person "import".
+  Compare (hosted only, freeshape/hosted/compare.py): GET /documents/<id>/compare?old=<ref>&new=<ref> (view) ->
+  {"old_label", "new_label", "tabs": [{id, name, kind, label, status, lines, features, other}]}, as
+  history.compare_documents gives it. A ref is v:<version id>, m:<microversion id> or w:<workspace name or id> (its
+  head now). 400 for a ref left out, 404 for one naming nothing in this Document, 409 for a Workspace with no state.
   A Document id is a key into the open table and the registry; it is never joined to a path. A new Document's
   folder name is made from its name by `folder_name_for`.
 
@@ -933,7 +937,8 @@ def split_key(key):
     return doc_id, workspace or MAIN
 _TAB_PATH = re.compile(r"^/tabs/([A-Za-z0-9_-]{1,64})/(outputs|mesh\.json|edit)$")
 _DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})"
-                       r"(?:/(open|close|take-over|save|tabs|recover|discard-autosave|archive|rename|shares|versions|history|restore)"
+                       r"(?:/(open|close|take-over|save|tabs|recover|discard-autosave|archive|rename|shares"
+                       r"|versions|history|restore|compare)"
                        r"|/tabs/([A-Za-z0-9_-]{1,64})(?:/(outputs|mesh\.json|display|edit|rename|refs|measure|assembly/types"
                        r"|assembly/standard-parts|assembly/standard-plan|sketch/import))?)$")
 _VERSION_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/versions/([A-Za-z0-9_-]{1,64})$")   # hosted only
@@ -979,7 +984,7 @@ def _log_mesh_request(request, resp):
 _THUMB_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/thumbnail$")
 _DOC_VERBS = {"open": "POST", "close": "POST", "take-over": "POST", "save": "POST", "tabs": "GET", "recover": "POST",
               "discard-autosave": "POST", "archive": "GET", "rename": "POST", "shares": "GET",
-              "versions": "GET", "history": "GET", "restore": "POST"}
+              "versions": "GET", "history": "GET", "restore": "POST", "compare": "GET"}
 _HOSTED_DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})$")       # DELETE, hosted mode only (I1.9)
 _WORKSPACES_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/workspaces(?:/([A-Za-z0-9_-]{1,64}))?$")  # hosted
 _TEAM_PATH = re.compile(r"^/teams(?:/([A-Za-z0-9_-]{1,64})(/members)?)?$")  # I2.4, hosted mode only
@@ -1030,6 +1035,7 @@ _DOC_ACTIONS = {
     "shares": "view", "shares.put": "share",                 # I2.4: GET and PUT /documents/<id>/shares
     "versions": "view", "versions.add": "edit", "version": "view",     # GET and POST versions, GET one
     "history": "view", "restore": "edit",                    # hosted only: a Workspace's history and restore
+    "compare": "view",                                       # hosted-versions I3.4
     "thumbnail": "view", "thumbnail.put": "edit",            # FS-78: the home-page picture (hosted has no data dir:
 }                                                            # GET 404, POST 409)
 # ADR 0020: the server-wide file routes (and saving an export into a root) have no place in hosted mode.
@@ -1535,6 +1541,11 @@ class _HostedBackend:
         """Name a Workspace's head. Raises access.Invalid / access.NotFound / access.Conflict."""
         from .hosted import versions
         return versions.create(self._connect, person, doc_id, body)
+
+    def compare(self, doc_id, old, new):
+        """What changed between two states (I3.4). Raises access.Invalid / access.NotFound / access.Conflict."""
+        from .hosted import compare
+        return compare.compare(self._connect, self._blobs, doc_id, old, new)
 
     def teams(self):
         from .hosted import access
@@ -2683,7 +2694,7 @@ class _Server:
         m = _DOC_PATH.match(path)
         if m is not None:
             doc_id, verb, tab, edge = m.group(1), m.group(2), m.group(3), m.group(4)
-            if verb in ("rename", "versions") and self.hosted is None:     # folder mode has no such route
+            if verb in ("rename", "versions", "compare") and self.hosted is None: # folder mode has no such route
                 return None
             if tab is not None and edge is None:
                 return "tab", doc_id, tab, "DELETE"          # DELETE /documents/<id>/tabs/<tab>
@@ -3028,6 +3039,8 @@ class _Server:
             if route == "history":
                 return await self._history(doc_id, request)
             return await self._restore(doc_id, body, request)
+        if route == "compare":
+            return await self._compare(doc_id, request)
         if route in ("thumbnail", "thumbnail.put"):
             return await self._thumbnail(doc_id, request, put=route == "thumbnail.put")
         d = None
@@ -3592,6 +3605,15 @@ class _Server:
             if route == "version":
                 return self._json(200, await self._off_loop(self.hosted.version, document, version_id))
             return self._json(200, {"versions": await self._off_loop(self.hosted.versions, document)})
+        except Denied as e:
+            return self._fail(e.status, str(e))
+
+    async def _compare(self, doc_id, request):
+        """GET /documents/<id>/compare?old=<ref>&new=<ref> (freeshape/hosted/compare.py). Opens no session."""
+        from .hosted.access import Denied
+        try:
+            return self._json(200, await self._off_loop(
+                self.hosted.compare, split_key(doc_id)[0], request.query.get("old"), request.query.get("new")))
         except Denied as e:
             return self._fail(e.status, str(e))
 

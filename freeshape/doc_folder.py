@@ -491,9 +491,9 @@ class FolderDocument:
         return doc
 
     @classmethod
-    def open_on(cls, store, registry=None):
+    def open_on(cls, store, registry=None, build=True):
         """Load the Document that `store` holds: `open` for any store."""
-        return cls.open(store.folder, registry=registry, store=store)
+        return cls.open(store.folder, registry=registry, store=store, build=build)
 
     @classmethod
     def open_document(cls, path, registry=None, managed_root=None, build=True):

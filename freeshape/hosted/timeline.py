@@ -78,7 +78,7 @@ def history(connect, blobs, document, workspace, before=None, limit=None):
     limit = min(limit, MAX_LIMIT)
     store = PostgresStore(connect, blobs, document, workspace)
     try:
-        found = store.conn.execute("SELECT head FROM workspace WHERE document = %s AND name = %s",
+        found = store.conn.execute("SELECT head FROM workspace WHERE document = %s AND name = %s AND deleted IS NULL",
                                    (store.document_id, workspace)).fetchone()
         if found is None:
             raise NotFound("no such Workspace")

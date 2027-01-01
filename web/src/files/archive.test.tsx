@@ -179,7 +179,7 @@ it('Open file… is in the header on a Documents root, takes .fsdoc, posts the f
   expect(x!.headers['Content-Type']).toBe('application/octet-stream')
   x!.progress(20, 40)
   expect(await screen.findByTestId('upload-progress')).toBeTruthy()
-  expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50')
+  await waitFor(() => expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50'))
   await act(async () => x!.reply(201, { id: 'n1', name: 'Bracket' }))
   await waitFor(() => expect(onOpened).toHaveBeenCalledWith(reply('n1', 'Bracket')))
   expect(calls.some((c) => c.method === 'POST' && c.url === '/documents/n1/open')).toBe(true)

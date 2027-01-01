@@ -49,7 +49,7 @@ permissions:
 
 env:
   # Number of test shards per OCP venv. Keep equal to the length of the test job's `shard` list.
-  SHARDS: "4"
+  SHARDS: "6"
   # Passed into every gate container. numpy's OpenBLAS picks its kernels by CPU model, and the runners
   # (AMD EPYC, or Xeons with AVX-512) are not the dev box (AVX2, Haswell kernels). An ill-conditioned
   # sketch solve then differs in the 7th decimal and misses its golden (abs_tol 1e-7). Pinning the
@@ -189,7 +189,7 @@ jobs:
       fail-fast: false
       matrix:
         ocp: [ocp7.9.3.1.1, ocp8.0.1.1.0]
-        shard: [0, 1, 2, 3]       # 0 .. SHARDS-1
+        shard: [0, 1, 2, 3, 4, 5] # 0 .. SHARDS-1
     steps:
       - uses: actions/checkout@v4
         with:
@@ -224,7 +224,7 @@ jobs:
             if [ "$crc" -ne 0 ]; then tail -40 /tmp/all; echo "collection failed (exit $crc)"; exit "$crc"; fi
             [ -s /tmp/ids ] || { tail -20 /tmp/all; echo 'collected nothing'; exit 4; }
             echo "shard total $(grep -c :: /tmp/all) selected $(wc -l < /tmp/ids)"
-            # A hung test must fail the shard, not run into the job's 30-minute cap. A shard takes ~8 min.
+            # A hung test must fail the shard, not run into the job's 30-minute cap. With upstream 3.4's tests a shard of six takes ~12 min.
             # faulthandler dumps every thread's stack (naming the test) once one test runs 5 min; the
             # timeout then ends pytest (SIGINT, then SIGKILL: a deadlocked process can ignore SIGINT).
             tr '\n' '\0' < /tmp/ids | timeout -s INT -k 30 20m xargs -0 fs_pytest -o faulthandler_timeout=300; rc=$?

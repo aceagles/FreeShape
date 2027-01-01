@@ -262,6 +262,28 @@ Routes (an exact table; no part of a request is ever joined to a file path):
   {"old_label", "new_label", "tabs": [{id, name, kind, label, status, lines, features, other}]}, as
   history.compare_documents gives it. A ref is v:<version id>, m:<microversion id> or w:<workspace name or id> (its
   head now). 400 for a ref left out, 404 for one naming nothing in this Document, 409 for a Workspace with no state.
+  Merge (hosted only, freeshape/hosted/merge_routes.py): POST /documents/<id>/merge/preview (view) body {"source",
+  "target"} (Workspace names) -> {"base", "up_to_date", "changes", "clashes", "skips", "rekeyed", "claimed", "plan"},
+  where "plan" is the plan's hash and "claimed" lists who would block the apply. It writes nothing. POST
+  /documents/<id>/merge (edit) body {"source", "target", "plan"} plans again and replays: {"microversion" (null when
+  there was nothing to merge), "applied", "clashes", "skipped", "failed"}. 409 {"error": "stale"} when the plan's hash
+  is no longer "plan"; 409 {"error": "claimed", "holders": [holder]}; 409 while another host has the target open; 400
+  for a bad body, the same Workspace twice or an unknown Workspace. The target's sockets get `changed` and then
+  {"type": "merged", document, client, source, and the report}. The items ("tab" is null for the Document itself,
+  "feature" and "key" null for a whole tab or feature; merge_plan.py says more). "value", "base", "target" and "source"
+  are the plan's values cut down to what a dialog can word: a number, text or boolean as it is, a list by its length, a
+  feature or item as {"params": its plain settings}; null only for "not there":
+    change   {"tab": "T1", "tab_name": "Part Studio 1", "feature": "F5", "feature_name": "Hole 1",
+              "key": ["params", "diameter"], "action": "set", "value": 8.0}   (action: set, add, delete, move or write)
+    clash    {"tab": "T1", "tab_name": "Part Studio 1", "feature": "F2", "feature_name": "Extrude 1",
+              "key": ["params", "depth"], "base": 40.0, "target": 15.0, "source": 20.0}   (the source's goes in)
+    skip     {"tab": "T1", "tab_name": "Part Studio 1", "feature": "F8", "feature_name": "Chamfer 1",
+              "key": ["params", "distance"], "reason": "deleted", "message": "..."}   (reason: deleted, linked or
+              unsupported; in "skipped" also "refused", with "op")
+    rekeyed  {"kind": "feature", "tab": "T1", "old": "F9", "new": "F10"}   (kind: tab, feature, folder or item)
+    holder   {"person": "<person uuid>", "name": "bob"}
+    applied  {"tab": "T1", "op": "set_param", "feature": "F5"}
+    failed   {"tab": "T1", "feature": "F8", "name": "Chamfer 1", "error": "...", "new": true}
   Links to other Documents (hosted only, freeshape/hosted/cross_links.py): GET /documents/<id>/link-updates (view) ->
   {"links": [{document, name, pinned, latest, update_available, error, tabs, sources: [{tab, id, pinned,
   update_available}]}]}, one per linked Document; `name` and `latest` are null and `error` says so for one the person
@@ -969,7 +991,7 @@ def split_key(key):
 _TAB_PATH = re.compile(r"^/tabs/([A-Za-z0-9_-]{1,64})/(outputs|mesh\.json|edit)$")
 _DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})"
                        r"(?:/(open|close|take-over|save|tabs|recover|discard-autosave|archive|rename|shares"
-                       r"|versions|history|restore|compare|link-updates)"
+                       r"|versions|history|restore|compare|link-updates|merge/preview|merge)"
                        r"|/tabs/([A-Za-z0-9_-]{1,64})(?:/(outputs|mesh\.json|display|edit|rename|refs|measure|assembly/types"
                        r"|assembly/standard-parts|assembly/standard-plan|sketch/import))?)$")
 _VERSION_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/versions/([A-Za-z0-9_-]{1,64})(/studios)?$")   # hosted only
@@ -1015,7 +1037,8 @@ def _log_mesh_request(request, resp):
 _THUMB_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/thumbnail$")
 _DOC_VERBS = {"open": "POST", "close": "POST", "take-over": "POST", "save": "POST", "tabs": "GET", "recover": "POST",
               "discard-autosave": "POST", "archive": "GET", "rename": "POST", "shares": "GET",
-              "versions": "GET", "history": "GET", "restore": "POST", "compare": "GET", "link-updates": "GET"}
+              "versions": "GET", "history": "GET", "restore": "POST", "compare": "GET", "link-updates": "GET",
+              "merge/preview": "POST", "merge": "POST"}
 _HOSTED_DOC_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})$")       # DELETE, hosted mode only (I1.9)
 _WORKSPACES_PATH = re.compile(r"^/documents/([A-Za-z0-9_-]{1,64})/workspaces(?:/([A-Za-z0-9_-]{1,64}))?$")  # hosted
 _TEAM_PATH = re.compile(r"^/teams(?:/([A-Za-z0-9_-]{1,64})(/members)?)?$")  # I2.4, hosted mode only
@@ -1068,6 +1091,7 @@ _DOC_ACTIONS = {
     "version.studios": "view",                               # hosted-versions I4.3: the Insert picker
     "history": "view", "restore": "edit",                    # hosted only: a Workspace's history and restore
     "compare": "view",                                       # hosted-versions I3.4
+    "merge/preview": "view", "merge": "edit",                # hosted-versions I3.3
     "link-updates": "view", "link-updates.apply": "edit",    # POST also needs view on the source Document
     "thumbnail": "view", "thumbnail.put": "edit",            # FS-78: the home-page picture (hosted has no data dir:
 }                                                            # GET 404, POST 409)
@@ -2747,7 +2771,8 @@ class _Server:
         m = _DOC_PATH.match(path)
         if m is not None:
             doc_id, verb, tab, edge = m.group(1), m.group(2), m.group(3), m.group(4)
-            if verb in ("rename", "versions", "compare", "link-updates") and self.hosted is None: # folder mode has no such route
+            if verb in ("rename", "versions", "compare", "link-updates", "merge/preview", "merge") \
+                    and self.hosted is None:                         # folder mode has no such route
                 return None
             if tab is not None and edge is None:
                 return "tab", doc_id, tab, "DELETE"          # DELETE /documents/<id>/tabs/<tab>
@@ -3127,6 +3152,8 @@ class _Server:
             return await self._restore(doc_id, body, request)
         if route == "compare":
             return await self._compare(doc_id, request)
+        if route in ("merge/preview", "merge"):
+            return await self._merge(route, doc_id, body, request)
         if route in ("thumbnail", "thumbnail.put"):
             return await self._thumbnail(doc_id, request, put=route == "thumbnail.put")
         d = None
@@ -3723,6 +3750,17 @@ class _Server:
                 self.hosted.compare, split_key(doc_id)[0], request.query.get("old"), request.query.get("new")))
         except Denied as e:
             return self._fail(e.status, str(e))
+
+    async def _merge(self, route, doc_id, body, request):
+        """POST /documents/<id>/merge/preview and .../merge (freeshape/hosted/merge_routes.py)."""
+        from .hosted import merge_routes
+        client = request.headers.get("X-Client-Id")
+        status, reply = await merge_routes.handle(
+            self, route, split_key(doc_id)[0], body, _PERSON.get().id,
+            client if client and _CLIENT_ID.match(client) else None)
+        if status == 200:
+            return self._json(200, reply)
+        return self._fail(status, reply.pop("error"), **reply)
 
     async def _workspaces(self, verb, document, workspace_id, body):
         """The Workspace routes (freeshape/hosted/workspaces.py). A rename or delete holds `_open_lock` and is refused

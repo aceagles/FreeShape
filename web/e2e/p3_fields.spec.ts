@@ -44,7 +44,7 @@ test('a Hole on the bracket lists the sketch with points, takes it when chosen, 
   await dragRollbackTo(page, /^Hole 1/)
   await startTool(page, 'Modify', /^Hole/)
   await expect(page.locator('.dlg-desktop-only')).toHaveCount(0)
-  const sketch = page.getByRole('dialog').getByRole('radiogroup', { name: 'Sketch with hole centres' })
+  const sketch = page.getByRole('dialog').getByRole('radiogroup', { name: 'Whole sketch' })
   await expect(sketch.getByRole('radio')).toHaveText(['— select —', 'Hole positions']) // the Slot sketch holds no points
   // the dialog opens on the last sketch listed, as the desktop's combo does; choose "none", then the sketch again
   await expect(sketch.getByRole('radio', { name: 'Hole positions' })).toHaveAttribute('aria-checked', 'true')

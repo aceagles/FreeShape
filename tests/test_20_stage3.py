@@ -72,6 +72,32 @@ def test_explode_steps_undo_and_are_saved_only_when_used(tmp_path):
     assert len(a.explode["steps"]) == 1
 
 
+def test_auto_explode_lifts_parts_off_the_plate_they_sit_on():
+    """Gears side by side on a wide plate, on fixed shafts: each lifts straight up, clear of its shaft — not out
+    sideways because it sits nearer the plate's end than its top — and gears side by side lift together rather
+    than in a staircase, even meshing ones whose outlines overlap."""
+    lib = {"plate": BRepPrimAPI_MakeBox(150, 100, 6).Shape(), "shaft": K.cylinder((0, 0, -6), (0, 0, 1), 4, 26),
+           "gear": K.cylinder((0, 0, 0), (0, 0, 1), 15, 8)}
+    a = A.AssemblyDoc()
+    a.resolver = lambda src: Part("x", src["part"], lib[src["part"]], (0.7, 0.7, 0.7), None)
+    p = a.insert({"kind": "studio", "uid": "u", "part": "plate"}, T(-5, -5, -6), checkpoint=False)
+    a.set_fixed(p, True)
+    gears, shafts = [], []
+    for x, y in ((20, 50), (48, 50), (120, 20)):          # the first two overlap, as meshing gears do
+        s = a.insert({"kind": "studio", "uid": "u", "part": "shaft"}, T(x, y, 0), checkpoint=False)
+        a.set_fixed(s, True)
+        shafts.append(s)
+        gears.append(a.insert({"kind": "studio", "uid": "u", "part": "gear"}, T(x, y, 0), checkpoint=False))
+    assert a.auto_explode() == 3
+    off = a.explode_offsets()
+    assert all(s not in off for s in shafts)                      # fixed parts stay put
+    for g in gears:
+        assert np.allclose(off[g][:2], 0) and off[g][2] > 20       # straight up, past the shaft's top (z = 20)
+        lo, _hi = K.bbox(K.located(a.parts[g].shape, a.display_T(g, exploded=True)))
+        assert lo[2] > 20
+    assert len({round(off[g][2], 6) for g in gears}) == 1         # side by side: all lifted the same
+
+
 # ------------------------------------------------------------------ patterns
 def _plate_and_nut():
     lib = {"base": BRepPrimAPI_MakeBox(100, 100, 5).Shape(), "nut": K.cylinder((0, 0, 0), (0, 0, 1), 6, 10)}

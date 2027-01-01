@@ -44,7 +44,7 @@ def _ctl(a):
 def _dialog(a, m, qapp):
     from freeshape.ui.assembly_ui import MateDialog
     from freeshape.ui.viewport import Viewport
-    ctl = SimpleNamespace(w=SimpleNamespace(viewport=Viewport()), doc=a, update_triads=lambda: None)
+    ctl = SimpleNamespace(w=SimpleNamespace(viewport=Viewport()), doc=a, update_triads=lambda: None, show_scene=lambda: None)
     _KEEP.append(ctl)
     return MateDialog(ctl, m, False, [])
 

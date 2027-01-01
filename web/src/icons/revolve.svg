@@ -7,34 +7,40 @@
 </defs>
 <g fill="none" stroke="black" stroke-width="1" fill-rule="evenodd" stroke-linecap="square" stroke-linejoin="bevel" >
 
-<g fill="none" stroke="#3b4250" stroke-opacity="1" stroke-dasharray="5.2,2.6" stroke-dashoffset="0" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+<g fill="#adb7c5" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
 font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
 >
-<polyline fill="none" vector-effect="none" points="16,3 16,29 " />
+<polygon fill-rule="evenodd" vector-effect="none" points="28.2474,9.5 28.0121,10.8795 27.3152,12.206 26.1834,13.4285 24.6603,14.5 24.6603,24.5 26.1834,23.4285 27.3152,22.206 28.0121,20.8795 28.2474,19.5 " />
 </g>
 
-<g fill="#c9d6e6" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+<g fill="#d0d6df" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
 font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
 >
-<rect x="18" y="9" width="7" height="14"/>
+<polygon fill-rule="evenodd" vector-effect="none" points="7.33975,14.5 5.81662,13.4285 4.68483,12.206 3.98788,10.8795 3.75255,9.5 3.75255,19.5 3.98788,20.8795 4.68483,22.206 5.81662,23.4285 7.33975,24.5 " />
 </g>
 
-<g fill="none" stroke="#f08a24" stroke-opacity="1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+<g fill="#82ade4" fill-opacity="1" stroke="#1f6fd1" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
 font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
 >
-<path vector-effect="none" fill-rule="evenodd" d="M25,26 C18,31 6,29 7,22 "/>
+<polygon fill-rule="evenodd" vector-effect="none" points="16,19.5 7.33975,24.5 7.33975,14.5 16,9.5 " />
 </g>
 
-<g fill="none" stroke="#f08a24" stroke-opacity="1" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+<g fill="#a9c9f1" fill-opacity="1" stroke="#1f6fd1" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
 font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
 >
-<polyline fill="none" vector-effect="none" points="8,23 7,19 " />
+<polygon fill-rule="evenodd" vector-effect="none" points="16,19.5 24.6603,24.5 24.6603,14.5 16,9.5 " />
 </g>
 
-<g fill="#f08a24" fill-opacity="1" stroke="none" transform="matrix(1,0,0,1,0,0)"
+<g fill="#f1f3f6" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
 font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
 >
-<polygon fill-rule="evenodd" vector-effect="none" points="7,19 10.0508,22.308 5.8648,23.3545 " />
+<polygon fill-rule="evenodd" vector-effect="none" points="16,9.5 7.33975,14.5 6.09161,13.6563 5.08744,12.7102 4.35198,11.6851 3.90334,10.6062 3.75255,9.5 3.90334,8.39384 4.35198,7.31492 5.08744,6.2898 6.09161,5.34373 7.33975,4.5 8.80113,3.77939 10.4398,3.19963 12.2153,2.77501 14.0841,2.51599 16,2.42893 17.9159,2.51599 19.7847,2.77501 21.5602,3.19963 23.1989,3.77939 24.6603,4.5 25.9084,5.34373 26.9126,6.2898 27.648,7.31492 28.0967,8.39384 28.2474,9.5 28.0967,10.6062 27.648,11.6851 26.9126,12.7102 25.9084,13.6563 24.6603,14.5 " />
+</g>
+
+<g fill="#f1f3f6" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-dasharray="4.8,2.4" stroke-dashoffset="0" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
+>
+<polyline fill="none" vector-effect="none" points="16,23.5 16,4 " />
 </g>
 </g>
 </svg>

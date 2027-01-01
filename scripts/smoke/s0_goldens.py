@@ -25,6 +25,38 @@ BASE_BRANCH = "harness-base"
 FALLBACK_REF = "origin/master"
 REKEY_MAP_NAME = "rekey_map.json"
 
+# Named exceptions to the freeze: {(golden file, entry, field): (value at the base, value allowed now)}.
+# An exception holds only when the base has exactly the first value and the file now has exactly the second;
+# anything else in that entry, the same change in any other entry or file, or a third value, still fails.
+# tests/test_golden_rekey.py imports this table (through with_named_exceptions), so the two frozen checks
+# cannot disagree. tests/test_goldens_frozen.py pins the table and proves it is this narrow.
+NAMED_EXCEPTIONS = {
+    # Upstream #111 (fillet/chamfer lost-edge warnings, taken with v3.4) reworded the message a chamfer gives
+    # when none of its edges can be found. The geometry of the scenario is unchanged and the outcome is still
+    # "error"; only the text differs. Keeping upstream's wording is the owner's decision of 2026-12-24.
+    ("toponaming.json", "chamfer_suppressed_boss", "errors"): (
+        ["Missing edge reference"],
+        ["None of the edges picked can be found any more (the part has changed) \u2014 edit it and pick them again"],
+    ),
+}
+
+
+def with_named_exceptions(name, key, base_entry, current_entry):
+    """`base_entry` (entry `key` of golden file `name` at the base) as the frozen check should expect it:
+    a field named in NAMED_EXCEPTIONS is swapped for its allowed value, but only when the base holds exactly
+    the old value and `current_entry` holds exactly the allowed one. Returns (entry, [fields swapped]);
+    with nothing to swap the entry comes back as it was given."""
+    used = []
+    if not isinstance(base_entry, dict) or not isinstance(current_entry, dict):
+        return base_entry, used
+    for (file_name, entry, field), (old, new) in NAMED_EXCEPTIONS.items():
+        if (file_name, entry) != (name, key) or field not in base_entry or field not in current_entry:
+            continue
+        if base_entry[field] == old and current_entry[field] == new:
+            base_entry = dict(base_entry, **{field: new})
+            used.append(field)
+    return base_entry, used
+
 
 def compare_golden_data(base, current, rekey_map=None):
     """Compare two parsed golden-file trees: `base` as recorded at the Run's base commit, `current` as it
@@ -82,6 +114,7 @@ def compare_entries(name, base, current, rekey_map):
         if key not in current:
             problems.append(f"/{key}")
             continue
+        bv, _used = with_named_exceptions(name, key, bv, current[key])
         table = dict(flat)
         table.update(rekey_map.get(f"{group}/{key}", {}) if isinstance(rekey_map.get(f"{group}/{key}"), dict) else {})
         p, c = compare_golden_data({key: bv}, {key: current[key]}, table)
@@ -130,6 +163,7 @@ def main():
     rekey_map = _load_rekey_map()
     names = sorted(n for n in os.listdir(GOLDEN_DIR) if n.endswith(".json") and n != REKEY_MAP_NAME)
     all_problems = []
+    excepted = []
     total_compared = 0
     for name in names:
         with open(os.path.join(GOLDEN_DIR, name)) as fh:
@@ -139,6 +173,9 @@ def main():
             continue    # new golden file since the base commit -- allowed
         problems, compared = compare_entries(name, base, current, rekey_map)
         total_compared += compared
+        for key in (base if isinstance(base, dict) and isinstance(current, dict) else ()):
+            for field in with_named_exceptions(name, key, base[key], current.get(key))[1]:
+                excepted.append(f"{name}/{key}/{field}")
         all_problems += [f"{name}{p}" for p in problems]
 
     if all_problems:
@@ -150,6 +187,8 @@ def main():
             print(f"  ... and {len(all_problems) - 40} more", file=sys.stderr)
         return 1
 
+    for path in excepted:
+        print(f"named exception applied (see NAMED_EXCEPTIONS): {path}")
     print(f"GOLDENS FROZEN OK: {total_compared} value(s) compared against {ref}")
     return 0
 

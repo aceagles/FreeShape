@@ -127,6 +127,10 @@ def test_other_axis_fields_offer_the_connector_pick(make_win):
                        ("move", "axis_sel")):
         w.start_feature(ftype)
         dlg = w.dialog
+        if key == "dir2_sel":
+            dlg._set("second", True)                     # (a box takes picks once it shows: turn on what shows it)
+        if ftype == "move":
+            dlg._set("type", "rotate")
         dlg.activate(dlg.fields[key])
         assert "connector" in w.viewport.select_filter, (ftype, key)
         dlg.handle_pick(Pick("connector", (ids["conn"],)))

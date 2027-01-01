@@ -7,16 +7,16 @@
 </defs>
 <g fill="none" stroke="black" stroke-width="1" fill-rule="evenodd" stroke-linecap="square" stroke-linejoin="bevel" >
 
-<g fill="none" stroke="#3b4250" stroke-opacity="1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" transform="matrix(-1,0,0,1,32,0)"
+<g fill="none" stroke="#3b4250" stroke-opacity="1" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" transform="matrix(-1,0,0,1,32,0)"
 font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
 >
-<path vector-effect="none" fill-rule="evenodd" d="M9,13 C14,7 26,8 25,18 C24,24 18,25 14,24 "/>
+<path vector-effect="none" fill-rule="evenodd" d="M12,24 L19,24 C24.5,24 27,20.5 27,16.75 C27,13 24.5,9.5 19,9.5 L10,9.5 "/>
 </g>
 
-<g fill="#3b4250" fill-opacity="1" stroke="none" transform="matrix(-1,0,0,1,32,0)"
+<g fill="#3b4250" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" transform="matrix(-1,0,0,1,32,0)"
 font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
 >
-<polygon fill-rule="evenodd" vector-effect="none" points="5,9 13,9 7,17 " />
+<polygon fill-rule="evenodd" vector-effect="none" points="4,9.5 11,4.5 11,14.5 " />
 </g>
 </g>
 </svg>

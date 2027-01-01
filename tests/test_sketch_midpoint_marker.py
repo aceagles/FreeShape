@@ -76,8 +76,8 @@ def test_no_square_off_the_line_or_on_a_circle():
     s.set_tool("line")
     s.mouse_move(VP, 600, 500, _Ev())            # empty space
     assert s.mid_mark is None
-    s.mouse_move(VP, 430, 400, _Ev())            # on the circle (3, -10)
-    assert s.snap_info and s.snap_info[0] == "on"
+    s.mouse_move(VP, 430, 400, _Ev())            # on the circle (3, -10): its quadrant point (upstream snap, card 9)
+    assert s.snap_info and s.snap_info[0] in ("on", "quadrant")
     assert s.mid_mark is None
     img = _paint(s)
     assert not _left_side(img)

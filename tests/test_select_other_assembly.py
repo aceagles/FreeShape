@@ -210,6 +210,9 @@ def test_right_click_menu_offers_select_other_with_two_or_more_rows(win, monkeyp
             seen.append(self.entries)
 
     monkeypatch.setattr(QtWidgets, "QMenu", RecMenu)
+    from freeshape.ui import assembly_ui, mainwindow
+    for mod in (assembly_ui, mainwindow):                 # submenu() makes a real QMenu: it can't hang off a RecMenu
+        monkeypatch.setattr(mod, "submenu", lambda parent, title: parent.addMenu(title), raising=False)
     vp = win.viewport
     for pk_xyz, expect in (((5, 5, 10), True), ((200, 200, 0), False)):
         seen.clear()

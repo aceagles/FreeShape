@@ -1,6 +1,8 @@
 """Orthographic orbit camera with smooth view transitions."""
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 
@@ -66,6 +68,22 @@ def slerp(q0, q1, t):
     return (np.sin((1 - t) * th) * q0 + np.sin(t * th) * q1) / np.sin(th)
 
 
+def turntable_frame(R, turn, tilt):
+    """View frame R (rows right, up, back) turned by `turn` radians about world Z and tilted by `tilt` radians (raising
+    the eye), keeping Z up: the result isn't rolled, and the tilt stops at straight down/up."""
+    Z = np.array([0.0, 0.0, 1.0])
+    R1 = np.asarray(R, float) @ rot_axis(Z, turn).T     # turn the camera frame about world Z
+    right = np.cross(Z, R1[2])                           # level, from where we look (so levelling never moves the eye)
+    if np.linalg.norm(right) < 1e-6:                     # straight down/up: keep the right axis
+        right = R1[0] - Z * R1[0][2]
+    right = _normalize(right)
+    horiz = np.cross(right, Z)                           # horizontal direction towards the eye
+    elev = math.asin(float(np.clip(R1[2] @ Z, -1.0, 1.0)))
+    elev = float(np.clip(elev + tilt, -math.pi / 2, math.pi / 2))
+    back = math.cos(elev) * horiz + math.sin(elev) * Z
+    return np.array([right, np.cross(back, right), back])
+
+
 STANDARD_VIEWS = {
     # name: (back = direction from target towards the eye, up)
     "Front": ((0, -1, 0), (0, 0, 1)),
@@ -75,7 +93,11 @@ STANDARD_VIEWS = {
     "Right": ((1, 0, 0), (0, 0, 1)),
     "Left": ((-1, 0, 0), (0, 0, 1)),
     "Isometric": ((1, -1, 1), (0, 0, 1)),
+    # two axes foreshortened alike (looking down ~20.7°), and all three differently (from front-right, ~25° down)
+    "Dimetric": ((0.6614, -0.6614, 0.3536), (0, 0, 1)),
+    "Trimetric": ((0.4532, -0.7849, 0.4226), (0, 0, 1)),
 }
+PERSPECTIVE_FOV = math.radians(30.0)       # vertical field of view of the perspective camera
 
 
 class Camera:
@@ -86,6 +108,7 @@ class Camera:
         self.w = 800
         self.h = 600
         self.depth = 1e5
+        self.perspective = False     # False: parallel (orthographic) projection, as before
 
     # --------------------------------------------------------------- transforms
     @property
@@ -103,9 +126,20 @@ class Camera:
     def to_view(self, p):
         return (np.asarray(p, float) - self.target) @ self.R.T
 
+    def eye_distance(self):
+        """Perspective: how far the eye is from the target, so that the target plane shows w × h pixels at
+        `scale` world units per pixel — the same framing as the parallel view."""
+        return self.h * self.scale / 2 / math.tan(PERSPECTIVE_FOV / 2)
+
     def to_screen(self, p):
         """World point(s) -> (sx, sy, view_z). Works on (3,) or (n,3)."""
         v = self.to_view(p)
+        if self.perspective:
+            D = self.eye_distance()
+            f = D / np.maximum(D - v[..., 2], D * 1e-3)          # points behind the eye are pushed far off
+            sx = v[..., 0] * f / self.scale + self.w / 2
+            sy = self.h / 2 - v[..., 1] * f / self.scale
+            return np.stack([sx, sy, v[..., 2]], axis=-1)
         sx = v[..., 0] / self.scale + self.w / 2
         sy = self.h / 2 - v[..., 1] / self.scale
         return np.stack([sx, sy, v[..., 2]], axis=-1)
@@ -113,10 +147,18 @@ class Camera:
     def ray(self, sx, sy):
         x = (sx - self.w / 2) * self.scale
         y = (self.h / 2 - sy) * self.scale
+        if self.perspective:
+            eye = self.target + self.R[2] * self.eye_distance()
+            d = self.target + self.R[0] * x + self.R[1] * y - eye
+            return eye, d / np.linalg.norm(d)
         origin = self.target + self.R[0] * x + self.R[1] * y + self.R[2] * self.depth * 0.5
         return origin, -self.R[2]
 
-    def view_z_of_t(self, t):
+    def view_z_of_t(self, t, d=None):
+        """View-space z (towards the eye) of the point at distance t along a ray from ray(); perspective rays
+        need their direction d."""
+        if self.perspective and d is not None:
+            return self.eye_distance() + t * float(np.asarray(d, float) @ self.R[2])
         return self.depth * 0.5 - t
 
     def modelview(self):
@@ -138,6 +180,24 @@ class Camera:
         u, _, vt = np.linalg.svd(self.R)
         self.R = u @ vt
         self.target = pivot + Rw @ (self.target - pivot)
+
+    def orbit_turntable(self, dx, dy, pivot=None):
+        """Rotate by a mouse delta keeping world Z up: sideways turns about the Z axis through `pivot`, up/down tilts
+        the view, stopping at straight down/up. A rolled view is levelled."""
+        pivot = self.target if pivot is None else np.asarray(pivot, float)
+        R0 = self.R.copy()
+        self.R = turntable_frame(R0, -dx * 0.008, dy * 0.008)
+        Rw = self.R.T @ R0                               # the world-space rotation that did this
+        self.target = pivot + Rw @ (self.target - pivot)
+
+    def roll(self, angle):
+        """Turn the view about the screen's centre (the axis through the eye and the target) by `angle` radians,
+        anticlockwise on the screen: the model turns, nothing else moves."""
+        c, s = math.cos(angle), math.sin(angle)
+        right, up = self.R[0].copy(), self.R[1].copy()
+        self.R = np.array([c * right - s * up, s * right + c * up, self.R[2]])
+        u, _, vt = np.linalg.svd(self.R)
+        self.R = u @ vt
 
     def pan(self, dx, dy):
         self.target = self.target - self.R[0] * dx * self.scale + self.R[1] * dy * self.scale

@@ -149,11 +149,11 @@ def _top_view(w):
 def test_toolbar_button_follows_import_and_menu_item_follows_the_import_items(window):
     w, _shown = window
     tips = [b.toolTip() for b in w.findChildren(QToolButton)]
-    i_import = next(i for i, t in enumerate(tips) if t.startswith("Import STEP (opens in a new tab)"))
+    i_import = next(i for i, t in enumerate(tips) if t.startswith("Import STEP / STL (opens in a new tab)"))
     assert tips[i_import + 1].startswith("Canvas")
     assert tips[i_import + 2].startswith("Export STEP")
     texts = [a.text() for a in _document_menu(w).actions()]
-    assert texts.index("Insert canvas…") == texts.index("Import STEP / BREP into this tab…") + 1
+    assert texts.index("Insert canvas…") == texts.index("Import STEP / BREP / STL into this tab…") + 1
     assert texts.index("Insert canvas…") < texts.index("Component library…")
 
 
@@ -479,6 +479,7 @@ def test_the_dialog_for_an_existing_canvas_shows_the_schema_rows_and_opacity_red
     assert ("glColor4f", 1.0, 1.0, 1.0, 0.25) in calls
     _type_number(d, "opacity", "150")                # above the schema's maximum: refused, the opacity stays
     assert d.widgets["opacity"].property("invalid") == "true" and d.feature["params"]["opacity"] == 25.0
+    _type_number(d, "opacity", "25")                 # (a box that can't be used stops Accept: upstream's field errors)
     d.widgets["flip_h"].setChecked(True)
     d._do_preview()
     assert w.viewport.canvases[0]["xdir"][0] == pytest.approx(-1.0)

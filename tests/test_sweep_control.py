@@ -89,7 +89,10 @@ def test_a_sweep_with_no_control_key_is_what_it_was():
     assert not err, err
     empty, f2, err2 = quarter_sweep(control="")
     assert not err2, err2
-    assert "control" not in f["params"]
+    # (a new sweep's defaults carry upstream's `control: "none"` now; one saved before has no such key)
+    bare, f3, err3 = quarter_sweep()
+    bare.replace_feature(dict(f3, params={k: v for k, v in f3["params"].items() if k != "control"}))
+    assert not bare.errors and K.volume(only(bare).shape) == pytest.approx(K.volume(only(base).shape), rel=1e-9)
     p0, p1 = only(base), only(empty)
     assert K.volume(p0.shape) == pytest.approx(60 * R * math.pi / 2, rel=1e-3)     # Pappus: area x path length
     assert len(K.faces(p0.shape)) == 6
@@ -251,14 +254,15 @@ def engine_win():
     P.SPARES.clear()
 
 
-def test_the_dialog_offers_the_three_profile_controls_and_a_direction_only_for_lock(engine_win):
+def test_the_dialog_offers_both_sides_profile_controls_and_a_direction_only_for_lock(engine_win):
     from PySide6.QtWidgets import QApplication
     w = engine_win
     w.start_feature("sweep")
     dlg = w.dialog
     spec = next(s for s in dlg.schema if s["key"] == "control")
     assert spec["label"] == "Profile control"
-    assert [lab for _, lab in spec["options"]] == ["None", "Keep profile orientation", "Lock profile direction"]
+    # both sides' controls (superset rule): the fork's keep and lock to a picked direction, and upstream's
+    assert [k for k, _ in spec["options"]] == ["none", "keep", "lock", "lock_direction", "lock_faces", "guide"]
     dlg._set("control", "keep")
     QApplication.processEvents()
     dlg._sync_visibility()

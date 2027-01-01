@@ -13,30 +13,37 @@ from PySide6.QtWidgets import (
 )
 
 from .. import tabkinds as TK
+from ..i18n import N_, tr
 from .icons import icon
 
 CARD_W, THUMB_H = 236, 148
 LEGACY_EXTS = {"studio": (".fcad",)}        # extensions opened as a kind but never written
 STEP_EXTS = (".step", ".stp")
 BREP_EXTS = (".brep", ".brp")
-IMPORT_EXTS = STEP_EXTS + BREP_EXTS         # geometry files opened by importing them into a new Part Studio
+STL_EXTS = (".stl",)
+IMPORT_EXTS = STEP_EXTS + BREP_EXTS + STL_EXTS   # geometry files opened by importing them into a new Part Studio
 
 
 def kind_label(ext):
-    """"Part Studio" / "Assembly" / ... / "STEP file" / "BREP file" for a file extension, or None."""
+    """"Part Studio" / "Assembly" / ... / "STEP file" / "BREP file" / "STL file" for a file extension (in the
+    interface's language), or None."""
     ext = ext.lower()
     kind = TK.kind_for_ext(ext) or next((k for k, xs in LEGACY_EXTS.items() if ext in xs), None)
-    return TK.get(kind).label if kind else "STEP file" if ext in STEP_EXTS else "BREP file" if ext in BREP_EXTS else None
+    if kind:
+        return tr(TK.get(kind).label)
+    return (tr(N_("STEP file")) if ext in STEP_EXTS else tr(N_("BREP file")) if ext in BREP_EXTS
+            else tr(N_("STL file")) if ext in STL_EXTS else None)
 
 
 def open_dialog_filter():
-    """The filter of the Open dialog: every registered tab kind (plus legacy, STEP and BREP files) and one per kind."""
+    """The filter of the Open dialog: every registered tab kind (plus legacy, STEP, BREP and STL files) and one per kind."""
     def globs(exts):
         return " ".join("*" + x for x in exts)
     every = list(TK.extensions()) + [x for xs in LEGACY_EXTS.values() for x in xs] + list(IMPORT_EXTS)
-    groups = [f"{r.plural} ({globs((r.ext,) + LEGACY_EXTS.get(r.kind, ()))})" for r in TK.records()]
-    return ";;".join([f"FreeShape documents, STEP and BREP files ({globs(every)})"] + groups
-                     + [f"STEP files ({globs(STEP_EXTS)})", f"BREP files ({globs(BREP_EXTS)})", "All files (*)"])
+    groups = [f"{tr(r.plural)} ({globs((r.ext,) + LEGACY_EXTS.get(r.kind, ()))})" for r in TK.records()]
+    return ";;".join([tr("FreeShape documents, STEP, BREP and STL files") + f" ({globs(every)})"] + groups
+                     + [tr("STEP files") + f" ({globs(STEP_EXTS)})", tr("BREP files") + f" ({globs(BREP_EXTS)})",
+                        tr("STL meshes") + f" ({globs(STL_EXTS)})", tr("All files") + " (*)"])
 
 
 def thumbs_dir():
@@ -62,17 +69,19 @@ def ago(t):
     if not t:
         return ""
     s = max(0, time.time() - t)
-    for unit, n in (("day", 86400), ("hour", 3600), ("minute", 60)):
+    for one, many, n in ((N_("{k} day ago"), N_("{k} days ago"), 86400),
+                         (N_("{k} hour ago"), N_("{k} hours ago"), 3600),
+                         (N_("{k} minute ago"), N_("{k} minutes ago"), 60)):
         if s >= n:
             k = int(s // n)
-            return f"{k} {unit}{'s' if k != 1 else ''} ago"
-    return "just now"
+            return tr(one if k == 1 else many).format(k=k)
+    return tr("just now")
 
 
 def size_text(n):
     for unit in ("bytes", "KB", "MB", "GB"):
         if n < 1024 or unit == "GB":
-            return f"{n:.0f} {unit}" if unit == "bytes" else f"{n:.1f} {unit}"
+            return f"{n:.0f} {tr('bytes')}" if unit == "bytes" else f"{n:.1f} {unit}"
         n /= 1024
 
 
@@ -118,17 +127,17 @@ class Card(QFrame):
         folder.setObjectName("homeMuted")
         folder.setText(QFontMetrics(folder.font()).elidedText(os.path.dirname(path), Qt.ElideLeft, CARD_W - 20))
         lay.addWidget(folder)
-        meta = ["Document" if document else kind_label(ext) or "File"]
+        meta = [tr("Document") if document else kind_label(ext) or tr("File")]
         if exists:
             meta.append(ago(opened_at))
             if not document:
                 meta.append(size_text(os.path.getsize(path)))
         else:
-            meta.append("file not found")
+            meta.append(tr("file not found"))
         m = QLabel("  ·  ".join(x for x in meta if x))
         m.setObjectName("homeMuted" if exists else "homeMissing")
         lay.addWidget(m)
-        self.setToolTip(path if exists else f"{path}\n(the file has been moved or deleted)")
+        self.setToolTip(path if exists else path + "\n" + tr("(the file has been moved or deleted)"))
         if not exists:
             self.setProperty("missing", "true")
 
@@ -204,11 +213,11 @@ class HomePage(QWidget):
         v.setContentsMargins(24, 36, 24, 36)
         v.setSpacing(10)
 
-        t = QLabel("Start a project")
+        t = QLabel(tr("Start a project"))
         t.setObjectName("homeTitle")
         v.addWidget(t)
-        sub = QLabel("Make something new, open a FreeShape file, or bring in a STEP model. "
-                     "You can also drag files anywhere into this window.")
+        sub = QLabel(tr("Make something new, open a FreeShape file, or bring in a STEP model. "
+                     "You can also drag files anywhere into this window."))
         sub.setObjectName("homeSub")
         sub.setWordWrap(True)
         v.addWidget(sub)
@@ -224,19 +233,19 @@ class HomePage(QWidget):
         ic.setPixmap(icon("part", 40).pixmap(40, 40))
         ic.setAlignment(Qt.AlignCenter)
         dl.addWidget(ic)
-        dt = QLabel(f"Drop a {', '.join(TK.extensions())} or STEP file here")
+        dt = QLabel(tr("Drop a {exts} or STEP file here").format(exts=", ".join(TK.extensions())))
         dt.setAlignment(Qt.AlignCenter)
         dt.setStyleSheet("font-size: 14px;")
         dl.addWidget(dt)
         br = QHBoxLayout()
         br.addStretch(1)
-        for text, sig, primary, ic_name in (("New Document", self.newDocument, True, "part"),
-                                            ("Open Document…", self.openDocument, False, None),
-                                            ("New Part Studio", self.newStudio, False, "part"),
-                                            ("New Assembly", self.newAssembly, False, "assembly"),
-                                            ("Open…", self.openDialog, False, None),
-                                            ("Import STEP…", self.importStep, False, "import")):
-            b = QPushButton(text)
+        for text, sig, primary, ic_name in ((N_("New Document"), self.newDocument, True, "part"),
+                                            (N_("Open Document…"), self.openDocument, False, None),
+                                            (N_("New Part Studio"), self.newStudio, False, "part"),
+                                            (N_("New Assembly"), self.newAssembly, False, "assembly"),
+                                            (N_("Open…"), self.openDialog, False, None),
+                                            (N_("Import STEP / STL…"), self.importStep, False, "import")):
+            b = QPushButton(tr(text))
             b.setObjectName("homePrimary" if primary else "homeButton")
             if ic_name and not primary:
                 b.setIcon(icon(ic_name, 18))
@@ -259,19 +268,19 @@ class HomePage(QWidget):
         v.addSpacing(14)
 
         head = QHBoxLayout()
-        rt = QLabel("Recent")
+        rt = QLabel(tr("Recent"))
         rt.setObjectName("homeSection")
         head.addWidget(rt)
         head.addStretch(1)
         self.search = QLineEdit()
         self.search.setObjectName("homeSearch")
-        self.search.setPlaceholderText("Search recent")
+        self.search.setPlaceholderText(tr("Search recent"))
         self.search.setFixedWidth(200)
         self.search.textChanged.connect(lambda _t: self._fill())
         head.addWidget(self.search)
         clear = QToolButton()
         clear.setObjectName("homeLink")
-        clear.setText("Clear list")
+        clear.setText(tr("Clear list"))
         clear.setCursor(Qt.PointingHandCursor)
         clear.clicked.connect(self.clearRecent.emit)
         head.addWidget(clear)
@@ -283,7 +292,7 @@ class HomePage(QWidget):
         self.grid.setVerticalSpacing(14)
         self.grid.setAlignment(Qt.AlignLeft | Qt.AlignTop)
         v.addWidget(self.grid_host)
-        self.empty = QLabel("Files you open, save or import will appear here.")
+        self.empty = QLabel(tr("Files you open, save or import will appear here."))
         self.empty.setObjectName("homeSub")
         v.addWidget(self.empty)
         v.addStretch(1)
@@ -295,7 +304,7 @@ class HomePage(QWidget):
         Document folder (see Card). back_name: the open tab to offer going back to."""
         self._recent = list(items)
         if back_name:
-            self.back.setText(f"← Back to “{back_name}”")
+            self.back.setText(tr("← Back to “{back_name}”").format(back_name=back_name))
             self.back.show()
         else:
             self.back.hide()
@@ -324,7 +333,7 @@ class HomePage(QWidget):
             c.menuRequested.connect(self._card_menu)
             self.grid.addWidget(c, i // cols, i % cols)
         self.empty.setVisible(not items)
-        self.empty.setText("Files you open, save or import will appear here." if not q else "No recent files match.")
+        self.empty.setText(tr("Files you open, save or import will appear here.") if not q else tr("No recent files match."))
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -339,9 +348,9 @@ class HomePage(QWidget):
     def _card_menu(self, path, gpos):
         m = QMenu(self)
         if os.path.exists(path):
-            m.addAction("Open", lambda: self.openPath.emit(path))
-            m.addAction("Show in folder", lambda: self._show_in_folder(path))
-        m.addAction("Remove from list", lambda: self.removeRecent.emit(path))
+            m.addAction(tr("Open"), lambda: self.openPath.emit(path))
+            m.addAction(tr("Show in folder"), lambda: self._show_in_folder(path))
+        m.addAction(tr("Remove from list"), lambda: self.removeRecent.emit(path))
         m.exec(gpos)
 
     def _show_in_folder(self, path):

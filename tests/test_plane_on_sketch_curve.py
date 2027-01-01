@@ -56,6 +56,7 @@ def _arc_sketch(doc, split=False):
         else:
             ids["arc"] = s.add_arc(c, a, b)
         ids["pt"] = s.add_point_entity(m)
+        ids["start"] = s.add_point_entity(a)
         ids["pid"] = m
     sid = sketch_feature(doc, build)
     return sid, ids
@@ -73,18 +74,21 @@ def test_curve_point_on_a_sketch_arc_and_a_sketch_point():
 
 
 def test_same_plane_from_the_solid_edge_and_vertex():
+    # at the arc's start: upstream joins the two halves of a split arc into one edge where nothing else meets
+    # them (#90, K._join_split_edges), so the solid has no vertex at 45 degrees to pick
     doc = Document()
     sid, ids = _arc_sketch(doc, split=True)
-    sk_plane = _plane(doc, refs=[_curve(sid, ids["arc"], "arc"), _point(sid, ids["pt"])])
+    sk_plane = _plane(doc, refs=[_curve(sid, ids["arc"], "arc"), _point(sid, ids["start"])])
     add(doc, "extrude", regions=region_refs(doc, sid), depth=5, op="new")
     (part,) = doc.state.parts.values()
-    vpos = np.array([C45, C45, 0])         # either half of the split arc ends at the vertex
+    vpos = np.array([10.0, 0, 0])
     arc = next(e for e in K.edges(part.shape) if K.edge_info(e)["type"] == int(K.GeomAbs_Circle)
                and abs(K.edge_info(e)["c"][2]) < 1e-6 and np.linalg.norm(K.edge_closest(e, vpos)[0] - vpos) < 1e-6)
     eref = {"k": "edge", "ref": F.make_ref(part.id, arc, "edge", part.shape)}
-    vref = {"k": "vertex", "ref": F.make_vertex_ref(part.id, (C45, C45, 0), part.shape)}
+    vref = {"k": "vertex", "ref": F.make_vertex_ref(part.id, vpos, part.shape)}
     assert F.plane_type({"type": "auto", "refs": [eref, vref]}) == "curve_point"
     solid_plane = _plane(doc, refs=[eref, vref])
+    assert np.allclose(sk_plane.origin, vpos, atol=1e-6) and abs(abs(float(sk_plane.normal[1])) - 1) < 1e-9
     assert np.allclose(solid_plane.origin, sk_plane.origin, atol=1e-6)
     assert abs(abs(float(solid_plane.normal @ sk_plane.normal)) - 1) < 1e-9
 

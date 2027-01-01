@@ -178,7 +178,7 @@ def test_connector_pick_lists_the_instances_own_connectors():
             pass
 
     vp = VP()
-    ctl = types.SimpleNamespace(w=types.SimpleNamespace(viewport=vp), doc=a, update_triads=lambda: None)
+    ctl = types.SimpleNamespace(w=types.SimpleNamespace(viewport=vp), doc=a, update_triads=lambda: None, show_scene=lambda: None)
     d = MateDialog(ctl, a.make_mate("fastened"), True)
     got = d.own_connectors()
     assert [(i, c["id"]) for i, c, _ in got] == [(ip, f["id"])]

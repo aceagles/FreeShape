@@ -7,16 +7,22 @@
 </defs>
 <g fill="none" stroke="black" stroke-width="1" fill-rule="evenodd" stroke-linecap="square" stroke-linejoin="bevel" >
 
-<g fill="none" stroke="#3b4250" stroke-opacity="1" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+<g fill="#d6e7fc" fill-opacity="1" stroke="none" transform="matrix(1,0,0,1,0,0)"
 font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
 >
-<ellipse cx="16" cy="16" rx="11" ry="8"/>
+<path vector-effect="none" fill-rule="evenodd" d="M5,20 C8,6 24,4 27,14 C29,24 12,30 5,20 Z "/>
 </g>
 
-<g fill="#ffd3a7" fill-opacity="1" stroke="#f08a24" stroke-opacity="1" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+<g fill="none" stroke="#1f6fd1" stroke-opacity="1" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
 font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
 >
-<ellipse cx="16" cy="16" rx="6.5" ry="4.5"/>
+<path vector-effect="none" fill-rule="evenodd" d="M25.4585,13.2879 C24.2002,11.3697 20.888,10 17,10 C13.1114,10 9.7988,11.3701 8.54092,13.2887 "/>
+</g>
+
+<g fill="none" stroke="#3b4250" stroke-opacity="1" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
+>
+<path vector-effect="none" fill-rule="evenodd" d="M5,20 C8,6 24,4 27,14 C29,24 12,30 5,20 Z "/>
 </g>
 </g>
 </svg>

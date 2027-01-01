@@ -334,7 +334,7 @@
    }
   },
   "errors": [
-   "Missing edge reference"
+   "None of the edges picked can be found any more (the part has changed) — edit it and pick them again"
   ],
   "outcome": "error"
  },

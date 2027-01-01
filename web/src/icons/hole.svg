@@ -7,35 +7,50 @@
 </defs>
 <g fill="none" stroke="black" stroke-width="1" fill-rule="evenodd" stroke-linecap="square" stroke-linejoin="bevel" >
 
-<g fill="#dfe7f1" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+<g fill="#d0d6df" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
 font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
 >
-<rect x="4" y="12" width="18" height="14"/>
+<polygon fill-rule="evenodd" vector-effect="none" points="3,20.5033 16,28.0089 16,19.0022 3,11.4967 " />
 </g>
 
-<g fill="#c9d6e6" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+<g fill="#adb7c5" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
 font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
 >
-<polygon fill-rule="evenodd" vector-effect="none" points="4,12 10,6 28,6 22,12 " />
+<polygon fill-rule="evenodd" vector-effect="none" points="29,20.5033 16,28.0089 16,19.0022 29,11.4967 " />
 </g>
 
-<g fill="#9fb2c9" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+<g fill="#f1f3f6" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
 font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
 >
-<polygon fill-rule="evenodd" vector-effect="none" points="22,12 28,6 28,20 22,26 " />
+<polygon fill-rule="evenodd" vector-effect="none" points="16,3.99111 29,11.4967 16,19.0022 3,11.4967 " />
 </g>
 
-<g fill="#4a5566" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+<g fill="#f1f3f6" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
 font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
 >
-<ellipse cx="16" cy="9" rx="4.5" ry="2.2"/>
 </g>
 
-<g fill="#4a5566" fill-opacity="1" stroke="#f08a24" stroke-opacity="1" stroke-dasharray="5.6,2.8" stroke-dashoffset="0" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+<g fill="#82ade4" fill-opacity="1" stroke="none" transform="matrix(1,0,0,1,0,0)"
 font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
 >
-<polyline fill="none" vector-effect="none" points="14,11 14,22 " />
-<polyline fill="none" vector-effect="none" points="18,11 18,22 " />
+<polygon fill-rule="evenodd" vector-effect="none" points="19.8133,13.6983 18.9961,14.0855 18.0638,14.3732 17.0521,14.5504 16,14.6102 14.9479,14.5504 13.9362,14.3732 13.0039,14.0855 12.1867,13.6983 11.516,13.2265 11.0176,12.6882 10.7108,12.1041 10.6071,11.4967 10.7108,10.8892 11.0176,10.3052 11.516,9.76686 12.1867,9.29504 13.0039,8.90783 13.9362,8.6201 14.9479,8.44292 16,8.38309 17.0521,8.44292 18.0638,8.6201 18.9961,8.90783 19.8133,9.29504 20.484,9.76686 20.9824,10.3052 21.2892,10.8892 21.3929,11.4967 21.2892,12.1041 20.9824,12.6882 20.484,13.2265 19.8133,13.6983 " />
+</g>
+
+<g fill="#a9c9f1" fill-opacity="1" stroke="#1f6fd1" stroke-opacity="1" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
+>
+<polygon fill-rule="evenodd" vector-effect="none" points="10.6071,11.4967 10.7108,10.8892 11.0176,10.3052 11.516,9.76686 12.1867,9.29504 13.0039,8.90783 13.9362,8.6201 14.9479,8.44292 16,8.38309 17.0521,8.44292 18.0638,8.6201 18.9961,8.90783 19.8133,9.29504 20.484,9.76686 20.9824,10.3052 21.2892,10.8892 21.3929,11.4967 21.3929,16.5004 21.2892,15.8929 20.9824,15.3089 20.484,14.7706 19.8133,14.2987 18.9961,13.9115 18.0638,13.6238 17.0521,13.4466 16,13.3868 14.9479,13.4466 13.9362,13.6238 13.0039,13.9115 12.1867,14.2987 11.516,14.7706 11.0176,15.3089 10.7108,15.8929 10.6071,16.5004 " />
+</g>
+
+<g fill="#f1f3f6" fill-opacity="1" stroke="#3b4250" stroke-opacity="1" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
+>
+</g>
+
+<g fill="none" stroke="#3b4250" stroke-opacity="1" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
+>
+<polygon fill-rule="evenodd" vector-effect="none" points="19.8133,13.6983 18.9961,14.0855 18.0638,14.3732 17.0521,14.5504 16,14.6102 14.9479,14.5504 13.9362,14.3732 13.0039,14.0855 12.1867,13.6983 11.516,13.2265 11.0176,12.6882 10.7108,12.1041 10.6071,11.4967 10.7108,10.8892 11.0176,10.3052 11.516,9.76686 12.1867,9.29504 13.0039,8.90783 13.9362,8.6201 14.9479,8.44292 16,8.38309 17.0521,8.44292 18.0638,8.6201 18.9961,8.90783 19.8133,9.29504 20.484,9.76686 20.9824,10.3052 21.2892,10.8892 21.3929,11.4967 21.2892,12.1041 20.9824,12.6882 20.484,13.2265 19.8133,13.6983 " />
 </g>
 </g>
 </svg>

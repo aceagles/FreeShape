@@ -105,13 +105,19 @@ def write_obj(items, path) -> None:
 
 
 def _mesh_of(shape, defl, angle):
+    """Vertices and triangles of a copy of the shape (K.mesh_copy), so the display mesh is left as it is. `angle` is
+    in degrees, as everywhere above the tessellator; K.tessellate takes radians."""
+    import math
     from . import kernel as K
-    m = K.tessellate(shape, defl, angle, edges_too=False)
+    if defl <= 0 or angle <= 0:
+        raise K.KernelError("The mesh deviation and angle must be more than 0")
+    m = K.tessellate(K.mesh_copy(shape), float(defl), math.radians(float(angle)), edges_too=False)
     return np.asarray(m.verts, float), np.asarray(m.tris, np.int64)
 
 
-def export_instances(entries, path, defl=0.05, angle=0.3) -> None:
-    """entries: (shape, 4x4 transform, name, colour). Shapes that are the same object are tessellated once."""
+def export_instances(entries, path, defl=0.05, angle=17.0) -> None:
+    """entries: (shape, 4x4 transform, name, colour). Shapes that are the same object are tessellated once.
+    defl in mm and angle in DEGREES, the keywords and defaults of K.export_stl."""
     cache: dict = {}
     items = []
     for shape, T, name, colour in entries:
@@ -122,6 +128,6 @@ def export_instances(entries, path, defl=0.05, angle=0.3) -> None:
     (write_3mf if str(path).lower().endswith(".3mf") else write_obj)(items, path)
 
 
-def export_parts(entries, path, defl=0.05, angle=0.3) -> None:
+def export_parts(entries, path, defl=0.05, angle=17.0) -> None:
     """entries: (shape, name, colour); shapes are already in world position."""
     export_instances([(s, np.eye(4), n, c) for s, n, c in entries], path, defl, angle)

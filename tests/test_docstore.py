@@ -151,6 +151,12 @@ def _save_all(base):
 # Re-recorded for file version 5 (the Onshape parity 2 run, 4 to 5): the Part Studio files a resave rewrote (bracket,
 # hinge and bolted bracket) and the built Document's Studio.fshape, in both phases, went up a file version; putting 4
 # back in each of those gives the hash recorded before (checked when recording: the old version number was the only change).
+# Re-recorded for the upstream 3.4 merge: only the built Document's Studio.fshape, in both phases. Its new Extrude
+# saves upstream's new options with their defaults (creation, curves, direction, draft, draft_angle, end2, flip2,
+# own_direction, start_dist, start_flip, start_offset, thickness, thin_side) and its region reference also holds
+# "box" and "outer". Checked when recording: taking those 13 options and 2 reference keys out of the saved feature
+# gives the hash recorded before (53b93231...54718b0b), so nothing from before changed. Every example file, which
+# a resave rewrites from the file's own params, is unchanged.
 BEFORE = {
     'bolted_bracket': {
         'saved': {
@@ -199,7 +205,7 @@ BEFORE = {
             'Dwg.fdwg':
                 'e8f24eef5a746e6513250b40f0d17d555aabc09deefb47c4c6cb9ad9e919ce4b',
             'Studio.fshape':
-                '53b93231f198328d5c3d7118326871f3105934281e6503e6176acccd54718b0b',
+                '91d60e0f01604f490b51b6dada4f83a4a9e7ab359d97bb8a020c7a1cba792b59',
             'Vars.fvars':
                 'dbca3925a4c877982c7b7190459ce9cba4779c56d068c9951ee007700de0c86c',
             'blobs/42aa9e4532b97dee001028762b1b07b10cd5822bf660c466b4e766850d31e21d':
@@ -219,7 +225,7 @@ BEFORE = {
             'Dwg.fdwg':
                 '782e1f583bc09d593958149eb159d3f4ed0666284efb9b7d786e5754e15a3dff',
             'Studio.fshape':
-                '53b93231f198328d5c3d7118326871f3105934281e6503e6176acccd54718b0b',
+                '91d60e0f01604f490b51b6dada4f83a4a9e7ab359d97bb8a020c7a1cba792b59',
             'Vars.fvars':
                 'dbca3925a4c877982c7b7190459ce9cba4779c56d068c9951ee007700de0c86c',
             'blobs/42aa9e4532b97dee001028762b1b07b10cd5822bf660c466b4e766850d31e21d':

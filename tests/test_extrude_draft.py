@@ -166,9 +166,13 @@ def test_spline_profile_names_the_limit():
 
 
 def test_angle_limits():
-    for ang in (0, -3, 90, 120):
+    for ang in (0, 90, 120, -90):
         doc, f, err = _body(_square, draft=True, draft_angle=ang)
         assert err and "less than 90" in err, (ang, err)
+    # (a negative angle is upstream's way to draft the other way, the same as Draft the other way: superset rule)
+    doc, f, err = _body(_square, draft=True, draft_angle=-3)
+    doc2, f2, err2 = _body(_square, draft=True, draft_angle=3, draft_flip=True)
+    assert not err and not err2 and K.volume(_part(doc).shape) == pytest.approx(K.volume(_part(doc2).shape))
 
 
 def _names(doc):
@@ -208,7 +212,8 @@ def test_schema_shows_draft_for_blind_without_second_direction():
     assert vis("draft", {"end": "blind"})
     assert vis("draft", {"end": "blind", "second": True})      # I1.5: two-direction ends draft too
     assert vis("draft", {"end": "symmetric"})
-    assert not vis("draft", {"end": "through"})
+    assert vis("draft", {"end": "through"})                    # upstream's taper builds it (card 4)
+    assert not vis("draft", {"end": "through", "creation": "surface"})
     assert not vis("draft_angle", {"end": "blind"})
     assert vis("draft_angle", {"end": "blind", "draft": True})
     assert vis("draft_flip", {"end": "blind", "draft": True})

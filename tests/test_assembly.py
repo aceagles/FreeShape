@@ -282,3 +282,23 @@ def test_conflicting_mate_is_left_out(lib):
     assert near(K.bbox(a.world_shape(ib))[0][2], 10, 1e-5)
     a.set_suppressed(m2["id"], True)
     assert not a.errors
+
+
+def test_export_options_win_over_upstreams_stl_tuple_in_both_documents(lib, tmp_path, monkeypatch):
+    """`stl=(deviation mm, angle degrees)` is upstream's argument (api.save_stl); the fork's `options` is what the
+    export dialog sends. With both, options win, in an Assembly and in a Part Studio alike."""
+    from freeshape.document import PartStudioDoc
+    a = make(lib)
+    a.insert(src("block"), checkpoint=False)
+    studio = PartStudioDoc.load(os.path.join(os.path.dirname(__file__), "..", "examples", "bracket.fshape"))
+    assert studio.state.parts and not studio.errors
+    seen = []
+    monkeypatch.setattr(K, "export_stl", lambda shapes, path, **kw: seen.append(kw))
+    out = str(tmp_path / "x.stl")
+    for doc in (a, studio):
+        seen.clear()
+        doc.export(out, stl=(0.02, 5.0))
+        doc.export(out, None, {"defl": 0.5}, stl=(0.02, 5.0))
+        doc.export(out, None, {"defl": 0.5, "angle": 30.0, "ascii": True})
+        doc.export(out)
+        assert seen == [{"defl": 0.02, "angle": 5.0}, {"defl": 0.5}, {"defl": 0.5, "angle": 30.0, "ascii": True}, {}]

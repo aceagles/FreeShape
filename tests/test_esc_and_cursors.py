@@ -251,8 +251,9 @@ def test_feature_picked_in_the_list_is_one_press(part):
     it = next(fl.item(i) for i in range(fl.count()) if fl.item(i).data(panels.ROLE_KIND) == "feature")
     fl.setCurrentItem(it)
     it.setSelected(True)
-    assert fl.selected_feature_ids() and part.viewport.feature_hl
-    assert presses_to(part, lambda: not fl.selected_feature_ids() and not part.viewport.feature_hl) == 1
+    vp = part.viewport          # (what the selected features made is feature_sel; feature_hl is the one under the mouse)
+    assert fl.selected_feature_ids() and vp.feature_sel
+    assert presses_to(part, lambda: not fl.selected_feature_ids() and not vp.feature_sel and not vp.feature_hl) == 1
 
 
 # ------------------------------------------------------------------ cursors

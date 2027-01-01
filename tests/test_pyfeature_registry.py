@@ -28,11 +28,14 @@ def isolated(tmp_path, monkeypatch):
     user = tmp_path / "user_plugins"
     user.mkdir()
     monkeypatch.setenv("FREESHAPE_PLUGIN_DIR", str(user))
+    from freeshape.pyfeature import registry
     before = {p.id for p in pyfeature.plugins()}
+    problems = list(registry._PROBLEMS)
     yield user
     for p in pyfeature.plugins():
         if p.id not in before:
             pyfeature.unregister_plugin(p.id)
+    registry._PROBLEMS[:] = problems        # the broken plugins these tests load are not later tests' problems
 
 
 @pytest.fixture

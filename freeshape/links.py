@@ -42,6 +42,11 @@ def _translate_part(studio, pid):
     that here would always say "already current", since PartMap's own `in` already consults the alias.)"""
     if pid in (None, "*"):
         return pid
+    part_id = getattr(studio, "part_id", None)       # aliases, legacy suffix ids and upstream "F4:p1" ids
+    if callable(part_id):
+        return part_id(pid)
+    from . import migrate_upstream
+    pid = migrate_upstream.part_id(pid)              # (a studio object without part_id: still read upstream's ids)
     return getattr(studio, "part_aliases", {}).get(pid, pid)
 
 
@@ -340,6 +345,8 @@ class LinkResolver:
     def _assembly_for(self, src):
         return self._folder_doc(src, "assembly") or self.assembly_by_uid(src.get("uid"), src.get("path"),
                                                                          load=True)
+
+    resolve_assembly = _assembly_for        # public name: what a sub-assembly's source resolves to (assembly.py)
 
     def _load_cached(self, path, loader):
         ap = os.path.abspath(path)

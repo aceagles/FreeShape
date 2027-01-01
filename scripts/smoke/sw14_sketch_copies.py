@@ -320,7 +320,7 @@ def desktop_sketch():
     side = made["rect"][1]                               # the right side, b -> c
     pair = [made["c2"], *made["image"]]
     d = OPS.pattern_direction(sk, pair, side, np.array(TAP))
-    made["down"] = OPS.linear_pattern(sk, pair, d, 2, SPACING)
+    made["down"] = OPS.linear_pattern(sk, pair, d, 2, SPACING, along=side)   # the line clicked: kept parallel to it
     sk.solve()
     return sk, made
 

@@ -118,7 +118,11 @@ def test_remove_and_intersect_are_refused(ftype, op):
 
 @pytest.mark.parametrize("end", ["up_to_face", "up_to_vertex", "up_to_part", "up_to_next"])
 def test_a_surface_revolve_refuses_an_up_to_end(end):
+    """(With no target. Upstream's up-to ends build a surface revolve since the v3.4 merge, superset rule:
+    tests/test_body_options.py::test_revolve_surface_up_to_a_plane. The fork's "to_face" end is still refused.)"""
     doc, _, f, err = surface_revolve(line_at_radius, end=end)
+    assert err
+    doc, _, f, err = surface_revolve(line_at_radius, end="to_face")
     assert err and "Full, One direction or Symmetric" in err
 
 
@@ -191,7 +195,7 @@ def test_a_solid_sweep_along_a_tangent_arc_line_arc_path_has_volume_profile_area
     length = 5 * math.pi + 20 + 5 * math.pi
     ref = [{"kind": "sketch_chain", "sketch": path, "entity": ents(doc, path, "line")[0]}]
     f = add(doc, "sweep", regions=region_refs(doc, prof), path=ref, op="new")
-    assert "creation" not in f["params"]
+    assert f["params"]["creation"] == "solid"        # (in every new Sweep: upstream's defaults, decision R60)
     p = only(doc)
     assert K.solids(p.shape)
     assert K.volume(p.shape) == pytest.approx(16 * length, rel=0.02)
@@ -208,7 +212,10 @@ def test_a_sweep_and_a_revolve_with_no_creation_key_build_as_before():
         swp = add(doc, "sweep", regions=region_refs(doc, sprof), path=path_ref(doc, path), op="new", **extra)
         return doc, rev, swp
     doc, rev, swp = solid_pair()
-    assert "creation" not in rev["params"] and "curves" not in swp["params"]
+    # (new features' defaults carry upstream's `creation` and `curves` now; ones saved before have neither)
+    for f in (rev, swp):
+        doc.replace_feature(dict(f, params={k: v for k, v in f["params"].items() if k not in ("creation", "curves")}))
+    assert not doc.errors, doc.errors
     parts = list(doc.state.parts.values())
     assert len(parts) == 2 and all(p.name.startswith("Part") for p in parts)
     vols = [K.volume(p.shape) for p in parts]
@@ -304,10 +311,10 @@ def test_dialog_surface_swaps_the_profile_field_and_limits_the_operation(make_wi
     assert list(_segment_buttons(dlg, "op")) == ["New", "Add"]
     assert not dlg.fields["profiles"].isVisibleTo(dlg) and dlg.fields["curves"].isVisibleTo(dlg)
     _segment_buttons(dlg, "creation")["Solid"].click()
-    assert "curves" not in dlg.feature["params"] and dlg.fields["profiles"].isVisibleTo(dlg)
+    assert not dlg.feature["params"]["curves"] and dlg.fields["profiles"].isVisibleTo(dlg)
 
 
-def test_dialog_solid_revolve_saves_no_creation_or_curves_key(make_win):
+def test_dialog_solid_revolve_has_no_curves_picked(make_win):
     doc = PartStudioDoc()
     sid = sketch_feature(doc, lambda s: rect_lines(s, 10, 0, 4, 4), TOP)
     w = make_win(doc)
@@ -315,7 +322,8 @@ def test_dialog_solid_revolve_saves_no_creation_or_curves_key(make_win):
     dlg = w.dialog
     dlg.fields["profiles"].toggle(("region", region_refs(doc, sid)[0]))
     p = dlg.feature["params"]
-    assert "curves" not in p and "creation" not in p
+    # the keys are in every new Revolve (upstream's defaults, merge decision R60): solid, no curves picked
+    assert p["curves"] == [] and p["creation"] == "solid"
 
 
 # ---------------------------------------------------------------------------- the engine wire

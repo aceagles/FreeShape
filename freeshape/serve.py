@@ -232,7 +232,7 @@ Content-Disposition attachment with the file name `<tab name>.step` or `.stl` (A
 `filename*`; `freeshape.export_options.export_file_name`), X-FreeShape-Skipped the percent-encoded names of surface bodies
 left out of an STL, comma-separated (empty when none). Query: `format` (required), `parts` (comma-separated part ids, a Part
 Studio only; absent is every part), and for an STL `preset` (Coarse, Medium, Fine or Custom; default Fine),
-`defl` / `angle` (a Custom resolution, see `freeshape.export_options`) and `ascii` (1 or 0). A Drawing or Variable
+`defl` / `angle` (a Custom resolution: mm and DEGREES, see `freeshape.export_options`) and `ascii` (1 or 0). A Drawing or Variable
 Studio tab, a format that is not step or stl, an unknown or repeated parameter, an unknown part id and an option out of
 range are a 400. A read-only Document exports too (nothing in it changes). The making of an export is one method,
 `_Server._make_export`, which a route that saves the bytes elsewhere calls as well.
@@ -384,6 +384,9 @@ At most MAX_DIALOGS (8) per client and MAX_DIALOGS_TOTAL (256) in all (409). Bod
           "revision", "description", "values", "fields", "active"}. Open is a query, so a read-only Document may open
           one; accept is refused there (423, the dialog stays open).
           description  freeshape.dialog_schema.describe(type, params): fields (key, kind, standard, visible, ...).
+                       A choice made from the model (the axis of a Revolve, Circular pattern or Transform) lists
+                       the Mate connectors made before the feature. A direction arrow of the desktop is a check
+                       (`arrow`, `inline`); the rows only the desktop dialog runs are left out.
                        A Derived's is dialog_schema.derived_describe (I10.2), filled from this Document: choices
                        (document, source, location, base; `disabled` {value: why} marks an option only the desktop
                        takes) and "ticks" lists (parts, sketches, connectors: `options` [[id, label]], `group`).
@@ -397,7 +400,8 @@ At most MAX_DIALOGS (8) per client and MAX_DIALOGS_TOTAL (256) in all (409). Bod
           (optional)}. A pick is the refs route's (1-based indices) with `want` optional. The type's default
           parameters are made as the desktop makes them, the picks seed its selection fields with
           dialog_schema.apply_preselection (run in the engine worker, where the shapes are), and a dialog in create
-          mode opens at the rollback position. 201, the same reply as above with "feature": null (the engine gives
+          mode opens at the rollback position (only edges or sketch curves picked for an Extrude, Revolve or
+          Sweep start it as a Surface, as on the desktop). 201, the same reply as above with "feature": null (the engine gives
           the id at accept) and "type"; the fields hold what the picks chose, a pick no field takes is dropped.
           Updates, previews (the engine is asked for a NEW feature) and cancel are the same routes. Accept sends
           add_feature with no index (the rollback bar, else the end), 200 {"rebuilt", "revision"}, the usual
@@ -406,6 +410,7 @@ At most MAX_DIALOGS (8) per client and MAX_DIALOGS_TOTAL (256) in all (409). Bod
           "revision", "types": [{"type", "label", "standard", "can_start"}]}, sorted by type. `standard` is false
           for the types with a hand-built row (dialog_schema.custom_feature_types()); `can_start` is true when no
           picks are given, else when a pick would fill one of the type's selection fields. No X-Client-Id.
+          The Frame tools (dialog_schema.FRAME_TYPES) are desktop only and never listed.
   update  POST .../dialog/<did>/update  body {"values": {key: value}} (1..64 keys). A number takes text or a number
           and is evaluated by freeshape.expr (units, #variables, 1/2 in), the desktop's rule: an expression that names
           a #variable is stored as text, else as the number; below `min`, or zero where `signed`, is refused. A choice
@@ -752,21 +757,34 @@ dimension as its "expr", as the desktop does.
                 not added again (no step; "construction" given sets the flag of the one there). made {"entity": id
                 (a point id for an edge seen end-on), "points": [its point ids], "reused": bool}.
 Mirror and patterns (I14.1). The desktop's three copy tools (sketch_ops.mirror, linear_pattern, circular_pattern); each
-answers sketch.changed with "made" and is one undo step; nothing is stored but the copies (no mirror or pattern object).
-Ids are entity ids (a point id is refused); a count, spacing or angle is a number or an expression (not kept); every
-refusal is the error message naming the field, and the sketch, its status and both stacks are as they were.
+answers sketch.changed with "made" and is one undo step. A mirror stores only the copies and their symmetric
+constraints. A pattern is live, as the desktop's (FS-78): besides the copies it stores construction lines of its own
+(the first carries the pattern's record in its "pattern" key: source, copies, count), a dimension on them, and one
+"pattern" (linear) or "cpattern" (circular) constraint per copied point, refs [original, copy, line(, line2)], which
+holds the copy its number of steps from its original. So a copy cannot be dragged off its place, and moving the
+originals, the centre or the pattern's dimension moves every copy. Ids are entity ids (a point id is refused); a count,
+spacing or angle is a number or an expression (not kept); every refusal is the error message naming the field, and the
+sketch, its status and both stacks are as they were. The patterns of a sketch hold at most 160 copied points between
+them (copies times the points of the items copied; sketch_session.MAX_PATTERN_POINTS): a pattern that would pass it is
+refused, naming "count". sketch.dimension.set refuses 0 for the angle between a circular pattern's two lines.
   sketch.mirror {"type": "sketch.mirror", "ids": [entity id, ...], "line": a line's id that is not in ids,
                 "preview"?: bool}  copies linked by one symmetric constraint per point pair naming the line, equal for
                 circles; points on the line are shared. made {"entities": [the new ids]}.
   sketch.linear_pattern {"type": "sketch.linear_pattern", "ids", "line": the direction line, "at": [u, v] (the tapped
                 point: the copies go towards its side of the line), "count"?: 2 to 500, default 3, "spacing"?: default
-                1.25 times the selection's extent along the direction, at least "floor" (0 if left out), zero and
-                negative allowed, "floor"?: number, "preview"?}  count - 1 plain copies keeping the shape constraints
-                among the copied items. made {"entities", "count", "spacing", "direction": [du, dv]}.
-  sketch.circular_pattern {"type": "sketch.circular_pattern", "ids", "centre": [u, v] or {"at", "point"} (that point's
-                position is used, not a link), "count"?: 2 to 500, default 6, "angle"?: degrees, default 360, zero and
-                negative allowed, "preview"?}  360 divides by the count, any other angle by count - 1. made
-                {"entities", "count", "angle", "centre": [u, v]}.
+                1.25 times the selection's extent along the direction, at least "floor" (0 if left out), negative goes
+                the other way, zero is refused, "floor"?: number, "preview"?}  count - 1 copies; the pattern's
+                construction line starts at the first item's first point, is one spacing long (a distance dimension)
+                and is kept parallel to "line". made {"entities": the copies, "count", "spacing", "direction":
+                [du, dv], "pattern": the construction line's id}.
+  sketch.circular_pattern {"type": "sketch.circular_pattern", "ids", "centre": [u, v] or {"at", "point"} (the pattern
+                turns about that point and follows it; a bare position uses the point there or makes one), "count"?: 2
+                to 500, default 6, "angle"?: degrees, default 360, negative is clockwise; an angle that puts every
+                copy on its original (0, or 360 times the steps) and a centre on every point of the items are
+                refused, "preview"?}  360 divides by the count, any other angle by count - 1. Two construction lines
+                run from the centre, one step apart, with an angle dimension between them (the step, not the total).
+                made {"entities": the copies, "count", "angle", "centre": [u, v], "pattern": the first construction
+                line's id}.
   sketch.offset {"type": "sketch.offset", "entity": a line's, arc's or circle's id, "distance": number or expression
                 (not 0; negative is the other side), "both"?: bool, "preview"?}  the desktop's Offset tool
                 (sketch_ops.offset): a copy of the whole chain of lines and arcs the entity is in, or of the circle,

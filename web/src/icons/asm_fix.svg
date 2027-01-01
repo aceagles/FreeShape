@@ -7,11 +7,18 @@
 </defs>
 <g fill="none" stroke="black" stroke-width="1" fill-rule="evenodd" stroke-linecap="square" stroke-linejoin="bevel" >
 
-<g fill="none" stroke="#3b4250" stroke-opacity="1" stroke-width="1" stroke-linecap="square" stroke-linejoin="bevel" transform="matrix(1,0,0,1,0,0)"
-font-family="Sans Serif" font-size="17" font-weight="700" font-style="normal" 
+<g fill="none" stroke="#3b4250" stroke-opacity="1" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
 >
-<text fill="#3b4250" fill-opacity="1" stroke="none" xml:space="preserve" x="8.375" y="21.875" font-family="Sans Serif" font-size="17" font-weight="700" font-style="normal" 
- >⚓</text>
+<polyline fill="none" vector-effect="none" points="16,8 16,26 " />
+<polyline fill="none" vector-effect="none" points="11,12 21,12 " />
+<path vector-effect="none" fill-rule="evenodd" d="M6.5,18 C7.16667,24 10.3333,27 16,27 C21.6667,27 24.8333,24 25.5,18 "/>
+</g>
+
+<g fill="#ffffff" fill-opacity="1" stroke="#1f6fd1" stroke-opacity="1" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1,0,0,1,0,0)"
+font-family="Sans Serif" font-size="9" font-weight="400" font-style="normal" 
+>
+<circle cx="16" cy="5.5" r="2.6"/>
 </g>
 </g>
 </svg>

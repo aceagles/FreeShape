@@ -22,7 +22,7 @@ from freeshape.engine import process as P
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXAMPLES = os.path.join(ROOT, "examples", "documents")
-FINE = {"defl": 0.05, "angle": 0.3, "ascii": False}
+FINE = {"defl": 0.05, "angle": 17.2, "ascii": False}          # mm and degrees
 
 
 class _Root:
@@ -142,10 +142,10 @@ def test_ascii_stl_starts_with_solid_and_holds_no_server_path(root, tmp_path):
 
 def test_a_custom_resolution_is_used(root, tmp_path):
     r, doc_id, folder = _open(root)
-    status, _, body = _export(r, doc_id, format="stl", preset="custom", defl="0.4", angle="0.5")
+    status, _, body = _export(r, doc_id, format="stl", preset="custom", defl="0.4", angle="28.6")
     assert status == 200
     want = str(tmp_path / "desktop.stl")
-    _desktop_studio(folder).export(want, None, {"defl": 0.4, "angle": 0.5, "ascii": False})
+    _desktop_studio(folder).export(want, None, {"defl": 0.4, "angle": 28.6, "ascii": False})
     with open(want, "rb") as fh:
         assert body == fh.read()
 
@@ -229,7 +229,9 @@ def test_bad_requests_are_400(root):
     for q in ({"format": "obj"}, {"format": "3mf"}, {"format": "brep"}, {"format": "dxf"}, {}, {"format": ""},
               {"format": "stl", "preset": "Huge"}, {"format": "stl", "preset": "Fine", "defl": "0.1"},
               {"format": "stl", "defl": "0"}, {"format": "stl", "defl": "-1"}, {"format": "stl", "defl": "1e9"},
-              {"format": "stl", "defl": "nan"}, {"format": "stl", "defl": "abc"}, {"format": "stl", "angle": "7"},
+              {"format": "stl", "defl": "nan"}, {"format": "stl", "defl": "abc"}, {"format": "stl", "angle": "97"},
+              {"format": "stl", "angle": "0.3"},      # radians, as the route took before v3.4: refused, not meshed
+             
               {"format": "stl", "ascii": "maybe"}, {"format": "stl", "colour": "red"}):
         status, _, reply = _export(r, doc_id, **q)
         assert status == 400 and "error" in reply, (q, status, reply)
@@ -309,10 +311,11 @@ def test_the_in_process_engine_exports_the_same_bytes(tmp_path):
 
 def test_the_options_checker():
     assert EO.stl_options() == FINE
-    assert EO.stl_options("coarse") == {"defl": 0.2, "angle": 0.5, "ascii": False}
-    assert EO.stl_options("Custom", "0.3", None, "true") == {"defl": 0.3, "angle": 0.3, "ascii": True}
-    assert EO.stl_options(None, None, "0.2", "0") == {"defl": 0.05, "angle": 0.2, "ascii": False}
-    for bad in (("x",), ("Fine", "0.1"), (None, "0"), (None, "11"), (None, None, "2"), (None, "inf"),
+    assert EO.stl_options("coarse") == {"defl": 0.2, "angle": 28.6, "ascii": False}
+    assert EO.stl_options("Custom", "0.3", None, "true") == {"defl": 0.3, "angle": 17.2, "ascii": True}
+    assert EO.stl_options(None, None, "12", "0") == {"defl": 0.05, "angle": 12.0, "ascii": False}
+    for bad in (("x",), ("Fine", "0.1"), (None, "0"), (None, "11"), (None, None, "0.3"), (None, None, "91"),
+                (None, "inf"),
                 (None, None, None, "yes")):
         with pytest.raises(ValueError):
             EO.stl_options(*bad)
@@ -334,12 +337,13 @@ def test_the_desktop_stl_dialog_still_offers_the_three_presets_and_custom():
     from freeshape.ui import export_dialog as ED
     assert ED.PRESETS is EO.PRESETS and ED.CUSTOM == EO.CUSTOM
     d = ED.StlOptionsDialog()
-    assert [d.resolution.itemText(i) for i in range(d.resolution.count())] == ["Coarse", "Medium", "Fine", "Custom"]
+    assert [d.resolution.itemData(i) for i in range(d.resolution.count())] == ["coarse", "medium", "fine", "custom"]
+    assert [d.resolution.itemText(i).split(" — ")[0] for i in range(d.resolution.count())] == [*EO.PRESETS, EO.CUSTOM]
     assert d.options() == FINE
     for name, (dv, av) in EO.PRESETS.items():
-        d.resolution.setCurrentText(name)
+        assert d.set_preset(name)
         assert d.options() == {"defl": dv, "angle": av, "ascii": False}
-    assert EO.PRESETS == {"Coarse": (0.2, 0.5), "Medium": (0.1, 0.4), "Fine": (0.05, 0.3)}
+    assert EO.PRESETS == {"Coarse": (0.2, 28.6), "Medium": (0.1, 22.9), "Fine": (0.05, 17.2)}     # degrees
 
 
 def test_export_options_and_the_serve_module_load_no_qt():

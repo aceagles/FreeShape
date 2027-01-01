@@ -152,3 +152,36 @@ def studio_bodies(doc):
             continue
         out.append(Body(p.id, p.shape, p.id, np.eye(4), False))
     return out
+
+
+class InterferenceCheckFailed(K.KernelError):
+    """`overlaps` could not check every pair: a boolean failed. `.overlaps` holds what was found, `.failed` the
+    failed pairs as Clash rows. Raised so an unchecked pair is never shown as "no interference"."""
+
+    def __init__(self, found, failed):
+        names = ", ".join(f"{c.a} × {c.b}" for c in failed)
+        super().__init__(f"Interference could not be checked between {names}")
+        self.overlaps, self.failed = found, failed
+
+
+def overlaps(shapes: dict, progress=None, min_volume=MIN_VOLUME, strict=True) -> list:
+    """Upstream's call, on this kernel: every pair of the given shapes ({id: shape}, in order) whose solids
+    overlap, [(id_a, id_b, overlap volume, overlap shape)], in the order the pairs come in. Touching (thinner than
+    MIN_DEPTH) is not overlapping. A pair whose boolean failed raises InterferenceCheckFailed (strict) or, with
+    strict=False, is left out of the list and kept in its `.failed`. New code should call find_interferences."""
+    ids = list(shapes)
+    order = {k: n for n, k in enumerate(ids)}
+    bodies = [Body(k, shapes[k]) for k in ids if shapes[k] is not None and not shapes[k].IsNull()]
+    res = find_interferences(bodies, min_volume=min_volume, progress=progress)
+    failed = [c for c in res if c.kind == "failed"]
+    found = OverlapList(sorted(((c.a, c.b, c.volume, c.shape) for c in res if c.kind != "failed"),
+                               key=lambda t: (min(order[t[0]], order[t[1]]), max(order[t[0]], order[t[1]]))))
+    found.failed = failed
+    if failed and strict:
+        raise InterferenceCheckFailed(found, failed)
+    return found
+
+
+class OverlapList(list):
+    """overlaps()'s result; `failed` lists the pairs that could not be checked (strict=False only)."""
+    failed = ()

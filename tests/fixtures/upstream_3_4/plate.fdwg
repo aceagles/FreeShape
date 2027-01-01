@@ -1,0 +1,151 @@
+{
+ "format": "freeshape-drawing",
+ "version": 1,
+ "name": "Plate drawing",
+ "uid": "ed873c2427e54d06afb23ceb6aff07b0",
+ "source": {
+  "kind": "studio",
+  "uid": "575d425ca72643c2b085810b7a5753a9",
+  "part": "F2:p1",
+  "path": "/out/plate.fshape",
+  "studio_name": "Plate",
+  "relpath": "plate.fshape"
+ },
+ "sheet": {
+  "size": "A3",
+  "portrait": false,
+  "scale": 1.0,
+  "projection": "first"
+ },
+ "title": {
+  "title": "",
+  "number": "",
+  "rev": "A",
+  "drawn": "",
+  "date": "24/12/2026",
+  "company": "",
+  "material": "",
+  "tolerance": "ISO 2768-m",
+  "sheet": "1/1"
+ },
+ "views": [
+  {
+   "id": "V1",
+   "type": "base",
+   "d": [
+    0.0,
+    -1.0,
+    0.0
+   ],
+   "up": [
+    0.0,
+    0.0,
+    1.0
+   ],
+   "o": [
+    80.0,
+    145.0
+   ],
+   "scale": null,
+   "hidden": true,
+   "tangent": false,
+   "centre_marks": true,
+   "parent": null,
+   "align": null,
+   "label": ""
+  }
+ ],
+ "annots": [],
+ "bom": [],
+ "_brep": "eJzdVk1z0zAQvetX6Ag1zmi1si0fS1q4MJQhnXJkTBraznSSTkNh+u+RdmVH8kdj4EabppbW2n37dvfZZ28/bx6+nj02v5pv95vVbfOwEWJ5ulqenp3Ly93D7n538yyv8I18tX4tLx42W7ls9uvmeiM+7NbNj7vddi8LAUImP5AupTq6Fi/fcNzhEQdHHIJzoP1uDlL9N+kgp0OJQbtaPj3+3OjrvYRagDRKoiKDFP7L/4K/RLrM6TrHBRgoal0WWNi6qhHoNoqCldQV3+o/zh85wsNxE7lVh4MOJBS0yP2eia20C9O3jp6GRVGpqi5Rl1VtbF2Wh7gE8aV84FhCh+PlQlsEW6CqoKoLW+rOSOQ6arGjNpBLOTnPqGTCRry2cgSXWVSg0draKrSmdLsxRP6AjL+SChxqaw6RklqrmOJ2Ezrn/srw8cDhX2GFI2ATWkxvDSbGJj7t7p9vdls8c90cri+2l493zfbm6T5okhKrp8fvzdoVw0a1SEN3iHoQ0uwjvtkc9sNdEdlhJ/EfJ5SnrPdDQ2SZBautWZdHv2wDUsQlafxeGiOuNgI2uapEaEvh/4QCBe4jTg52NWo+vxaS7IzMYaWg6JJlxdHtysglA3I77ULTIjhUSonMGA/eeN056WODOdF10AIKr0nAuiV2SuERvGd5g3EEQAhGArAkQsjBjHnAkAOMe/g3gvxmS9CXu5YNJXLjPWXUZDnW/hotQXjXON46ELEzrFKew3jPoNnn3Z/9/uTXPkFDhM26tWAujt46rBYWaR40KzOyYDlBqkQpdbvqKttVwoxVgsqMOKBwXmx+LGkvjrIKsd2KwvlV0cbmhY5jc8IZTjYpyxS3mA3O2xYr48TKkcSQE4NBi2XUYjkaCk7tRoqX6TolIUj1DBYsQes9S6kb6pDEmM1J3vRBAGc0U0Yd2Bg1ojMWY8auEPZQlcKHESqih5/GuhrOpi5pL55EnUyitsRjr495HmfpXh0LHZhU+FwxiqHyFf260z0ap5oK1NxJhnL+1IOnAv507CGCmrQosnxzW1K7aoi491qb8K4ms4WB0Jfjg8JCn6KgcoAluw7j0tdikyCBagrJPymF9j2djQ0zPR2YHUaX0au0H+Z+Pr5/cdC/EKMnTYDp3tEJm+VY+0GQnUF0foGmamZUFkaa4ilSNtUwYS4HcOvUQbf6bsrEjZ3Mp3sNQLdwTNbLj0GTIE2rEwXs4/Ek5PRF8pCNkGwTNKwOq9uYGj5PTQ/cdOSL+M5po6LXAj66o6OK+aatpduCdkvTlmPK/f8Nd9G7rQ==",
+ "_views": {
+  "model": "f62836935abbc0033898bdd86a91777504c83c7e",
+  "views": [
+   {
+    "d": [
+     0.0,
+     -1.0,
+     0.0
+    ],
+    "up": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "curves": {
+     "visible": [
+      [
+       "line",
+       [
+        0.0,
+        0.0
+       ],
+       [
+        40.0,
+        0.0
+       ]
+      ],
+      [
+       "line",
+       [
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        10.0
+       ]
+      ],
+      [
+       "line",
+       [
+        0.0,
+        10.0
+       ],
+       [
+        40.0,
+        10.0
+       ]
+      ],
+      [
+       "line",
+       [
+        40.0,
+        0.0
+       ],
+       [
+        40.0,
+        10.0
+       ]
+      ]
+     ],
+     "hidden": [
+      [
+       "line",
+       [
+        14.0,
+        0.0
+       ],
+       [
+        14.0,
+        10.0
+       ]
+      ],
+      [
+       "line",
+       [
+        6.0,
+        10.0
+       ],
+       [
+        6.0,
+        0.0
+       ]
+      ]
+     ],
+     "tangent": []
+    }
+   }
+  ]
+ }
+}

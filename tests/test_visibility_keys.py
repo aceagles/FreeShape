@@ -325,7 +325,7 @@ def test_in_a_sketch_p_and_h_are_still_the_sketch_tools(win, monkeypatch):
     assert len(passed) == 9                              # P and the eight above; plain H was never taken
     win.left.features.setFocus()                         # focus in a list: the sketcher still gets the key
     QApplication.processEvents()
-    key(Qt.Key_S)
+    win.sketcher.set_tool("select")                      # (S is the S menu now, in a sketch too: Onshape ruling)
     win.left.features.setFocus()
     key(Qt.Key_P)
     assert win.sketcher.tool == "point"
@@ -346,9 +346,11 @@ def test_in_a_drawing_the_canvas_gets_the_key(win, monkeypatch):
                         or got.append((e.key(), e.modifiers(), e.text())) or True)
     win.dwg.canvas.setFocus()
     QApplication.processEvents()
-    key(Qt.Key_P)
+    tools = []
+    monkeypatch.setattr(win.dwg, "set_tool", tools.append)
+    key(Qt.Key_P)                                        # P in a Drawing starts the projected view (upstream's key)
     key(Qt.Key_T, SHIFT)
-    assert got == [(Qt.Key_P, Qt.NoModifier, "p"), (Qt.Key_T, SHIFT, "T")]
+    assert tools == ["projected"] and got == [(Qt.Key_T, SHIFT, "T")]
     assert win.act_planes.isChecked() and win.viewport.transparent_ids == set()
 
 

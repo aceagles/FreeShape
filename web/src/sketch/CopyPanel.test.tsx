@@ -19,7 +19,7 @@ afterEach(() => {
 
 const E = (id: string): SketchHit => ({ kind: 'entity', id })
 
-function open(mode: 'tablet' | 'desktop') {
+function open(mode: 'tablet' | 'desktop', opts: { answerFirst?: boolean } = {}) {
   window.localStorage.setItem(MODE_KEY, mode)
   const sent: Record<string, unknown>[] = []
   const listeners = new Set<(m: Record<string, unknown>) => void>()
@@ -47,7 +47,7 @@ function open(mode: 'tablet' | 'desktop') {
     const last = sent.filter((m) => m['preview'] === true).at(-1)!
     say({ type: 'sketch.previewed', for: last['type'], id: last['id'], made, outlines: [] })
   }
-  answer({ entities: ['e8'], spacing: 25 })
+  if (opts.answerFirst !== false) answer({ entities: ['e8'], spacing: 25 })
   const previews = () => sent.filter((m) => m['preview'] === true)
   const accepted = () => sent.filter((m) => m['type'] === 'sketch.linear_pattern' && m['preview'] !== true)
   return { tool, store, sent, previews, accepted, answer }
@@ -125,6 +125,36 @@ it('Desktop mode: Instances has the focus, a mouse click types in place, Enter i
   fireEvent.keyDown(spacing, { key: 'Enter' })
   expect(r.accepted()).toHaveLength(1)
   expect(r.accepted()[0]).toMatchObject({ count: 4, spacing: 12 })
+})
+
+it('Desktop mode: an opening spacing that arrives after Enter has moved the focus to Spacing is selected, so the typed spacing replaces it; text being typed is left alone', () => {
+  // FS-78: a live pattern's preview goes through the solver, so its answer can be later than the keystrokes
+  const r = open('desktop', { answerFirst: false })
+  const count = within(panel()).getByRole('textbox', { name: 'Instances' }) as HTMLInputElement
+  const spacing = within(panel()).getByRole('textbox', { name: 'Spacing' }) as HTMLInputElement
+  expect(spacing.value).toBe('')
+  typeInto(count, '2')
+  fireEvent.keyDown(count, { key: 'Enter' })
+  expect(document.activeElement).toBe(spacing)
+  r.answer({ entities: ['e8'], spacing: 25 })
+  expect(spacing.value).toBe('25')
+  expect([spacing.selectionStart, spacing.selectionEnd]).toEqual([0, 2])
+  cleanup()
+
+  // the user was quicker than the answer: what they typed stays as typed, unselected, and is what is sent
+  const q = open('desktop', { answerFirst: false })
+  const count2 = within(panel()).getByRole('textbox', { name: 'Instances' }) as HTMLInputElement
+  const spacing2 = within(panel()).getByRole('textbox', { name: 'Spacing' }) as HTMLInputElement
+  typeInto(count2, '2')
+  fireEvent.keyDown(count2, { key: 'Enter' })
+  fireEvent.change(spacing2, { target: { value: '4' } })
+  spacing2.setSelectionRange(1, 1)
+  q.answer({ entities: ['e8'], spacing: 25 })
+  expect(spacing2.value).toBe('4')
+  expect([spacing2.selectionStart, spacing2.selectionEnd]).toEqual([1, 1])
+  fireEvent.change(spacing2, { target: { value: '40' } })
+  fireEvent.keyDown(spacing2, { key: 'Enter' })
+  expect(q.accepted()[0]).toMatchObject({ count: 2, spacing: 40 })
 })
 
 it('Desktop mode: Enter on an invalid Instances stays; Tab moves between the rows; a pen tap opens the pad', () => {

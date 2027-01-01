@@ -195,7 +195,10 @@ def test_a_sweep_with_no_creation_key_is_unchanged():
     path = sketch_feature(doc, tangent_path, FRONT)
     from conftest import region_refs
     f = add(doc, "sweep", regions=region_refs(doc, prof), path=chain(doc, path, "line"), op="new")
-    assert not ({"creation", "curves", "thickness1", "thickness2", "mid_plane", "flip_wall"} & set(f["params"]))
+    # (a new sweep's defaults carry upstream's `creation` and `curves` now; none of this fork's Thin keys)
+    assert not ({"thickness1", "thickness2", "mid_plane", "flip_wall"} & set(f["params"]))
+    doc.replace_feature(dict(f, params={k: v for k, v in f["params"].items() if k not in ("creation", "curves")}))
+    assert not doc.errors, doc.errors
     assert K.volume(only(doc).shape) == pytest.approx(16 * LENGTH, rel=0.02)
 
 

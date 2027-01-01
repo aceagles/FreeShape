@@ -2,13 +2,16 @@
 the checking of the options a request names (`freeshape serve`, GET .../export)."""
 from __future__ import annotations
 
-# name -> (linear deflection in mm, angular deflection in rad)
-PRESETS = {"Coarse": (0.2, 0.5), "Medium": (0.1, 0.4), "Fine": (0.05, 0.3)}
+# name -> (linear deflection in mm, angular deflection in degrees: the fork's 0.5, 0.4 and 0.3 rad)
+PRESETS = {"Coarse": (0.2, 28.6), "Medium": (0.1, 22.9), "Fine": (0.05, 17.2)}
+# what each preset is for, in plain words (upstream's labels), shown beside its name in the dialog
+PRESET_NOTES = {"Coarse": "small files, visible facets", "Medium": "fine for most 3D printing",
+                "Fine": "smooth curves, bigger files"}
 CUSTOM = "Custom"
 DEFAULT_PRESET = "Fine"
 
 DEFL_RANGE = (0.001, 10.0)        # mm, for a custom deflection
-ANGLE_RANGE = (0.01, 1.5)         # rad, for a custom angle
+ANGLE_RANGE = (0.5, 90.0)         # degrees, for a custom angle
 
 
 def _number(text, what, low, high):
@@ -31,7 +34,8 @@ def _flag(text, what):
 
 
 def stl_options(preset=None, defl=None, angle=None, ascii=None) -> dict:
-    """{"defl", "angle", "ascii"} for the strings a request gives (None for one it leaves out). `preset` is a name
+    """{"defl" (mm), "angle" (degrees), "ascii"} for the strings a request gives (None for one it leaves out): the
+    keywords of `kernel.export_stl`. `preset` is a name
     of PRESETS or "custom" (any case); with no preset, a deflection or angle means Custom and one nothing names is
     Fine's. A named preset with `defl` or `angle` as well is refused. ValueError, naming the field, for a name that
     is not a preset, a value that is not a number or lies outside DEFL_RANGE / ANGLE_RANGE, or a flag that is not

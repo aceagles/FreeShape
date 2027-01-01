@@ -6,9 +6,20 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QVBoxLayout, QWidget)
 
 from .. import dxfexport as DX
-from ..export_options import CUSTOM, PRESETS      # Qt-free, shared with `freeshape serve` (I11.3)
+from ..export_options import ANGLE_RANGE, CUSTOM, DEFL_RANGE, PRESET_NOTES, PRESETS      # Qt-free, shared with `freeshape serve` (I11.3)
 
 _KEY = "export_stl"
+_DEFL, _ANGLE = PRESETS["Fine"]         # what an empty or unreadable Custom field stands for
+_RADIANS_BELOW = 1.6                    # a stored "angle" under this, with no unit beside it, is in radians
+
+
+def stored_angle_degrees(value, unit=None) -> float:
+    """The angle a settings file holds, in degrees. Before v3.4 the dialog saved radians under "angle" (0.01 to
+    1.5) and no unit; since then it saves degrees and "angle_unit" = "deg". A value with no unit that is below
+    _RADIANS_BELOW is an old one and is converted."""
+    import math
+    v = float(str(value).replace(",", "."))
+    return math.degrees(v) if unit != "deg" and 0 < v < _RADIANS_BELOW else v
 
 
 class StlOptionsDialog(QDialog):
@@ -19,27 +30,41 @@ class StlOptionsDialog(QDialog):
         self.has_format = mesh_kind == "STL"     # 3MF and OBJ have no ASCII/binary choice
         form = QFormLayout(self)
         self.resolution = QComboBox()
-        self.resolution.addItems([f"{n}" for n in PRESETS] + [CUSTOM])
+        for n in PRESETS:               # upstream's plain labels; the item's data is the name in lower case
+            self.resolution.addItem(self.preset_label(n), n.lower())
+        self.resolution.addItem(CUSTOM, CUSTOM.lower())
         form.addRow("Resolution", self.resolution)
-        self.defl_edit = QLineEdit("0.05")
-        self.angle_edit = QLineEdit("0.3")
+        self.defl_edit = QLineEdit(f"{_DEFL:g}")
+        self.angle_edit = QLineEdit(f"{_ANGLE:g}")
         form.addRow("Deflection (mm)", self.defl_edit)
-        form.addRow("Angle (rad)", self.angle_edit)
+        form.addRow(f"Angle (°, {ANGLE_RANGE[0]:g} to {ANGLE_RANGE[1]:g})", self.angle_edit)
         self.format = QComboBox()
         self.format.addItems(["Binary", "ASCII"])
         if self.has_format:
             form.addRow("Format", self.format)
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        self.buttons.accepted.connect(self._accept)
+        self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         form.addRow(self.buttons)
-        self.resolution.setCurrentText("Fine")
-        self.resolution.currentTextChanged.connect(self._sync)
+        self.set_preset("Fine")
+        self.resolution.currentIndexChanged.connect(self._sync)
         self._load()
         self._sync()
 
+    def preset(self) -> str:
+        """The resolution chosen: a name of PRESETS, or CUSTOM."""
+        key = self.resolution.currentData()
+        return next((n for n in PRESETS if n.lower() == key), CUSTOM)
+
+    def set_preset(self, name) -> bool:
+        """Choose a resolution by name ("Coarse", "fine", "Custom": any case). False for a name there is none of."""
+        i = self.resolution.findData(str(name).strip().lower())
+        if i >= 0:
+            self.resolution.setCurrentIndex(i)
+        return i >= 0
+
     def _sync(self, *_):
-        name = self.resolution.currentText()
+        name = self.preset()
         custom = name == CUSTOM
         if not custom:
             d, a = PRESETS[name]
@@ -48,18 +73,25 @@ class StlOptionsDialog(QDialog):
         self.defl_edit.setEnabled(custom)
         self.angle_edit.setEnabled(custom)
 
-    def _num(self, edit, default):
+    @staticmethod
+    def preset_label(name) -> str:
+        """"Coarse — small files, visible facets": a preset as the list shows it."""
+        return f"{name} — {PRESET_NOTES[name]}" if name in PRESET_NOTES else str(name)
+
+    def _num(self, edit, default, low, high):
+        """The field's number held to low..high (the limits of `freeshape serve` too: an angle of 0.3°, radians
+        typed by habit, meshes for minutes); `default` for text that is no positive number."""
         try:
             v = float(edit.text().replace(",", "."))
         except ValueError:
             return default
-        return v if v > 0 else default
+        return min(max(v, low), high) if v > 0 else default
 
     def options(self):
-        """{'defl', 'angle', 'ascii'} for the current choices."""
-        name = self.resolution.currentText()
+        """{'defl' (mm), 'angle' (degrees), 'ascii'} for the current choices: the keywords of kernel.export_stl."""
+        name = self.preset()
         if name == CUSTOM:
-            d, a = self._num(self.defl_edit, 0.05), self._num(self.angle_edit, 0.3)
+            d, a = self._num(self.defl_edit, _DEFL, *DEFL_RANGE), self._num(self.angle_edit, _ANGLE, *ANGLE_RANGE)
         else:
             d, a = PRESETS[name]
         o = {"defl": d, "angle": a}
@@ -72,25 +104,28 @@ class StlOptionsDialog(QDialog):
         if s is None:
             return
         try:
-            res = str(s.value(f"{_KEY}/resolution", "Fine"))
-            if self.resolution.findText(res) >= 0:
-                self.resolution.setCurrentText(res)
-            self.defl_edit.setText(str(s.value(f"{_KEY}/defl", "0.05")))
-            self.angle_edit.setText(str(s.value(f"{_KEY}/angle", "0.3")))
+            self.set_preset(s.value(f"{_KEY}/resolution", "Fine"))
+            self.defl_edit.setText(str(s.value(f"{_KEY}/defl", f"{_DEFL:g}")))
             self.format.setCurrentText("ASCII" if str(s.value(f"{_KEY}/format", "Binary")) == "ASCII" else "Binary")
+            angle = stored_angle_degrees(s.value(f"{_KEY}/angle", _ANGLE), s.value(f"{_KEY}/angle_unit", None))
+            self.angle_edit.setText(f"{angle:g}")
         except Exception:
             pass
 
-    def _accept(self):
+    def accept(self):
+        """OK: the choices are remembered for next time."""
         s = self.settings
         if s is not None:
             o = self.options()
-            s.setValue(f"{_KEY}/resolution", self.resolution.currentText())
+            s.setValue(f"{_KEY}/resolution", self.preset())
             s.setValue(f"{_KEY}/defl", f"{o['defl']:g}")
             s.setValue(f"{_KEY}/angle", f"{o['angle']:g}")
+            s.setValue(f"{_KEY}/angle_unit", "deg")
             if self.has_format:
                 s.setValue(f"{_KEY}/format", self.format.currentText())
-        self.accept()
+        super().accept()
+
+    _accept = accept
 
     @classmethod
     def ask(cls, parent, settings, mesh_kind="STL"):

@@ -49,7 +49,7 @@ def test_two_part_studio_3mf(tmp_path):
     assert sorted(o.get("name") for o in objs) == sorted(q.name for q in parts)
     by_name = {o.get("name"): o for o in objs}
     for part in parts:
-        mesh = K.tessellate(part.shape, 0.05, 0.3)
+        mesh = K.tessellate(part.shape, 0.05, np.radians(17.0))
         v, t = _obj_mesh(by_name[part.name])
         assert len(v) == len(mesh.verts) and len(t) == len(mesh.tris)
     assert len(root.findall(".//m:build/m:item", NS)) == 2
@@ -72,7 +72,7 @@ def test_winding_gives_positive_volume(tmp_path):
 def test_winding_curved_part_positive(tmp_path):
     cyl = K.cylinder((0, 0, 0), (0, 0, 1), 10, 20)
     cyl = K.fillet(cyl, K.edges(cyl), 2)
-    m = K.tessellate(cyl, 0.05, 0.3, edges_too=False)
+    m = K.tessellate(cyl, 0.05, np.radians(17.0), edges_too=False)
     assert _volume(m.verts.astype(float), m.tris.astype(np.int64)) > 0
     p = str(tmp_path / "c.3mf")
     ME.export_parts([(cyl, "cyl", (0.5, 0.5, 0.5))], p)
@@ -123,7 +123,7 @@ def test_obj(tmp_path):
     nv = sum(1 for l in lines if l.startswith("v "))
     faces = [list(map(int, l.split()[1:])) for l in lines if l.startswith("f ")]
     assert faces and all(1 <= i <= nv for f in faces for i in f)
-    total = sum(len(K.tessellate(q.shape, 0.05, 0.3).verts) for q in doc.state.parts.values())
+    total = sum(len(K.tessellate(q.shape, 0.05, np.radians(17.0)).verts) for q in doc.state.parts.values())
     assert nv == total
 
 
@@ -134,7 +134,7 @@ def test_obj_applies_transforms(tmp_path):
     lines = open(p).read().splitlines()
     vs = np.array([[float(x) for x in l.split()[1:]] for l in lines if l.startswith("v ")])
     n = len(vs) // 2
-    m = K.tessellate(shape, 0.05, 0.3)
+    m = K.tessellate(shape, 0.05, np.radians(17.0))
     exp = m.verts.astype(float) @ Ts[1][:3, :3].T + Ts[1][:3, 3]
     assert np.allclose(vs[n:], exp, atol=1e-4)
 
@@ -143,7 +143,7 @@ def test_options_change_resolution(tmp_path):
     cyl = K.cylinder((0, 0, 0), (0, 0, 1), 10, 20)
     cyl = K.fillet(cyl, K.edges(cyl), 2)
     counts = []
-    for o in ({"defl": 0.2, "angle": 0.5}, {"defl": 0.05, "angle": 0.3}):
+    for o in ({"defl": 0.2, "angle": 28.6}, {"defl": 0.05, "angle": 17.2}):      # degrees
         p = str(tmp_path / f"{o['defl']}.3mf")
         ME.export_parts([(cyl, "c", (1, 1, 1))], p, **o)
         counts.append(len(_obj_mesh(_read(p)[1].find(".//m:object", NS))[1]))
@@ -154,5 +154,5 @@ def test_mesh_dialog_has_no_ascii_choice():
     from PySide6.QtWidgets import QApplication
     QApplication.instance() or QApplication([])
     from freeshape.ui.export_dialog import StlOptionsDialog
-    assert StlOptionsDialog(mesh_kind="3MF").options() == {"defl": 0.05, "angle": 0.3}
+    assert StlOptionsDialog(mesh_kind="3MF").options() == {"defl": 0.05, "angle": 17.2}
     assert "ascii" in StlOptionsDialog().options()

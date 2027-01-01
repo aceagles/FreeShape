@@ -120,7 +120,8 @@ KEY_RULES = {
     "drawing": dict.fromkeys((
         "set_source", "set_sheet", "add_base_view", "add_projected_view", "add_section_view", "add_detail_view",
         "move_view", "delete_items", "set_title", "set_view", "add_dimension", "set_dimension", "add_note",
-        "add_balloon", "auto_balloons", "add_bom", "auto_layout", "refresh", "undo", "redo", "save"), _TAB),
+        "add_balloon", "auto_balloons", "add_bom", "auto_layout", "refresh", "move_item", "set_value", "add_item",
+        "remove_items", "undo", "redo", "save"), _TAB),
     "variables": dict.fromkeys(("add_row", "set_row", "remove_row", "save"), _TAB),
 }
 MARKERS = ("undo", "redo", MERGE)       # a hosted op of this name says what the Microversion is; its edits follow it

@@ -134,6 +134,8 @@ test('derive from another Document at v1, then update to v2 from the notice', as
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
     await expect(notice).toBeVisible({ timeout: 30_000 })
     expect(await height(page)).toBe(10)
+    // with the notice in the top bar, the open tab is still whole there (1024 px, the hosted bar's extra buttons)
+    await expect(page.locator('.top-bar .tab-button[aria-current="page"]')).toBeInViewport({ ratio: 0.99 })
     await notice.click()
     const panel = page.getByRole('dialog', { name: 'Linked Documents' })
     await expect(panel).toContainText('Version v1 → v2')

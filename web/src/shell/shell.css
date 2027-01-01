@@ -1041,6 +1041,27 @@ textarea,
   }
 }
 
+/* The hosted bar also holds presence, Versions, Share, the person and the linked-Documents notice, which left no room
+   for the tabs at 1024 px: under 1100 px it gives up width the same way. */
+@media (min-width: 960px) and (max-width: 1099px) {
+  .shell[data-mode='tablet'] .top-bar[data-hosted] {
+    gap: var(--sp-4);
+  }
+  .shell[data-mode='tablet'] .top-bar[data-hosted] .tab-button {
+    padding: 0 var(--sp-6);
+  }
+  .shell[data-mode='tablet'] .top-bar[data-hosted] .mode-option {
+    padding: 0 var(--sp-6);
+  }
+  .shell[data-mode='tablet'] .top-bar[data-hosted] .link-status {
+    min-width: var(--touch);
+    justify-content: center;
+  }
+  .shell[data-mode='tablet'] .top-bar[data-hosted] .link-status[data-status='connected'] .link-label {
+    display: none;
+  }
+}
+
 /* ------------------------------------------------------------------------------------------------------------------
    FS-78: a phone held upright (Tablet mode, under 600 px wide and taller than wide: layout.ts phoneUpright). Everything
    here is scoped to data-phone='upright', which the shell sets on no other screen.

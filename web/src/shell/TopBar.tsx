@@ -257,7 +257,7 @@ export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, 
     )
   }
   return (
-    <header className="top-bar" data-region="top-bar">
+    <header className="top-bar" data-region="top-bar" data-hosted={me ? '' : undefined}>
       <button type="button" className="icon-button" aria-label="Back to Documents" onClick={onBack}>
         <Icon d={paths.back} />
       </button>

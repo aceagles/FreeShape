@@ -1,14 +1,16 @@
 #!/bin/sh
 # Hosted browser smoke: builds the client, starts Postgres and SeaweedFS (scripts/hosted/services.sh), runs
 # `freeshape serve --hosted` over them in dev identity mode (FREESHAPE_TEST=1: X-Dev-Person names the person), runs
-# web/e2e/h<n>_*.spec.ts under WebKit (1024 x 768, touch), and prints "WEB SMOKE H<n> OK" for each slice that passes.
+# web/e2e/h<n>_*.spec.ts (Hosted Mode) and v<n>_*.spec.ts (Hosted Versions and Merge) under WebKit (1024 x 768, touch),
+# and prints "WEB SMOKE H<n> OK" or "WEB SMOKE V<n> OK" for each slice that passes.
 #
-#   sh scripts/web/e2e-hosted.sh        every slice that has an h<n>_ spec
-#   sh scripts/web/e2e-hosted.sh 0      only slice 0 (also H0 or h0)
+#   sh scripts/web/e2e-hosted.sh        every slice that has an h<n>_ or v<n>_ spec
+#   sh scripts/web/e2e-hosted.sh 0      only slice h0 (also H0 or h0)
+#   sh scripts/web/e2e-hosted.sh v1       only slice v1 (also V1)
 #   sh scripts/web/e2e-hosted.sh 0 2    slices 0 and 2, on one server
 #
-# scripts/web/e2e.sh runs this script for the h slices it is asked for or its shard holds (the CI gate reaches the h
-# specs that way), with FS_E2E_BUILT=1 (the client is built already: do not build it again) and, under --shard,
+# scripts/web/e2e.sh runs this script for the h and v slices it is asked for or its shard holds (the CI gate reaches
+# these specs that way), with FS_E2E_BUILT=1 (the client is built already: do not build it again) and, under --shard,
 # FS_E2E_OUTPUT=test-results/serve (slice h<n> writes its traces to that folder's h<n>, beside the other slices').
 #
 # A spec makes one browser context per person with asPerson (web/e2e/hosted.ts). The database is empty and the server
@@ -22,24 +24,26 @@ for arg in "$@"; do
   case "$arg" in
     -*) echo "unknown option $arg" >&2; exit 2 ;;
     *)
-      n=$(printf '%s' "$arg" | tr -d 'Hh')
-      case "$n" in '' | *[!0-9]*) echo "unknown slice $arg" >&2; exit 2 ;; esac
-      only="$only $n"
+      k=$(printf '%s' "$arg" | tr 'HV' 'hv')
+      case "$k" in [0-9]*) k="h$k" ;; esac
+      case "$k" in [hv][0-9]*) ;; *) echo "unknown slice $arg" >&2; exit 2 ;; esac
+      case "${k#?}" in *[!0-9]*) echo "unknown slice $arg" >&2; exit 2 ;; esac
+      only="$only $k"
       ;;
   esac
 done
 
 slices=""
-for f in "$ROOT"/web/e2e/h[0-9]*_*.spec.ts; do
+for f in "$ROOT"/web/e2e/[hv][0-9]*_*.spec.ts; do
   [ -e "$f" ] || continue
-  n=$(basename "$f" | sed -n 's/^h\([0-9][0-9]*\)_.*/\1/p')
-  [ -n "$n" ] || continue
-  case "$only" in '') ;; *" $n "* | *" $n") ;; *) continue ;; esac
-  case " $slices " in *" $n "*) ;; *) slices="$slices $n" ;; esac
+  k=$(basename "$f" | sed -n 's/^\([hv][0-9][0-9]*\)_.*/\1/p')
+  [ -n "$k" ] || continue
+  case "$only" in '') ;; *" $k "* | *" $k") ;; *) continue ;; esac
+  case " $slices " in *" $k "*) ;; *) slices="$slices $k" ;; esac
 done
-slices=$(printf '%s\n' $slices | sort -n | tr '\n' ' ')
+slices=$(printf '%s\n' $slices | sort -k1.1,1.1 -k1.2n | tr '\n' ' ')
 if [ -z "$slices" ]; then
-  echo "no spec web/e2e/h<n>_*.spec.ts for slice${only:- <n>}" >&2
+  echo "no spec web/e2e/h<n>_*.spec.ts or v<n>_*.spec.ts for slice${only:- <n>}" >&2
   exit 2
 fi
 
@@ -141,7 +145,7 @@ echo "== starting freeshape serve --hosted (dev identity)"
 # (FS_IMPORT_JOB_DELAY, freeshape/importjob.py), so a second person can act while it runs. Other slices do not get them.
 split=""
 delay=""
-case " $slices " in *" 24 "*) split=3; delay=12 ;; esac
+case " $slices " in *" h24 "*) split=3; delay=12 ;; esac
 FS_MESH_LOG="$WORK/meshes.log"   # the server's record of the mesh blocks it served (serve.py FREESHAPE_MESH_LOG), for the h22 spec
 export FS_MESH_LOG
 (cd "$ROOT" && FS_UPLOAD_SPLIT="$split" FS_IMPORT_JOB_DELAY="$delay" FREESHAPE_MESH_LOG="$FS_MESH_LOG" FS_S3_KEY="$FS_S3_ACCESS_KEY" FS_S3_SECRET="$FS_S3_SECRET_KEY" FREESHAPE_TEST=1 PYTHONDONTWRITEBYTECODE=1 \
@@ -174,18 +178,19 @@ fi
 
 failed=0
 cd "$ROOT/web" || exit 2
-for n in $slices; do
-  echo "== slice H$n under WebKit"
+for k in $slices; do
+  K=$(printf '%s' "$k" | tr 'hv' 'HV')
+  echo "== slice $K under WebKit"
   # In the background and waited for, so an interrupt reaches the trap at once and cleanup can stop the browser.
   out=""
-  [ -z "${FS_E2E_OUTPUT:-}" ] || out="--output=$FS_E2E_OUTPUT/h$n"
+  [ -z "${FS_E2E_OUTPUT:-}" ] || out="--output=$FS_E2E_OUTPUT/$k"
   # shellcheck disable=SC2086  # $out is empty or one word
-  npx playwright test --config playwright.hosted.config.ts --project=webkit $out "e2e/h${n}_" &
+  npx playwright test --config playwright.hosted.config.ts --project=webkit $out "e2e/${k}_" &
   PW_PID=$!
   if wait "$PW_PID"; then
-    echo "WEB SMOKE H$n OK"
+    echo "WEB SMOKE $K OK"
   else
-    echo "WEB SMOKE H$n FAILED" >&2
+    echo "WEB SMOKE $K FAILED" >&2
     failed=1
   fi
   PW_PID=""

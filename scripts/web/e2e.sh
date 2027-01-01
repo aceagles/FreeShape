@@ -3,14 +3,14 @@
 # (1024 x 768, touch), stops the server, and prints "WEB SMOKE <KEY> OK" for each slice that passes.
 #
 # A slice is a prefix and a number: s<n> (the browser slices), p<n> (Browser Parity), h<n> (Hosted Mode), l<n> (Large
-# Assembly Loading, folder mode) and v<n> (a later plan). Hosted specs of Large Assembly Loading are h20 and up. The key is the spec file's start: web/e2e/p1_*.spec.ts is slice p1.
+# Assembly Loading, folder mode) and v<n> (Hosted Versions and Merge). Hosted specs of Large Assembly Loading are h20 and up. The key is the spec file's start: web/e2e/p1_*.spec.ts is slice p1.
 #
-# The h slices need `serve --hosted` over Postgres and an object store, with a person on every request, not the folder
+# The h and v slices need `serve --hosted` over Postgres and an object store, with a person on every request, not the folder
 # server this script starts. They are dealt to shards like any other slice, and then run by scripts/web/e2e-hosted.sh
 # on a server of its own (playwright.hosted.config.ts). A new prefix that needs another kind of server gets its own
 # runner the same way; playwright.serve.config.ts matches only the prefixes the folder server serves.
 #
-#   sh scripts/web/e2e.sh        every slice that has a spec, of every prefix (the h slices first, then s, p, l, v)
+#   sh scripts/web/e2e.sh        every slice that has a spec, of every prefix (the h and v slices first, then s, p, l)
 #   sh scripts/web/e2e.sh 2      only slice s2 (also S2 or s2: a bare number means an s slice)
 #   sh scripts/web/e2e.sh p1     only slice p1 (also P1); prints WEB SMOKE P1 OK
 #   sh scripts/web/e2e.sh --shard=2/3   only the slices of shard 2 of 3 (the CI gate runs one shard per runner)
@@ -107,14 +107,14 @@ fi
 served=""
 hosted=""
 for k in $slices; do
-  case "$k" in h*) hosted="$hosted ${k#h}" ;; *) served="$served $k" ;; esac
+  case "$k" in h*|v*) hosted="$hosted $k" ;; *) served="$served $k" ;; esac
 done
 
 web_build
 failed=0
 if [ -n "$hosted" ]; then
   # Before web_browser_fonts, so the hosted server's Python keeps the Python side's fonts, as the folder server's does.
-  # shellcheck disable=SC2086  # $hosted is a list of numbers
+  # shellcheck disable=SC2086  # $hosted is a list of slice keys
   FS_E2E_BUILT=1 FS_E2E_OUTPUT=${shard:+test-results/serve} sh "$ROOT/scripts/web/e2e-hosted.sh" $hosted || failed=1
 fi
 [ -n "$served" ] || exit "$failed"

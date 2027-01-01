@@ -4655,3 +4655,86 @@ shots.push(
     },
   },
 )
+
+/** Merge into… (card I3.6), from `alt` unless `open` is main. The preview is a recorded reply. */
+async function mergeDialog(page: Page, opts: { preview?: Record<string, unknown>; open?: 'alt' | 'main' } = {}): Promise<void> {
+  const at = (feature: string | null, feature_name: string | null, key: string[] | null) => ({ tab: 'T1', tab_name: 'Part Studio 1', feature, feature_name, key })
+  const preview = {
+    base: 'm0',
+    up_to_date: false,
+    changes: [
+      { ...at('F2', 'Extrude 1', ['params', 'depth']), action: 'set', value: 20 },
+      { ...at('F3', 'Fillet 1', null), action: 'add', value: {} },
+      { ...at('F5-k2qa', 'Extrude 3', null), action: 'add', value: {} },
+      { ...at('F1', 'Sketch 1', null), action: 'set', value: {} },
+    ],
+    clashes: [
+      { ...at('F2', 'Extrude 1', ['params', 'depth']), base: 10, target: 15, source: 20 },
+      { ...at('F1', 'Sketch 1', null), base: null, target: { type: 'sketch', params: { sketch: { entities: { a: 1, b: 2, c: 3, d: 4 } } } }, source: { type: 'sketch', params: { sketch: { entities: { a: 1 } } } } },
+    ],
+    skips: [{ ...at('F4', 'Extrude 2', ['params', 'depth']), reason: 'deleted', message: '“Extrude 2” was deleted in the target' }],
+    rekeyed: [{ kind: 'feature', tab: 'T1', old: 'F5', new: 'F5-k2qa' }],
+    claimed: [],
+    plan: 'p1',
+    ...opts.preview,
+  }
+  await workspaces(page, { open: opts.open ?? 'alt', picker: false })
+  await page.route('**/documents/*/merge/preview', (r) => r.fulfill({ json: preview }))
+  await page.route('**/documents/*/merge', (r) =>
+    r.fulfill({ json: { microversion: 'm9', applied: 4, clashes: preview.clashes, skipped: preview.skips, failed: [{ tab: 'T1', feature: 'F3', name: 'Fillet 1', error: 'The radius is too large for the edges it is on.' }] } }),
+  )
+  await page.getByRole('button', { name: /^Workspace / }).click()
+  await dialogButton(page, 'Merge into…').click()
+}
+
+/** The Compare panel (card I3.6), opened from the Versions panel. */
+async function comparePanel(page: Page): Promise<void> {
+  const row = (kind: string, id: string, name: string, lines: string[] = []) => ({ kind, id, name, type: 'extrude', keys: [], lines })
+  const tab = (id: string, name: string, status: string, features: unknown[] = [], lines: string[] = []) => ({ id, name, kind: 'studio', status, lines, features, other: [] })
+  await workspaces(page, { picker: false })
+  await page.route('**/documents/*/compare?*', (r) =>
+    r.fulfill({
+      json: {
+        tabs: [
+          tab('T1', 'Part Studio 1', 'changed', [row('added', 'F3', 'Fillet 1'), row('changed', 'F2', 'Extrude 1', ['Depth: 10 mm → 20 mm']), row('removed', 'F4', 'Extrude 2')]),
+          tab('T2', 'Drawing 1', 'not compared', [], ['Only Part Studios are compared.']),
+        ],
+        old_label: 'Machining release',
+        new_label: 'main',
+      },
+    }),
+  )
+  await page.getByRole('button', { name: 'Versions' }).click()
+  await page.getByRole('button', { name: 'Compare…' }).click()
+  await page.getByTestId('compare-feature').first().waitFor()
+}
+
+shots.push(
+  shot('merge-preview', async (page) => {
+    await mergeDialog(page)
+    await page.getByRole('region', { name: 'Clashes' }).waitFor()
+  }),
+  shot('merge-preview-end', async (page) => {
+    await mergeDialog(page)
+    await page.getByRole('region', { name: 'Re-keyed ids' }).scrollIntoViewIfNeeded()
+  }),
+  shot('merge-claimed', async (page) => {
+    await mergeDialog(page, { preview: { claimed: [{ person: 'p2', name: 'Bob Stone' }] } })
+    await page.getByRole('alert').waitFor()
+  }),
+  shot('merge-up-to-date', async (page) => {
+    await mergeDialog(page, { preview: { up_to_date: true, changes: [], clashes: [], skips: [], rekeyed: [] } })
+    await page.getByText(/already has everything/).waitFor()
+  }),
+  shot('merge-same-workspace', async (page) => {
+    await mergeDialog(page, { open: 'main' })
+    await page.getByText('Pick two different Workspaces.').waitFor()
+  }),
+  shot('merge-report', async (page) => {
+    await mergeDialog(page)
+    await page.getByRole('region', { name: 'Clashes' }).waitFor()
+    await dialogButton(page, 'Apply').click()
+    await page.getByRole('region', { name: 'Failed' }).waitFor()
+  }),
+  shot('compare-panel', comparePanel),
+)

@@ -134,6 +134,10 @@
 .versions-more {
   margin: var(--sp-8) var(--sp-12);
 }
+/* Compare, under the header: a column child would stretch it */
+.versions-panel > .versions-more {
+  align-self: flex-start;
+}
 /* a narrow window: over the view, so the view keeps its size */
 @media (max-width: 899px) {
   .versions-panel {
@@ -172,4 +176,102 @@
 select.workspaces-from {
   -webkit-appearance: menulist;
   appearance: auto;
+}
+
+/* Merge into… and Compare: a wide dialog whose list scrolls, its two ends above and its buttons below. */
+.merge-modal {
+  width: min(640px, 100%);
+  max-height: calc(100vh - 96px);
+  display: flex;
+  flex-direction: column;
+}
+.merge-ends {
+  flex: none;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--sp-12);
+}
+.merge-ends .modal-field {
+  min-width: 0;
+}
+.merge-body {
+  min-height: 0;
+  overflow-y: auto;
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+  margin-bottom: var(--sp-12);
+  border-top: 1px solid var(--c-line);
+  overflow-wrap: anywhere;
+}
+.merge-body h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  margin: var(--sp-12) 0 var(--sp-6);
+  font-size: var(--fs-body);
+  font-weight: 600;
+}
+.merge-body h4 {
+  margin: var(--sp-6) 0 2px;
+  font-size: var(--fs-small);
+  color: var(--c-muted);
+}
+.merge-body ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.merge-body li {
+  padding: var(--sp-4) 0;
+  border-bottom: 1px solid var(--c-line);
+}
+.merge-body .modal-error {
+  margin: var(--sp-12) 0 0;
+}
+.merge-note {
+  margin: var(--sp-12) 0 0;
+  color: var(--c-inkSoft);
+}
+.merge-subject,
+.merge-side,
+.merge-why {
+  display: block;
+}
+.merge-subject,
+.merge-subject-inline {
+  font-weight: 600;
+}
+.merge-side[data-wins] {
+  font-weight: 600;
+}
+.merge-wins,
+.merge-mark {
+  padding: 0 var(--sp-6);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: var(--c-selected);
+  font-size: var(--fs-small);
+  font-weight: 600;
+}
+[data-kind='removed'] > .merge-mark,
+.merge-failed {
+  color: var(--c-danger);
+}
+[data-kind='removed'] > .merge-mark {
+  background: var(--c-dangerSoft);
+}
+.merge-why {
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+}
+.merge-link {
+  min-height: var(--touch);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--c-danger);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
 }

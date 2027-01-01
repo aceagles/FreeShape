@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Icon, paths } from '../shell/icons'
 import { ConfirmDialog } from '../shell/Modal'
+import { ComparePanel } from './ComparePanel'
 import { CreateVersion } from './CreateVersion'
 import { HistoryList } from './HistoryList'
 import { StateRow } from './StateRow'
@@ -25,6 +26,7 @@ interface Props {
 /** The Versions of the Document, and under them the Workspace's history, in a column beside the view (hosted only). */
 export function VersionsPanel({ api, viewOnly, blocked, onBranch }: Props) {
   const [creating, setCreating] = useState(false)
+  const [comparing, setComparing] = useState(false)
   const body = useRef<HTMLDivElement>(null)
   const { versions, items, next, past, busy, error, confirming, scrollRef, more } = api
   const disabled = busy || blocked !== null
@@ -52,6 +54,9 @@ export function VersionsPanel({ api, viewOnly, blocked, onBranch }: Props) {
           <Icon d={paths.close} />
         </button>
       </header>
+      <button type="button" className="versions-more" onClick={() => setComparing(true)}>
+        Compare…
+      </button>
       {blocked && <p className="versions-note">{blocked}</p>}
       {error && (
         <p className="versions-error" role="alert">
@@ -96,6 +101,7 @@ export function VersionsPanel({ api, viewOnly, blocked, onBranch }: Props) {
           </>
         )}
       </div>
+      {comparing && <ComparePanel doc={api.doc} workspace={api.workspace} onClose={() => setComparing(false)} />}
       {creating && <CreateVersion onCreate={api.create} onClose={() => setCreating(false)} />}
       {confirming && (
         <ConfirmDialog

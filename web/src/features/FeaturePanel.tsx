@@ -25,6 +25,9 @@ interface Props {
   /** Open the feature's dialog; absent while one is open or when no edit can start. */
   onEdit?: (feature: FeatureEntry) => void
   onSelect: (id: string) => void
+  /** A feature to bring into view, and what to call once it is (see FeatureList). */
+  reveal?: string | null
+  onRevealed?: () => void
   onSelectPart: (id: string) => void
   /** Every part id in the selection, and a way to select several (a group row of Repeated parts). */
   selectedParts?: readonly string[]
@@ -71,7 +74,7 @@ function emptyText(tabKind: string | null, outputs: StudioModel | null, failed: 
  * The feature panel and its 56 px rail. The body is the open Part Studio's feature list and, under it in the same
  * scrolling body, its Parts list.
  */
-export function FeaturePanel({ collapsed, locked, tabKind, outputs, failed = false, selected, selectedPart, edits, onEdit, onSelect, onSelectPart, selectedParts, onSelectParts, onCollapsedChange, origin, claims, partActions, after }: Props) {
+export function FeaturePanel({ collapsed, locked, tabKind, outputs, failed = false, selected, selectedPart, edits, onEdit, onSelect, onSelectPart, selectedParts, onSelectParts, onCollapsedChange, origin, claims, partActions, after, reveal, onRevealed }: Props) {
   const empty = emptyText(tabKind, outputs, failed)
   const list = empty === null ? outputs : null
   if (collapsed) {
@@ -102,7 +105,7 @@ export function FeaturePanel({ collapsed, locked, tabKind, outputs, failed = fal
         </button>
       </div>
       <div className="panel-body" data-testid="panel-body">
-        {list ? <FeatureList outputs={list} selected={selected} edits={edits} onEdit={onEdit} onSelect={onSelect} origin={origin} claims={claims} after={after} /> : empty && <p className="panel-empty">{empty}</p>}
+        {list ? <FeatureList outputs={list} selected={selected} edits={edits} onEdit={onEdit} onSelect={onSelect} origin={origin} claims={claims} after={after} reveal={reveal} onRevealed={onRevealed} /> : empty && <p className="panel-empty">{empty}</p>}
         <div className="panel-parts-slot" data-testid="parts-slot">
           {list && <PartsList outputs={list} selected={selectedPart} edits={edits} onSelect={onSelectPart} selectedIds={selectedParts} onSelectMany={onSelectParts} partActions={partActions} />}
         </div>

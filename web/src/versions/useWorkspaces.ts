@@ -2,9 +2,10 @@ import { useCallback, useState } from 'react'
 import { ApiError, openDocument } from '../net/api'
 import type { ConnectionStore } from '../net/connection'
 import { useConnection } from '../net/react'
-import { baseWorkspace, setWorkspace, useBaseWorkspace, usePast, workspaceOf } from '../net/workspace'
+import { baseWorkspace, pastOf, setWorkspace, useBaseWorkspace, usePast, workspaceOf } from '../net/workspace'
 import { closeSession, fetchVersions } from './versionsApi'
 import type { Version } from './versionsApi'
+import type { Failed } from './mergeApi'
 import { createWorkspace, deleteWorkspace, fetchLastChanges, fetchWorkspaces, renameWorkspace } from './workspacesApi'
 import type { LastChange, Source, Workspace } from './workspacesApi'
 
@@ -36,6 +37,11 @@ export function useWorkspaces(store: ConnectionStore, doc: string) {
   const [busy, setBusy] = useState(false)
   /** The New Workspace dialog: what it starts from and the Versions to choose among; null when it is shut. */
   const [creating, setCreating] = useState<{ from: string; versions: Version[] | null } | null>(null)
+
+  /** The Merge into… dialog is up. */
+  const [merging, setMerging] = useState(false)
+  /** A feature to go to, once the Workspace and tab it is in are on screen. */
+  const [reveal, setReveal] = useState<{ tab: string; feature: string | null } | null>(null)
 
   const refresh = useCallback(async () => {
     try {
@@ -122,7 +128,19 @@ export function useWorkspaces(store: ConnectionStore, doc: string) {
     await refresh()
   }
 
-  return { open, setOpen, show, current, past, rows, changes, error, busy, creating, setCreating, startCreate, create, switchTo, rename, remove }
+  /** Shut the dialogs and go to what a merge into `target` could not build. */
+  const showFailed = async (target: string, failed: Failed) => {
+    setMerging(false)
+    setOpen(false)
+    if (failed.tab === null) return
+    if ((target !== baseWorkspace(doc) || pastOf(doc) !== null) && !(await switchTo(target))) {
+      setOpen(true)
+      return
+    }
+    setReveal({ tab: failed.tab, feature: failed.feature })
+  }
+
+  return { doc, merging, setMerging, reveal, setReveal, showFailed, open, setOpen, show, current, past, rows, changes, error, busy, creating, setCreating, startCreate, create, switchTo, rename, remove }
 }
 
 export type WorkspacesApi = ReturnType<typeof useWorkspaces>

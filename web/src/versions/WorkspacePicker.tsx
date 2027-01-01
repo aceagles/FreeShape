@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Modal, ModalButtons, ConfirmDialog } from '../shell/Modal'
 import { TextPrompt } from '../shell/TextPrompt'
 import { MAIN } from '../net/workspace'
+import { MergeDialog } from './MergeDialog'
 import { NewWorkspace } from './NewWorkspace'
 import { formatTime } from './time'
 import type { WorkspacesApi } from './useWorkspaces'
@@ -31,6 +32,18 @@ export function WorkspacePicker({ api, viewOnly, blocked }: Props) {
   // one dialog at a time: the picker waits behind the ones it opens
   if (creating) return <NewWorkspace current={current} initialFrom={creating.from} versions={creating.versions} onCreate={api.create} onClose={() => api.setCreating(null)} />
   if (!open) return null
+  if (api.merging)
+    return (
+      <MergeDialog
+        doc={api.doc}
+        current={current}
+        onClose={() => {
+          api.setMerging(false)
+          api.setOpen(false)
+        }}
+        onShow={(target, failed) => void api.showFailed(target, failed)}
+      />
+    )
   if (renaming)
     return (
       <TextPrompt
@@ -98,7 +111,12 @@ export function WorkspacePicker({ api, viewOnly, blocked }: Props) {
       )}
       <ModalButtons
         buttons={[
-          ...(viewOnly ? [] : [{ label: 'New Workspace', onClick: () => api.startCreate(), disabled }]),
+          ...(viewOnly
+            ? []
+            : [
+                { label: 'Merge into…', onClick: () => api.setMerging(true), disabled },
+                { label: 'New Workspace', onClick: () => api.startCreate(), disabled },
+              ]),
           { label: 'Close', onClick: () => api.setOpen(false) },
         ]}
       />

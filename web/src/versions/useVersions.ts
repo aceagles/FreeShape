@@ -181,7 +181,7 @@ export function useVersions(store: ConnectionStore, doc: string, enabled: boolea
     return null
   }
 
-  return { open, setOpen, past, versions, items, next, error: error ?? readError, busy, confirming, setConfirming, scrollRef, more, view, back, restore, create }
+  return { doc, workspace: base, open, setOpen, past, versions, items, next, error: error ?? readError, busy, confirming, setConfirming, scrollRef, more, view, back, restore, create }
 }
 
 export type VersionsApi = ReturnType<typeof useVersions>

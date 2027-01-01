@@ -1003,6 +1003,22 @@ function ShellBody({ store, documentId, version, role, onLeave, versions, worksp
   // the panel is whole inside the drawer (shut, the column is hidden and there is no rail); elsewhere it follows `collapsed`
   const panelCollapsed = phone ? false : collapsed
   const setPanelCollapsed = (next: boolean) => (phone ? setDrawerOpen(!next) : setCollapsed(next))
+
+  // a feature a merge could not build: its tab, then its row, with the panel open. A timer, as each step sets state.
+  const { reveal, setReveal } = workspaces
+  useEffect(() => {
+    if (reveal === null || !tabs.some((t) => t.id === reveal.tab)) return
+    const step = () => {
+      if (currentTab !== reveal.tab) return setSelected(reveal.tab)
+      if (tabKind !== 'studio') return setReveal(null)
+      if (studio === null) return
+      if (reveal.feature === null || !studio.features.some((f) => f.id === reveal.feature)) return setReveal(null)
+      if (selectedFeature !== reveal.feature) api.selectFeature(reveal.feature)
+      if (panelCollapsed || (phone && drawer !== 'open')) setPanelCollapsed(false)
+    }
+    const timer = setTimeout(step, 0)
+    return () => clearTimeout(timer)
+  })
   const columnPx = drawer !== null ? drawerWidth(width) : phone ? columnWidth(width, false) : column
   const finishExport = (r: ExportResult | null) => {
     setExporting(null)
@@ -1459,6 +1475,8 @@ function ShellBody({ store, documentId, version, role, onLeave, versions, worksp
               edits={panelEdits}
               onEdit={studio !== null && !editingHere && dialog === null && !sketch.open ? startEdit : undefined}
               onSelect={api.selectFeature}
+              reveal={reveal !== null && reveal.tab === currentTab ? reveal.feature : null}
+              onRevealed={() => setReveal(null)}
               onSelectPart={api.selectPart}
               selectedParts={selectedPartIds}
               onSelectParts={(ids) => selection.set(ids.map(partItem))}

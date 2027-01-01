@@ -1,4 +1,4 @@
-import { Fragment, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { Icon, paths } from '../shell/icons'
 import { readableError } from '../dialog/selectionFields'
@@ -31,6 +31,9 @@ interface Props {
    */
   /** Who has a feature open for editing, by feature id (hosted mode, I4.5): its row shows their initials. */
   claims?: ReadonlyMap<string, { name: string; colour?: string }>
+  /** A feature to bring into view: its folder is opened and its row scrolled to, then `onRevealed` is called. */
+  reveal?: string | null
+  onRevealed?: () => void
   /** Rows (`<li>`s) after the last feature: the Import jobs still to finish. */
   after?: ReactNode
   origin?: { hidden: ReadonlySet<string>; toggle: (name: string) => void; pick?: (name: string) => void; selected?: ReadonlySet<string> }
@@ -204,13 +207,24 @@ interface Drag {
  * (Rename, Hide or Show for a sketch, plane or axis, Suppress or Unsuppress, Delete, Roll to here); the eye at the right of such a row does the same as Hide or Show. The bar moves only by its Drag handle, and one set_rollback
  * is sent when the handle is released. Delete asks first; Rename asks for the new name.
  */
-export function FeatureList({ outputs, selected, edits, onEdit, onSelect, origin, claims, after }: Props) {
+export function FeatureList({ outputs, selected, edits, onEdit, onSelect, origin, claims, after, reveal, onRevealed }: Props) {
   const [menu, setMenu] = useState<{ feature: FeatureEntry; index: number; anchor: Anchor } | null>(null)
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const [openChoice, setOpenChoice] = useState<Record<string, boolean>>({})
   const [drag, setDrag] = useState<Drag | null>(null)
   const [pending, setPending] = useState<{ index: number; revision: number } | null>(null)
   const body = useRef<HTMLUListElement>(null)
+
+  // a revealed feature's folder is opened; its row is scrolled to once the shell has selected it
+  const revealed = reveal && reveal === selected ? outputs.features.find((f) => f.id === reveal) : undefined
+  if (revealed?.folder != null && openChoice[revealed.folder] !== true) setOpenChoice({ ...openChoice, [revealed.folder]: true })
+  useEffect(() => {
+    if (!reveal || reveal !== selected) return
+    const row = document.querySelector(`.panel-row[data-feature="${CSS.escape(reveal)}"]`)
+    if (row === null) return
+    row.scrollIntoView?.({ block: 'nearest' })
+    onRevealed?.()
+  })
 
   const total = outputs.features.length
   // what was just sent shows at once, until the outputs of the edit arrive

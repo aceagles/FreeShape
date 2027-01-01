@@ -1,123 +1,11 @@
 import type { DragTarget } from './select'
 import type { SketchStore, SketchTransport } from './store'
-import type { SketchConstraint, SketchData, Uv } from './wire'
+import type { Uv } from './wire'
+import { aheadOfServer, applyLive, carryOn, eased, gapBetween, isRecord, mmPerPx, parseFollow, predict, radiiOf, shifted, visible } from './predict'
+import type { LiveDrag, Offset, Solved } from './predict'
 
 /** A press that moves farther than this many CSS pixels drags the item under it (the pen); less is an Aim. Settled on the browser probe. */
 export const DRAG_THRESHOLD = 6
-
-/** Where the items of a drag are drawn: moved points, circle radii and dimension labels, over the sketch the server holds. */
-export interface LiveDrag {
-  points: Readonly<Record<string, Uv>>
-  radii: Readonly<Record<string, number>>
-  /** A dimension's label position (sketch coordinates), while its label is dragged. */
-  labels: Readonly<Record<string, Uv>>
-  /** Constraints drawn over the sketch's own and held by no one: the Dimension tool's preview of the dimension being placed (F22). */
-  extra?: readonly SketchConstraint[]
-}
-
-/** The sketch as a drag shows it: `live` laid over `data`. Returns `data` itself when there is nothing to lay over. */
-export function applyLive(data: SketchData, live: LiveDrag | null): SketchData {
-  if (live === null) return data
-  const points = { ...data.points }
-  for (const [id, p] of Object.entries(live.points)) if (id in points) points[id] = p
-  const entities = { ...data.entities }
-  for (const [id, r] of Object.entries(live.radii)) if (entities[id]) entities[id] = { ...entities[id]!, r }
-  // a placed label sits where the drag put it: no anchor, so geometry that moves with it does not shift it again
-  const constraints = data.constraints.map((c) => {
-    const at = live.labels[c.id]
-    if (!at) return c
-    const placed: typeof c = { ...c, pos: at }
-    delete placed.pos_anchor
-    return placed
-  })
-  return { points, entities, constraints: live.extra ? [...constraints, ...live.extra] : constraints }
-}
-
-/** The points an entity is moved by, as freeshape/sketch.py entity_points has them. */
-function entityPoints(data: SketchData, id: string): string[] {
-  const e = data.entities[id]
-  if (!e) return []
-  return [e.p1, e.p2, e.c, e.p].filter((p): p is string => typeof p === 'string')
-}
-
-/** A radius or diameter dimension, or an equal, fixes the radius of circle `id` (sketch_drag.py _radius_held). */
-function radiusHeld(data: SketchData, id: string): boolean {
-  return data.constraints.some((c) => ['radius', 'diameter', 'equal'].includes(c.type) && c.refs.includes(id))
-}
-
-/** Where the dragged items are when the pointer is at `at` and the drag began at `start`: the server's rule (sketch_drag.py _goal) without the solve. */
-export function predict(data: SketchData, target: DragTarget, start: Uv, at: Uv, origin: Uv | null = null): LiveDrag {
-  const dx = at[0] - start[0]
-  const dy = at[1] - start[1]
-  const none = { points: {}, radii: {}, labels: {} }
-  if (target.kind === 'point') {
-    const p = data.points[target.id]
-    return p ? { ...none, points: { [target.id]: [p[0] + dx, p[1] + dy] } } : none
-  }
-  if (target.kind === 'dimension') return origin ? { ...none, labels: { [target.id]: [origin[0] + dx, origin[1] + dy] } } : none
-  const e = data.entities[target.id]
-  if (!e) return none
-  if (e.type === 'circle') {
-    const c = data.points[e.c ?? '']
-    // a held radius cannot follow the rim: the circle moves whole, as the server solves it
-    if (c && radiusHeld(data, target.id)) return { ...none, points: { [e.c ?? '']: [c[0] + dx, c[1] + dy] } }
-    // the rim follows the pointer by how far it has gone from the centre since the press (sketch_drag.py _goal)
-    const grown = c ? Math.hypot(at[0] - c[0], at[1] - c[1]) - Math.hypot(start[0] - c[0], start[1] - c[1]) : 0
-    return c ? { ...none, radii: { [target.id]: Math.max((e.r ?? 0) + grown, 1e-3) } } : none
-  }
-  const points: Record<string, Uv> = {}
-  for (const id of entityPoints(data, target.id)) {
-    const p = data.points[id]
-    if (p && id !== 'origin') points[id] = [p[0] + dx, p[1] + dy]
-  }
-  return { ...none, points }
-}
-
-/** How the sketch moves with the pointer from an answer on (sketch_session.py drag_move): mm per mm of the pointer's x and y. */
-export interface Follow {
-  /** [du/dx, dv/dx, du/dy, dv/dy] of each point that moves. */
-  points: Readonly<Record<string, readonly number[]>>
-  /** [dr/dx, dr/dy] of each circle whose radius changes. */
-  radii: Readonly<Record<string, readonly number[]>>
-}
-
-/** The last place the server solved: the sketch there, the pointer it was solved for, and how it goes on. */
-interface Solved {
-  points: Readonly<Record<string, Uv>>
-  radii: Readonly<Record<string, number>>
-  at: Uv
-  follow: Follow
-}
-
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
-
-function parseFollow(v: unknown): Follow {
-  const part = (x: unknown): Record<string, readonly number[]> => (isRecord(x) ? (x as Record<string, readonly number[]>) : {})
-  return isRecord(v) ? { points: part(v['points']), radii: part(v['radii']) } : { points: {}, radii: {} }
-}
-
-/** The solved sketch carried on to the pointer at `at`. Everything moves together, so it keeps its constraints on the way. */
-export function carryOn(s: Solved, at: Uv): LiveDrag {
-  const dx = at[0] - s.at[0]
-  const dy = at[1] - s.at[1]
-  const points: Record<string, Uv> = { ...s.points }
-  const radii: Record<string, number> = { ...s.radii }
-  for (const [id, f] of Object.entries(s.follow.points)) {
-    const p = points[id]
-    if (p) points[id] = [p[0] + f[0]! * dx + f[2]! * dy, p[1] + f[1]! * dx + f[3]! * dy]
-  }
-  for (const [id, f] of Object.entries(s.follow.radii)) if (radii[id] !== undefined) radii[id] = Math.max(radii[id] + f[0]! * dx + f[1]! * dy, 1e-3)
-  return { points, radii, labels: {} }
-}
-
-/** Nothing constrains the target or what is drawn from its points, so `predict` is exact without the server. */
-function unconstrained(data: SketchData, target: DragTarget): boolean {
-  const pts = target.kind === 'point' ? [target.id] : entityPoints(data, target.id)
-  const near = new Set([target.id, ...pts])
-  for (const id of Object.keys(data.entities)) if (entityPoints(data, id).some((p) => pts.includes(p))) near.add(id)
-  // an arc's ends share its radius, which is a constraint of its own
-  return ![...near].some((id) => data.entities[id]?.type === 'arc') && !data.constraints.some((c) => c.refs.some((r) => near.has(r)))
-}
 
 interface Drag {
   target: DragTarget
@@ -133,7 +21,18 @@ interface Drag {
   /** The end did not go out (the connection was down): it is sent when the sketch is back. */
   unsent: boolean
   solved: Solved | null
+  /** It has been drawn on the move: what follows eases from there. */
+  drawn: boolean
+  /** It ends with the sketch put back as it was. */
+  cancelled: boolean
 }
+
+/** The page's animation frames (a test hands in its own). */
+export interface Frames {
+  request(step: () => void): number
+  cancel(id: number): void
+}
+const PAGE_FRAMES: Frames = { request: (step) => requestAnimationFrame(step), cancel: (id) => cancelAnimationFrame(id) }
 
 /**
  * A drag in the open sketch (I7.9): `sketch.drag.begin`, a `sketch.drag.move` for every pointer move, `sketch.drag.end`.
@@ -141,19 +40,41 @@ interface Drag {
  * goes on from there. What is drawn is always a solved sketch carried on to the pointer that way, never the dragged item
  * alone at the pointer: that pulled a rectangle's corner out of square between answers (FS-78). A dimension's label is
  * the exception: it moves the label alone, with one `sketch.dimension.set` at the end and no solve.
+ *
+ * An answer, and the sketch that closes the drag, replace what the drawing is aimed at. Where that leaves a gap to what is
+ * on screen, the gap is closed over the next frames, at most EASE_STEP_PX in each (I5.1).
  */
 export class SketchDrag {
   /** The drags the server has not closed, oldest first: one may begin before the last one's end is answered. */
   private drags: Drag[] = []
+  /** What the last draw put on screen, the whole sketch; null when this draws nothing. */
+  private shown: LiveDrag | null = null
+  /** What is left to ease: the drawing is this far from where it is aimed. */
+  private offset: Offset | null = null
+  /** The animation frame asked for, while something is easing. */
+  private frame: number | null = null
+  /** Sketch millimetres under a pixel of the view now, as the last drag measures it. */
+  private scale: () => number | null = () => null
 
   constructor(
     private readonly transport: SketchTransport,
     private readonly store: SketchStore,
+    private readonly frames: Frames = PAGE_FRAMES,
   ) {}
 
   /** Forget every drag: the store has stopped listening. */
   drop(): void {
     this.drags = []
+    if (this.shown) this.store.setLive(null)
+    this.rest()
+  }
+
+  /** Ease nothing: what is on screen is no longer this drag's, or is where it belongs. */
+  private rest(): void {
+    if (this.frame !== null) this.frames.cancel(this.frame)
+    this.frame = null
+    this.offset = null
+    this.shown = null
   }
 
   /** The drag the pointer holds. */
@@ -167,14 +88,20 @@ export class SketchDrag {
     return this.held !== null
   }
 
-  /** Start dragging `target` from the sketch point `at`; `labelAt` is a dimension label's centre now. False when a drag is on or the connection is down. */
-  begin(target: DragTarget, at: Uv, labelAt: Uv | null = null): boolean {
+  /** Start dragging `target` from the sketch point `at`; `labelAt` is a dimension label's centre now; `scale` measures the millimetres under a pixel (without it nothing eases). False when a drag is on or the connection is down. */
+  begin(target: DragTarget, at: Uv, labelAt: Uv | null = null, scale: () => number | null = () => null): boolean {
     if (this.active || !this.store.getState().open) return false
     if (target.kind !== 'dimension') {
       const body = target.kind === 'point' ? { point: target.id } : { entity: target.id }
       if (!this.transport.send({ type: 'sketch.drag.begin', ...body, at })) return false
     }
-    this.drags.push({ target, start: at, at, origin: labelAt, moved: false, begun: false, ended: false, unsent: false, solved: null })
+    this.scale = scale
+    if (target.kind === 'dimension' && this.offset) {
+      // a label drag draws the label alone: what the last drag had left to ease is made whole first
+      this.offset = null
+      this.draw()
+    }
+    this.drags.push({ target, start: at, at, origin: labelAt, moved: false, begun: false, ended: false, unsent: false, solved: null, drawn: false, cancelled: false })
     this.store.aim(null)
     return true
   }
@@ -200,75 +127,124 @@ export class SketchDrag {
       return
     }
     d.ended = true
+    d.cancelled = cancel
     d.unsent = !this.transport.send(cancel ? { type: 'sketch.drag.end', cancel: true } : { type: 'sketch.drag.end' })
   }
 
-  /** Draw the oldest open drag. */
-  private draw(): void {
-    const d = this.drags[0]
+  /**
+   * Where the whole sketch is to be drawn now: the server's, with each open drag laid over it in turn, as far as it is known
+   * where they go. A second drag may begin before the first one's end is answered, and it goes on from there.
+   */
+  private aim(): LiveDrag | null {
     const sketch = this.store.getState().view?.sketch
-    if (!d?.moved || !sketch) return
-    if (d.solved) this.store.setLive(carryOn(d.solved, d.at))
-    // before the server's first word only what is free can be drawn right; the rest waits for it
-    else if (d.target.kind === 'dimension' || unconstrained(sketch, d.target)) this.store.setLive(predict(sketch, d.target, d.start, d.at, d.origin))
+    if (!sketch) return null
+    let to: LiveDrag = { points: sketch.points, radii: radiiOf(sketch), labels: {} }
+    for (const d of this.drags) {
+      if (!d.moved) break
+      const base = applyLive(sketch, to)
+      // before the server's first word only what plain ties move with the item can be drawn right; the rest waits for it
+      const step = d.solved ? carryOn(d.solved, d.at) : d.target.kind === 'dimension' ? predict(base, d.target, d.start, d.at, d.origin) : aheadOfServer(base, d.target, d.start, d.at)
+      if (step === null) break
+      d.drawn = true
+      to = { points: { ...to.points, ...step.points }, radii: { ...to.radii, ...step.radii }, labels: { ...to.labels, ...step.labels } }
+    }
+    return to
   }
 
-  /** The oldest drag is over. */
-  private close(): void {
-    this.drags.shift()
+  /** Draw the open drags, and what is still easing. */
+  private draw(): void {
+    const to = this.aim()
+    if (to === null) return this.rest()
+    if (!this.offset && !this.drags.some((d) => d.drawn)) {
+      // the sketch itself is right
+      if (this.shown) this.store.setLive(null)
+      return this.rest()
+    }
+    this.shown = this.offset ? shifted(to, this.offset) : to
+    this.store.setLive(this.shown)
+    // asked for after the view has asked for its own frame, so each step is drawn before the next is taken
+    if (this.offset && this.frame === null) this.frame = this.frames.request(() => this.ease())
+  }
+
+  /** One frame of easing. */
+  private ease(): void {
+    this.frame = null
+    // something else draws over the sketch now
+    if (this.store.getState().live !== this.shown) return this.rest()
+    if (this.offset) this.offset = eased(this.offset, this.scale())
     this.draw()
+  }
+
+  /** The drawing has a new aim: leave it where it is on screen and ease to it from there. */
+  private settle(): void {
+    const to = this.aim()
+    this.offset = this.shown && to ? visible(gapBetween(this.shown, to), this.scale()) : null
+    this.draw()
+  }
+
+  /** An answer about drag `d`. When nothing of it was on screen yet there is nothing to ease from: it is drawn at once. */
+  private answered(d: Drag, solved: Solved): void {
+    const seen = d.drawn
+    d.begun = true
+    d.solved = solved
+    if (seen) this.settle()
+    else this.draw()
   }
 
   /** A `sketch.*` answer, after the store has taken it in (SketchStore.attach). */
   onMessage(m: Record<string, unknown>): void {
     const d = this.drags[0]
-    if (!d) return
     switch (m['type']) {
       case 'sketch.drag.begun': {
         const sketch = this.store.getState().view?.sketch
-        if (d.begun || d.target.kind === 'dimension' || !sketch) return
-        d.begun = true
-        const radii = Object.fromEntries(Object.entries(sketch.entities).flatMap(([id, e]) => (typeof e.r === 'number' ? [[id, e.r]] : [])))
-        d.solved = { points: sketch.points, radii, at: d.start, follow: parseFollow(m['follow']) }
-        this.draw()
+        if (!d || d.begun || d.target.kind === 'dimension' || !sketch) return
+        this.answered(d, { points: sketch.points, radii: radiiOf(sketch), at: d.start, follow: parseFollow(m['follow']) })
         return
       }
       case 'sketch.drag.moved': {
         const { points, radii, at } = m
-        if (d.target.kind === 'dimension' || !isRecord(points) || !isRecord(radii)) return
-        d.begun = true
-        d.solved = { points: points as Record<string, Uv>, radii: radii as Record<string, number>, at: Array.isArray(at) ? (at as unknown as Uv) : d.at, follow: parseFollow(m['follow']) }
-        this.draw()
+        if (!d || d.target.kind === 'dimension' || !isRecord(points) || !isRecord(radii)) return
+        this.answered(d, { points: points as Record<string, Uv>, radii: radii as Record<string, number>, at: Array.isArray(at) ? (at as unknown as Uv) : d.at, follow: parseFollow(m['follow']) })
         return
       }
       case 'sketch.changed':
+        if (d?.ended && d.begun) {
+          this.drags.shift()
+          if (!d.cancelled) return this.settle()
+        }
         // the answer to a step sent before the drag began does not end it
-        if (d.ended && d.begun) this.close()
-        else this.draw()
+        this.redraw()
+        return
+      case 'sketch.constrained':
+        if (m['accepted'] !== false) this.redraw()
         return
       case 'sketch.state':
         // the connection is back. The server kept a drag it had begun: it goes on, or its end is sent now
-        if (!d.begun || (d.ended && !d.unsent)) {
-          this.drags = []
-          return
+        if (!d?.begun || (d.ended && !d.unsent)) this.drags = []
+        else {
+          this.drags = [d]
+          if (d.unsent) d.unsent = !this.transport.send({ type: 'sketch.drag.end' })
         }
-        this.drags = [d]
-        if (d.unsent) d.unsent = !this.transport.send({ type: 'sketch.drag.end' })
-        this.draw()
+        this.redraw()
         return
       case 'sketch.opened':
       case 'sketch.cancelled':
       case 'sketch.committed':
         this.drags = []
+        this.rest()
         return
       case 'error':
         // a refused begin; the errors of the moves and the end that followed it are not about the next drag
-        if (m['for'] === 'sketch.drag.begin' ? !d.begun : d.begun && typeof m['for'] === 'string' && m['for'].startsWith('sketch.drag.')) {
-          this.store.setLive(null)
-          this.close()
-        }
+        if (d && (m['for'] === 'sketch.drag.begin' ? !d.begun : d.begun && typeof m['for'] === 'string' && m['for'].startsWith('sketch.drag.'))) this.drags.shift()
+        this.redraw()
         return
     }
+  }
+
+  /** The sketch was replaced, or the drawing cleared, by something other than a drag's answer: nothing eases, the open drags are drawn again. */
+  private redraw(): void {
+    this.rest()
+    this.draw()
   }
 }
 
@@ -320,7 +296,7 @@ export class PointerDrag {
       if (Math.hypot(x - pr.x, y - pr.y) <= pr.threshold) return
       const at = this.view.uvAt(pr.x, pr.y)
       const label = pr.target.kind === 'dimension' ? this.view.labelUv(pr.target.id) : null
-      if (at === null || (pr.target.kind === 'dimension' && label === null) || !this.store.drag.begin(pr.target, at, label)) {
+      if (at === null || (pr.target.kind === 'dimension' && label === null) || !this.store.drag.begin(pr.target, at, label, () => mmPerPx((u, v) => this.view.uvAt(u, v), this.last.x, this.last.y))) {
         this.press = null
         return
       }

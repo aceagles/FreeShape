@@ -23,7 +23,8 @@ import numpy as np
 from .sketch import ORIGIN, Sketch
 
 MAX_LEVER = 12.0        # a point may move at most this many times as far as the dragged item
-MAX_STEPS = 20          # linearisations one move may use
+MAX_STEPS = 20          # steps one move may take
+MAX_TRIES = 80          # tries one move may make, with the steps that were too long for their linearisation
 MAX_CHORD = 5           # corrections on one linearisation
 MAX_SETTLE = 3.0        # what is not dragged may settle at most this many times as far as the pointer moved
 SETTLES = 3             # steps spent on that once the item is at the pointer
@@ -311,7 +312,10 @@ class SketchDrag:
         x, fresh, settling, self._floor = start, False, 0, {}
         good = x                                 # the last place that met the constraints closely
         part, ease = 1.0, 1.0                    # how much of the way to the pointer, and of the way home, a step takes
-        for _ in range(MAX_STEPS):
+        steps = 0
+        for _ in range(MAX_TRIES):
+            if steps >= MAX_STEPS:
+                break
             try:
                 if line is None:
                     line, fresh = self._linearise(x, self.cols), True
@@ -331,7 +335,7 @@ class SketchDrag:
                 if max(part * self._pull, min(slack, ease * self._rest)) < 1e-5:
                     break
                 continue
-            x, line = y, line if self._straight else None
+            x, line, steps = y, line if self._straight else None, steps + 1
             slack -= self._rested
             if self._off(x) < 1e-4:
                 good = x

@@ -172,6 +172,13 @@ Routes (an exact table; no part of a request is ever joined to a file path):
     DELETE /documents/<id>/workspaces/<w>  edit: 200 {"deleted": w}; its Versions and Microversions stay, and the
                                 name can be used again
   PATCH and DELETE answer 400 for main, 404 for an unknown Workspace and 409 while any host has a session open on it.
+  Under --hosted, POST /documents/<id>/open?at=<microversion id, or v:<version id>> opens the Document as it was then,
+  read-only (freeshape/hosted/at_microversion.py; view is enough). The reply carries "workspace": "@<id>" and "at":
+  <id>; every other route, and /ws, names that session with ?workspace=@<id> (the id lower-case). It takes no
+  placement lease and stores nothing. Any request on it whose access action is edit, delete or share answers 409
+  {"error": "read_only", "at": <id>}, and so do its socket edit, sketch.* and claim.* messages (type "error"). An
+  unknown Microversion, or one of another Document, is 404. It counts toward --max-open and idle-closes as any
+  Document does. In folder mode ?at= is a 400.
   Under --hosted (I7.1, freeshape/hosted/lease.py) opening a (Document, Workspace) takes its placement lease in the
   database; another host holding it answers the open 409 {"error", "holder": <that host's --host-id>}. The host renews
   the lease every 10 s (it lasts 30 s) and deletes it on close; a renewal that finds it gone closes the session and
@@ -923,6 +930,15 @@ MAX_FOLDER = 80                 # longest folder name made from it
 _DOC_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _WORKSPACE = re.compile(r"[A-Za-z0-9_.-]{1,64}")           # I1.10: a Workspace name (hosted); folder mode has only main
 MAIN = "main"
+# hosted: `@<microversion id>` where a Workspace name goes names the read-only session at that Microversion
+_AT = re.compile(r"@([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})")
+_CHANGES = frozenset({"edit", "delete", "share"})          # the access actions that change something
+
+
+def at_of(workspace):
+    """The Microversion id an at-session's Workspace name `@<id>` names, or None for any other name."""
+    hit = _AT.fullmatch(workspace) if isinstance(workspace, str) else None
+    return None if hit is None else hit.group(1)
 
 
 def session_key(doc_id, workspace=MAIN):
@@ -1630,11 +1646,21 @@ class _HostedBackend:
             return conn.execute("SELECT 1 FROM workspace WHERE document = %s AND name = %s AND deleted IS NULL",
                                 (doc_id, workspace)).fetchone() is not None
 
+    def resolve_at(self, doc_id, text):
+        """The Microversion of the Document that the `at` value `text` names, or None."""
+        from .hosted import at_microversion
+        return at_microversion.resolve_at(self._connect, doc_id, text)
+
     def session(self, doc_id, folder=None, workspace="main", **extra):
-        """A HostedSession on the head of one (Document, Workspace); `extra` goes to it (`defer`, `load_delay`)."""
+        """A HostedSession on the head of one (Document, Workspace), or read-only at a Microversion when `workspace`
+        is `@<id>`; `extra` goes to it (`defer`, `load_delay`)."""
         from .hosted.microversions import HostedSession
         from .hosted.store_pg import PostgresStore
-        store = PostgresStore(self._connect, self._blobs, doc_id, workspace)
+        if at_of(workspace) is not None:
+            from .hosted.at_microversion import AtStore
+            store = AtStore(self._connect, self._blobs, doc_id, at_of(workspace))
+        else:
+            store = PostgresStore(self._connect, self._blobs, doc_id, workspace)
         try:
             return HostedSession(store, sources=self.resolver, **extra)
         except BaseException:
@@ -1862,6 +1888,7 @@ class _Open:
     def __init__(self, doc_id, folder, session, file_lock=None, holder=None, single=False, workspace=MAIN):
         self.id = doc_id
         self.workspace = workspace           # I1.10: the Workspace this session is on (always main in folder mode)
+        self.at = at_of(workspace)           # the Microversion of a read-only at-session, else None
         self.key = session_key(doc_id, workspace)    # its key in `_Server.docs`, subscriptions and client state
         self.folder = folder
         self.session = session
@@ -2799,9 +2826,19 @@ class _Server:
         if method != want:
             return self._fail(405, "method not allowed", [("Allow", want)])
         if self.hosted is not None and document is not None:     # I2.3: one check for every Document route
-            refused = await self._refused(document, self._doc_action(route, request))
+            action = self._doc_action(route, request)
+            refused = await self._refused(document, action)
             if refused is not None:
                 return self._fail(*refused)
+            # every change to an at-session is refused here, by its action; the query is read again because
+            # delete and rename do not take their session's key from it
+            at = next(filter(None, map(at_of, request.query.getall("workspace", []))), None)
+            if at is not None and action in _CHANGES:
+                return self._fail(409, "read_only", at=at)
+        if route == "open" and "at" in request.query:
+            doc_id = await self._at_key(document, request)
+            if not isinstance(doc_id, str):
+                return doc_id                                    # the refusal response
         if route.startswith("teams.") and not (self.hosted is not None and _PERSON.get() is not None
                                               and _PERSON.get().email.strip().lower() in self.hosted.admins):
             return self._fail(403, "only an admin may do that")  # I2.4: the team routes are admin only
@@ -2847,12 +2884,27 @@ class _Server:
             return e.status, str(e)
         return None
 
+    async def _at_key(self, document, request):
+        """The session key of POST /documents/<id>/open?at=<text>, or the refusal response. The person's view right
+        has been checked."""
+        if self.hosted is None:
+            return self._fail(400, "at: a folder Document keeps no history")
+        texts = request.query.getall("at")
+        if len(texts) != 1 or "workspace" in request.query:
+            return self._fail(400, "at: one Microversion, and no workspace with it")
+        mv = await self._off_loop(self.hosted.resolve_at, document, texts[0])
+        if mv is None:
+            return self._fail(404, "not found")
+        return session_key(document, f"@{mv}")
+
     def _query_workspace(self, request):
         """The Workspace a request names with ?workspace=<name> (main when it names none), or a refusal response: a 400
         for a bad or repeated name, a 404 for any but main in folder mode, which has no other (I1.10)."""
         names = request.query.getall("workspace", [])
         if not names:
             return MAIN
+        if len(names) == 1 and self.hosted is not None and at_of(names[0]) is not None:
+            return names[0]
         if len(names) != 1 or _WORKSPACE.fullmatch(names[0]) is None:
             return self._fail(400, "workspace: one name of 1..64 letters, digits, '.', '_' or '-'")
         if self.hosted is None and names[0] != MAIN:
@@ -2983,7 +3035,11 @@ class _Server:
         """Is `doc_id` (a session key) a Document, and for a hosted one its Workspace, the server has?"""
         if self.hosted is not None:
             doc_id, workspace = split_key(doc_id)
-            return self.hosted.exists(doc_id) and (workspace == MAIN or self.hosted.workspace_exists(doc_id, workspace))
+            if not self.hosted.exists(doc_id):
+                return False
+            if at_of(workspace) is not None:
+                return self.hosted.resolve_at(doc_id, at_of(workspace)) is not None
+            return workspace == MAIN or self.hosted.workspace_exists(doc_id, workspace)
         return self.registry is not None and self.registry.trusted_path(doc_id) is not None
 
     async def _route(self, route, doc_id, tab, body, request=None):
@@ -3217,6 +3273,8 @@ class _Server:
         this process, or one stored for an older head, is not answered from here. Folder mode: `_stored_folder_display`."""
         if self.hosted is None:
             return self._stored_folder_display(d, tab)
+        if d.at is not None:                                    # stored manifests are a Workspace head's
+            return None
         held = d.displays.get(tab)
         head = d.session.store.head
         if head is None or (held is not None and held.head is None):    # built here: the ordinary path
@@ -3291,7 +3349,7 @@ class _Server:
     def _seed_known(self, d, tab):
         """Hosted, session lock held: every mesh key any stored manifest of `tab` names is one the object store holds,
         so the worker is told them as known and tessellates none of them (I3.4). Read once per tab and process."""
-        if self.hosted is None or tab in d.seeded:
+        if self.hosted is None or d.at is not None or tab in d.seeded:
             return
         d.seeded.add(tab)
         from .hosted import display
@@ -3319,7 +3377,9 @@ class _Server:
                 p.tris = cache.tris_of(p.mesh)
         made = _Display(bytes(wire.to_wire(out)), {p.mesh for p in shown}, d.published.get(tab))
         d.displays[tab] = made
-        if self.hosted is not None:
+        if d.at is not None:
+            pass                                                 # a past state's manifest is not kept as a head's
+        elif self.hosted is not None:
             self.hosted.keep_display(d.session.store, tab, made.data)
         else:                                                    # I3.5: filed under the saved content it was built from
             key = self._folder_display_key(d, tab)
@@ -3794,14 +3854,15 @@ class _Server:
                     found = folder is not None
                 if not found:
                     return self._fail(404, "not found")
-                if self.hosted is not None:                      # I7.1: one host at a time has a (Document, Workspace) open
+                placed = self.hosted is not None and at_of(split_key(doc_id)[1]) is None
+                if placed:                                       # I7.1: one host at a time has a (Document, Workspace) open
                     holder = await self._off_loop(self.hosted.lease.take, *split_key(doc_id))
                     if holder is not None:
                         return self._fail(409, f"the Document is open on another host: {holder}", holder=holder)
                 try:
                     d = await self._off_loop(self._start_document, doc_id, folder)
                 except BaseException:
-                    if self.hosted is not None:
+                    if placed:                                   # an at-session takes no lease: any host may read
                         await self._off_loop(self._release_lease, doc_id)
                     raise
                 stages = d.opened
@@ -3809,7 +3870,7 @@ class _Server:
                 self.docs[doc_id] = d
                 self.closed_reasons.pop(doc_id, None)
                 self._start_refresh(d)
-                if self.hosted is not None:
+                if placed:
                     d.leased = True
                     d.lease_task = asyncio.get_running_loop().create_task(self._lease_loop(d))
             elif not by_job:
@@ -3829,7 +3890,8 @@ class _Server:
         role = {}
         if self.hosted is not None:                              # I2.5: the client disables edits for "view"
             role = {"role": await self._off_loop(self.hosted.role, _PERSON.get(), split_key(doc_id)[0])}
-        return self._json(200, {"document": {"id": d.id, "name": d.name}, **self._ws_field(d), "tabs": tabs,
+        at = {} if d.at is None else {"at": d.at}
+        return self._json(200, {"document": {"id": d.id, "name": d.name}, **self._ws_field(d), **at, "tabs": tabs,
                                 "autosave": offer, **role, **state},
                           [("Server-Timing", _server_timing(stages))] if stages else ())
 
@@ -5996,12 +6058,21 @@ class _Server:
             doc_id = self._single.key                             # the old client names no Document
         elif isinstance(doc_id, str):                             # I1.10: with "workspace" (default main) the session's key
             workspace = msg.get("workspace", MAIN)
-            if not isinstance(workspace, str) or _WORKSPACE.fullmatch(workspace) is None or "@" in doc_id \
+            named = isinstance(workspace, str) and (_WORKSPACE.fullmatch(workspace) is not None
+                                                    or (self.hosted is not None and at_of(workspace) is not None))
+            if not named or "@" in doc_id \
                     or (self.hosted is None and workspace != MAIN):
                 await self._push(ws, {"type": "error", "id": msg.get("id"), "document": doc_id,
                                       "message": "workspace: one name of 1..64 letters, digits, '.', '_' or '-'"})
                 return
             doc_id = session_key(doc_id, workspace)
+        at = at_of(split_key(doc_id)[1]) if isinstance(doc_id, str) else None
+        if at is not None and isinstance(kind, str) and (kind == "edit" or kind.startswith(("sketch.", "claim."))) \
+                and await self._refused(split_key(doc_id)[0], "edit") is None:      # without it: the usual refusal
+            await self._push(ws, {"type": "error", "id": msg.get("id"), "for": kind[:40],
+                                  "document": split_key(doc_id)[0], "workspace": split_key(doc_id)[1],
+                                  "message": "read_only", "error": "read_only", "at": at})
+            return
         if kind == "ping":
             await self._push(ws, {"type": "pong", "t": msg.get("t")})
         elif kind in ("hello", "subscribe"):

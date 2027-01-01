@@ -1,5 +1,6 @@
 import type { Vector3 } from 'three'
 import type { ViewCamera } from '../viewport/camera'
+import { HOVER_ANY_PEN_ID, HOVER_IDLE_MS, HOVER_WITH_FINGERS, isPenHoverEnd, isPenHoverMove } from './penHover'
 
 /** What the pointer module needs from the viewport it steers. */
 export interface NavHost {
@@ -85,6 +86,18 @@ export interface PenHandler {
    * to the first click. The second press then neither Aims, Commits nor starts a box. Only a handler with this method gets it.
    */
   doubleClick?(p: PenPoint): void
+  /**
+   * The pen is held above the view with nothing down (card I1.2; what counts is in `src/input/penHover.ts`). Sent at most
+   * once per animation frame, with the latest sample. Never sent while the pen is down, while a Drag handle or the hold menu
+   * has a pointer, or while a finger is down. Only a handler with this method gets it, and only the pen's handler is asked.
+   */
+  hover?(p: PenPoint): void
+  /**
+   * The hover is over: sent once after the last `hover`, when the pen goes down, leaves the view or is cancelled, when a
+   * finger lands, when HOVER_IDLE_MS pass with no hover move, or when this handler leaves the pen's slot. Never sent
+   * without a `hover` before it.
+   */
+  hoverEnd?(): void
 }
 
 /**
@@ -234,6 +247,13 @@ export class PointerModule {
   private cursorAt: ((p: { x: number; y: number } | null) => void) | null = null
   /** Ruler mode (I12.6): what it installed and the handlers it took the place of. */
   private ruled: { on: RulerHandlers; saved: { pen: PenHandler | null; mouse: PenHandler | null; tap: TapHandler | null; handle: HandleHandler | null } } | null = null
+  /** Pen hover (I1.2): whether a `hover` was sent since the last `hoverEnd`, and from which pen id. */
+  private hovering: number | null = null
+  /** The latest hover sample, waiting for the animation frame that sends it (one `hover` per frame, the latest wins). */
+  private hoverNext: PenPoint | null = null
+  private hoverFrame: number | null = null
+  /** Ends the hover when no hover move has come for HOVER_IDLE_MS (no `pointerleave` when the pen lifts out of range). */
+  private hoverIdle: ReturnType<typeof setTimeout> | null = null
 
   constructor(
     private readonly el: HTMLElement,
@@ -249,6 +269,8 @@ export class PointerModule {
 
   setPenHandler(handler: PenHandler | null): void {
     this.cancelPenBox()
+    // a hover belongs to the handler that was sent it: it ends there, and the new handler starts with none
+    this.endHover()
     this.pen = handler
   }
 
@@ -354,8 +376,9 @@ export class PointerModule {
    * off with null. A slot that something else took meanwhile is left as that one has it.
    */
   setRulerMode(handlers: RulerHandlers | null): void {
-    // the pen's slot changes hands either way: a box open in it goes first, with the handler that drew it
+    // the pen's slot changes hands either way: a box open in it goes first, with the handler that drew it, and so does a hover
     this.cancelPenBox()
+    this.endHover()
     const was = this.ruled
     this.ruled = null
     if (was) {
@@ -380,6 +403,7 @@ export class PointerModule {
 
   dispose(): void {
     this.clearHold()
+    this.endHover()
     const el = this.el
     el.removeEventListener('pointerdown', this.onDown)
     el.removeEventListener('pointermove', this.onMove)
@@ -418,6 +442,8 @@ export class PointerModule {
   private readonly onDown = (e: PointerEvent): void => {
     e.preventDefault()
     this.capture(e.pointerId)
+    // the pen touching down ends its hover, whatever the press then does; so does a finger landing, which navigates
+    if (e.pointerType === 'pen' || (e.pointerType === 'touch' && !HOVER_WITH_FINGERS)) this.endHover()
     const p = this.local(e)
     // a press on the view while a hold's ring is open closes it and does nothing else
     if (this.hold?.isOpen() && this.held === null && (e.pointerType !== 'mouse' || e.button === 0)) {
@@ -524,6 +550,7 @@ export class PointerModule {
     if (this.grabbed(e)) return
     if (e.pointerType === 'pen') {
       if (this.penId === e.pointerId) this.penDrag(this.penPoint(e))
+      else if (isPenHoverMove(e)) this.hoverMove(e)
       return
     }
     const p = this.local(e)
@@ -581,6 +608,51 @@ export class PointerModule {
     // a finger that went down just before the drag began and lifts during it is no tap: it selects nothing under the drag
     this.tapping = null
     return true
+  }
+
+  /** Hover must wait while the pen is down, a Drag handle or the hold menu has a pointer, or (by default) a finger is down. */
+  private get hoverBlocked(): boolean {
+    return this.penId !== null || this.handleId !== null || this.held !== null || (!HOVER_WITH_FINGERS && this.touches.size > 0)
+  }
+
+  /**
+   * A pen move with nothing down: kept as the latest sample and sent to `hover` on the next animation frame, so a pen that
+   * reports at 240 Hz costs one hit test per frame. A handler without `hover` is left as it was: no frame, no timer.
+   */
+  private hoverMove(e: PointerEvent): void {
+    if (!this.pen?.hover || this.hoverBlocked) return
+    if (!HOVER_ANY_PEN_ID && this.hovering !== null && this.hovering !== e.pointerId) return
+    this.hoverNext = this.penPoint(e)
+    this.hoverFrame ??= requestAnimationFrame(this.flushHover)
+    if (this.hoverIdle !== null) clearTimeout(this.hoverIdle)
+    this.hoverIdle = setTimeout(this.hoverTimedOut, HOVER_IDLE_MS)
+  }
+
+  private readonly flushHover = (): void => {
+    this.hoverFrame = null
+    const p = this.hoverNext
+    this.hoverNext = null
+    // (asked again: something may have taken a pointer since the sample came)
+    if (!p || !this.pen?.hover || this.hoverBlocked) return
+    this.hovering = p.pointerId
+    this.pen.hover(p)
+  }
+
+  private readonly hoverTimedOut = (): void => {
+    this.hoverIdle = null
+    this.endHover()
+  }
+
+  /** Ends the hover: the waiting frame and the idle timer go, and the handler hears `hoverEnd` only if it was sent a `hover`. */
+  private endHover(): void {
+    if (this.hoverFrame !== null) cancelAnimationFrame(this.hoverFrame)
+    this.hoverFrame = null
+    this.hoverNext = null
+    if (this.hoverIdle !== null) clearTimeout(this.hoverIdle)
+    this.hoverIdle = null
+    if (this.hovering === null) return
+    this.hovering = null
+    this.pen?.hoverEnd?.()
   }
 
   /** Desktop mode, the left button held: an Aim until it has moved past BOX_SLOP, then a box if the handler takes one. */
@@ -745,6 +817,7 @@ export class PointerModule {
   }
 
   private readonly onCancel = (e: PointerEvent): void => {
+    if (isPenHoverEnd(e)) this.endHover()
     if (this.grabFrom?.id === e.pointerId) this.grabFrom = null
     if (this.swallowed.delete(e.pointerId)) return
     if (this.holding?.id === e.pointerId) this.clearHold()
@@ -792,8 +865,9 @@ export class PointerModule {
     this.afterTouchLeft()
   }
 
-  /** The mouse leaves the view: nothing is under it any more. */
+  /** The mouse leaves the view: nothing is under it any more. The pen leaving (out of range, or off the view) ends its hover. */
   private readonly onLeave = (e: PointerEvent): void => {
+    if (isPenHoverEnd(e)) this.endHover()
     if (e.pointerType !== 'mouse') return
     this.cursorAt?.(null)
     if (this.mouseSelectId === null && this.mouseId === null) this.mousePick?.cancel()

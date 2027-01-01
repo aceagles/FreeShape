@@ -31,7 +31,8 @@ export interface BoxSource {
  * Connects the pointer module to the selection: Aim, Commit on release, and the finger tap.
  *
  * Pen: down starts an Aim; every move picks and sets the Aim; up Commits on what is Aimed at that moment (so a pen
- * that lifts over empty space commits `null`: single mode clears, Multi mode cancels that pick). A pointercancel
+ * that lifts over empty space commits `null`: single mode clears, Multi mode cancels that pick). A pen held above the
+ * view (I1.3) Aims at what it is over and never Commits; its hover's end takes the Aim away. A pointercancel
  * (palm rejection, the app going to the background) only ends the Aim: it never Commits and never clears.
  * Mouse: moving highlights, and a click (left button down and up) Commits on what is under it.
  * Finger: a tap (the pointer module decides: under 250 ms, no more than 10 px) Commits on the item under it, at once.
@@ -65,6 +66,10 @@ export function wireSelection(pointer: PointerModule, selection: SelectionStore,
   })
   const mouse: PenHandler = picking('mouse')
   const pen: PenHandler = picking('pen')
+  // a pen held above the view (I1.3) shows what it is over as the mouse's hover does: the pen's pick radius and the filter, so
+  // a dialog with no active field (filter []) shows nothing. It only Aims; the pointer module ends it before a press.
+  pen.hover = (p) => selection.aim(itemAt(p.x, p.y, 'pen'))
+  pen.hoverEnd = () => selection.aim(null)
   if (box) {
     // the pen (FS-78), in both modes: a drag that began on empty space draws the box; one that began on an item stays an Aim.
     // A dialog's active field takes the box (SelectionStore.commitBox); a dialog with no active field takes nothing, so none is drawn.

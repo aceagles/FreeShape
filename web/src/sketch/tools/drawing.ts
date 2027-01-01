@@ -133,7 +133,26 @@ export class DrawTools {
 
   /** The handler of a pointer kind: it draws when a drawing tool is on, and otherwise hands over to `other` (selection). */
   wrap(kind: 'pen' | 'mouse', other: PenHandler): PenHandler {
+    // which side was sent the hover now going on: its `hoverEnd` goes there, even if the tool changed during the hover
+    let hovering: 'draw' | 'other' | null = null
+    const endHover = (): void => {
+      if (hovering === 'draw') this.dropAim()
+      else if (hovering === 'other') other.hoverEnd?.()
+      hovering = null
+    }
     return {
+      // the pen held above the view (I1.4): with a drawing tool on it Aims as a pen that is down does (the mark, its snap and
+      // the band to it), but nothing is placed; the lift that follows a landing commits the point, as ever
+      hover: (p) => {
+        const to = this.active ? 'draw' : 'other'
+        if (hovering !== to) endHover()
+        hovering = to
+        if (to === 'other') return other.hover?.(p)
+        if (this.outside(p)) this.dropAim()
+        else this.aimAt(p, kind)
+      },
+      // the aim goes; the points placed stay, so the shape goes on
+      hoverEnd: endHover,
       press: (p) => (this.active ? undefined : other.press?.(p)),
       aim: (p) => (this.active ? this.aimAt(p, kind) : other.aim(p)),
       commit: (p) => (this.active ? this.commitAt(p, kind) : other.commit(p)),

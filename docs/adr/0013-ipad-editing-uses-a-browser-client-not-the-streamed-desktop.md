@@ -4,7 +4,7 @@ Date: 2026-11-15
 
 ## Status
 
-Accepted (Adam, 2026-11-15)
+Accepted (Adam, 2026-11-15). Amended by [ADR 0018](0018-pen-hover-is-a-preview.md): pen hover now previews (the pick highlight and a drawing tool's ghost); the pen still Aims while down and Commits on release, and a pen without hover works as before.
 
 ## Context
 

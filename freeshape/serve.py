@@ -578,6 +578,12 @@ close autosave too. The server never writes an autosave over the Document.
 State of one person lives in `ClientRegistry`, keyed by client id, kept `client_ttl` seconds (default 600, option
 `--client-expiry`) after the client's last socket closes; a reconnect with the same id finds its entry.
 
+The rest of this description (sessions, errors, routes) continues in the string after the imports below.
+"""
+from __future__ import annotations
+
+"""(serve.py's description, continued: one string literal over 64 KiB crashes pyside6-lupdate, so it is split in two.)
+
 Every call into the session holds one lock (the session has none) and runs on a thread pool, never on the event
 loop; /health and the other routes that need no session never wait for it. Errors are JSON {"error": message}: 400 a bad edit or body, 403/421 a wrong Host
 or Origin, 401 no identity under serve --hosted (any route but /health, and the WebSocket upgrade; I2.1,
@@ -857,7 +863,6 @@ to a path (`dir` is looked up in the index's folders, files are reached by opaqu
                          the file is on the server already. The one size refusal (413, from the file's size, before it
                          is read) is MAX_ROOT_IMPORT, 2 GiB, the largest imported file a Document can read back.
 """
-from __future__ import annotations
 
 import argparse
 import asyncio

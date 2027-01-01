@@ -2,19 +2,20 @@ import { useEffect, useRef, useState } from 'react'
 import { STEP_ACCEPT, fetchUploadLimit, importFailure, insertDevice, insertedText } from '../files/filesApi'
 import type { StepInsertReply } from '../files/filesApi'
 import type { ConnectionStore } from '../net/connection'
+import { useMe } from '../net/me'
 import { useConnection } from '../net/react'
 import type { TabInfo } from '../net/connection'
 import type { SelectionStore } from '../selection/store'
 import { DialogArea } from '../shell/DialogArea'
 import { useMode } from '../shell/mode'
+import { OtherDocumentPicker } from './OtherDocumentPicker'
 import { PartPicker, useStudioParts } from './PartPicker'
 import { StandardPane } from './StandardPane'
 import type { PickerChoice, PickerStudio } from './PartPicker'
 import type { AssemblyEdits } from './useAssembly'
 import './insert.css'
 
-/** The sources the desktop's Insert panel has that the client does not, each with its own button: they are shown off. From file… and Component library… work since I11.11, Standard parts since I2.7. */
-export const DESKTOP_ONLY_SOURCES = ['Other Document…'] as const
+/** Why Other Document… is off in folder mode. Hosted mode has it (I4.3); the other sources work in both. */
 export const DESKTOP_ONLY_NOTE = 'Desktop only for now'
 
 interface Props {
@@ -46,8 +47,8 @@ export function insertedName(studio: PickerStudio | undefined, choice: PickerCho
 /**
  * The Insert panel (card I10.1), as the desktop's InsertPanel: this Document's Part Studios with their parts; a part inserts that
  * part, a Part Studio inserts all its parts where they sit relative to each other. It stays open, so several can go in, and says
- * what went in. A double-click inserts (Desktop mode); a tap selects and Insert inserts (both modes). The desktop's other sources
- * are shown off. In the dialog area: floating over the view in Desktop mode, over the left column in Tablet mode.
+ * what went in. A double-click inserts (Desktop mode); a tap selects and Insert inserts (both modes). Other Document… is on
+ * in hosted mode only. In the dialog area: floating over the view in Desktop mode, over the left column in Tablet mode.
  */
 export function InsertPanel({ store, documentId, tabs, tab, onLibrary, onInserted, note = null, edits, selection, onClose }: Props) {
   const desktop = useMode() === 'desktop'
@@ -59,6 +60,9 @@ export function InsertPanel({ store, documentId, tabs, tab, onLibrary, onInserte
   const [said, setSaid] = useState<string | null>(note)
   // Standard parts (I2.7): the pane stands in for the Part Studio list until Part Studios is pressed
   const [standard, setStandard] = useState(false)
+  // Other Document… (hosted only): its picker stands in for the list the same way
+  const hosted = useMe() !== null
+  const [other, setOther] = useState(false)
   // From file… (I11.11): the picker's input is made when the button is pressed and removed when the file is chosen, the picker is
   // cancelled or the panel closes, so no input stays on the page (Tablet mode's number pad needs none to be there)
   const picker = useRef<HTMLInputElement | null>(null)
@@ -126,6 +130,8 @@ export function InsertPanel({ store, documentId, tabs, tab, onLibrary, onInserte
       <div className="insert-body" data-testid="insert-panel">
         {standard ? (
           <StandardPane store={store} documentId={documentId} tab={tab} documentName={documentName} disabled={edits.disabled || edits.busy} onSaid={setSaid} selection={selection} />
+        ) : other ? (
+          <OtherDocumentPicker documentId={documentId} edits={edits} desktop={desktop} onSaid={setSaid} />
         ) : (
           <>
             <p className="insert-hint">
@@ -153,10 +159,19 @@ export function InsertPanel({ store, documentId, tabs, tab, onLibrary, onInserte
             )}
           </>
         )}
-        {standard ? (
+        {standard || other ? (
           // the pane has its own Insert and needs the room: the other sources are one tap away, behind the way back
           <div className="insert-actions">
-            <button type="button" className="insert-button" data-insert-source="Part Studios" onClick={() => setStandard(false)}>
+            <button
+              type="button"
+              className="insert-button"
+              data-insert-source="Part Studios"
+              onClick={() => {
+                setStandard(false)
+                setOther(false)
+                setSaid(null)
+              }}
+            >
               Part Studios
             </button>
           </div>
@@ -175,13 +190,24 @@ export function InsertPanel({ store, documentId, tabs, tab, onLibrary, onInserte
               <button type="button" className="insert-button" data-insert-source="Standard parts" aria-pressed={standard} disabled={edits.disabled} onClick={() => setStandard(true)}>
                 Standard parts
               </button>
-              {DESKTOP_ONLY_SOURCES.map((label) => (
-                <button key={label} type="button" className="insert-button" data-insert-source={label} disabled title={DESKTOP_ONLY_NOTE}>
-                  {label}
-                </button>
-              ))}
+              <button
+                type="button"
+                className="insert-button"
+                data-insert-source="Other Document…"
+                disabled={!hosted || edits.disabled}
+                title={hosted ? undefined : DESKTOP_ONLY_NOTE}
+                onClick={() => {
+                  setOther(true)
+                  setSaid(null)
+                  setError(null)
+                }}
+              >
+                Other Document…
+              </button>
             </div>
-            <p className="insert-note">{DESKTOP_ONLY_NOTE}: the other Document. From file… takes a STEP; Component library… opens the Files panel.</p>
+            <p className="insert-note">
+              {hosted ? '' : `${DESKTOP_ONLY_NOTE}: the other Document. `}From file… takes a STEP; Component library… opens the Files panel.
+            </p>
           </>
         )}
         <p className="dlg-status insert-said" role="status" data-testid="insert-said">

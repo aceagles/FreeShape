@@ -79,6 +79,38 @@
   padding-left: calc(var(--d-row-pad-x) + var(--d-indent));
 }
 
+/* Other Document… (hosted-versions I4.3): the two pickers above the part list */
+.insert-other {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+}
+.insert-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.insert-field select {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--touch);
+  padding: 0 var(--sp-8);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: var(--c-white);
+  color: var(--c-ink);
+  font: inherit;
+}
+.insert-other .insert-list {
+  flex: none;
+  max-height: 30vh;
+}
+.shell[data-mode='desktop'] .insert-field select {
+  min-height: 26px;
+  font-size: var(--d-font);
+}
+
 /* The configuration choice of a Part Studio that has configurations (I1.9) */
 .insert-config {
   display: flex;

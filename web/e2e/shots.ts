@@ -3437,7 +3437,40 @@ export const shots: ShotState[] = [
     },
     after: async (page) => dropConfigFixture(page.request),
   },
+  ...(['tablet', 'desktop'] as const).map((mode) => ({
+    // hosted-versions I4.3: Insert > Other Document…, a Document, its Version and a part of it chosen
+    name: mode === 'desktop' ? 'insert-other-document-desktop' : 'insert-other-document',
+    ...(mode === 'desktop' ? { mode } : {}),
+    mock: null,
+    steps: async (page: Page) => openOtherDocument(page),
+    after: closeAllDiscard,
+  })),
 ]
+
+/** I4.3: the Insert panel's Other Document… picker, hosted routes answered here (the shots server is folder mode). */
+async function openOtherDocument(page: Page): Promise<void> {
+  await page.route('**/me', (r) => r.fulfill({ json: { id: 'p1', email: 'alice@example.test', name: 'Alice Moreno', admin: false } }))
+  await page.route(/\/documents$/, async (r) => {
+    const real = (await (await r.fetch()).json()) as { documents: object[] }
+    await r.fulfill({ json: { documents: [...real.documents, { ...real.documents[0], id: 'lib', name: 'Fastener library' }] } })
+  })
+  await page.route('**/documents/lib/versions', (r) => r.fulfill({ json: { versions: [{ id: 'i1', name: 'v1' }, { id: 'i2', name: 'v2 released' }] } }))
+  const color = [0.62, 0.66, 0.72]
+  await page.route('**/documents/lib/versions/*/studios', (r) =>
+    r.fulfill({ json: { studios: [{ tab: 'T1', name: 'Brackets', parts: [{ id: 'P1', name: 'Angle bracket', color }, { id: 'P2', name: 'Spacer', color }], configs: ['Short', 'Long'], active: 0 }] } }),
+  )
+  await openApp(page, { model: false })
+  await page.getByRole('button', { name: 'Add tab' }).click()
+  await page.getByRole('menuitem', { name: /^(Create )?Assembly$/ }).click()
+  await page.getByTestId('assembly-panel').waitFor()
+  const tool = page.locator('[data-strip="assembly"] [data-tool="insert"], .desktop-toolbar [data-tool="insert"]').first()
+  await tool.click()
+  await page.getByRole('button', { name: 'Other Document…' }).click()
+  const pane = page.getByTestId('insert-other')
+  await pane.getByLabel('Document').selectOption('lib')
+  await pane.getByRole('button', { name: 'Angle bracket' }).click()
+  await pane.getByRole('radio', { name: 'Long' }).click()
+}
 
 /** I1.1: the Bracket open at the rollback bar above its first feature, and the Variable dialog open from the Create group. */
 async function startVariable(page: Page): Promise<void> {

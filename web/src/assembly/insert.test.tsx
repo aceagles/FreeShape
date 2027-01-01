@@ -3,6 +3,8 @@ import { resolve } from 'node:path'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { attachKeys, keymapFor } from '../input/keys'
+import { MeContext } from '../net/me'
+import type { Me } from '../net/me'
 import { MODE_KEY } from '../shell/mode'
 import { assemblyViewMenu } from '../shell/contextMenus'
 import { desktopCommands } from '../shell/desktopKeys'
@@ -27,9 +29,12 @@ const fixture = (name: string): ArrayBuffer => {
   return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer
 }
 
-async function open(mode: 'desktop' | 'tablet', readOnly = false) {
+async function open(mode: 'desktop' | 'tablet', readOnly = false, me: Me | null = null) {
   window.localStorage.setItem(MODE_KEY, mode)
   const calls = stubFetch((c) =>
+    (c.url === '/documents' ? { json: { documents: [{ id: 'd', name: 'Hinge' }, { id: 'lib', name: 'Library' }] } } : undefined) ??
+    (c.url === '/documents/lib/versions' ? { json: { versions: [{ id: 'i1', name: 'v1' }, { id: 'i2', name: 'v2' }] } } : undefined) ??
+    (c.url.startsWith('/documents/lib/versions/') ? { json: { studios: [{ tab: 'T9', name: 'Brackets', parts: [{ id: 'P1', name: 'Bracket', color: [0.5, 0.5, 0.5] }], configs: [], active: 0 }] } } : undefined) ??
     displayReply(c, fixture('hinge.studio.fsw'), 'T1') ??
       displayReply(c, fixture('hinge.assembly.fsw')) ??
       (c.url.endsWith('/assembly/types')
@@ -40,7 +45,11 @@ async function open(mode: 'desktop' | 'tablet', readOnly = false) {
   )
   const { store, sock } = makeStore()
   store.watch('d')
-  render(<Shell store={store} documentId="d" onLeave={() => {}} />)
+  render(
+    <MeContext.Provider value={me}>
+      <Shell store={store} documentId="d" onLeave={() => {}} />
+    </MeContext.Provider>,
+  )
   sock.say({ type: 'hello', client: 'abcdefgh', document: { id: 'd', name: 'Hinge' }, tabs: [tab('T1', 'studio', 'hinge_parts'), tab('T2', 'assembly', 'hinge')], read_only: readOnly, holder: holderOf('x') })
   await screen.findByRole('button', { name: 'hinge' })
   fireEvent.click(screen.getByRole('button', { name: 'hinge' }))
@@ -174,4 +183,24 @@ it('the I key: Insert on an Assembly tab, left to the sketch\'s Coincident in a 
   expect(toggleInsert).toHaveBeenCalledTimes(1)                 // neither of those acted
   expect(run({ tabKind: 'studio' })).toEqual({ taken: false })
   expect(toggleInsert).toHaveBeenCalledTimes(1)
+})
+
+it('hosted: Other Document… lists Documents and their Versions, newest first, and inserts at the chosen one', async () => {
+  const { store, edits } = await open('tablet', false, { id: 'p1', email: 'a@example.test', name: 'A', admin: false })
+  fireEvent.click(toolbarInsert())
+  const button = await screen.findByRole('button', { name: 'Other Document…' })
+  expect((button as HTMLButtonElement).disabled).toBe(false)
+  fireEvent.click(button)
+  const pane = within(screen.getByTestId('insert-other'))
+  await pane.findByRole('option', { name: 'Library' })
+  expect(pane.queryByRole('option', { name: 'Hinge' })).toBeNull()
+  fireEvent.change(pane.getByLabelText('Document'), { target: { value: 'lib' } })
+  await pane.findByRole('option', { name: 'v2' })
+  expect(within(pane.getByLabelText('Version')).getAllByRole('option').map((o) => o.textContent)).toEqual(['v2', 'v1'])
+  fireEvent.change(pane.getByLabelText('Version'), { target: { value: 'i1' } })
+  fireEvent.click(await pane.findByRole('button', { name: 'Bracket' }))
+  fireEvent.click(pane.getByRole('button', { name: 'Insert' }))
+  await waitFor(() => expect(edits().at(-1)).toEqual({ op: 'insert', tab: 'T9', part: 'P1', document: 'lib', version: 'v1' }))
+  await waitFor(() => expect(screen.getByTestId('insert-said').textContent).toBe('Inserted Bracket from Version v1'))
+  store.stop()
 })

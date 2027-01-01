@@ -79,7 +79,7 @@ export interface AssemblyEdits {
   undo(): void
   redo(): void
   /** Insert a part of a Part Studio tab of this Document, or (`part` null) all its parts as they sit there: one undo step; resolves false when it failed (the refusal is shown). */
-  insert(tab: string, part: string | null, config?: string): Promise<boolean>
+  insert(tab: string, part: string | null, config?: string, from?: InsertFrom): Promise<boolean>
   /** The fixed toggle of several instances: one set_fixed each, one after the other; stops at the first that fails. */
   setFixedAll(instances: readonly string[], fixed: boolean): Promise<void>
   /** A mate connector at an instance's part origin (add_origin_connector, card I10.4): one undo step, nothing new when it has one; resolves false when it failed. */
@@ -318,9 +318,15 @@ export function makeDragSender(
  * after it (F17: during a drag every move_to raises the revision, and dropping each answer because a newer fetch had
  * started left the view unchanged until the drag stopped).
  */
+/** Another Document and one of its Version names (hosted), which an insert reads `tab` from. */
+export interface InsertFrom {
+  document: string
+  version: string
+}
+
 /** The `insert` edit: `part` only for one part, `config` only when a configuration was chosen (none: the Part Studio's active one). */
-export function insertEdit(tab: string, part: string | null, config?: string): Record<string, unknown> {
-  return { op: 'insert', tab, ...(part === null ? {} : { part }), ...(config ? { config } : {}) }
+export function insertEdit(tab: string, part: string | null, config?: string, from?: InsertFrom): Record<string, unknown> {
+  return { op: 'insert', tab, ...(part === null ? {} : { part }), ...(config ? { config } : {}), ...from }
 }
 
 export function useAssembly({ store, tab, tabKind, readOnly, documentName, onError, load }: Options): AssemblyState {
@@ -428,7 +434,7 @@ export function useAssembly({ store, tab, tabKind, readOnly, documentName, onErr
       disabled,
       setHidden: (instance, hidden) => void act(hidden ? 'Could not hide the instance' : 'Could not show the instance', { op: 'set_hidden', instance, value: hidden }),
       setFixed: (instance, fixed) => void act(fixed ? 'Could not fix the instance' : 'Could not free the instance', { op: 'set_fixed', instance, value: fixed }),
-      insert: (studio, part, config) => act('Could not insert the parts', insertEdit(studio, part, config)),
+      insert: (studio, part, config, from) => act('Could not insert the parts', insertEdit(studio, part, config, from)),
       undo: () => void act('Could not undo', { op: 'undo' }),
       redo: () => void act('Could not redo', { op: 'redo' }),
       setFixedAll: async (instances, fixed) => {

@@ -352,3 +352,14 @@ it('a Document closed on the server ends the watch, but one this client is leavi
   expect(store.getState().ended).toBe('closed')
   store.stop()
 })
+
+it('reads the model again when a tab still loading at the open reply is first numbered by the greeting', () => {
+  const { store } = make()
+  const loading = { ...hello(), read_only: false, holder: null, tabs: [{ ...tab(null), state: 'loading' as const }] }
+  store.watch('d', loading)
+  store.start()
+  FakeSocket.all[0]!.open()
+  const epoch = store.getState().epoch
+  FakeSocket.all[0]!.say(hello(5)) // what was read meanwhile may predate it: nobody was told of the change
+  expect(store.getState().epoch).toBeGreaterThan(epoch)
+})

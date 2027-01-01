@@ -2952,6 +2952,11 @@ class _Server:
             return self._fail(404, "not found")
         return session_key(document, f"@{mv}")
 
+    def _own_query(self, request):
+        """The query keys a route that refuses unknown ones has to answer for: under --hosted the client adds
+        `workspace` to every Document route off main, and `_query_workspace` has already checked it."""
+        return [k for k in request.query if not (k == "workspace" and self.hosted is not None)]
+
     def _query_workspace(self, request):
         """The Workspace a request names with ?workspace=<name> (main when it names none), or a refusal response: a 400
         for a bad or repeated name, a 404 for any but main in folder mode, which has no other (I1.10)."""
@@ -4772,7 +4777,7 @@ class _Server:
         if n > MAX_UPLOAD:
             return self._fail(413, self._upload_too_big(n))
         q = request.query
-        for k in q:
+        for k in self._own_query(request):
             if k not in ("name", "scale", "x", "y") or len(q.getall(k)) != 1:
                 return self._fail(400, f"query {k[:40]!r}: only name, scale, x and y, once each")
 
@@ -5503,7 +5508,7 @@ class _Server:
         bytes as a download."""
         from urllib.parse import quote
         q = request.query
-        for k in q:
+        for k in self._own_query(request):
             if k not in self._EXPORT_KEYS or len(q.getall(k)) != 1:
                 return self._fail(400, f"query {k!r}: not one of {', '.join(self._EXPORT_KEYS)}, or given twice")
         spec = {k: q.get(k) for k in self._EXPORT_KEYS}
@@ -5925,7 +5930,7 @@ class _Server:
         from . import picking
         query = request.raw_path.split("?", 1)[1] if "?" in request.raw_path else ""
         args = request.query
-        if set(args) - {"picks"} or len(query) > MAX_PICKS_QUERY:
+        if set(self._own_query(request)) - {"picks"} or len(query) > MAX_PICKS_QUERY:
             return self._fail(400, "only ?picks=<JSON>, at most %d characters, is accepted" % MAX_PICKS_QUERY)
         picks = []
         if "picks" in args:

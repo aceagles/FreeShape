@@ -689,7 +689,10 @@ export class ConnectionStore {
     if (doc === null) return
     const known = this.state.revisions
     const tabs = Array.isArray(m.tabs) ? (m.tabs.filter(isTabInfo) as TabInfo[]) : []
-    const differs = fromHello && tabs.some((t) => t.revision !== null && known[t.id] !== undefined && known[t.id] !== t.revision)
+    // A tab listed with no revision yet (still loading at the open reply) whose first one comes with the greeting may have
+    // moved since a panel read it: after a change of Workspace the greeting waits for the one left to close, and an edit in
+    // that wait is pushed to nobody.
+    const differs = fromHello && tabs.some((t) => t.revision !== null && known[t.id] !== t.revision && (known[t.id] !== undefined || this.state.tabs.some((x) => x.id === t.id)))
     this.onTabs(tabs, {
       document: doc,
       readOnly: m.read_only === true,

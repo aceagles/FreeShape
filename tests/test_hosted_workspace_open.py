@@ -214,3 +214,12 @@ def test_an_import_job_lands_in_the_workspace_it_was_started_in(hosted, step_byt
         assert head != main and [o["op"] for o in _row(hosted, head)[2]] == ["set_stored_build", "add_feature"]
     else:
         assert done["state"] == "failed" and "Workspace" in done["reason"], done
+
+
+def test_routes_that_refuse_unknown_query_keys_accept_workspace(hosted):
+    _branch(hosted)
+    assert _ok(hosted, "GET", f"/tabs/T1/features/types{ALT}")["types"]
+    assert _ok(hosted, "GET", f"/tabs/T1/export{ALT}&format=step").startswith(b"ISO-10303-21")
+    _, out = _call(hosted, "POST", f"/tabs/T1/sketch/import{ALT}&name=a.dxf", headers={"Content-Type": "application/octet-stream"})
+    assert "query" not in out.get("error", "")             # refused for want of an open sketch, not for ?workspace=
+    assert _call(hosted, "GET", f"/tabs/T1/features/types{ALT}&other=1")[0] == 400

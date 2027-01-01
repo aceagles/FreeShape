@@ -110,6 +110,9 @@ import { useVersions } from '../versions/useVersions'
 import type { VersionsApi } from '../versions/useVersions'
 import { closeSession } from '../versions/versionsApi'
 import { VersionsPanel } from '../versions/VersionsPanel'
+import { useWorkspaces } from '../versions/useWorkspaces'
+import type { WorkspacesApi } from '../versions/useWorkspaces'
+import { WorkspacePicker } from '../versions/WorkspacePicker'
 import { canShare, isViewOnly, useMe, VIEW_ONLY_REASON } from '../net/me'
 import type { Role } from '../net/me'
 import { othersOnTab, tabMarks } from '../presence/presence'
@@ -216,10 +219,11 @@ export function Shell(props: ShellProps) {
   // for it, so nothing read from the one left stays on screen
   const workspace = useWorkspace(props.documentId)
   const versions = useVersions(props.store, props.documentId, useMe() !== null)
+  const workspaces = useWorkspaces(props.store, props.documentId)
   const [selected, setSelected] = useState<string | null>(null)
   return (
     <ModeProvider>
-      <ShellBody key={workspace} {...props} versions={versions} selected={selected} setSelected={setSelected} />
+      <ShellBody key={workspace} {...props} versions={versions} workspaces={workspaces} selected={selected} setSelected={setSelected} />
     </ModeProvider>
   )
 }
@@ -237,12 +241,13 @@ interface ShellProps {
 /** What the body is given by `Shell`, which keeps it over a change of Workspace. */
 interface ShellBodyProps extends ShellProps {
   versions: VersionsApi
+  workspaces: WorkspacesApi
   /** The tab chosen, or null for the first. */
   selected: string | null
   setSelected: (id: string) => void
 }
 
-function ShellBody({ store, documentId, version, role, onLeave, versions, selected, setSelected }: ShellBodyProps) {
+function ShellBody({ store, documentId, version, role, onLeave, versions, workspaces, selected, setSelected }: ShellBodyProps) {
   const mode = useMode()
   const { tabs, document: doc, readOnly: lockReadOnly, holder, client } = useConnection(store)
   const me = useMe()
@@ -1293,6 +1298,8 @@ function ShellBody({ store, documentId, version, role, onLeave, versions, select
     }
   })
 
+  // another state or Workspace cannot be opened over something half done
+  const stateBlocked = editing !== null || dialog !== null || mating || sketch.open || sketch.opening ? 'Finish or cancel what is open to look at another state.' : null
   return (
     <ShellContext.Provider value={api}>
       <DialogHost value={viewportEl}>
@@ -1316,6 +1323,7 @@ function ShellBody({ store, documentId, version, role, onLeave, versions, select
           onExport={() => openExport()}
           onDownload={past === null ? downloadDocument : undefined}
           versions={me === null ? undefined : { open: versions.open, toggle: () => versions.setOpen(!versions.open) }}
+          workspace={me === null ? undefined : { name: workspaces.current, open: workspaces.show }}
           canExport={exportable}
           onToggleDebug={debug.toggle}
           onShare={me !== null && canShare(role) ? () => setSharing(true) : undefined}
@@ -1327,6 +1335,7 @@ function ShellBody({ store, documentId, version, role, onLeave, versions, select
           compact={width < COMPACT_BELOW}
           panel={phone ? { open: drawer === 'open', disabled: drawer === null, toggle: () => setDrawerOpen((o) => !o) } : undefined}
         />
+        {me !== null && <WorkspacePicker api={workspaces} viewOnly={viewOnly} blocked={stateBlocked} />}
         {savedNote !== null && <SavedNote text={savedNote} onDismiss={dismissSaved} />}
         {dropping !== null && (
           <div className="export-saved up-note" data-testid="drop-upload">
@@ -1643,7 +1652,8 @@ function ShellBody({ store, documentId, version, role, onLeave, versions, select
             <VersionsPanel
               api={versions}
               viewOnly={viewOnly}
-              blocked={editing !== null || dialog !== null || mating || sketch.open || sketch.opening ? 'Finish or cancel what is open to look at another state.' : null}
+              blocked={stateBlocked}
+              onBranch={workspaces.startCreate}
             />
           )}
         </div>

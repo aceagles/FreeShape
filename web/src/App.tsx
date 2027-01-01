@@ -4,10 +4,12 @@ import { installSurfaceGuards, installZoomGuards } from './input/surface'
 import { installDropGuard } from './viewport/fileDrop'
 import { Home } from './home/Home'
 import type { BuildCheck } from './net/buildCheck'
-import { listDocuments, openDocument } from './net/api'
+import { ApiError, listDocuments, openDocument } from './net/api'
 import type { DocumentReply } from './net/api'
 import type { ConnectionStore } from './net/connection'
 import { useConnection } from './net/react'
+import { setWorkspace, useBaseWorkspace } from './net/workspace'
+import { readAddress, validAddress, writeAddress } from './versions/workspacesApi'
 import { Shell } from './shell/Shell'
 import { UpdateBanner } from './shell/UpdateBanner'
 import { fetchMe, MeContext } from './net/me'
@@ -22,6 +24,9 @@ type Screen = { kind: 'starting' } | { kind: 'home'; notice?: string; open?: { i
  * all and it is open: that is a server started on one Document folder, and the home screen would be a pointless
  * extra tap there. It does the same after a reload when the Documents root has one Document open. In every other
  * case it starts on the home screen. The server version from /health shows in the debug panel.
+ *
+ * A URL with `?doc=<id>&w=<workspace>` goes straight there instead. Hosted, or once a URL has named a Document, the
+ * URL follows what is open.
  *
  * With `build` (main.tsx), a row above either screen offers a reload once the server serves a newer client (UpdateBanner).
  */
@@ -61,8 +66,40 @@ export function App({ store, build }: { store: ConnectionStore; build?: BuildChe
     [store],
   )
 
+  const openId = screen.kind === 'document' ? screen.id : null
+  const workspace = useBaseWorkspace(openId ?? '')
+  useEffect(() => {
+    if (screen.kind === 'starting' || (me === null && readAddress(window.location.search) === null)) return
+    writeAddress(openId, workspace)
+  }, [screen.kind, me, openId, workspace])
+
   useEffect(() => {
     let live = true
+    const address = readAddress(window.location.search)
+    if (address !== null) {
+      const gone = 'There is no such Document or Workspace. It may have been renamed or deleted, or you may not have access to it.'
+      // the effect above then takes the Document out of the URL
+      const home = (notice: string) => setScreen({ kind: 'home', notice })
+      if (!validAddress(address)) {
+        home(gone)
+        return
+      }
+      openDocument(address.doc, address.workspace).then(
+        (reply) => {
+          if (!live) return
+          setWorkspace(reply.document.id, address.workspace)
+          // folder mode: an autosave is asked about on the home screen, as for a Document tapped there
+          if (reply.autosave && !reply.read_only) setScreen({ kind: 'home', open: reply.document })
+          else enter(reply)
+        },
+        (e: unknown) => {
+          if (live) home(e instanceof ApiError && e.status === 404 ? gone : `Could not open the Document. ${e instanceof Error ? e.message : ''}`)
+        },
+      )
+      return () => {
+        live = false
+      }
+    }
     listDocuments()
       .then(async (rows) => {
         const open = rows.filter((r) => r.open && !r.missing)

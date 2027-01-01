@@ -18,10 +18,12 @@ interface Props {
   viewOnly: boolean
   /** Why no other state can be opened or restored now (a dialog or sketch is open), or null. */
   blocked: string | null
+  /** Make a new Workspace from a Version. */
+  onBranch: (versionId: string) => void
 }
 
 /** The Versions of the Document, and under them the Workspace's history, in a column beside the view (hosted only). */
-export function VersionsPanel({ api, viewOnly, blocked }: Props) {
+export function VersionsPanel({ api, viewOnly, blocked, onBranch }: Props) {
   const [creating, setCreating] = useState(false)
   const body = useRef<HTMLDivElement>(null)
   const { versions, items, next, past, busy, error, confirming, scrollRef, more } = api
@@ -74,7 +76,7 @@ export function VersionsPanel({ api, viewOnly, blocked }: Props) {
             ) : (
               <ul className="versions-list" aria-label="Versions">
                 {versions.map((v) => (
-                  <StateRow key={v.id} testId="version-row" target={versionTarget(v)} current={shown === v.microversion} disabled={disabled} onView={(t) => void api.view(t)} onRestore={restore}>
+                  <StateRow key={v.id} testId="version-row" target={versionTarget(v)} current={shown === v.microversion} disabled={disabled} onView={(t) => void api.view(t)} onRestore={restore} onBranch={viewOnly ? undefined : () => onBranch(v.id)}>
                     <span className="versions-name">{v.name}</span>
                     {v.note && <span className="versions-summary">{v.note}</span>}
                     <span className="versions-meta">

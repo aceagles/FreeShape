@@ -68,6 +68,40 @@ textarea,
   font-weight: 600;
   font-size: var(--fs-title);
 }
+.workspace-button {
+  flex: none;
+  height: var(--touch);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  /* no box of its own in Tablet mode: the bar has no width to spare beside the tabs */
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--c-ink);
+  font: inherit;
+  cursor: pointer;
+}
+.workspace-button .top-bar-name {
+  margin: 0;
+  font-size: var(--fs-body);
+  line-height: 1.25;
+}
+.workspace-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+  line-height: 1.25;
+}
+.workspace-name {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .top-bar-tabs {
   display: flex;
   align-items: center;
@@ -543,6 +577,21 @@ textarea,
   border: 1px solid var(--c-line);
   border-radius: 6px;
   background: var(--c-white);
+}
+/* hosted: the button is the bordered box, with the Workspace in it under the name */
+.shell[data-mode='desktop'] .top-bar .workspace-button {
+  height: 36px;
+  align-items: center;
+  padding: 0 18px;
+  border: 1px solid var(--c-line);
+  border-radius: 6px;
+  background: var(--c-white);
+}
+.shell[data-mode='desktop'] .workspace-button .top-bar-name {
+  padding: 0;
+  line-height: 1.25;
+  border: 0;
+  background: none;
 }
 .home-button {
   flex: none;

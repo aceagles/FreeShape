@@ -47,6 +47,7 @@ export function setPast(doc: string, state: Past): void {
 }
 
 export const useWorkspace = (doc: string): string => useSyncExternalStore(subscribe, () => workspaceOf(doc))
+export const useBaseWorkspace = (doc: string): string => useSyncExternalStore(subscribe, () => baseWorkspace(doc))
 export const usePast = (doc: string): Past | null => useSyncExternalStore(subscribe, () => pastOf(doc))
 
 /** `url` with ?workspace= when it is a Document's and that Document is off main. A URL that already says which is left alone. */

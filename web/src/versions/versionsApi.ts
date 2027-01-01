@@ -41,7 +41,7 @@ export function personName(v: unknown): string {
 }
 
 /** A time as a reply gives one: seconds since the epoch, or an ISO string. */
-const time = (v: unknown): number => (typeof v === 'number' ? v * 1000 : Date.parse(text(v)))
+export const time = (v: unknown): number => (typeof v === 'number' ? v * 1000 : Date.parse(text(v)))
 
 const lines = (v: unknown): string[] => (Array.isArray(v) ? v.map(text) : text(v).split('\n')).filter((l) => l !== '')
 
@@ -62,8 +62,8 @@ export async function fetchVersions(doc: string): Promise<Version[]> {
 export const createVersion = (doc: string, body: { name: string; note: string; workspace: string }) =>
   request('POST', `${docPath(doc)}/versions`, { body, bare: true })
 
-export async function fetchHistory(doc: string, workspace: string, before: string | null = null): Promise<HistoryPage> {
-  const query = `workspace=${seg(workspace)}${before === null ? '' : `&before=${seg(before)}`}`
+export async function fetchHistory(doc: string, workspace: string, before: string | null = null, limit?: number): Promise<HistoryPage> {
+  const query = `workspace=${seg(workspace)}${before === null ? '' : `&before=${seg(before)}`}${limit === undefined ? '' : `&limit=${limit}`}`
   const out = await json<{ items?: Raw[]; next?: unknown }>('GET', `${docPath(doc)}/history?${query}`)
   return {
     items: (out.items ?? []).map((r) => ({ id: text(r.id), person: personName(r.person), created: time(r.created), kind: text(r.kind), summary: lines(r.summary) })),

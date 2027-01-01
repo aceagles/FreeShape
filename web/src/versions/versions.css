@@ -27,6 +27,7 @@
 }
 .versions-create,
 .versions-restore,
+.versions-branch,
 .versions-more {
   flex: none;
   height: var(--touch);
@@ -68,6 +69,14 @@
   gap: var(--sp-8);
   padding-right: var(--sp-8);
   border-bottom: 1px solid var(--c-line);
+}
+.versions-row[data-branch] {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  padding-bottom: var(--sp-8);
+}
+.versions-row[data-branch] .versions-open {
+  flex-basis: 100%;
 }
 .versions-row[data-current] {
   background: var(--c-selected);
@@ -136,4 +145,31 @@
     width: min(320px, 100%);
     box-shadow: 0 0 24px var(--c-shadow);
   }
+}
+
+/* The Workspace picker: the rows of the panel, in a dialog. */
+.workspaces-modal {
+  width: min(520px, 100%);
+}
+.workspaces-list {
+  list-style: none;
+  margin: 0 0 var(--sp-16);
+  padding: 0;
+  max-height: 50vh;
+  overflow-y: auto;
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+  border-top: 1px solid var(--c-line);
+}
+.workspaces-list button:disabled:not(.versions-open) {
+  opacity: 0.35;
+  cursor: default;
+}
+.workspaces-list .versions-open:disabled {
+  cursor: default;
+}
+/* the field's own look has no arrow */
+select.workspaces-from {
+  -webkit-appearance: menulist;
+  appearance: auto;
 }

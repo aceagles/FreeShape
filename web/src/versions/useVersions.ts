@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, fetchDocumentTabs, openDocument } from '../net/api'
 import type { ConnectionStore } from '../net/connection'
 import { useConnection } from '../net/react'
-import { baseWorkspace, pastOf, setPast, setWorkspace, usePast } from '../net/workspace'
+import { baseWorkspace, pastOf, setPast, setWorkspace, useBaseWorkspace, usePast } from '../net/workspace'
 import { closeSession, createVersion, fetchHistory, fetchVersions, holderNames, openPast, restoreTo } from './versionsApi'
 import type { HistoryItem, Version } from './versionsApi'
 import { formatTime } from './time'
@@ -41,6 +41,14 @@ export function useVersions(store: ConnectionStore, doc: string, enabled: boolea
   const [confirming, setConfirming] = useState<Target | null>(null)
   const scrollRef = useRef(0)
   const paging = useRef(false)
+  // the history is the named Workspace's: another one starts its list again
+  const base = useBaseWorkspace(doc)
+  const [listed, setListed] = useState(base)
+  if (listed !== base) {
+    setListed(base)
+    setItems(null)
+    setNext(null)
+  }
   /** The rows held, for a refresh to add to. */
   const held = useRef<HistoryItem[] | null>(null)
   useEffect(() => {
@@ -51,7 +59,8 @@ export function useVersions(store: ConnectionStore, doc: string, enabled: boolea
   /** Read the Versions and the newest page; rows already read stay under the new ones. */
   const refresh = useCallback(async () => {
     try {
-      const [list, page] = await Promise.all([fetchVersions(doc), fetchHistory(doc, baseWorkspace(doc))])
+      const [list, page] = await Promise.all([fetchVersions(doc), fetchHistory(doc, base)])
+      if (baseWorkspace(doc) !== base) return
       setVersions(list)
       const old = held.current
       const known = old === null || old.length === 0 ? -1 : page.items.findIndex((i) => i.id === old[0]!.id)
@@ -63,7 +72,7 @@ export function useVersions(store: ConnectionStore, doc: string, enabled: boolea
     } catch (e) {
       setReadError(message(e))
     }
-  }, [doc])
+  }, [doc, base])
 
   // on opening the panel, and again after the model has moved (a past state never moves)
   const moved = past === null ? JSON.stringify(revisions) : null
@@ -82,7 +91,8 @@ export function useVersions(store: ConnectionStore, doc: string, enabled: boolea
     if (paging.current || next === null) return
     paging.current = true
     try {
-      const page = await fetchHistory(doc, baseWorkspace(doc), next)
+      const page = await fetchHistory(doc, base, next)
+      if (baseWorkspace(doc) !== base) return
       setItems((old) => [...(old ?? []), ...page.items])
       setNext(page.next)
     } catch (e) {

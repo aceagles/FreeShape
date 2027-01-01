@@ -105,6 +105,8 @@ interface Props {
   onShare?: () => void
   /** Hosted mode: the button of the Versions and history panel. Absent: no button. */
   versions?: { open: boolean; toggle: () => void }
+  /** Hosted mode: the open Workspace's name, and the button that opens the picker. */
+  workspace?: { name: string; open: () => void }
   /** Why the edit buttons are off, as their tooltip (a read-only Document). */
   readOnlyReason?: string
   /** The current Part Studio's configurations (absent when it has none): the picker follows the outputs. */
@@ -125,7 +127,7 @@ interface Props {
  * The top bar: back to the home screen, the Document name, the tab switcher with add tab, undo and redo (on while the current
  * Part Studio can undo or redo), save with a dot while something is unsaved, and the connection state.
  */
-export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, onUndo, onRedo, debugOpen, onSelectTab, onAddTab, onRenameTab, onDeleteTab, onBack, onSave, onExport, canExport, onDownload, onToggleDebug, onShare, versions, readOnlyReason, configs, menu, palette, narrow, compact = false, panel }: Props) {
+export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, onUndo, onRedo, debugOpen, onSelectTab, onAddTab, onRenameTab, onDeleteTab, onBack, onSave, onExport, canExport, onDownload, onToggleDebug, onShare, versions, workspace, readOnlyReason, configs, menu, palette, narrow, compact = false, panel }: Props) {
   const { document, tabs } = useConnection(store)
   const mode = useMode()
   const setMode = useSetMode()
@@ -134,6 +136,23 @@ export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, 
   const marks = useMemo(() => tabMarks(people, me?.id ?? null), [people, me])
   const picker = configs && <ConfigPicker {...configs} />
   const dirty = tabs.some((t) => t.dirty)
+  // the Document name; hosted, the open Workspace under it, and the two are the button of the picker (no more width)
+  const documentName = (
+    <div className="top-bar-name" data-testid="document-name">
+      {document?.name ?? 'FreeShape'}
+    </div>
+  )
+  const title = workspace ? (
+    <button type="button" className="workspace-button" aria-label={`Workspace ${workspace.name}`} title="Workspaces" aria-haspopup="dialog" onClick={workspace.open}>
+      {documentName}
+      <span className="workspace-line">
+        <span className="workspace-name">{workspace.name}</span>
+        <Icon d={paths.chevronDown} px={12} />
+      </span>
+    </button>
+  ) : (
+    documentName
+  )
   const undoRedoSave = (
     <>
       <button type="button" className="icon-button undo-button" aria-label="Undo" title={readOnly ? readOnlyReason : undefined} disabled={readOnly || !canUndo} onClick={onUndo}>
@@ -213,9 +232,7 @@ export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, 
           <MenuButton key={m.id} label={m.label} entries={m.entries} commands={menu.commands} state={menu.state} />
         ))}
         <div className="top-bar-gap" />
-        <div className="top-bar-name" data-testid="document-name">
-          {document?.name ?? 'FreeShape'}
-        </div>
+        {title}
         <div className="top-bar-gap" />
         {picker}
         {undoRedoSave}
@@ -240,9 +257,7 @@ export function TopBar({ store, currentTab, readOnly, saving, canUndo, canRedo, 
       <button type="button" className="icon-button" aria-label="Back to Documents" onClick={onBack}>
         <Icon d={paths.back} />
       </button>
-      <div className="top-bar-name" data-testid="document-name">
-        {document?.name ?? 'FreeShape'}
-      </div>
+      {title}
       {panel && (
         <button type="button" className="icon-button panel-toggle" aria-label="Feature panel" aria-expanded={panel.open} title={panel.open ? 'Hide the feature panel' : 'Show the feature panel'} disabled={panel.disabled} data-testid="panel-toggle" onClick={panel.toggle}>
           <Icon d={panel.open ? paths.collapse : paths.expand} />

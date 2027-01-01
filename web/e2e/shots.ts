@@ -4497,7 +4497,7 @@ shots.push(
  * The Versions panel (card I1.4). The shots server is folder mode, so the hosted routes are answered here: /me, the
  * Versions and history, and a past state's open and close. The socket's "workspace" field is dropped on the way out.
  */
-async function versionsPanel(page: Page, opts: { role?: 'edit' | 'view' } = {}): Promise<void> {
+async function versionsPanel(page: Page, opts: { role?: 'edit' | 'view'; panel?: boolean } = {}): Promise<void> {
   const time = 1_798_120_800
   const versions = [
     { id: 'v1', name: 'First cut', note: 'Sent for review', person: 'Alice Moreno', created: time - 172800, microversion: 'm1', workspace: 'main' },
@@ -4526,6 +4526,7 @@ async function versionsPanel(page: Page, opts: { role?: 'edit' | 'view' } = {}):
     })
   })
   await openApp(page)
+  if (opts.panel === false) return
   await page.getByRole('button', { name: 'Versions' }).click()
   await page.getByTestId('version-row').first().waitFor()
 }
@@ -4579,5 +4580,78 @@ shots.push(
       await page.locator('.versions-error').waitFor()
     },
     after: closeAllDiscard,
+  },
+)
+
+/**
+ * The Workspace picker (card I2.3), hosted routes answered here as for the Versions panel. A switch asks the folder server
+ * for its one Workspace under the other name.
+ */
+async function workspaces(page: Page, opts: { role?: 'edit' | 'view'; open?: 'alt' | 'main'; picker?: boolean } = {}): Promise<void> {
+  const time = 1_798_120_800
+  const row = (id: string, name: string, person: string) => ({ id, name, head: 'm3', created: time - 7200, person, from: null })
+  const list = [row('w0', 'main', ''), row('w1', 'alt', 'Alice Moreno'), row('w2', 'thicker-wall_2.mm-trial', 'Bob Stone')]
+  await page.route(/[?&]workspace=(alt|thicker)/, (r) => r.continue({ url: r.request().url().replace(/[?&]workspace=(alt|thicker)[^&]*/, '') }))
+  await versionsPanel(page, { role: opts.role, panel: false })
+  await page.route('**/documents/*/workspaces', (r) => r.fulfill({ json: { workspaces: list } }))
+  await page.route('**/documents/*/workspaces/*', (r) => r.fulfill({ status: 409, json: { error: 'the Workspace is open; close it first' } }))
+  await page.route('**/documents/*/close*', (r) => r.fulfill({ json: { closed: true } }))
+  const button = page.getByRole('button', { name: /^Workspace / })
+  if (opts.open === 'alt') {
+    await button.click()
+    await page.getByTestId('workspace-row').nth(1).getByRole('button').first().click()
+    await page.getByRole('button', { name: 'Workspace alt' }).waitFor()
+    await expect(page.getByTestId('tab-loading')).toHaveCount(0)
+    await waitForModel(page)
+    await settled(page)
+  }
+  if (opts.picker === false) return
+  await button.click()
+  await page.getByText(/^Changed /).first().waitFor()
+}
+
+const shot = (name: string, steps: (page: Page) => Promise<void>): ShotState => ({ name, mock: 'browsing', steps, after: closeAllDiscard })
+const dialogButton = (page: Page, name: string) => page.getByRole('dialog').getByRole('button', { name, exact: true })
+
+shots.push(
+  shot('workspaces-top-bar', (page) => workspaces(page, { open: 'alt', picker: false })),
+  shot('workspaces-picker', (page) => workspaces(page)),
+  shot('workspaces-picker-alt-open', (page) => workspaces(page, { open: 'alt' })),
+  shot('workspaces-view-only', (page) => workspaces(page, { role: 'view' })),
+  shot('workspaces-new', async (page) => {
+    await workspaces(page)
+    await dialogButton(page, 'New Workspace').click()
+    await page.getByRole('textbox', { name: 'Name' }).fill('Prototype B')
+    await page.getByRole('alert').waitFor()
+  }),
+  shot('workspaces-branch-from-version', async (page) => {
+    await versionsPanel(page)
+    await page.getByRole('button', { name: /^Branch from here: Version "First cut"/ }).click()
+    await page.getByRole('textbox', { name: 'Name' }).fill('prototype-b')
+    await page.getByRole('option', { name: 'Version First cut' }).waitFor({ state: 'attached' })
+  }),
+  shot('workspaces-rename', async (page) => {
+    await workspaces(page)
+    await page.getByRole('button', { name: 'Rename alt' }).click()
+  }),
+  shot('workspaces-delete', async (page) => {
+    await workspaces(page)
+    await page.getByRole('button', { name: 'Delete alt' }).click()
+  }),
+  shot('workspaces-delete-refused', async (page) => {
+    await workspaces(page)
+    await page.getByRole('button', { name: 'Delete alt' }).click()
+    await dialogButton(page, 'Delete').click()
+    await page.getByRole('alert').waitFor()
+  }),
+  { ...shot('desktop-workspaces-top-bar', (page) => workspaces(page, { picker: false })), mode: 'desktop', mock: null, desktop: 'desktop-studio' },
+  {
+    name: 'workspaces-unknown',
+    mock: null,
+    steps: async (page) => {
+      await page.route('**/documents/gone/open*', (r) => r.fulfill({ status: 404, json: { error: 'not found' } }))
+      await page.goto('/?doc=gone&w=alt')
+      await page.getByText(/There is no such Document or Workspace/).waitFor()
+    },
   },
 )
